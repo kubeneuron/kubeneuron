@@ -26,8 +26,12 @@ starts a fresh lookup.
 kubectl get kubeneuron <name> -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
 ```
 
-- `ConfigurationValid=False` — the message names the offending object and
-  field; validation is deliberately fail-closed (unsupported modes, label
+- `ConfigurationValid=False` — the message can name the offending object
+  and field. When it ends `could not be validated. Check the operator log
+  for details.` or says `Configuration validation failed. Check the
+  operator log for details.`, the operator log has the error
+  (`kubectl -n kube-neuron logs deployment/kubeneuron-operator`).
+  Validation is deliberately fail-closed (unsupported modes, label
   matchers, credential refs, reboot without approval…). Fix the CR; the
   operator requeues automatically.
 - `Ready=False/ReconciliationFailed` with an ownership message — a
@@ -437,7 +441,12 @@ playbook runs for an incident is not a health check: its record is in the
 incident's audit trail, and `kubeneuronctl health-check list` does not print
 it. `kubeneuronctl incidents show <id>` prints KubeNeuron's own sentence for
 the step. `kubeneuronctl incidents show <id> --details` also prints any detail
-that KubeNeuron saved for the step. It needs the operator API token, or a
+that KubeNeuron saved for the step. For a step that failed, the detail can
+say the same as that sentence. The error the controller received is then
+in the controller log: search the log for the incident ID and the step
+(fields `incident` and `step`). The line can name an account, a role or a
+request ID, so read it before you share it. The `--details` option needs
+the operator API token, or a
 Kubernetes token with `get` on the subresource `kubeneurons/diagnostics` of
 the installation: see
 [Details in the audit trail](reference-api.md#details-in-the-audit-trail).

@@ -117,7 +117,8 @@ func TestCloudFailuresLogTheProvidersError(t *testing.T) {
 // A step held after a failed cloud recovery check logs the provider's
 // error, the hold's Cause, with the incident ID.
 func TestAHeldRecoveryLogsTheProvidersError(t *testing.T) {
-	const diagnostic = "test-provider-diagnostic"
+	const diagnostic = "test-provider-diagnostic Bearer PRIVATE https://PRIVATE.invalid/hook password=PRIVATE"
+	const filtered = "test-provider-diagnostic [redacted] [redacted] [redacted]"
 	p := &changingEligibilityPlatform{}
 	c, st := stackTestController(t, p)
 	logs := &jsonLog{}
@@ -130,14 +131,18 @@ func TestAHeldRecoveryLogsTheProvidersError(t *testing.T) {
 	if !recheck(t, c, inc, &playbook.Step{Action: "platform.replace_node"}) {
 		t.Fatal("not held")
 	}
-	requireLoggedCause(t, logs, "cloud recovery held", inc.ID, diagnostic)
+	requireLoggedCause(t, logs, "cloud recovery held", inc.ID, filtered)
+	if strings.Contains(logs.String(), "PRIVATE") {
+		t.Fatal("another line repeated the credential")
+	}
 }
 
 // An add-first replacement handed to an operator, as when AKS could not
 // clear the pool's tag after it, logs the provider's error, the failure's
 // Cause, with the incident ID.
 func TestAHandedOverReplacementLogsTheProvidersError(t *testing.T) {
-	const diagnostic = "test-provider-diagnostic"
+	const diagnostic = "test-provider-diagnostic Bearer PRIVATE https://PRIVATE.invalid/hook password=PRIVATE"
+	const filtered = "test-provider-diagnostic [redacted] [redacted] [redacted]"
 	p := newSuccessorPlatform()
 	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
 	logs := &jsonLog{}
@@ -155,7 +160,11 @@ func TestAHandedOverReplacementLogsTheProvidersError(t *testing.T) {
 	if got := mustIncident(t, st, id).Successor; got == nil || got.Outcome != types.SuccessorHandedOver || strings.Contains(got.Reason, diagnostic) {
 		t.Fatalf("successor %+v", got)
 	}
-	requireLoggedCause(t, logs, "replacement handed to operator", id, diagnostic)
+	logs.requireStepCause(t, id, "replace", filtered)
+	requireLoggedCause(t, logs, "replacement handed to operator", id, filtered)
+	if strings.Contains(logs.String(), "PRIVATE") {
+		t.Fatal("another line repeated the credential")
+	}
 }
 
 // A pools pass logs the cloud's error behind a pool's row once for each

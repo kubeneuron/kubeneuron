@@ -607,6 +607,17 @@ Before you upgrade:
   `kubeneurons/diagnostics`; `get` on the object does not cover it, and a
   panel session is refused. Give that rule to the people who need the text,
   as described under [Tokens](operations.md#tokens). Read from the code.
+- **The cause of a failed step.** For a step that fails, a recovery that is
+  held and a handover, records written after the upgrade hold KubeNeuron's
+  own explanation in their detail, and the error from the cloud provider,
+  Kubernetes or the workflow store is written to the controller log with
+  the incident and, for a step, the step. Keep the controller log if you
+  need these causes later. Records written before the upgrade are not
+  changed. A script that matches the text of a failed step's `result`, of
+  an escalation notification, of the `ConfigurationValid` message, of the
+  generic webhook's retry and dead-letter log lines, or of a `400`, `404`
+  or `413` answer of the operator API can need the new wording; see
+  [the API reference](reference-api.md). Read from the code.
 - **Clients of the operator API.** Readiness has the new reasons
   `AgentStartRefused` and `NoGPUActionAllowed`: a client that checks reason codes
   against a closed list must accept them. `GPUVisibility` is now `False` with

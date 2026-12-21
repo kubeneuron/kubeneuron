@@ -95,7 +95,7 @@ func (c *Controller) nodeFoundAgain(ctx context.Context, inc *types.Incident) {
 	}
 	if err := c.appendAudit(ctx, inc, "system", nodeFoundAction,
 		fmt.Sprintf("Node %s exists again, so this incident continues", inc.Target.Node)); err != nil {
-		c.log.Warn("recording that an incident's node exists again failed", "incident", inc.ID, "err", err)
+		c.log.Warn("recording that an incident's node exists again failed", "incident", inc.ID, "err", stepLogError(err))
 		return
 	}
 	c.nodeMarks.Store(inc.ID, nodeMark{})
@@ -113,7 +113,7 @@ func (c *Controller) nodeFoundAgain(ctx context.Context, inc *types.Incident) {
 func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Incident) {
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
-		c.log.Warn("reading the history of an incident whose node is gone failed", "incident", inc.ID, "err", err)
+		c.log.Warn("reading the history of an incident whose node is gone failed", "incident", inc.ID, "err", stepLogError(err))
 		return
 	}
 	kept := keptSuccessor(inc) && !cloudStepStarted(trail)
@@ -139,7 +139,7 @@ func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Inc
 			entry.Params = map[string]string{"pool": pool}
 		}
 		if err := c.store.AppendAudit(ctx, entry); err != nil {
-			c.log.Warn("recording that an incident's node is gone failed", "incident", inc.ID, "err", err)
+			c.log.Warn("recording that an incident's node is gone failed", "incident", inc.ID, "err", stepLogError(err))
 			return
 		}
 		c.nodeMarks.Store(inc.ID, nodeMark{notFound: entry.Time, pool: pool})
@@ -161,12 +161,12 @@ func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Inc
 	c.log.Info("closing an incident whose node was removed outside KubeNeuron", "incident", inc.ID, "node", inc.Target.Node)
 	nctx, notice := withNotice(ctx, inc, types.StateSuperseded, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message})
 	if err := c.transition(nctx, inc, types.StateSuperseded, "system", nodeRemovedOutsideAction, message, params); err != nil {
-		c.log.Warn("closing an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", err)
+		c.log.Warn("closing an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", stepLogError(err))
 		return
 	}
 	c.nodeMarks.Delete(inc.ID)
 	if err := c.sendNotice(ctx, notice); err != nil {
-		c.log.Warn("notifying the end of an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", err)
+		c.log.Warn("notifying the end of an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", stepLogError(err))
 	}
 }
 
@@ -214,7 +214,7 @@ func (c *Controller) endIfNodeRecreated(ctx context.Context, inc *types.Incident
 	uid, created, found, err := live.LiveNodeCreated(readCtx, inc.Target.Node)
 	cancel()
 	if err != nil {
-		c.log.Warn("reading which object an incident's node is failed", "incident", inc.ID, "node", inc.Target.Node, "err", err)
+		c.log.Warn("reading which object an incident's node is failed", "incident", inc.ID, "node", inc.Target.Node, "err", stepLogError(err))
 		return false, nil
 	}
 	if !found || uid == "" || uid == opened || inc.CloudIdentity == nil && !created.After(inc.OpenedAt) {
@@ -222,7 +222,7 @@ func (c *Controller) endIfNodeRecreated(ctx context.Context, inc *types.Incident
 	}
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
-		c.log.Warn("reading the history of an incident whose node was registered again failed", "incident", inc.ID, "err", err)
+		c.log.Warn("reading the history of an incident whose node was registered again failed", "incident", inc.ID, "err", stepLogError(err))
 		return false, nil
 	}
 	if ownCloudOperation(inc, trail) {
@@ -238,7 +238,7 @@ func (c *Controller) endIfNodeRecreated(ctx context.Context, inc *types.Incident
 		return true, err
 	}
 	if err := c.sendNotice(ctx, notice); err != nil {
-		c.log.Warn("notifying the end of an incident whose node was registered again failed", "incident", inc.ID, "err", err)
+		c.log.Warn("notifying the end of an incident whose node was registered again failed", "incident", inc.ID, "err", stepLogError(err))
 	}
 	return true, nil
 }
@@ -343,7 +343,11 @@ func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Inciden
 	defer cancel()
 	presence, ok := c.platform.(platform.NodePresence)
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
-	if !ok || err != nil || cloudStepStarted(trail) {
+	if err != nil {
+		c.warnSuccessor(ctx, inc, "reading the history of a kept successor failed", err)
+		return
+	}
+	if !ok || cloudStepStarted(trail) {
 		return
 	}
 	mark := lastNodeMark(trail)
@@ -353,6 +357,7 @@ func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Inciden
 	// A Node found again is the janitor's to record; a failed read neither
 	// ends inc nor starts the count over.
 	if exists, err := presence.NodeExists(ctx, inc.Target.Node); err != nil || exists {
+		c.warnSuccessor(ctx, inc, "checking the original node of a kept successor failed", err)
 		return
 	}
 	observed, err := c.observeSuccessorDelete(ctx, inc)
@@ -364,18 +369,19 @@ func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Inciden
 			return
 		}
 		if overdue {
-			c.log.Warn("closing an add-first replacement whose original machine is gone failed", "incident", inc.ID, "operation", inc.Successor.Operation, "err", err)
+			c.warnSuccessor(ctx, inc, "closing an add-first replacement whose original machine is gone failed", err)
 			err = c.handOverSuccessorCleanup(ctx, inc, keptSuccessorNotClosedHandover(inc))
 		}
 	case err == nil && observed == addfirst.Untouched:
 		err = c.handOverSuccessorCleanup(ctx, inc, machineStillInPoolHandover(inc))
 	case overdue:
+		c.warnSuccessor(ctx, inc, "following the successor of a node removed outside KubeNeuron failed", err)
 		err = c.handOverSuccessorCleanup(ctx, inc, unconfirmedMachineRemovalHandover(inc))
 	}
 	// Going, a pool the operation does not explain or one not read: read
 	// again on the next pass. Logged once per reason.
 	if err != nil && c.logOnce.first("kept-successor/"+inc.ID+"/"+err.Error()) {
-		c.log.Warn("following the successor of a node removed outside KubeNeuron failed", "incident", inc.ID, "operation", inc.Successor.Operation, "err", err)
+		c.warnSuccessor(ctx, inc, "following the successor of a node removed outside KubeNeuron failed", err)
 	}
 }
 
@@ -386,12 +392,12 @@ func (c *Controller) endWithKeptSuccessor(ctx context.Context, inc *types.Incide
 	c.log.Info("closing an incident whose node was removed outside KubeNeuron after its successor was added", "incident", inc.ID, "node", inc.Target.Node, "successor", inc.Successor.Node)
 	nctx, notice := withNotice(ctx, inc, types.StateSuperseded, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message})
 	if err := c.transition(nctx, inc, types.StateSuperseded, "system", nodeRemovedOutsideAction, message, map[string]string{"pool": inc.Successor.Pool}); err != nil {
-		c.log.Warn("closing an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", err)
+		c.warnSuccessor(ctx, inc, "closing an incident whose node was removed outside KubeNeuron failed", err)
 		return
 	}
 	c.nodeMarks.Delete(inc.ID)
 	if err := c.sendNotice(ctx, notice); err != nil {
-		c.log.Warn("notifying the end of an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", err)
+		c.warnSuccessor(ctx, inc, "notifying the end of an incident whose node was removed outside KubeNeuron failed", err)
 	}
 }
 

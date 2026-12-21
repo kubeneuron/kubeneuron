@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -283,7 +284,7 @@ func TestVerifyStepEvidence(t *testing.T) {
 		"a GPU step without a GPU needs no report":    {step: gpuStep, seen: time.Second},
 		"GPU in a report after the step before":       {step: gpuStep, gpu: "GPU-a", seen: time.Second, report: ptr.To(verifyDriverClockMargin + time.Second), devices: []string{"GPU-a"}},
 		"GPU in a report within the clock margin":     {step: gpuStep, gpu: "GPU-a", seen: time.Second, report: ptr.To(verifyDriverClockMargin - time.Second), devices: []string{"GPU-a"}, want: "no nvidia accelerator report from n1"},
-		"GPU missing from the report":                 {step: gpuStep, gpu: "GPU-a", seen: time.Second, report: ptr.To(verifyDriverClockMargin + time.Second), devices: []string{"GPU-b"}, want: "GPU GPU-a is missing"},
+		"GPU missing from the report":                 {step: gpuStep, gpu: "GPU-a", seen: time.Second, report: ptr.To(verifyDriverClockMargin + time.Second), devices: []string{"GPU-b"}, want: "the affected GPU is missing"},
 		"no report and no profile":                    {step: gpuStep, gpu: "GPU-a", seen: time.Second},
 		"no report for the node a profile selects":    {step: gpuStep, gpu: "GPU-a", seen: time.Second, profile: 1, want: "no current nvidia accelerator report for n1"},
 		"no report and the profile lookup fails":      {step: gpuStep, gpu: "GPU-a", seen: time.Second, profile: 2, want: "cannot tell whether a runtime profile selects the node"},
@@ -338,8 +339,10 @@ func TestVerifyStepEvidence(t *testing.T) {
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("evidence = %v, want it to pass", err)
-			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
-				t.Fatalf("evidence = %v, want %q", err, tc.want)
+			case tc.want != "" && (err == nil || !strings.Contains(stepFailureDetail(err), tc.want)):
+				t.Fatalf("evidence = %v, want audit detail containing %q", err, tc.want)
+			case err != nil && tc.gpu != "" && strings.Contains(stepFailureDetail(err), tc.gpu):
+				t.Fatal("verification detail includes the device ID")
 			}
 		})
 	}
@@ -350,7 +353,32 @@ func TestVerifyStepEvidence(t *testing.T) {
 func TestVerifyAfterARebootWithoutABootIDFails(t *testing.T) {
 	c, _, inc := verifyEvidenceRig(t, time.Now(), map[int]types.Action{1: {Type: types.ActionReboot}})
 	_, err := c.verifyStep(context.Background(), inc, &playbook.Step{Name: "verify", Action: "verify.node_health"})
-	if err == nil || !strings.Contains(err.Error(), "sent without the node's boot ID") {
+	if err == nil || !strings.Contains(stepFailureDetail(err), "sent without the node's boot ID") {
 		t.Fatalf("verify = %v, want a failure naming the missing boot ID", err)
+	}
+}
+
+type failingVerifyProbe struct {
+	refusingActuator
+	stop context.CancelFunc
+}
+
+func (a failingVerifyProbe) Healthy(context.Context, types.Node) error {
+	a.stop()
+	return a.err
+}
+
+func TestVerifyStepKeepsProbeErrorOutOfAuditDetail(t *testing.T) {
+	c, _, inc := verifyEvidenceRig(t, time.Now(), nil)
+	ctx, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	probeErr := errors.New("private probe error")
+	c.actuator = failingVerifyProbe{refusingActuator{err: probeErr}, stop}
+	_, err := c.verifyStep(ctx, inc, &playbook.Step{Name: "verify", Action: "verify.node_health"})
+	if !errors.Is(err, probeErr) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("verify = %v, want the probe error and cancellation", err)
+	}
+	if detail := stepFailureDetail(err); strings.Contains(detail, probeErr.Error()) {
+		t.Fatal("verification detail includes the probe error")
 	}
 }

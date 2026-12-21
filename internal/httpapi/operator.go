@@ -220,14 +220,14 @@ const (
 func (s *Server) requireVerifiedRoles(w http.ResponseWriter, r *http.Request, command, what string, roles ...string) bool {
 	identity, ok := OperatorIdentityFromContext(r.Context())
 	if ok && identity.session {
-		http.Error(w, "This action needs your own Kubernetes token. Run it with kubeneuronctl: "+command, http.StatusForbidden)
+		writeAPIError(w, "This action needs your own Kubernetes token. Run it with kubeneuronctl: "+command, http.StatusForbidden)
 		return false
 	}
 	required := make([]string, 0, len(roles))
 	for _, role := range roles {
 		role = strings.TrimSpace(role)
 		if role == "" {
-			http.Error(w, "a verified identity with the required role is required", http.StatusForbidden)
+			writeAPIError(w, "a verified identity with the required role is required", http.StatusForbidden)
 			return false
 		}
 		required = append(required, role)
@@ -247,7 +247,7 @@ func (s *Server) requireVerifiedRoles(w http.ResponseWriter, r *http.Request, co
 			if errors.As(err, &statusErr) {
 				status = statusErr.HTTPStatus()
 			}
-			http.Error(w, RoleCheckUnavailable, status)
+			writeAPIError(w, RoleCheckUnavailable, status)
 			return false
 		}
 	}
@@ -295,10 +295,10 @@ func refuseOperatorAuthentication(w http.ResponseWriter, err error, status int) 
 func refuseOperator(w http.ResponseWriter, err error, status int, fixed string) {
 	if refused := (ObjectRightRefused{}); status == http.StatusForbidden && errors.As(err, &refused) {
 		w.Header().Set(RefusalHeader, RefusalObjectRight)
-		http.Error(w, ObjectRightRefusal(refused.Verb, refused.Installation), status)
+		writeAPIError(w, ObjectRightRefusal(refused.Verb, refused.Installation), status)
 		return
 	}
-	http.Error(w, fixed, status)
+	writeAPIError(w, fixed, status)
 }
 
 // ObjectRightRefusal explains a refusal for a missing right on the
@@ -322,7 +322,7 @@ const RolesDocs = "docs/operations.md#roles-for-extended-health-checks-and-auton
 // the roles the request needs: never a group the token holds, nor its user.
 func refuseRoles(w http.ResponseWriter, what string, required, missing []string) {
 	w.Header().Set(RefusalHeader, RefusalRoles)
-	http.Error(w, RoleRefusal(what, required, missing), http.StatusForbidden)
+	writeAPIError(w, RoleRefusal(what, required, missing), http.StatusForbidden)
 }
 
 // RoleRefusal explains a refusal of what, which needs the required roles: a
@@ -436,7 +436,7 @@ func (s *Server) requireOperationalMutation(operation string, limit int, next ht
 					seconds = 1
 				}
 				w.Header().Set("Retry-After", strconv.Itoa(seconds))
-				http.Error(w, "operational request quota exceeded; retry later", http.StatusTooManyRequests)
+				writeAPIError(w, "operational request quota exceeded; retry later", http.StatusTooManyRequests)
 				return
 			}
 		}
@@ -477,10 +477,10 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 		if fromSession, principal, ok := s.sessionIdentity(r); ok {
 			switch subresource {
 			case backupSubresource:
-				http.Error(w, "A panel session cannot download the workflow-store backup. Download it with your own Kubernetes token, which needs "+BackupRuleHint+", or with the operator API token: GET /api/v1/backup with the token as a bearer credential.", http.StatusForbidden)
+				writeAPIError(w, "A panel session cannot download the workflow-store backup. Download it with your own Kubernetes token, which needs "+BackupRuleHint+", or with the operator API token: GET /api/v1/backup with the token as a bearer credential.", http.StatusForbidden)
 				return
 			case diagnosticsSubresource:
-				http.Error(w, "A panel session cannot read an incident's details. Read them with kubeneuronctl incidents show <id> --details and your own Kubernetes token, which needs "+DiagnosticsRuleHint+", or with the operator API token.", http.StatusForbidden)
+				writeAPIError(w, "A panel session cannot read an incident's details. Read them with kubeneuronctl incidents show <id> --details and your own Kubernetes token, which needs "+DiagnosticsRuleHint+", or with the operator API token.", http.StatusForbidden)
 				return
 			}
 			if verb != "get" {
@@ -540,12 +540,12 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 			default:
 				metrics.AuthFailures.WithLabelValues("operator").Inc()
 				w.Header().Set("Retry-After", "1")
-				http.Error(w, "too many authentications in flight; try again", http.StatusServiceUnavailable)
+				writeAPIError(w, "too many authentications in flight; try again", http.StatusServiceUnavailable)
 				return
 			}
 			if s.authLimiter.blocked(source) && s.negativeAuth.seen(credKey) {
 				metrics.AuthFailures.WithLabelValues("operator").Inc()
-				http.Error(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
+				writeAPIError(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
 				return
 			}
 			// Bounded, like the agent path. Without it a wedged apiserver holds
@@ -568,18 +568,18 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 					slog.Warn("operator authentication failed", "remote", source, "status", status)
 				}
 				if s.authLimiter.blocked(source) {
-					http.Error(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
+					writeAPIError(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
 					return
 				}
 				if status == http.StatusUnauthorized {
 					w.Header().Set("WWW-Authenticate", `Bearer realm="kubeneuron-operator"`)
 				}
 				if status == http.StatusForbidden && subresource == backupSubresource {
-					http.Error(w, "operator authorization failed: downloading the workflow-store backup needs "+BackupRuleHint, status)
+					writeAPIError(w, "operator authorization failed: downloading the workflow-store backup needs "+BackupRuleHint, status)
 					return
 				}
 				if status == http.StatusForbidden && subresource == diagnosticsSubresource {
-					http.Error(w, "operator authorization failed: reading an incident's details needs "+DiagnosticsRuleHint, status)
+					writeAPIError(w, "operator authorization failed: reading an incident's details needs "+DiagnosticsRuleHint, status)
 					return
 				}
 				refuseOperatorAuthentication(w, err, status)
@@ -587,14 +587,14 @@ func (s *Server) requireOperatorAccess(verb, subresource string, next http.Handl
 			}
 			identity = authenticated
 		case s.authLimiter.blocked(source):
-			http.Error(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
+			writeAPIError(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
 			return
 		default:
 			s.authLimiter.record(source)
 			metrics.AuthFailures.WithLabelValues("operator").Inc()
 			slog.Warn("operator authentication failed", "remote", source)
 			w.Header().Set("WWW-Authenticate", `Bearer realm="kubeneuron-operator"`)
-			http.Error(w, "operator authentication failed", http.StatusUnauthorized)
+			writeAPIError(w, "operator authentication failed", http.StatusUnauthorized)
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), operatorIdentityContextKey{}, identity)))
@@ -769,7 +769,7 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-s.backupSlot }()
 	default:
 		w.Header().Set("Retry-After", "30")
-		http.Error(w, "another backup is in progress; retry later", http.StatusServiceUnavailable)
+		writeAPIError(w, "another backup is in progress; retry later", http.StatusServiceUnavailable)
 		return
 	}
 	// The snapshot sends nothing, so it has no write deadline: it ends when
@@ -809,7 +809,7 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 	// No copy leaves the controller unless the audit says who took it.
 	if err := s.recordBackupDownload(ctx, r, started); err != nil {
 		slog.Warn("recording the backup download in the audit failed", "err", err)
-		http.Error(w, "backup failed: the download could not be recorded in the audit", http.StatusInternalServerError)
+		writeAPIError(w, "backup failed: the download could not be recorded in the audit", http.StatusInternalServerError)
 		return
 	}
 	if s.backupTaken != nil {
@@ -943,12 +943,12 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if v := q.Get("kept_machines"); v != "" {
 		if kept, err := strconv.ParseBool(v); err != nil {
-			http.Error(w, "bad kept_machines", http.StatusBadRequest)
+			writeAPIError(w, "bad kept_machines", http.StatusBadRequest)
 			return
 		} else if kept {
 			for key := range q {
 				if key != "kept_machines" {
-					http.Error(w, "kept_machines cannot be combined with other filters", http.StatusBadRequest)
+					writeAPIError(w, "kept_machines cannot be combined with other filters", http.StatusBadRequest)
 					return
 				}
 			}
@@ -965,7 +965,7 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 		// There are ten incident states; anything beyond a generous multiple
 		// of that is a mistake or an attempt.
 		if len(states) > maxStateFilter {
-			http.Error(w, "too many state values", http.StatusBadRequest)
+			writeAPIError(w, "too many state values", http.StatusBadRequest)
 			return
 		}
 		// The store matches a state exactly, so a padded, lower-case or
@@ -973,7 +973,7 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 		for i, state := range states {
 			known, ok := incidentListState(state)
 			if !ok {
-				http.Error(w, fmt.Sprintf("state %q is not an incident state: send one or more of %s, separated by commas", strings.TrimSpace(state), incidentStateNames()), http.StatusBadRequest)
+				writeAPIError(w, fmt.Sprintf("state %q is not an incident state: send one or more of %s, separated by commas", strings.TrimSpace(state), incidentStateNames()), http.StatusBadRequest)
 				return
 			}
 			states[i] = known
@@ -983,7 +983,7 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
-			http.Error(w, "bad limit", http.StatusBadRequest)
+			writeAPIError(w, "bad limit", http.StatusBadRequest)
 			return
 		}
 		limit = n
@@ -991,7 +991,7 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 	incidents, err := s.operator.ListIncidents(r.Context(), states, strings.TrimSpace(q.Get("node")), limit)
 	if err != nil {
 		slog.Error("listing incidents failed", "err", err)
-		http.Error(w, "listing incidents failed; the controller log has the error", http.StatusInternalServerError)
+		writeAPIError(w, "listing incidents failed; the controller log has the error", http.StatusInternalServerError)
 		return
 	}
 	rows := make([]incidentRow, len(incidents))
@@ -1108,7 +1108,7 @@ func (s *Server) handleIncidentDiagnostics(w http.ResponseWriter, r *http.Reques
 func (s *Server) serveIncidentDetail(w http.ResponseWriter, r *http.Request, withhold bool) {
 	inc, audit, err := s.operator.IncidentDetail(r.Context(), r.PathValue("id"))
 	if err != nil {
-		http.Error(w, "incident not found", http.StatusNotFound)
+		writeAPIError(w, "incident not found", http.StatusNotFound)
 		return
 	}
 	shown := audit
@@ -1204,14 +1204,14 @@ func (s *Server) serveIncidentDetail(w http.ResponseWriter, r *http.Request, wit
 func (s *Server) handleImpactPreview(w http.ResponseWriter, r *http.Request) {
 	backend, ok := s.operator.(ImpactPreviewBackend)
 	if !ok {
-		http.Error(w, "impact previews are unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "impact previews are unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	round := 0
 	if raw := strings.TrimSpace(r.URL.Query().Get("round")); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n <= 0 {
-			http.Error(w, "round must be a positive integer", http.StatusBadRequest)
+			writeAPIError(w, "round must be a positive integer", http.StatusBadRequest)
 			return
 		}
 		round = n
@@ -1219,11 +1219,11 @@ func (s *Server) handleImpactPreview(w http.ResponseWriter, r *http.Request) {
 	preview, err := backend.ImpactPreview(r.Context(), r.PathValue("id"), round)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "no impact preview for this round", http.StatusNotFound)
+			writeAPIError(w, "no impact preview for this round", http.StatusNotFound)
 			return
 		}
 		slog.Warn("reading the impact preview failed", "err", err)
-		http.Error(w, "impact preview unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "impact preview unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	writeImpactPreview(w, preview)
@@ -1235,7 +1235,7 @@ func (s *Server) handleImpactPreview(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRecomputeImpactPreview(w http.ResponseWriter, r *http.Request) {
 	backend, ok := s.operator.(ImpactPreviewBackend)
 	if !ok {
-		http.Error(w, "impact previews are unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "impact previews are unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	key, ok := operationalIdempotencyKey(w, r)
@@ -1251,19 +1251,19 @@ func (s *Server) handleRecomputeImpactPreview(w http.ResponseWriter, r *http.Req
 	}
 	actor, err := s.resolveActor(r, req.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	preview, replayed, err := backend.RecomputeImpactPreview(r.Context(), r.PathValue("id"), actor, key)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			http.Error(w, "incident not found", http.StatusNotFound)
+			writeAPIError(w, "incident not found", http.StatusNotFound)
 		case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrOperationalConflict):
 			writeOwnError(w, err, http.StatusConflict, "conflicting request")
 		default:
 			slog.Warn("recomputing the impact preview failed", "err", err)
-			http.Error(w, "impact preview unavailable", http.StatusServiceUnavailable)
+			writeAPIError(w, "impact preview unavailable", http.StatusServiceUnavailable)
 		}
 		return
 	}
@@ -1277,7 +1277,7 @@ func (s *Server) handleRecomputeImpactPreview(w http.ResponseWriter, r *http.Req
 // the client reads exactly what was sealed, and the record envelope otherwise.
 func writeImpactPreview(w http.ResponseWriter, preview *types.ImpactPreview) {
 	if preview == nil {
-		http.Error(w, "no impact preview", http.StatusNotFound)
+		writeAPIError(w, "no impact preview", http.StatusNotFound)
 		return
 	}
 	if len(preview.Payload) > 0 {
@@ -1304,22 +1304,22 @@ func (s *Server) handleManualIncident(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Node) == "" || strings.TrimSpace(req.Class) == "" {
-		http.Error(w, "node and class are required", http.StatusBadRequest)
+		writeAPIError(w, "node and class are required", http.StatusBadRequest)
 		return
 	}
 	// Both become part of the incident's ID, which the panel, notifications
 	// and the commands they print carry.
-	if errs := validation.IsDNS1123Subdomain(req.Node); len(errs) != 0 {
-		http.Error(w, "node is not the name of a Kubernetes node: "+strings.Join(errs, "; "), http.StatusBadRequest)
+	if len(validation.IsDNS1123Subdomain(req.Node)) != 0 {
+		writeAPIError(w, "node is not the name of a Kubernetes node: use a lowercase DNS subdomain", http.StatusBadRequest)
 		return
 	}
 	if err := types.ProblemClass(req.Class).Validate(); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	actor, err := s.resolveActor(r, req.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	// The agent trims the UUID before it looks the GPU up, so the server
@@ -1327,12 +1327,12 @@ func (s *Server) handleManualIncident(w http.ResponseWriter, r *http.Request) {
 	req.GPUUUID = strings.TrimSpace(req.GPUUUID)
 	node, status, err := s.manualIncidentNode(r.Context(), req)
 	if err != nil {
-		http.Error(w, err.Error(), status)
+		writeAPIError(w, err.Error(), status)
 		return
 	}
 	gpuIndex, status, err := manualIncidentGPUIndex(node, req)
 	if err != nil {
-		http.Error(w, err.Error(), status)
+		writeAPIError(w, err.Error(), status)
 		return
 	}
 	signal := types.Signal{
@@ -1348,11 +1348,11 @@ func (s *Server) handleManualIncident(w http.ResponseWriter, r *http.Request) {
 	// on a full signal channel or leader restart.
 	durable, ok := s.backend.(DurableSignalBackend)
 	if !ok {
-		http.Error(w, "manual incident intake is unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "manual incident intake is unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	if err := durable.IngestSignal(r.Context(), signal); err != nil {
-		http.Error(w, "manual incident persistence unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "manual incident persistence unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
@@ -1494,7 +1494,7 @@ func setTerminalIncidentHeader(w http.ResponseWriter, err error) {
 // used to be taken as 0.
 func versionNotNegative(w http.ResponseWriter, field string, v int) bool {
 	if v < 0 {
-		http.Error(w, fmt.Sprintf("%s must not be negative, got %d: send the value you read, or leave it out for no check", field, v), http.StatusBadRequest)
+		writeAPIError(w, fmt.Sprintf("%s must not be negative, got %d: send the value you read, or leave it out for no check", field, v), http.StatusBadRequest)
 		return false
 	}
 	return true
@@ -1508,7 +1508,7 @@ func (s *Server) handleDecision(decision types.ApprovalDecision) http.HandlerFun
 		}
 		actor, err := s.resolveActor(r, req.Actor)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if !versionNotNegative(w, "park_epoch", req.ParkEpoch) {
@@ -1526,7 +1526,7 @@ func (s *Server) handleDecision(decision types.ApprovalDecision) http.HandlerFun
 				return
 			case errors.As(err, &notRecorded):
 				w.Header().Set(UnavailableHeader, UnavailableDecisionNotRecorded)
-				http.Error(w, notRecorded.Error(), http.StatusServiceUnavailable)
+				writeAPIError(w, notRecorded.Error(), http.StatusServiceUnavailable)
 				return
 			case errors.As(err, &decided):
 				w.Header().Set("X-Approval-Conflict", "already-decided")
@@ -1560,7 +1560,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, err := s.resolveActor(r, req.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if err := s.operator.ResolveIncident(r.Context(), r.PathValue("id"), actor, req.Reason); err != nil {
@@ -1588,7 +1588,7 @@ func (s *Server) handleIdempotentResolve(w http.ResponseWriter, r *http.Request,
 	}
 	actor, err := s.resolveActor(r, request.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	resolve := backend.ResolveIncidentRequest
@@ -1597,7 +1597,7 @@ func (s *Server) handleIdempotentResolve(w http.ResponseWriter, r *http.Request,
 			ResolveSettledCloudOperation(context.Context, string, string, string, int, string) (*types.Incident, bool, error)
 		})
 		if !ok {
-			http.Error(w, "cloud settlement unavailable", http.StatusNotImplemented)
+			writeAPIError(w, "cloud settlement unavailable", http.StatusNotImplemented)
 			return
 		}
 		resolve = settler.ResolveSettledCloudOperation
@@ -1610,7 +1610,7 @@ func (s *Server) handleIdempotentResolve(w http.ResponseWriter, r *http.Request,
 		setTerminalIncidentHeader(w, err)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			http.Error(w, "incident not found", http.StatusNotFound)
+			writeAPIError(w, "incident not found", http.StatusNotFound)
 		case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrOperationalConflict):
 			writeOwnError(w, err, http.StatusConflict, "conflicting request")
 		default:
@@ -1641,7 +1641,7 @@ type acknowledgeIncidentRequest struct {
 func (s *Server) handleAcknowledge(w http.ResponseWriter, r *http.Request) {
 	backend, ok := s.operator.(IncidentAcknowledgementBackend)
 	if !ok {
-		http.Error(w, "incident acknowledgement is unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "incident acknowledgement is unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	key, ok := operationalIdempotencyKey(w, r)
@@ -1654,7 +1654,7 @@ func (s *Server) handleAcknowledge(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, err := s.resolveActor(r, request.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
@@ -1664,7 +1664,7 @@ func (s *Server) handleAcknowledge(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			http.Error(w, "incident not found", http.StatusNotFound)
+			writeAPIError(w, "incident not found", http.StatusNotFound)
 		case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrOperationalConflict):
 			writeOwnError(w, err, http.StatusConflict, "conflicting request")
 		default:
@@ -1682,7 +1682,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	nodes, err := s.operator.Nodes(r.Context())
 	if err != nil {
 		slog.Error("listing nodes failed", "err", err)
-		http.Error(w, "listing nodes failed; the controller log has the error", http.StatusInternalServerError)
+		writeAPIError(w, "listing nodes failed; the controller log has the error", http.StatusInternalServerError)
 		return
 	}
 	type nodeRow struct {
@@ -1717,7 +1717,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 	node, err := s.operator.Node(r.Context(), r.PathValue("node"))
 	if err != nil {
-		http.Error(w, "node not found", http.StatusNotFound)
+		writeAPIError(w, "node not found", http.StatusNotFound)
 		return
 	}
 	writeJSON(w, withoutNodeAddresses(node))
@@ -1740,13 +1740,13 @@ func withoutNodeAddresses(node *types.Node) *types.Node {
 func (s *Server) listKeptMachines(w http.ResponseWriter, r *http.Request) {
 	backend, ok := s.operator.(KeptMachineBackend)
 	if !ok {
-		http.Error(w, "the list of kept machines is unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "the list of kept machines is unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	kept, err := backend.KeptMachines(r.Context())
 	if err != nil {
 		slog.Error("listing kept machines failed", "err", err)
-		http.Error(w, "listing kept machines failed; the controller log has the error", http.StatusInternalServerError)
+		writeAPIError(w, "listing kept machines failed; the controller log has the error", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, listOrEmpty(kept))
@@ -1758,16 +1758,16 @@ func (s *Server) listKeptMachines(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAcceleratorReports(w http.ResponseWriter, r *http.Request) {
 	reportsBackend, ok := s.operator.(AcceleratorReportOperatorBackend)
 	if !ok {
-		http.Error(w, "accelerator report visibility unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "accelerator report visibility unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	reports, err := reportsBackend.AcceleratorReports(r.Context(), r.PathValue("node"))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "node not found", http.StatusNotFound)
+			writeAPIError(w, "node not found", http.StatusNotFound)
 			return
 		}
-		http.Error(w, "accelerator report visibility unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "accelerator report visibility unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	writeJSON(w, listOrEmpty(reports))
@@ -1780,7 +1780,7 @@ func (s *Server) handlePoolAvailability(w http.ResponseWriter, _ *http.Request) 
 		PoolAvailability() types.PoolAvailabilityView
 	})
 	if !ok {
-		http.Error(w, "pool assessments unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "pool assessments unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	writeJSON(w, backend.PoolAvailability())
@@ -1792,7 +1792,7 @@ func (s *Server) handlePoolAvailability(w http.ResponseWriter, _ *http.Request) 
 func (s *Server) handleAcceleratorHealth(w http.ResponseWriter, r *http.Request) {
 	backend, ok := s.operator.(AcceleratorHealthBackend)
 	if !ok {
-		http.Error(w, "accelerator health view unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "accelerator health view unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	writeJSON(w, backend.AcceleratorHealth(r.Context(), r.URL.Query().Get("node")))
@@ -1815,14 +1815,14 @@ const (
 func (s *Server) handleRecoveryReport(w http.ResponseWriter, r *http.Request) {
 	reportBackend, ok := s.operator.(RecoveryReportBackend)
 	if !ok {
-		http.Error(w, "recovery report unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "recovery report unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	window := defaultReportWindow
 	if v := strings.TrimSpace(r.URL.Query().Get("window")); v != "" {
 		parsed, err := time.ParseDuration(v)
 		if err != nil || parsed <= 0 || parsed > maxReportWindow {
-			http.Error(w, "window must be a positive Go duration no longer than 8784h, e.g. 720h", http.StatusBadRequest)
+			writeAPIError(w, "window must be a positive Go duration no longer than 8784h, e.g. 720h", http.StatusBadRequest)
 			return
 		}
 		window = parsed
@@ -1830,7 +1830,7 @@ func (s *Server) handleRecoveryReport(w http.ResponseWriter, r *http.Request) {
 	report, err := reportBackend.RecoveryReport(r.Context(), window)
 	if err != nil {
 		slog.Error("recovery report failed", "err", err)
-		http.Error(w, "recovery report failed; the controller log has the error", http.StatusInternalServerError)
+		writeAPIError(w, "recovery report failed; the controller log has the error", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, report)
@@ -1849,7 +1849,7 @@ func (s *Server) handleTargets(w http.ResponseWriter, r *http.Request) {
 	nodes, err := s.operator.Nodes(r.Context())
 	if err != nil {
 		slog.Error("listing nodes failed", "err", err)
-		http.Error(w, "listing nodes failed; the controller log has the error", http.StatusInternalServerError)
+		writeAPIError(w, "listing nodes failed; the controller log has the error", http.StatusInternalServerError)
 		return
 	}
 	port := strings.TrimSpace(r.URL.Query().Get("port"))
@@ -1860,7 +1860,7 @@ func (s *Server) handleTargets(w http.ResponseWriter, r *http.Request) {
 	// 65535, and the scrape targets then named a port no exporter listens on.
 	n, err := strconv.ParseUint(port, 10, 16)
 	if err != nil || n == 0 {
-		http.Error(w, fmt.Sprintf("port %q is not a TCP port: send a number from 1 to 65535, or leave port out for 9400", port), http.StatusBadRequest)
+		writeAPIError(w, fmt.Sprintf("port %q is not a TCP port: send a number from 1 to 65535, or leave port out for 9400", port), http.StatusBadRequest)
 		return
 	}
 	port = strconv.FormatUint(n, 10)
@@ -1958,7 +1958,7 @@ func (s *Server) handleSetPause(paused bool) http.HandlerFunc {
 		if header := r.Header.Get(ActorHeader); r.Method == http.MethodDelete && header != "" {
 			unescaped, err := url.PathUnescape(header)
 			if err != nil {
-				http.Error(w, ActorHeader+" is not path-escaped", http.StatusBadRequest)
+				writeAPIError(w, ActorHeader+" is not path-escaped", http.StatusBadRequest)
 				return
 			}
 			if unescaped = strings.TrimSpace(unescaped); unescaped != "" {
@@ -1977,13 +1977,13 @@ func (s *Server) handleSetPause(paused bool) http.HandlerFunc {
 		}
 		actor, err := s.resolveActor(r, claimed)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if req.Reason != "" {
 			recorder, ok := s.operator.(PauseReasonRecorder)
 			if !ok {
-				http.Error(w, "the reason of a pause cannot be recorded here, so automation was not paused: send the pause without reason", http.StatusServiceUnavailable)
+				writeAPIError(w, "the reason of a pause cannot be recorded here, so automation was not paused: send the pause without reason", http.StatusServiceUnavailable)
 				return
 			}
 			err = recorder.SetPausedWithReason(r.Context(), paused, actor, req.Reason)
@@ -1992,7 +1992,7 @@ func (s *Server) handleSetPause(paused bool) http.HandlerFunc {
 		}
 		if err != nil {
 			slog.Error("pausing or resuming automation failed", "paused", paused, "err", err)
-			http.Error(w, "the pause or resume was not completed, and automation may be paused or not: check it with kubeneuronctl status, then send the request again; the controller log has the error", http.StatusServiceUnavailable)
+			writeAPIError(w, "the pause or resume was not completed, and automation may be paused or not: check it with kubeneuronctl status, then send the request again; the controller log has the error", http.StatusServiceUnavailable)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -2036,7 +2036,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 func (s *Server) handleRuntimeConfig(w http.ResponseWriter, r *http.Request) {
 	loaded := s.runtimeConfigInfo.Load()
 	if loaded == nil {
-		http.Error(w, "runtime configuration identity not published yet", http.StatusServiceUnavailable)
+		writeAPIError(w, "runtime configuration identity not published yet", http.StatusServiceUnavailable)
 		return
 	}
 	info := *loaded
@@ -2079,12 +2079,12 @@ func (s *Server) handleInventorySummary(w http.ResponseWriter, r *http.Request) 
 		InventorySummary(context.Context) (inventory.Summary, error)
 	})
 	if !ok {
-		http.Error(w, "inventory unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "inventory unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	summary, err := provider.InventorySummary(r.Context())
 	if err != nil {
-		http.Error(w, "inventory unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "inventory unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	// diagnosticText is the diagnostic in the words of kubeneuronctl status

@@ -70,7 +70,7 @@ func CompileSnapshot(
 		return nil, err
 	}
 	if len(acceleratorProfileSets) > 1 {
-		return nil, fmt.Errorf("at most one accelerator runtime profile set may be compiled")
+		return nil, invalidConfigf("at most one accelerator runtime profile set may be compiled")
 	}
 	var acceleratorProfiles []kubeneuronv1alpha1.AcceleratorRuntimeProfile
 	if len(acceleratorProfileSets) == 1 {
@@ -96,15 +96,15 @@ func CompileSnapshot(
 
 	flapWindow, err := configDuration(installation.Spec.Safety.FlapWindow, "24h")
 	if err != nil {
-		return nil, fmt.Errorf("spec.safety.flapWindow: %w", err)
+		return nil, configAt(err, "spec.safety.flapWindow")
 	}
 	quietWindow, err := configDuration(installation.Spec.Safety.VerifyQuietWindow, "10m")
 	if err != nil {
-		return nil, fmt.Errorf("spec.safety.verifyQuietWindow: %w", err)
+		return nil, configAt(err, "spec.safety.verifyQuietWindow")
 	}
 	approvalTTL, err := configDuration(installation.Spec.Approvals.TTL, "12h")
 	if err != nil {
-		return nil, fmt.Errorf("spec.approvals.ttl: %w", err)
+		return nil, configAt(err, "spec.approvals.ttl")
 	}
 	checkpoint, err := checkpointCoordination(installation.Spec.Safety.CheckpointCoordination)
 	if err != nil {
@@ -148,7 +148,7 @@ func CompileSnapshot(
 	if value := installation.Spec.ManualRecoveryBaseline; value != "" {
 		d, err := configDuration(value, "")
 		if err != nil {
-			return nil, fmt.Errorf("manualRecoveryBaseline: %w", err)
+			return nil, configAt(err, "manualRecoveryBaseline")
 		}
 		cfg.ManualRecoveryBaseline = &d
 	}
@@ -157,18 +157,18 @@ func CompileSnapshot(
 		for resource, value := range rates.PerDeviceHour {
 			rate, err := strconv.ParseFloat(string(value), 64)
 			if err != nil {
-				return nil, fmt.Errorf("recoveryCostRates.perDeviceHour[%q]: %w", resource, err)
+				return nil, configAt(err, "recoveryCostRates.perDeviceHour[%q]", resource)
 			}
 			cfg.RecoveryCostRates.PerDeviceHour[resource] = rate
 		}
 	}
 	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("compiled policies: %w", err)
+		return nil, configAt(configurationRule(err), "compiled policies")
 	}
 
 	policiesYAML, err := yaml.Marshal(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("marshal policies: %w", err)
+		return nil, configAt(err, "policies")
 	}
 	windowsYAML, err := compileMaintenanceWindows(installation.Name, maintenance)
 	if err != nil {
@@ -198,7 +198,7 @@ func CompileSnapshot(
 	for _, name := range bookNames {
 		data, err := yaml.Marshal(books[name])
 		if err != nil {
-			return nil, fmt.Errorf("marshal playbook %q: %w", name, err)
+			return nil, configAt(err, "playbook %q", name)
 		}
 		output.Playbooks[name+".yaml"] = data
 	}
@@ -228,16 +228,16 @@ func compileMaintenanceWindows(installationName string, maintenance []kubeneuron
 			continue
 		}
 		if w.Spec.StartsAt == nil || w.Spec.EndsAt == nil {
-			return nil, fmt.Errorf("maintenance window %q: startsAt and endsAt are required", w.Name)
+			return nil, invalidConfigf("maintenance window %q: startsAt and endsAt are required", w.Name)
 		}
 		if !w.Spec.StartsAt.Time.Before(w.Spec.EndsAt.Time) {
-			return nil, fmt.Errorf("maintenance window %q: startsAt must be before endsAt", w.Name)
+			return nil, invalidConfigf("maintenance window %q: startsAt must be before endsAt", w.Name)
 		}
 		if !w.Spec.PauseAutomation {
-			return nil, fmt.Errorf("maintenance window %q: pauseAutomation false has no runtime meaning; omit the window instead", w.Name)
+			return nil, invalidConfigf("maintenance window %q: pauseAutomation false has no runtime meaning; omit the window instead", w.Name)
 		}
 		if len(w.Spec.NodeSelector.MatchExpressions) > 0 {
-			return nil, fmt.Errorf("maintenance window %q: nodeSelector.matchExpressions is not supported by the current runtime; use matchLabels", w.Name)
+			return nil, invalidConfigf("maintenance window %q: nodeSelector.matchExpressions is not supported by the current runtime; use matchLabels", w.Name)
 		}
 		windows = append(windows, config.MaintenanceWindow{
 			Name:        w.Name,
@@ -251,7 +251,7 @@ func compileMaintenanceWindows(installationName string, maintenance []kubeneuron
 		Windows []config.MaintenanceWindow `yaml:"windows"`
 	}{Windows: windows})
 	if err != nil {
-		return nil, fmt.Errorf("marshal maintenance windows: %w", err)
+		return nil, configAt(err, "maintenance windows")
 	}
 	return data, nil
 }
@@ -319,10 +319,10 @@ func validateCloudCapabilities(installation *kubeneuronv1alpha1.KubeNeuron, poli
 				continue
 			}
 			if !known {
-				return fmt.Errorf("playbook %q step %q: action %s needs cloud provider %q, which is not a known provider", pb.Name, step.Name, step.Action, cloudSpec.Provider)
+				return invalidConfigf("playbook %q step %q: action %s needs cloud provider %q, which is not a known provider", pb.Name, step.Name, step.Action, cloudSpec.Provider)
 			}
 			if !cloudCapabilitySatisfied(def.CloudPrimitive, caps) {
-				return fmt.Errorf("playbook %q step %q: action %s requires the %q capability, which cloud provider %q does not declare", pb.Name, step.Name, step.Action, def.CloudPrimitive, cloudSpec.Provider)
+				return invalidConfigf("playbook %q step %q: action %s requires the %q capability, which cloud provider %q does not declare", pb.Name, step.Name, step.Action, def.CloudPrimitive, cloudSpec.Provider)
 			}
 		}
 	}
@@ -345,29 +345,29 @@ func cloudCapabilitySatisfied(primitive action.CloudPrimitive, caps cloud.Capabi
 
 func validateInstallation(s *kubeneuronv1alpha1.KubeNeuron) error {
 	if s.Name == "" {
-		return fmt.Errorf("installation name is required")
+		return invalidConfigf("installation name is required")
 	}
 	if s.Spec.Namespace == "" {
-		return fmt.Errorf("spec.namespace is required")
+		return invalidConfigf("spec.namespace is required")
 	}
 	if s.Spec.Controller.Image == "" {
-		return fmt.Errorf("spec.controller.image is required")
+		return invalidConfigf("spec.controller.image is required")
 	}
 	if s.Spec.Agent.Image == "" {
-		return fmt.Errorf("spec.agent.image is required")
+		return invalidConfigf("spec.agent.image is required")
 	}
 	if s.Spec.WorkflowStore.Type == "" {
-		return fmt.Errorf("spec.workflowStore.type is required")
+		return invalidConfigf("spec.workflowStore.type is required")
 	}
 	if err := validateRuntimeSupport(s); err != nil {
 		return err
 	}
 	if s.Spec.WorkflowStore.Type != "SQLite" && s.Spec.WorkflowStore.Type != "Postgres" {
-		return fmt.Errorf("unsupported workflow store %q", s.Spec.WorkflowStore.Type)
+		return invalidConfigf("unsupported workflow store %q", s.Spec.WorkflowStore.Type)
 	}
 	if s.Spec.WorkflowStore.Type == "SQLite" {
 		if s.Spec.WorkflowStore.SQLite == nil {
-			return fmt.Errorf("spec.workflowStore.sqlite is required for SQLite")
+			return invalidConfigf("spec.workflowStore.sqlite is required for SQLite")
 		}
 		if _, err := sqliteStorageQuantity(s.Spec.WorkflowStore); err != nil {
 			return err
@@ -451,31 +451,31 @@ func checkpointCoordination(spec *kubeneuronv1alpha1.CheckpointCoordinationSpec)
 	}
 	defaultWait, err := configDuration(spec.DefaultWait, "5m")
 	if err != nil {
-		return nil, fmt.Errorf("spec.safety.checkpointCoordination.defaultWait: %w", err)
+		return nil, configAt(err, "spec.safety.checkpointCoordination.defaultWait")
 	}
 	maxWait, err := configDuration(spec.MaxWait, "15m")
 	if err != nil {
-		return nil, fmt.Errorf("spec.safety.checkpointCoordination.maxWait: %w", err)
+		return nil, configAt(err, "spec.safety.checkpointCoordination.maxWait")
 	}
 	if maxWait > config.CheckpointMaxWaitCeiling {
-		return nil, fmt.Errorf("spec.safety.checkpointCoordination.maxWait %v exceeds the %v ceiling",
+		return nil, invalidConfigf("spec.safety.checkpointCoordination.maxWait %v exceeds the %v ceiling",
 			maxWait.Std(), config.CheckpointMaxWaitCeiling.Std())
 	}
 	if defaultWait > maxWait {
-		return nil, fmt.Errorf("spec.safety.checkpointCoordination.defaultWait %v exceeds maxWait %v",
+		return nil, invalidConfigf("spec.safety.checkpointCoordination.defaultWait %v exceeds maxWait %v",
 			defaultWait.Std(), maxWait.Std())
 	}
 	namespaces := normalizedStrings(spec.Namespaces)
 	if len(namespaces) == 0 {
-		return nil, fmt.Errorf("spec.safety.checkpointCoordination.namespaces must name the namespaces allowed to opt in; an enabled policy without an allowlist is rejected")
+		return nil, invalidConfigf("spec.safety.checkpointCoordination.namespaces must name the namespaces allowed to opt in; an enabled policy without an allowlist is rejected")
 	}
 	skip := []types.ProblemClass{}
 	if spec.SkipClasses == nil {
 		skip = checkpoint.DefaultSkipClasses()
 	}
 	for _, class := range normalizedStrings(spec.SkipClasses) {
-		if err := types.ProblemClass(class).Validate(); err != nil {
-			return nil, fmt.Errorf("spec.safety.checkpointCoordination.skipClasses: %w", err)
+		if err := configuredClass(class); err != nil {
+			return nil, configAt(err, "spec.safety.checkpointCoordination.skipClasses")
 		}
 		skip = append(skip, types.ProblemClass(class))
 	}
@@ -509,7 +509,7 @@ func checkpointGroups(spec *kubeneuronv1alpha1.CheckpointGroupsSpec) (*config.Ch
 		size = checkpoint.DefaultMaxGroupSize
 	}
 	if size < 1 || size > checkpoint.MaxGroupSizeCeiling {
-		return nil, fmt.Errorf("spec.safety.checkpointCoordination.groups.maxGroupSize %d is outside 1..%d", size, checkpoint.MaxGroupSizeCeiling)
+		return nil, invalidConfigf("spec.safety.checkpointCoordination.groups.maxGroupSize %d is outside 1..%d", size, checkpoint.MaxGroupSizeCeiling)
 	}
 	return &config.CheckpointGroups{Enabled: true, MaxGroupSize: size, CrossNode: spec.CrossNode}, nil
 }
@@ -527,10 +527,10 @@ func checkpointAdvisory(spec *kubeneuronv1alpha1.CheckpointAdvisorySpec) (*confi
 	}
 	budget, err := configDuration(spec.Budget, "10s")
 	if err != nil {
-		return nil, fmt.Errorf("spec.safety.checkpointCoordination.advisory.budget: %w", err)
+		return nil, configAt(err, "spec.safety.checkpointCoordination.advisory.budget")
 	}
 	if budget > config.CheckpointAdvisoryBudgetCeiling {
-		return nil, fmt.Errorf("spec.safety.checkpointCoordination.advisory.budget %v exceeds the %v ceiling",
+		return nil, invalidConfigf("spec.safety.checkpointCoordination.advisory.budget %v exceeds the %v ceiling",
 			budget.Std(), config.CheckpointAdvisoryBudgetCeiling.Std())
 	}
 	return &config.CheckpointAdvisory{Enabled: true, Budget: budget}, nil
@@ -543,23 +543,23 @@ func impactPreview(spec *kubeneuronv1alpha1.ImpactPreviewSpec) (*config.ImpactPr
 	}
 	if !ptr.Deref(spec.Enabled, true) {
 		if spec.RequireForApproval {
-			return nil, fmt.Errorf("spec.safety.impactPreview.requireForApproval requires impactPreview.enabled")
+			return nil, invalidConfigf("spec.safety.impactPreview.requireForApproval requires impactPreview.enabled")
 		}
 		return nil, nil
 	}
 	budget, err := configDuration(spec.Budget, "15s")
 	if err != nil {
-		return nil, fmt.Errorf("spec.safety.impactPreview.budget: %w", err)
+		return nil, configAt(err, "spec.safety.impactPreview.budget")
 	}
 	if budget > config.ImpactPreviewBudgetCeiling {
-		return nil, fmt.Errorf("spec.safety.impactPreview.budget %v exceeds the %v ceiling", budget.Std(), config.ImpactPreviewBudgetCeiling.Std())
+		return nil, invalidConfigf("spec.safety.impactPreview.budget %v exceeds the %v ceiling", budget.Std(), config.ImpactPreviewBudgetCeiling.Std())
 	}
 	maxItems := spec.MaxItems
 	if maxItems == 0 {
 		maxItems = config.ImpactPreviewDefaultItems
 	}
 	if maxItems < config.ImpactPreviewMinItems || maxItems > config.ImpactPreviewMaxItems {
-		return nil, fmt.Errorf("spec.safety.impactPreview.maxItems %d is outside %d..%d", maxItems, config.ImpactPreviewMinItems, config.ImpactPreviewMaxItems)
+		return nil, invalidConfigf("spec.safety.impactPreview.maxItems %d is outside %d..%d", maxItems, config.ImpactPreviewMinItems, config.ImpactPreviewMaxItems)
 	}
 	compiled := &config.ImpactPreview{Enabled: true, Budget: budget, MaxItems: maxItems, RequireForApproval: spec.RequireForApproval}
 	if wc := spec.WorkloadContext; wc != nil {
@@ -730,7 +730,7 @@ func validateHostTooling(tooling *kubeneuronv1alpha1.HostToolingSpec) error {
 		binDir = "/usr/bin"
 	}
 	if filepath.Dir(filepath.Clean(dcgmiPath)) != filepath.Clean(binDir) {
-		return fmt.Errorf(
+		return invalidConfigf(
 			"spec.agent.hostTooling.dcgmiPath %q must be directly inside binDir %q: binDir is the only host directory mounted into the agent",
 			dcgmiPath, binDir)
 	}
@@ -747,13 +747,13 @@ func validateRuntimeSupport(s *kubeneuronv1alpha1.KubeNeuron) error {
 	if effectiveExecutionMode(s.Spec.Safety) == kubeneuronv1alpha1.ExecutionModeEnabled {
 		destructive := s.Spec.Safety.DestructiveExecution
 		if destructive == nil {
-			return fmt.Errorf("spec.safety.executionMode Enabled requires spec.safety.destructiveExecution: real reset and reboot are confined to explicitly declared nodes")
+			return invalidConfigf("spec.safety.executionMode Enabled requires spec.safety.destructiveExecution: real reset and reboot are confined to explicitly declared nodes")
 		}
 		if len(destructive.NodeSelector) == 0 {
-			return fmt.Errorf("spec.safety.destructiveExecution.nodeSelector must name the permitted nodes; an empty selector would arm the whole fleet")
+			return invalidConfigf("spec.safety.destructiveExecution.nodeSelector must name the permitted nodes; an empty selector would arm the whole fleet")
 		}
 		if destructive.Acknowledgement != destructiveExecutionAcknowledgement {
-			return fmt.Errorf("spec.safety.destructiveExecution.acknowledgement must read exactly %q", destructiveExecutionAcknowledgement)
+			return invalidConfigf("spec.safety.destructiveExecution.acknowledgement must read exactly %q", destructiveExecutionAcknowledgement)
 		}
 	}
 	if err := validateHostTooling(s.Spec.Agent.HostTooling); err != nil {
@@ -763,10 +763,10 @@ func validateRuntimeSupport(s *kubeneuronv1alpha1.KubeNeuron) error {
 		return err
 	}
 	if webhookTokenRef(s) == nil {
-		return fmt.Errorf("spec.notifications.webhookToken is required: Alertmanager ingress must be authenticated")
+		return invalidConfigf("spec.notifications.webhookToken is required: Alertmanager ingress must be authenticated")
 	}
 	if effectiveExecutionMode(s.Spec.Safety) == kubeneuronv1alpha1.ExecutionModePaused && operatorAPITokenRef(s) == nil {
-		return fmt.Errorf("spec.notifications.operatorAPIToken is required for Paused mode so the gate can be resumed through the authenticated API")
+		return invalidConfigf("spec.notifications.operatorAPIToken is required for Paused mode so the gate can be resumed through the authenticated API")
 	}
 	if err := validateNotifications(s.Spec.Notifications); err != nil {
 		return err
@@ -774,24 +774,24 @@ func validateRuntimeSupport(s *kubeneuronv1alpha1.KubeNeuron) error {
 	if s.Spec.WorkflowStore.Type == "Postgres" {
 		ref := s.Spec.WorkflowStore.SecretRef
 		if ref == nil || strings.TrimSpace(ref.Name) == "" {
-			return fmt.Errorf("spec.workflowStore.secretRef is required for Postgres: it selects the DSN Secret")
+			return invalidConfigf("spec.workflowStore.secretRef is required for Postgres: it selects the DSN Secret")
 		}
 		if ref.Namespace != "" {
-			return fmt.Errorf("spec.workflowStore.secretRef.namespace must be omitted; the DSN Secret lives in spec.namespace")
+			return invalidConfigf("spec.workflowStore.secretRef.namespace must be omitted; the DSN Secret lives in spec.namespace")
 		}
 		if s.Spec.WorkflowStore.SQLite != nil {
-			return fmt.Errorf("spec.workflowStore.sqlite is not supported for Postgres")
+			return invalidConfigf("spec.workflowStore.sqlite is not supported for Postgres")
 		}
 	}
 	if s.Spec.WorkflowStore.Type == "SQLite" {
 		if s.Spec.WorkflowStore.SQLite == nil {
-			return fmt.Errorf("spec.workflowStore.sqlite is required for SQLite")
+			return invalidConfigf("spec.workflowStore.sqlite is required for SQLite")
 		}
 		if s.Spec.WorkflowStore.SecretRef != nil {
-			return fmt.Errorf("spec.workflowStore.secretRef is not supported for SQLite")
+			return invalidConfigf("spec.workflowStore.secretRef is not supported for SQLite")
 		}
 		if s.Spec.WorkflowStore.Database != "" {
-			return fmt.Errorf("spec.workflowStore.database is not supported for SQLite")
+			return invalidConfigf("spec.workflowStore.database is not supported for SQLite")
 		}
 	}
 	if err := validateTLS(s); err != nil {
@@ -847,20 +847,20 @@ func validateTLS(s *kubeneuronv1alpha1.KubeNeuron) error {
 	seen := map[string]string{}
 	for _, item := range refs {
 		if item.ref == nil {
-			return fmt.Errorf("spec.tls.%s is required", item.name)
+			return invalidConfigf("spec.tls.%s is required", item.name)
 		}
 		name := strings.TrimSpace(item.ref.Name)
 		if name == "" {
-			return fmt.Errorf("spec.tls.%s.name is required", item.name)
+			return invalidConfigf("spec.tls.%s.name is required", item.name)
 		}
 		if item.ref.Namespace != "" {
-			return fmt.Errorf("spec.tls.%s.namespace must be omitted; TLS Secrets use spec.namespace", item.name)
+			return invalidConfigf("spec.tls.%s.namespace must be omitted; TLS Secrets use spec.namespace", item.name)
 		}
 		if item.keyPair && item.ref.Key != "" {
-			return fmt.Errorf("spec.tls.%s.key is not supported for a TLS key-pair Secret", item.name)
+			return invalidConfigf("spec.tls.%s.key is not supported for a TLS key-pair Secret", item.name)
 		}
 		if first, dup := seen[name]; dup {
-			return fmt.Errorf("spec.tls.%s and spec.tls.%s both name Secret %q; each TLS role needs its own Secret, "+
+			return invalidConfigf("spec.tls.%s and spec.tls.%s both name Secret %q; each TLS role needs its own Secret, "+
 				"because the operator issues material per role and would overwrite one with the other",
 				first, item.name, name)
 		}
@@ -876,7 +876,7 @@ func validateTLS(s *kubeneuronv1alpha1.KubeNeuron) error {
 	named := secretReferences(s)
 	for _, path := range slices.Sorted(maps.Keys(named)) {
 		if ca, taken := signing[named[path]]; taken {
-			return fmt.Errorf("%s names Secret %q, where the operator keeps the signing key of the CA "+
+			return invalidConfigf("%s names Secret %q, where the operator keeps the signing key of the CA "+
 				"of spec.tls.%s; choose another name", path, named[path], ca)
 		}
 	}
@@ -950,10 +950,10 @@ func validateNotifications(n *kubeneuronv1alpha1.NotificationsSpec) error {
 			continue
 		}
 		if strings.TrimSpace(item.ref.Name) == "" {
-			return fmt.Errorf("spec.notifications.%s.name is required", item.name)
+			return invalidConfigf("spec.notifications.%s.name is required", item.name)
 		}
 		if item.ref.Namespace != "" {
-			return fmt.Errorf("spec.notifications.%s.namespace must be omitted; notification Secrets use spec.namespace", item.name)
+			return invalidConfigf("spec.notifications.%s.namespace must be omitted; notification Secrets use spec.namespace", item.name)
 		}
 	}
 	return nil
@@ -1060,19 +1060,19 @@ func validateDependency(name string, dependency kubeneuronv1alpha1.DependencySpe
 		mode = kubeneuronv1alpha1.IntegrationModeExternal
 	}
 	if dependency.SecretRef != nil {
-		return fmt.Errorf("%s secretRef is not supported by the current runtime", name)
+		return invalidConfigf("%s secretRef is not supported by the current runtime", name)
 	}
 	switch mode {
 	case kubeneuronv1alpha1.IntegrationModeExternal:
 		if strings.TrimSpace(dependency.Endpoint) == "" {
-			return fmt.Errorf("external %s requires a non-empty endpoint", name)
+			return invalidConfigf("external %s requires a non-empty endpoint", name)
 		}
 	case kubeneuronv1alpha1.IntegrationModeManaged:
-		return fmt.Errorf("%s mode Managed is not supported: dependency discovery and readiness are not implemented", name)
+		return invalidConfigf("%s mode Managed is not supported: dependency discovery and readiness are not implemented", name)
 	case kubeneuronv1alpha1.IntegrationModeDisabled:
-		return fmt.Errorf("%s cannot be disabled", name)
+		return invalidConfigf("%s cannot be disabled", name)
 	default:
-		return fmt.Errorf("%s has unsupported mode %q", name, mode)
+		return invalidConfigf("%s has unsupported mode %q", name, mode)
 	}
 	return nil
 }
@@ -1083,10 +1083,10 @@ func validateArchive(archive *kubeneuronv1alpha1.ArchiveSpec) error {
 	}
 	dependency := archive.ClickHouse
 	if dependency.Mode != kubeneuronv1alpha1.IntegrationModeDisabled {
-		return fmt.Errorf("spec.archive.clickHouse is not supported: archive ingestion is not implemented")
+		return invalidConfigf("spec.archive.clickHouse is not supported: archive ingestion is not implemented")
 	}
 	if dependency.Endpoint != "" || dependency.SecretRef != nil {
-		return fmt.Errorf("disabled clickHouse cannot set endpoint or secretRef")
+		return invalidConfigf("disabled clickHouse cannot set endpoint or secretRef")
 	}
 	return nil
 }
@@ -1112,7 +1112,7 @@ func configDuration(value, defaultValue string) (config.Duration, error) {
 	// meaningless, so both are rejected here rather than compiling into a snapshot
 	// that behaves nothing like what was written.
 	if duration <= 0 {
-		return 0, fmt.Errorf("duration must be positive, got %q", value)
+		return 0, invalidConfigf("duration must be positive, got %q", value)
 	}
 	return config.Duration(duration), nil
 }
@@ -1146,37 +1146,37 @@ func compilePolicies(
 	result := make([]config.Policy, 0, len(sorted))
 	for i := range sorted {
 		policy := &sorted[i]
-		if err := types.ProblemClass(policy.Spec.Match.Class).Validate(); err != nil {
-			return nil, fmt.Errorf("policy %q: spec.match.class: %w", policy.Name, err)
+		if err := configuredClass(policy.Spec.Match.Class); err != nil {
+			return nil, configAt(err, "policy %q: spec.match.class", policy.Name)
 		}
 		if policy.Spec.Match.Source != "" || policy.Spec.Match.Severity != "" || policy.Spec.Match.NodeSelector != nil {
-			return nil, fmt.Errorf("policy %q uses match fields not supported by the current runtime", policy.Name)
+			return nil, invalidConfigf("policy %q uses match fields not supported by the current runtime", policy.Name)
 		}
 		if previous, exists := seenClass[policy.Spec.Match.Class]; exists && previous == policy.Spec.Priority {
-			return nil, fmt.Errorf("policies for class %q have duplicate priority %d", policy.Spec.Match.Class, policy.Spec.Priority)
+			return nil, invalidConfigf("policies for class %q have duplicate priority %d", policy.Spec.Match.Class, policy.Spec.Priority)
 		}
 		seenClass[policy.Spec.Match.Class] = policy.Spec.Priority
 		if _, ok := books[policy.Spec.PlaybookRef]; !ok {
-			return nil, fmt.Errorf("policy %q references missing playbook %q", policy.Name, policy.Spec.PlaybookRef)
+			return nil, invalidConfigf("policy %q references missing playbook %q", policy.Name, policy.Spec.PlaybookRef)
 		}
 		mode, automatic, err := compileRecoveryMode(policy)
 		if err != nil {
 			return nil, err
 		}
 		if err := playbook.ValidatePolicyActions(types.ProblemClass(policy.Spec.Match.Class), mode, policy.Spec.PlaybookRef, books); err != nil {
-			return nil, fmt.Errorf("policy %q: %w", policy.Name, err)
+			return nil, configAt(configurationRule(err), "policy %q", policy.Name)
 		}
 		if automatic != nil && automatic.CheckpointWait > 0 &&
 			(installation.Spec.Safety.CheckpointCoordination == nil || !installation.Spec.Safety.CheckpointCoordination.Enabled) {
-			return nil, fmt.Errorf("policy %q: spec.automatic.checkpointWait needs spec.safety.checkpointCoordination enabled", policy.Name)
+			return nil, invalidConfigf("policy %q: spec.automatic.checkpointWait needs spec.safety.checkpointCoordination enabled", policy.Name)
 		}
 		replacement, err := compileReplacement(policy.Spec.Replacement)
 		if err != nil {
-			return nil, fmt.Errorf("policy %q: %w", policy.Name, err)
+			return nil, configAt(err, "policy %q", policy.Name)
 		}
 		lead, err := compileInterruption(policy.Spec.Interruption)
 		if err != nil {
-			return nil, fmt.Errorf("policy %q: %w", policy.Name, err)
+			return nil, configAt(err, "policy %q", policy.Name)
 		}
 		result = append(result, config.Policy{
 			Name: policy.Name,
@@ -1194,7 +1194,7 @@ func compilePolicies(
 		})
 	}
 	if len(result) == 0 {
-		return nil, fmt.Errorf("at least one GPURemediationPolicy must reference installation %q", installation.Name)
+		return nil, invalidConfigf("at least one GPURemediationPolicy must reference installation %q", installation.Name)
 	}
 	return result, nil
 }
@@ -1217,41 +1217,41 @@ func compilePlaybookIndex(installation *kubeneuronv1alpha1.KubeNeuron, playbooks
 		if !installation.Spec.Safety.NodeLevelActions {
 			for _, step := range book.Steps {
 				if playbook.IsNodeLevelAction(step.Action) {
-					return nil, fmt.Errorf("playbook %q uses %q while spec.safety.nodeLevelActions is disabled", book.Name, step.Action)
+					return nil, invalidConfigf("playbook %q uses %q while spec.safety.nodeLevelActions is disabled", book.Name, step.Action)
 				}
 			}
 		}
 		if _, exists := books[book.Name]; exists {
-			return nil, fmt.Errorf("duplicate playbook %q", book.Name)
+			return nil, invalidConfigf("duplicate playbook %q", book.Name)
 		}
 		books[book.Name] = book
 	}
 	if err := playbook.ValidateEscalationGraph(books); err != nil {
-		return nil, err
+		return nil, configurationRule(err)
 	}
 	return books, nil
 }
 
 func compilePlaybook(in *kubeneuronv1alpha1.GPUPlaybook) (*playbook.Playbook, error) {
 	if in.Name == "" {
-		return nil, fmt.Errorf("playbook name is required")
+		return nil, invalidConfigf("playbook name is required")
 	}
 	if in.Spec.Target != kubeneuronv1alpha1.PlaybookTargetGPU && in.Spec.Target != kubeneuronv1alpha1.PlaybookTargetNode {
-		return nil, fmt.Errorf("playbook %q: target must be GPU or Node", in.Name)
+		return nil, invalidConfigf("playbook %q: target must be GPU or Node", in.Name)
 	}
 	if len(in.Spec.Steps) == 0 {
-		return nil, fmt.Errorf("playbook %q: at least one step is required", in.Name)
+		return nil, invalidConfigf("playbook %q: at least one step is required", in.Name)
 	}
 	nodeScoped := false
 	cooldown, err := playbookDuration(in.Spec.Cooldown)
 	if err != nil {
-		return nil, fmt.Errorf("playbook %q cooldown: %w", in.Name, err)
+		return nil, configAt(err, "playbook %q cooldown", in.Name)
 	}
 	steps := make([]playbook.Step, 0, len(in.Spec.Steps))
 	for _, step := range in.Spec.Steps {
 		action, scope, err := legacyAction(step.Action)
 		if err != nil {
-			return nil, fmt.Errorf("playbook %q step %q: %w", in.Name, step.Name, err)
+			return nil, configAt(err, "playbook %q step %q", in.Name, step.Name)
 		}
 		if scope == "node" {
 			nodeScoped = true
@@ -1262,16 +1262,16 @@ func compilePlaybook(in *kubeneuronv1alpha1.GPUPlaybook) (*playbook.Playbook, er
 		case kubeneuronv1alpha1.ApprovalRequired:
 			approval = "required"
 		default:
-			return nil, fmt.Errorf("playbook %q step %q: unknown approval requirement %q", in.Name, step.Name, step.Approval)
+			return nil, invalidConfigf("playbook %q step %q: unknown approval requirement %q", in.Name, step.Name, step.Approval)
 		}
 		// Every whole-VM action requires an explicit human decision: they
 		// restart or destroy the instance, not just a process on it.
 		if requiresApproval(step.Action) && approval != "required" {
-			return nil, fmt.Errorf("playbook %q step %q: %s requires approval Required", in.Name, step.Name, step.Action)
+			return nil, invalidConfigf("playbook %q step %q: %s requires approval Required", in.Name, step.Name, step.Action)
 		}
 		timeout, err := playbookDuration(step.Timeout)
 		if err != nil {
-			return nil, fmt.Errorf("playbook %q step %q timeout: %w", in.Name, step.Name, err)
+			return nil, configAt(err, "playbook %q step %q timeout", in.Name, step.Name)
 		}
 		steps = append(steps, playbook.Step{
 			Name:     step.Name,
@@ -1282,10 +1282,10 @@ func compilePlaybook(in *kubeneuronv1alpha1.GPUPlaybook) (*playbook.Playbook, er
 		})
 	}
 	if in.Spec.Target == kubeneuronv1alpha1.PlaybookTargetGPU && nodeScoped && !hasEffect(in.Spec.Effects, "nodeScheduling") {
-		return nil, fmt.Errorf("playbook %q: GPU target with node-scoped steps requires effects: [nodeScheduling]", in.Name)
+		return nil, invalidConfigf("playbook %q: GPU target with node-scoped steps requires effects: [nodeScheduling]", in.Name)
 	}
 	if in.Spec.Target == kubeneuronv1alpha1.PlaybookTargetNode && !nodeScoped && !hasEffect(in.Spec.Effects, "node") {
-		return nil, fmt.Errorf("playbook %q: Node target requires a node-scoped step or effects: [node]", in.Name)
+		return nil, invalidConfigf("playbook %q: Node target requires a node-scoped step or effects: [node]", in.Name)
 	}
 
 	target := "gpu"
@@ -1302,7 +1302,7 @@ func compilePlaybook(in *kubeneuronv1alpha1.GPUPlaybook) (*playbook.Playbook, er
 		book.OnFailure.EscalateTo = in.Spec.OnFailure.PlaybookRef
 	}
 	if err := book.Validate(); err != nil {
-		return nil, err
+		return nil, configurationRule(err)
 	}
 	return book, nil
 }
@@ -1320,7 +1320,7 @@ func requiresApproval(a kubeneuronv1alpha1.PlaybookAction) bool {
 func legacyAction(a kubeneuronv1alpha1.PlaybookAction) (wire string, scope string, err error) {
 	def, ok := action.ByPlaybookAction(a)
 	if !ok {
-		return "", "", fmt.Errorf("unsupported action %q", a)
+		return "", "", invalidConfigf("unsupported action %q", a)
 	}
 	return def.Wire, string(def.Scope), nil
 }
@@ -1337,7 +1337,7 @@ func playbookDuration(value string) (playbook.Duration, error) {
 	// negative duration is nonsense that would otherwise compile — a negative
 	// cooldown never gates, a negative timeout diverges from the declared budget.
 	if duration < 0 {
-		return 0, fmt.Errorf("duration must not be negative, got %q", value)
+		return 0, invalidConfigf("duration must not be negative, got %q", value)
 	}
 	return playbook.Duration(duration), nil
 }
@@ -1388,17 +1388,17 @@ func compileAcceleratorRuntimeProfiles(
 	for i := range selected {
 		profile := &selected[i]
 		if _, duplicate := seenNames[profile.Name]; duplicate {
-			return nil, fmt.Errorf("accelerator runtime profiles contain duplicate name %q", profile.Name)
+			return nil, invalidConfigf("accelerator runtime profiles contain duplicate name %q", profile.Name)
 		}
 		seenNames[profile.Name] = struct{}{}
 		if len(profile.Spec.NodeSelector.MatchExpressions) != 0 {
-			return nil, fmt.Errorf("accelerator runtime profile %q: nodeSelector.matchExpressions is not supported; use non-empty matchLabels", profile.Name)
+			return nil, invalidConfigf("accelerator runtime profile %q: nodeSelector.matchExpressions is not supported; use non-empty matchLabels", profile.Name)
 		}
 		if len(profile.Spec.NodeSelector.MatchLabels) == 0 {
-			return nil, fmt.Errorf("accelerator runtime profile %q: nodeSelector.matchLabels is required and cannot select every node", profile.Name)
+			return nil, invalidConfigf("accelerator runtime profile %q: nodeSelector.matchLabels is required and cannot select every node", profile.Name)
 		}
 		if _, err := metav1.LabelSelectorAsSelector(&profile.Spec.NodeSelector); err != nil {
-			return nil, fmt.Errorf("accelerator runtime profile %q: invalid nodeSelector: %w", profile.Name, err)
+			return nil, configAt(err, "accelerator runtime profile %q: spec.nodeSelector", profile.Name)
 		}
 
 		candidate := config.AcceleratorRuntimeProfile{
@@ -1426,7 +1426,7 @@ func compileAcceleratorRuntimeProfiles(
 			candidate.AllowedActions = append(candidate.AllowedActions, compiledPolicy)
 		}
 		if err := candidate.Validate(); err != nil {
-			return nil, fmt.Errorf("accelerator runtime profile %q: %w", profile.Name, err)
+			return nil, configAt(configurationRule(err), "accelerator runtime profile %q", profile.Name)
 		}
 		compiled = append(compiled, candidate)
 	}
@@ -1434,7 +1434,7 @@ func compileAcceleratorRuntimeProfiles(
 	for i := range compiled {
 		for j := 0; j < i; j++ {
 			if compiled[i].Vendor == compiled[j].Vendor && selectorsMayOverlap(compiled[i].NodeSelector, compiled[j].NodeSelector) {
-				return nil, fmt.Errorf("accelerator runtime profiles %q and %q have overlapping node selectors for vendor %q", compiled[j].Name, compiled[i].Name, compiled[i].Vendor)
+				return nil, invalidConfigf("accelerator runtime profiles %q and %q have overlapping node selectors for vendor %q", compiled[j].Name, compiled[i].Name, compiled[i].Vendor)
 			}
 		}
 	}
@@ -1466,10 +1466,10 @@ func compileSignalMappings(installationName string, mappings []kubeneuronv1alpha
 			continue
 		}
 		if len(m.Spec.Labels) > 0 {
-			return nil, fmt.Errorf("signal mapping %q: label matchers are not supported by the current runtime", m.Name)
+			return nil, invalidConfigf("signal mapping %q: label matchers are not supported by the current runtime", m.Name)
 		}
-		if err := types.ProblemClass(m.Spec.Class).Validate(); err != nil {
-			return nil, fmt.Errorf("signal mapping %q: spec.class: %w", m.Name, err)
+		if err := configuredClass(m.Spec.Class); err != nil {
+			return nil, configAt(err, "signal mapping %q: spec.class", m.Name)
 		}
 		override := config.SignalOverride{
 			Name:      m.Name,
@@ -1486,34 +1486,34 @@ func compileSignalMappings(installationName string, mappings []kubeneuronv1alpha
 		switch m.Spec.Source {
 		case "xid":
 			if len(override.XIDCodes) == 0 {
-				return nil, fmt.Errorf("signal mapping %q: source xid requires xidCodes", m.Name)
+				return nil, invalidConfigf("signal mapping %q: source xid requires xidCodes", m.Name)
 			}
 		case "alertmanager":
 			if override.AlertName == "" {
-				return nil, fmt.Errorf("signal mapping %q: source alertmanager requires alertName", m.Name)
+				return nil, invalidConfigf("signal mapping %q: source alertmanager requires alertName", m.Name)
 			}
 		case "fault":
 			if len(override.Faults) == 0 {
-				return nil, fmt.Errorf("signal mapping %q: source fault requires faults", m.Name)
+				return nil, invalidConfigf("signal mapping %q: source fault requires faults", m.Name)
 			}
 		default:
-			return nil, fmt.Errorf("signal mapping %q: source must be \"xid\", \"alertmanager\", or \"fault\", got %q", m.Name, m.Spec.Source)
+			return nil, invalidConfigf("signal mapping %q: source must be \"xid\", \"alertmanager\", or \"fault\", got %q", m.Name, m.Spec.Source)
 		}
 		if err := override.Validate(); err != nil {
-			return nil, err
+			return nil, configurationRule(err)
 		}
 		overrides = append(overrides, override)
 	}
 	sort.Slice(overrides, func(i, j int) bool { return overrides[i].Name < overrides[j].Name })
 	// A catalog build catches cross-mapping conflicts (duplicate XIDs/alerts).
 	if _, err := detect.NewCatalog(overrides); err != nil {
-		return nil, err
+		return nil, configurationRule(err)
 	}
 	data, err := yaml.Marshal(struct {
 		Overrides []config.SignalOverride `yaml:"overrides"`
 	}{Overrides: overrides})
 	if err != nil {
-		return nil, fmt.Errorf("marshal signal mappings: %w", err)
+		return nil, configAt(err, "signal mappings")
 	}
 	return data, nil
 }
@@ -1530,10 +1530,10 @@ func compileNodeConfigs(installationName string, nodeConfigs []kubeneuronv1alpha
 			continue
 		}
 		if n.Spec.SSHSecretRef != nil || n.Spec.BMCSecretRef != nil {
-			return nil, fmt.Errorf("node config %q: sshSecretRef/bmcSecretRef are not supported: no actuator consumes them yet", n.Name)
+			return nil, invalidConfigf("node config %q: sshSecretRef/bmcSecretRef are not supported: no actuator consumes them yet", n.Name)
 		}
 		if other, dup := seen[n.Spec.NodeName]; dup {
-			return nil, fmt.Errorf("node configs %q and %q both configure node %q", other, n.Name, n.Spec.NodeName)
+			return nil, invalidConfigf("node configs %q and %q both configure node %q", other, n.Name, n.Spec.NodeName)
 		}
 		seen[n.Spec.NodeName] = n.Name
 		nodes = append(nodes, config.NodeConfig{NodeName: n.Spec.NodeName, Paused: n.Spec.Paused})
@@ -1543,7 +1543,7 @@ func compileNodeConfigs(installationName string, nodeConfigs []kubeneuronv1alpha
 		Nodes []config.NodeConfig `yaml:"nodes"`
 	}{Nodes: nodes})
 	if err != nil {
-		return nil, fmt.Errorf("marshal node configs: %w", err)
+		return nil, configAt(err, "node configurations")
 	}
 	return data, nil
 }
@@ -1563,7 +1563,7 @@ func compileRecoveryMode(policy *kubeneuronv1alpha1.GPURemediationPolicy) (recov
 	case "Automatic":
 		mode = recoverymode.Automatic
 	default:
-		return "", nil, fmt.Errorf("policy %q: unknown spec.mode %q", policy.Name, policy.Spec.Mode)
+		return "", nil, invalidConfigf("policy %q: unknown spec.mode %q", policy.Name, policy.Spec.Mode)
 	}
 	var settings *recoverymode.Settings
 	if auto := policy.Spec.Automatic; auto != nil {
@@ -1571,13 +1571,13 @@ func compileRecoveryMode(policy *kubeneuronv1alpha1.GPURemediationPolicy) (recov
 		if auto.CheckpointWait != "" {
 			d, err := time.ParseDuration(auto.CheckpointWait)
 			if err != nil {
-				return "", nil, fmt.Errorf("policy %q: spec.automatic.checkpointWait: %w", policy.Name, err)
+				return "", nil, configAt(err, "policy %q: spec.automatic.checkpointWait", policy.Name)
 			}
 			checkpointWait = d
 		}
 		cooldown, err := time.ParseDuration(auto.NodeCooldown)
 		if err != nil {
-			return "", nil, fmt.Errorf("policy %q: spec.automatic.nodeCooldown: %w", policy.Name, err)
+			return "", nil, configAt(err, "policy %q: spec.automatic.nodeCooldown", policy.Name)
 		}
 		settings = &recoverymode.Settings{
 			NodeSelector:              copyStringMap(auto.NodeSelector),
@@ -1598,7 +1598,7 @@ func compileRecoveryMode(policy *kubeneuronv1alpha1.GPURemediationPolicy) (recov
 		}
 	}
 	if err := recoverymode.Validate(mode, settings); err != nil {
-		return "", nil, fmt.Errorf("policy %q: %w", policy.Name, err)
+		return "", nil, configAt(configurationRule(err), "policy %q", policy.Name)
 	}
 	return mode, settings, nil
 }
@@ -1623,17 +1623,17 @@ func compileReplacement(spec *kubeneuronv1alpha1.ReplacementSpec) (config.Replac
 	}
 	out.SuccessorZone = recoverymode.SuccessorZone(spec.SuccessorZone)
 	if err := out.SuccessorZone.Validate(); err != nil {
-		return out, err
+		return out, configurationRule(err)
 	}
 	if spec.SuccessorTimeout == "" {
 		return out, nil
 	}
 	d, err := time.ParseDuration(spec.SuccessorTimeout)
 	if err != nil {
-		return out, fmt.Errorf("replacement.successorTimeout: %w", err)
+		return out, configAt(err, "replacement.successorTimeout")
 	}
 	if err := recoverymode.ValidateSuccessorTimeout(d); err != nil {
-		return out, err
+		return out, configurationRule(err)
 	}
 	out.SuccessorTimeout = d
 	return out, nil
@@ -1646,10 +1646,10 @@ func compileInterruption(spec *kubeneuronv1alpha1.InterruptionSpec) (config.Inte
 	}
 	d, err := time.ParseDuration(spec.Lead)
 	if err != nil {
-		return config.Interruption{}, fmt.Errorf("interruption.lead: %w", err)
+		return config.Interruption{}, configAt(err, "interruption.lead")
 	}
 	if err := interruption.ValidateLead(d); err != nil {
-		return config.Interruption{}, err
+		return config.Interruption{}, configurationRule(err)
 	}
 	return config.Interruption{Lead: d}, nil
 }

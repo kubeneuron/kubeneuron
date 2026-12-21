@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -16,6 +17,19 @@ import (
 // verifyStepPoll is how often a verify step reads the node again while it
 // waits for evidence from after the step before it. Tests shorten it.
 var verifyStepPoll = 2 * time.Second
+
+// verifyWaitEnded keeps the timeout or cancellation for errors.Is. The
+// displayed reason is safe only when the evidence check wrote it itself.
+// A store or actuator error may have supplied that reason instead.
+type verifyWaitEnded struct {
+	reason error
+	stop   error
+}
+
+func (e verifyWaitEnded) Error() string        { return e.reason.Error() }
+func (e verifyWaitEnded) Unwrap() error        { return e.reason }
+func (e verifyWaitEnded) Is(target error) bool { return errors.Is(e.stop, target) }
+func (verifyWaitEnded) KubeNeuronWrapper()     {}
 
 // verifyStep runs a VerifyNodeHealth or VerifyGPUHealth step. The agent
 // answers a reboot as soon as it has issued the command, and its last
@@ -41,7 +55,7 @@ func (c *Controller) verifyStep(ctx context.Context, inc *types.Incident, step *
 	if rebooted && before == "" {
 		// Never set by a reboot the agent ran: its executor refuses one
 		// without a boot ID. Nothing the node sends can show it rebooted.
-		return nil, fmt.Errorf("%s: the reboot was sent without the node's boot ID, so a new boot cannot be told from the old one", step.Action)
+		return nil, owntext.Errorf("%s: the reboot was sent without the node's boot ID, so a new boot cannot be told from the old one", step.Action)
 	}
 	tick := time.NewTicker(verifyStepPoll)
 	defer tick.Stop()
@@ -58,7 +72,7 @@ func (c *Controller) verifyStep(ctx context.Context, inc *types.Incident, step *
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("%s: %w (%w)", step.Action, missing, ctx.Err())
+			return nil, verifyWaitEnded{reason: owntext.Errorf("%s: %w", step.Action, missing), stop: ctx.Err()}
 		case <-tick.C:
 		}
 	}
@@ -75,14 +89,14 @@ func (c *Controller) verifyStepEvidence(ctx context.Context, inc *types.Incident
 		return err
 	}
 	if !node.AgentLastSeen.After(since) {
-		return fmt.Errorf("no agent heartbeat from %s since the step before ended", inc.Target.Node)
+		return owntext.Errorf("no agent heartbeat from %s since the step before ended", inc.Target.Node)
 	}
 	if rebooted {
 		if node.BootID == "" {
-			return fmt.Errorf("the agent on %s reports no boot ID since the reboot", inc.Target.Node)
+			return owntext.Errorf("the agent on %s reports no boot ID since the reboot", inc.Target.Node)
 		}
 		if node.BootID == before {
-			return fmt.Errorf("the agent on %s still reports the boot from before the reboot", inc.Target.Node)
+			return owntext.Errorf("the agent on %s still reports the boot from before the reboot", inc.Target.Node)
 		}
 	}
 	if step.Action == "verify.gpu_health" && inc.Target.GPUUUID != "" {
@@ -113,7 +127,7 @@ func (c *Controller) gpuReportedSince(ctx context.Context, inc *types.Incident, 
 			c.logReducedVerificationOnce(inc, vendor)
 			return nil
 		}
-		return errors.New("accelerator report store is not configured")
+		return owntext.New("accelerator report store is not configured")
 	}
 	report, err := reports.GetAcceleratorReport(ctx, inc.Target.Node, vendor)
 	if err != nil || report == nil || time.Since(report.ObservedAt) > verifyEvidenceMaxAge {
@@ -123,12 +137,12 @@ func (c *Controller) gpuReportedSince(ctx context.Context, inc *types.Incident, 
 		}
 		absence := fmt.Sprintf("no current %s accelerator report for %s", vendor, inc.Target.Node)
 		if ok, reason := c.verifyWithoutCurrentReport(ctx, inc, vendor, absence); !ok {
-			return errors.New(reason)
+			return owntext.New(reason)
 		}
 		return nil
 	}
 	if !report.ObservedAt.After(since.Add(verifyDriverClockMargin)) {
-		return fmt.Errorf("no %s accelerator report from %s since the step before ended", vendor, inc.Target.Node)
+		return owntext.Errorf("no %s accelerator report from %s since the step before ended", vendor, inc.Target.Node)
 	}
 	for _, device := range report.Devices {
 		if device.ID == inc.Target.GPUUUID && device.Kind == types.AcceleratorDevicePhysical &&
@@ -136,7 +150,7 @@ func (c *Controller) gpuReportedSince(ctx context.Context, inc *types.Incident, 
 			return nil
 		}
 	}
-	return fmt.Errorf("GPU %s is missing from the %s accelerator report since the step before ended", inc.Target.GPUUUID, vendor)
+	return owntext.Errorf("the affected GPU is missing from the %s accelerator report since the step before ended", vendor)
 }
 
 // bootIDBeforeReboot finds the last reboot this playbook run sent before the

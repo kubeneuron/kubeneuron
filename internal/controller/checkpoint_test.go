@@ -2290,11 +2290,14 @@ func TestEvictFailsClosedOnAnUnreadableClaim(t *testing.T) {
 	dra.ResourceClaims = []string{"gpu-claim"}
 	plat.workloads = []platform.Workload{gpu, dra}
 	plat.claims = func(platform.Workload) (bool, error) {
-		return false, &platform.ClaimReadError{Claim: "gpu-claim", Reason: "forbidden", Err: errors.New("apiserver: secret-api-text")}
+		return false, &platform.ClaimReadError{Claim: "gpu-claim", Reason: "forbidden", Err: errors.New("apiserver: Bearer PRIVATE")}
 	}
 	c, inc, _ := checkpointFixture(t, plat, checkpoint.Policy{})
 
+	logs := &jsonLog{}
+	c.log = logs.logger()
 	_, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep())
+	logs.requireStepCause(t, inc.ID, "evict", "apiserver: [redacted]")
 	if err == nil {
 		t.Fatal("an unreadable claim must fail the step")
 	}
@@ -2313,11 +2316,14 @@ func TestEvictFailsClosedOnAPlainClaimError(t *testing.T) {
 	dra.ResourceClaims = []string{"gpu-claim"}
 	plat.workloads = []platform.Workload{dra}
 	plat.claims = func(platform.Workload) (bool, error) {
-		return false, errors.New("apiserver: secret-api-text")
+		return false, errors.New("apiserver: Bearer PRIVATE")
 	}
 	c, inc, _ := checkpointFixture(t, plat, checkpoint.Policy{})
 
+	logs := &jsonLog{}
+	c.log = logs.logger()
 	_, err := c.executePlatformStep(context.Background(), inc, "evict_gpu_workload", evictStep())
+	logs.requireStepCause(t, inc.ID, "evict", "apiserver: [redacted]")
 	want := `cannot tell whether pod training/dra-trainer holds a GPU: its resource claims could not be read (read-failed); nothing was evicted`
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)

@@ -30,6 +30,17 @@ type foreignError struct{}
 
 func (foreignError) Error() string { return "dependency said " + errorPoison }
 
+func checkPanelError(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	headers := rec.Result().Header
+	if got := headers.Get("KubeNeuron-Error"); got != "v1" {
+		t.Errorf("KubeNeuron-Error = %q, want v1", got)
+	}
+	if got := headers.Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Errorf("Content-Type = %q, want plain text", got)
+	}
+}
+
 // The operator API sends KubeNeuron's own error sentences, and a fixed text
 // in place of one that wraps a dependency's error, which goes to the log.
 func TestOperationsErrorLeavesDependencyTextToTheLog(t *testing.T) {
@@ -43,6 +54,7 @@ func TestOperationsErrorLeavesDependencyTextToTheLog(t *testing.T) {
 		"dependency errors.New":               {errors.New(errorPoison), http.StatusBadRequest, "invalid request"},
 		"dependency fmt.Errorf with sentinel": {fmt.Errorf("%s: %w", errorPoison, operations.ErrInvalidState), http.StatusConflict, "conflicting request"},
 		"join with unmarked plain error":      {errors.Join(operations.ErrUnavailable, errors.New(errorPoison)), http.StatusServiceUnavailable, "operational workflows are unavailable"},
+		"wrapped gone node":                   {fmt.Errorf("%s: %w", errorPoison, operations.ErrNodeGone), http.StatusNotFound, operations.ErrNodeGone.Error()},
 		"wrapped missing":                     {fmt.Errorf("%s: %w", errorPoison, store.ErrNotFound), http.StatusNotFound, "resource not found"},
 		"gone node":                           {owntext.Errorf("node %q is gone: %w", "gpu-a", operations.ErrNodeGone), http.StatusNotFound, `node "gpu-a" is gone: Kubernetes deleted its Node object`},
 		"foreign":                             {foreignError{}, http.StatusBadRequest, "invalid request"},
@@ -56,6 +68,7 @@ func TestOperationsErrorLeavesDependencyTextToTheLog(t *testing.T) {
 			logged := captureLog(t)
 			rec := httptest.NewRecorder()
 			operationsError(rec, tc.err)
+			checkPanelError(t, rec)
 			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.shown) {
 				t.Fatalf("= %d %q, want %d with %q", rec.Code, rec.Body.String(), tc.status, tc.shown)
 			}

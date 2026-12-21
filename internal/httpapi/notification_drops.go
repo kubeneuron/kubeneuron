@@ -42,7 +42,7 @@ func (s *Server) SetNotificationDrops(summary func() notify.DropSummary) {
 
 func (s *Server) handleNotificationDrops(w http.ResponseWriter, _ *http.Request) {
 	if s.notificationDrops == nil {
-		http.Error(w, "notification drops unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "notification drops unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	summary := s.notificationDrops()

@@ -48,7 +48,7 @@ func (c *Controller) cloudCheckWarning(incident, action, reason string, err erro
 	previous, seen := c.cloudWarnings[key]
 	c.cloudWarnings[key] = cloudWarning{reason: reason, at: now}
 	if !seen || previous.reason != reason {
-		c.log.Warn(action, "incident", incident, "reason", reason, "err", cloudDiagnosticCause(err))
+		c.log.Warn(action, "incident", incident, "reason", reason, "err", stepLogError(err))
 	}
 }
 

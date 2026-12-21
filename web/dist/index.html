@@ -467,31 +467,60 @@ function decidedHeaders(h){
   return {decision: h.get("X-Approval-Decision") || "", actor: unescape(h.get("X-Approval-Actor")),
     channel: unescape(h.get("X-Approval-Channel")), at: h.get("X-Approval-Decided-At") || ""};
 }
+/* Proxies can supply their own error pages. Only the controller's marked
+   text is for display. A fetch or JSON exception can also quote the reply. */
+async function panelRequest(path, opts, {sessionRequired=false, ignoreBody=false}={}){
+  let resp;
+  try { resp = await fetch(path, opts); }
+  catch(_){ throw new Error("no answer from the controller"); }
+  if(sessionRequired && resp.status === 401){ sessionEnded(); throw new Error("unauthorized"); }
+  if(!resp.ok){
+    const marked = resp.headers?.get("KubeNeuron-Error") === "v1" &&
+      (resp.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase() === "text/plain";
+    // Older controllers require the actor in the query. Recognize just
+    // that refusal without showing an unmarked response to the operator.
+    const resume = resp.status === 400 && path === "/api/v1/pause" && opts.method === "DELETE";
+    const err = new Error("HTTP " + resp.status);
+    err.status = resp.status;
+    if(marked || resume){
+      try {
+        const text = (await resp.text()).trim();
+        if(marked && text) err.message = text;
+        err.actorRequired = resume && text === "actor is required with the static operator token";
+      } catch(_){}
+    }
+    if(marked){
+      err.refusal = resp.headers.get("KubeNeuron-Refusal");
+      err.approvalConflict = resp.headers.get("X-Approval-Conflict");
+      err.decided = decidedHeaders(resp.headers);
+    } else if(resp.status === 409 && resp.headers?.get("X-Approval-Conflict") === "request-changed"){
+      // Older controllers can still tell us to reload the preview without supplying any display text.
+      err.approvalConflict = "request-changed";
+    }
+    throw err;
+  }
+  if(ignoreBody || (sessionRequired && resp.status === 204)) return null;
+  try { return await resp.json(); }
+  catch(_){ throw new Error("The response was not valid JSON."); }
+}
 async function api(path, method, body, extraHeaders){
   const opts = { method: method || "GET", headers: {} , credentials: "same-origin"};
   if(extraHeaders) Object.assign(opts.headers, extraHeaders);
   if(body){ opts.headers["Content-Type"]="application/json"; opts.body = JSON.stringify(body); }
-  const resp = await fetch(path, opts);
-  if(resp.status === 401){ sessionEnded(); throw new Error("unauthorized"); }
-  if(!resp.ok){ const err = new Error((await resp.text()).trim() || String(resp.status)); err.status = resp.status; err.approvalConflict = resp.headers.get("X-Approval-Conflict"); err.refusal = resp.headers.get("KubeNeuron-Refusal"); err.decided = decidedHeaders(resp.headers); throw err; }
-  if(resp.status === 204) return null;
-  return resp.json();
+  return panelRequest(path, opts, {sessionRequired:true});
 }
 function actor(){ return me.actor || (me.method === "static-token" ? "token" : "web-panel"); }
 function operationKey(){ return (window.crypto && window.crypto.randomUUID) ? "panel-" + window.crypto.randomUUID() : "panel-" + Date.now() + "-" + Math.random().toString(16).slice(2); }
 async function apiBytes(path, bytes, contentType, headers){
   const opts = {method:"POST", headers:Object.assign({}, headers || {}), body:bytes, credentials:"same-origin"};
   opts.headers["Content-Type"] = contentType;
-  const resp = await fetch(path, opts);
-  if(resp.status === 401){ sessionEnded(); throw new Error("unauthorized"); }
-  if(!resp.ok) throw new Error((await resp.text()).trim() || String(resp.status));
-  return resp.json();
+  return panelRequest(path, opts, {sessionRequired:true});
 }
 
 /* ---------- auth ---------- */
 async function boot(){
   let sess = {authenticated:false, basic:false, sso:false};
-  try { sess = await fetch("/api/v1/session", {credentials:"same-origin"}).then(r => r.json()); } catch(e){}
+  try { sess = await panelRequest("/api/v1/session", {credentials:"same-origin"}); } catch(e){}
   me = sess;
   $("pwform").style.display = sess.basic ? "block" : "none";
   $("ssoblock").style.display = sess.sso ? "block" : "none";
@@ -509,10 +538,9 @@ async function boot(){
 /* The token is exchanged for a session cookie the page cannot read; the page
    keeps no copy of it. */
 async function signInWithToken(value){
-  const out = await fetch("/api/v1/session/token", {method:"POST", credentials:"same-origin",
-    headers:{"Content-Type":"application/json"}, body: JSON.stringify({token: value})});
-  if(!out.ok) throw new Error((await out.text()).trim() || out.status);
-  me = await fetch("/api/v1/session", {credentials:"same-origin"}).then(r => r.json());
+  await panelRequest("/api/v1/session/token", {method:"POST", credentials:"same-origin",
+    headers:{"Content-Type":"application/json"}, body: JSON.stringify({token: value})}, {ignoreBody:true});
+  me = await panelRequest("/api/v1/session", {credentials:"same-origin"});
 }
 function showLogin(){ $("login").style.display="flex"; $("shell").style.display="none"; }
 /* A request refused after a sign-in means the session ended: it expired, its
@@ -525,11 +553,10 @@ async function doLogin(ev){
   ev.preventDefault();
   $("loginErr").textContent = "";
   try {
-    const out = await fetch("/api/v1/login", {method:"POST", credentials:"same-origin",
+    await panelRequest("/api/v1/login", {method:"POST", credentials:"same-origin",
       headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({username: $("lu").value.trim(), password: $("lp").value})});
-    if(!out.ok) throw new Error((await out.text()).trim() || out.status);
-    me = await fetch("/api/v1/session", {credentials:"same-origin"}).then(r => r.json());
+      body: JSON.stringify({username: $("lu").value.trim(), password: $("lp").value})}, {ignoreBody:true});
+    me = await panelRequest("/api/v1/session", {credentials:"same-origin"});
     enterApp();
   } catch(e){ $("loginErr").textContent = e.message; }
   return false;
@@ -665,7 +692,7 @@ async function setPause(paused){
       // then does the name go in the URL.
       try { await api("/api/v1/pause","DELETE",null,{"X-KubeNeuron-Actor": encodeURIComponent(actor())}); }
       catch(e){
-        if(e.status !== 400 || e.message !== "actor is required with the static operator token") throw e;
+        if(!e.actorRequired) throw e;
         await api("/api/v1/pause?actor="+encodeURIComponent(actor()),"DELETE");
       }
     }

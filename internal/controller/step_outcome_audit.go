@@ -65,7 +65,7 @@ func (c *Controller) flushPendingStepAudit(ctx context.Context, inc *types.Incid
 	for _, entry := range p.entries {
 		entry.Time = time.Now()
 		if err := c.store.AppendAudit(ctx, entry); err != nil {
-			c.log.Error("step outcome audit append failed", "incident", inc.ID, "step", step.Name, "err", err)
+			c.log.Error("step outcome audit append failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
 			return
 		}
 	}
@@ -78,6 +78,6 @@ func outcomeNotRecordedHandover(inc *types.Incident, step *playbook.Step, err er
 		What:        fmt.Sprintf("KubeNeuron ran step %s (%s) on node %s but could not write its outcome to the incident history. KubeNeuron does not go on to the next step.", step.Name, step.Action, inc.Target.Node),
 		Check:       "Check in the cloud provider whether the node's machine was replaced or recreated, and whether the node is Ready. After you handle it, run",
 		Command:     resolveCommand(inc.ID),
-		auditParams: map[string]string{"cause": "step outcome not recorded: " + err.Error()},
+		auditParams: map[string]string{"cause": "step outcome not recorded: " + failedStepResult(err)},
 	}
 }

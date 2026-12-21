@@ -44,19 +44,19 @@ func (s *Server) handleTokenLogin(w http.ResponseWriter, r *http.Request) {
 	if err := decodeSignIn(r.Body, &req); err != nil {
 		switch {
 		case errors.As(err, new(*http.MaxBytesError)):
-			http.Error(w, "sign-in request is too large", http.StatusRequestEntityTooLarge)
+			writeAPIError(w, "sign-in request is too large", http.StatusRequestEntityTooLarge)
 		case errors.Is(err, errSignInTrailingData):
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, errSignInTrailingData.Error(), http.StatusBadRequest)
 		case errors.Is(err, errSignInUnknownField):
-			http.Error(w, err.Error()+": send only token", http.StatusBadRequest)
+			writeAPIError(w, errSignInUnknownField.Error()+": send only token", http.StatusBadRequest)
 		default:
-			http.Error(w, "bad request", http.StatusBadRequest)
+			writeAPIError(w, "bad request", http.StatusBadRequest)
 		}
 		return
 	}
 	token := strings.TrimSpace(req.Token)
 	if token == "" {
-		http.Error(w, "token is required", http.StatusBadRequest)
+		writeAPIError(w, "token is required", http.StatusBadRequest)
 		return
 	}
 	source := remoteSource(r)
@@ -80,12 +80,12 @@ func (s *Server) handleTokenLogin(w http.ResponseWriter, r *http.Request) {
 	default:
 		metrics.AuthFailures.WithLabelValues("operator").Inc()
 		w.Header().Set("Retry-After", "1")
-		http.Error(w, "too many authentications in flight; try again", http.StatusServiceUnavailable)
+		writeAPIError(w, "too many authentications in flight; try again", http.StatusServiceUnavailable)
 		return
 	}
 	if s.authLimiter.blocked(source) && s.negativeAuth.seen(credKey) {
 		metrics.AuthFailures.WithLabelValues("operator").Inc()
-		http.Error(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
+		writeAPIError(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), agentAuthenticationTimeout)
@@ -119,7 +119,7 @@ func (s *Server) refuseTokenLogin(w http.ResponseWriter, source, credKey string,
 		slog.Warn("operator token sign-in failed", "remote", source, "status", status)
 	}
 	if s.authLimiter.blocked(source) {
-		http.Error(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
+		writeAPIError(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
 		return
 	}
 	refuseOperatorAuthentication(w, err, status)

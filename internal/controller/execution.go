@@ -132,7 +132,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 			c.deferStepFor(inc, step, metrics.DeferRecoveryUnavailable, holdCause{health: health})
 			key := fmt.Sprintf("cloud-admission-hold/%s/%s/%d/%s", inc.ID, step.Name, inc.StepIndex, err.Error())
 			if c.logOnce.first(key) {
-				c.log.Info("cloud recovery held before step admission", "incident", inc.ID, "step", step.Name, "reason", err.Error())
+				c.log.Info("cloud recovery held before step admission", "incident", inc.ID, "step", step.Name, "reason", stepLogError(err))
 			}
 			return c.holdAtAdmission(ctx, inc, err)
 		}
@@ -221,6 +221,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	// destructive action, which is the opposite of fail-closed remediation.
 	if err := c.allowAcceleratorStep(ctx, inc, step); err != nil {
 		if errors.Is(err, errResetTargetUnattributed) {
+			c.log.Warn("reset target missing", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
 			// Structural and permanent, not missing evidence: an empty GPU UUID can
 			// never be filled in by a later report, so a per-device reset here can
 			// never succeed. Fail closed to a human with the reason rather than
@@ -229,7 +230,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 				What:        fmt.Sprintf("KubeNeuron did not start the reset in step %s: the incident does not identify the device on node %s.", step.Name, inc.Target.Node),
 				Check:       "Identify the faulty device on the node, and check whether earlier steps of this incident left the node cordoned or drained. After you handle it by hand, run",
 				Command:     resolveCommand(inc.ID),
-				auditParams: map[string]string{"cause": err.Error()},
+				auditParams: map[string]string{"cause": errResetTargetUnattributed.Error()},
 			})
 		}
 		// Nor is a fresh report that the node offers no GPU reset: that is an
@@ -273,9 +274,10 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		if time.Since(inc.StateChangedAt) < c.verifyEvidenceDeadline(ctx) {
 			c.deferStepFor(inc, step, metrics.DeferAcceleratorEvidence, holdCause{undecided: true})
 			c.log.Info("accelerator capability gate denied step, will hold",
-				"incident", inc.ID, "step", step.Name, "reason", err.Error())
+				"incident", inc.ID, "step", step.Name, "reason", stepLogError(err))
 			return nil
 		}
+		c.log.Warn("reset evidence deadline expired", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
 		c.deferStep(inc, step, metrics.DeferAcceleratorEvidence)
 		return c.quarantine(ctx, inc, resetEvidenceHandover(inc, step, err, c.nodeAgentRefusal(ctx, inc.Target.Node)))
 	}
@@ -389,6 +391,14 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 // the engine snapshot that admitted the step.
 func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *types.Incident, step *playbook.Step) {
 	result, err := c.executeStep(ctx, inc, step)
+	// Even if the outcome write below fails, retain the original cause.
+	if err != nil {
+		if errors.Is(err, errNodePaused) || errors.Is(err, errCloudRecoveryUnavailable) || errors.Is(err, errSuccessorDeletePending) {
+			c.log.Info("step held", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
+		} else if !errors.Is(err, cloud.ErrIdentityChanged) && !bundleScriptMissing(step, result) {
+			c.log.Warn("step failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
+		}
+	}
 	// A step held on a paused node before any agent took its action did not
 	// run, so it records no outcome.
 	if errors.Is(err, errNodePaused) {
@@ -408,9 +418,9 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		outcome.Time = time.Now()
 		outcome.Params = map[string]string{"action_id": actionID(inc)}
 		if auditErr := c.store.AppendAudit(ctx, outcome); auditErr != nil {
-			c.log.Error("step outcome audit append failed", "incident", inc.ID, "step", step.Name, "err", auditErr)
+			c.log.Error("step outcome audit append failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(auditErr))
 			if qErr := c.quarantine(ctx, inc, outcomeNotRecordedHandover(inc, step, auditErr)); qErr != nil {
-				c.log.Error("handing over a step without its outcome failed", "incident", inc.ID, "err", qErr)
+				c.log.Error("handing over a step without its outcome failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(qErr))
 			}
 			return
 		}
@@ -429,7 +439,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 	}
 	if errors.Is(err, cloud.ErrIdentityChanged) {
 		if closeErr := c.supersedeCloudTarget(ctx, inc, err); closeErr != nil {
-			c.log.Error("cloud target supersede failed", "incident", inc.ID, "err", closeErr)
+			c.log.Error("cloud target supersede failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(closeErr))
 		}
 		return
 	}
@@ -440,8 +450,8 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		if errors.Is(err, errSuccessorDeletePending) {
 			held = errSuccessorDeletePending.Error()
 		}
-		if holdErr := c.transition(ctx, inc, types.StateEvaluating, "system", step.Name, held, withDetail(step.Params, err.Error())); holdErr != nil {
-			c.log.Error("cloud recovery hold transition failed", "incident", inc.ID, "err", holdErr)
+		if holdErr := c.transition(ctx, inc, types.StateEvaluating, "system", step.Name, held, withDetail(step.Params, stepFailureDetail(err))); holdErr != nil {
+			c.log.Error("cloud recovery hold transition failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(holdErr))
 		}
 		return
 	}
@@ -457,7 +467,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 			next = types.StateVerifying
 		}
 		if tErr := c.transitionWithRepairStep(ctx, inc, next, "system", step.Name, types.NoBundleScriptMessage, withDetail(step.Params, ""), "", true); tErr != nil {
-			c.log.Error("transition after a refused bundle failed", "incident", inc.ID, "err", tErr)
+			c.log.Error("transition after a refused bundle failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(tErr))
 		}
 		return
 	}
@@ -470,24 +480,23 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		// idleGuardStopped. The metric asks the narrower question.
 		stopped := idleGuardStopped(step)
 		c.recordIdleRefusal(inc, step, result)
-		c.log.Warn("step failed", "incident", inc.ID, "step", step.Name, "err", err)
 		failed := &types.AuditEntry{
 			IncidentID: inc.ID, FromState: inc.State, ToState: inc.State,
 			Actor: "system", Action: step.Name, Result: types.FailedStepPrefix + failedStepResult(err), DryRun: inc.DryRun,
-			Params: withDetail(nil, err.Error()),
+			Params: withDetail(nil, stepFailureDetail(err)),
 		}
 		if pending != nil {
 			pending.entries = append(pending.entries, failed)
 		} else {
 			failed.Time = time.Now()
 			if auditErr := c.store.AppendAudit(ctx, failed); auditErr != nil {
-				c.log.Error("audit append failed", "incident", inc.ID, "err", auditErr)
+				c.log.Error("audit append failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(auditErr))
 			}
 		}
 		var kept keptLateSuccessor
 		if errors.As(err, &kept) {
 			if qErr := c.quarantine(ctx, inc, kept.handover); qErr != nil {
-				c.log.Error("handing over a kept successor failed", "incident", inc.ID, "err", qErr)
+				c.log.Error("handing over a kept successor failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(qErr))
 			}
 			return
 		}
@@ -498,12 +507,12 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 				// replacement does not care whether the node is rebooting.
 				// The incident keeps the node's claim while it escalates.
 				if escErr := c.escalateAfterStep(ctx, inc, errorFailure("step "+step.Name+" failed", err, cloudMachine(inc, step.Action)), false); escErr != nil {
-					c.log.Error("escalation failed", "incident", inc.ID, "err", escErr)
+					c.log.Error("escalation failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(escErr))
 				}
 				return
 			}
 			if qErr := c.quarantine(ctx, inc, outcomeUnknownHandover(inc, step, err, c.nodeAgentRefusal(ctx, inc.Target.Node))); qErr != nil {
-				c.log.Error("device action handoff failed", "incident", inc.ID, "err", qErr)
+				c.log.Error("device action handoff failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(qErr))
 			}
 			return
 		}
@@ -513,7 +522,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 			// would answer that with a more disruptive step. The agent did
 			// answer, so the node's repair step is released.
 			if qErr := c.quarantineAfterStep(ctx, inc, h, true); qErr != nil {
-				c.log.Error("quarantine after a refused device step failed", "incident", inc.ID, "err", qErr)
+				c.log.Error("quarantine after a refused device step failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(qErr))
 			}
 			return
 		}
@@ -523,7 +532,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 			if qErr := c.quarantine(ctx, inc, dcgmDiagnosticHandover(inc,
 				fmt.Sprintf("KubeNeuron stopped after step %s on node %s: the DCGM diagnostic did not start because the agent has no DCGM client, so the step is not counted as a failed repair.", step.Name, inc.Target.Node),
 				"the agent refused run_diag: "+types.RefusalNoDCGMClient)); qErr != nil {
-				c.log.Error("quarantine after a diagnostic that did not start failed", "incident", inc.ID, "err", qErr)
+				c.log.Error("quarantine after a diagnostic that did not start failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(qErr))
 			}
 			return
 		}
@@ -534,19 +543,17 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 			// on the device would be answered by reaching for something more
 			// destructive. That inverts the guard into a trigger.
 			//
-			// Whether to end somebody's running job is a human's call, so the
-			// incident is handed over with the holders named in the audit
-			// trail. The node keeps whatever cordon the ladder already applied,
-			// so nothing new lands on it while the decision is pending.
-			reason := fmt.Sprintf("%s did not clear the device (%v); automation stops here "+
-				"rather than escalating to a more destructive step", step.Name, err)
+			// The handover records the same safe detail as the failed step.
+			// The agent's error can name processes running on the device.
+			reason := fmt.Sprintf("%s did not clear the device (%s); automation stops here "+
+				"rather than escalating to a more destructive step", step.Name, stepFailureDetail(err))
 			if qErr := c.quarantine(ctx, inc, handover{
 				What:        fmt.Sprintf("KubeNeuron stopped after step %s: its check did not confirm that the device is idle, so the next, more disruptive step was not run.", step.Name),
 				Check:       fmt.Sprintf("Check what is running on the device of node %s, whether the idle check itself works, and whether earlier steps of this incident left the node cordoned or drained. After you handle the device by hand, run", inc.Target.Node),
 				Command:     resolveCommand(inc.ID),
 				auditParams: map[string]string{"cause": reason},
 			}); qErr != nil {
-				c.log.Error("quarantine after an idle refusal failed", "incident", inc.ID, "err", qErr)
+				c.log.Error("quarantine after an idle refusal failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(qErr))
 			}
 			return
 		}
@@ -555,7 +562,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		device, guarded := repairStepScope(step.Action)
 		completed := device && guarded && result != nil
 		if escErr := c.escalateAfterStep(ctx, inc, errorFailure("step "+step.Name+" failed", err, cloudMachine(inc, step.Action)), completed); escErr != nil {
-			c.log.Error("escalation failed", "incident", inc.ID, "err", escErr)
+			c.log.Error("escalation failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(escErr))
 		}
 		return
 	}
@@ -589,7 +596,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		Message: stepDoneMessage(step.Name, output != "", inc.ID),
 	})
 	if err := c.transitionWithRepairStep(nctx, inc, next, "system", step.Name, note, withDetail(step.Params, detail), "", true); err != nil {
-		c.log.Error("post-step transition failed", "incident", inc.ID, "err", err)
+		c.log.Error("post-step transition failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
 		return
 	}
 	if notifyErr := c.sendNotice(ctx, notice); notifyErr != nil {
@@ -629,7 +636,7 @@ func (c *Controller) hasRecordedAcceleratorStackQuiesce(ctx context.Context, inc
 	}
 	nodes, err := controller.QuiescedNodes(ctx)
 	if err != nil {
-		c.log.Warn("cannot verify accelerator-stack quiesce for compensating restore", "node", inc.Target.Node, "err", err)
+		c.log.Warn("cannot verify accelerator-stack quiesce for compensating restore", "node", inc.Target.Node, "err", stepLogError(err))
 		return false
 	}
 	for _, quiesced := range nodes {
@@ -886,7 +893,7 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 	// in is told and given a bounded deadline, then drained or evicted exactly
 	// as before. On a disabled policy (the default) it is a single boolean.
 	if c.successorStep(ctx, inc, step) {
-		if err := c.awaitSuccessor(ctx, inc); err != nil {
+		if err := c.awaitSuccessor(ctx, inc, step.Name); err != nil {
 			return nil, stepNotStarted{err}
 		}
 	}
@@ -897,7 +904,7 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 	var evictSet []platform.Workload
 	if op == "evict_gpu_workload" {
 		var err error
-		if evictSet, err = c.gpuWorkloads(ctx, inc, node); err != nil {
+		if evictSet, err = c.gpuWorkloads(ctx, inc, node, step.Name); err != nil {
 			return nil, err
 		}
 	}
@@ -915,7 +922,7 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 		}
 		return okResult(inc, "cordoned "+node), nil
 	case "uncordon":
-		return c.uncordonForIncident(ctx, inc, node, reason)
+		return c.uncordonForIncident(ctx, inc, node, reason, step.Name)
 	case "drain":
 		err := c.platform.Drain(ctx, node, platform.DrainOptions{
 			// The POD's own grace period, not ours.
@@ -1020,12 +1027,12 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 // GPU use resolved by resolveGPUClaims, which fails the step on a claim it
 // cannot read: "no accelerator workloads" must not be said of a pod that may
 // hold the GPU.
-func (c *Controller) gpuWorkloads(ctx context.Context, inc *types.Incident, node string) ([]platform.Workload, error) {
+func (c *Controller) gpuWorkloads(ctx context.Context, inc *types.Incident, node, step string) ([]platform.Workload, error) {
 	workloads, err := c.platform.NodeWorkloads(ctx, node)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := c.resolveGPUClaims(ctx, inc, node, "evict_gpu_workload", workloads, true); err != nil {
+	if _, err := c.resolveGPUClaims(ctx, inc, node, step, workloads, true); err != nil {
 		return nil, err
 	}
 	return workloads, nil
@@ -1057,8 +1064,13 @@ func (c *Controller) resolveGPUClaims(ctx context.Context, inc *types.Incident, 
 		}
 		claimErr := &platform.ClaimReadError{Reason: "read-failed", Err: err}
 		typed := errors.As(err, &claimErr)
-		c.log.Warn(reader+" could not read a resource claim",
-			"incident", inc.ID, "node", node, "pod", w.Namespace+"/"+w.Name, "claim", claimErr.Claim, "error", claimErr.Err)
+		log := c.log
+		if failClosed {
+			log = log.With("step", reader)
+			reader = "evict_gpu_workload"
+		}
+		log.Warn(reader+" could not read a resource claim",
+			"incident", inc.ID, "node", node, "pod", w.Namespace+"/"+w.Name, "claim", claimErr.Claim, "error", stepLogError(claimErr.Err))
 		if failClosed && !typed {
 			return nil, fmt.Errorf("cannot tell whether pod %s/%s holds a GPU: its resource claims could not be read (%s); nothing was evicted",
 				w.Namespace, w.Name, claimErr.Reason)
@@ -1149,7 +1161,7 @@ func (c *Controller) cordonForIncident(ctx context.Context, inc *types.Incident,
 // A step that hands its hold back while somebody else keeps the node cordoned
 // has done its whole job, so this succeeds and says what happened rather than
 // failing a playbook that has nothing left to do.
-func (c *Controller) uncordonForIncident(ctx context.Context, inc *types.Incident, node, reason string) (*types.ActionResult, error) {
+func (c *Controller) uncordonForIncident(ctx context.Context, inc *types.Incident, node, reason, step string) (*types.ActionResult, error) {
 	// Both names this incident may be recorded under: its own ID, and — for a
 	// cordon it placed before the upgrade that introduced owner sets — the reason
 	// that build wrote instead of an owner.
@@ -1166,7 +1178,7 @@ func (c *Controller) uncordonForIncident(ctx context.Context, inc *types.Inciden
 		// leaves the node cordoned for certain: one that got no answer may
 		// have landed, so the log line claims neither.
 		c.log.Warn("releasing this incident's cordon failed",
-			"incident", inc.ID, "node", node, "err", err)
+			"incident", inc.ID, "node", node, "step", step, "err", stepLogError(err))
 		if errors.Is(err, platform.ErrNodeChangeRefused) {
 			return nil, nodeStaysCordoned{node: node}
 		}
@@ -1366,7 +1378,7 @@ func outcomeUnknownHandover(inc *types.Incident, step *playbook.Step, err error,
 		What:        fmt.Sprintf("KubeNeuron requested %s on a device of node %s but cannot confirm whether it ran%s", step.Action, inc.Target.Node, ran),
 		Check:       "Before anything is repeated, compare the action in the incident history with the actual state of the device on that node. Then run",
 		Command:     resolveCommand(inc.ID),
-		auditParams: map[string]string{"cause": err.Error()},
+		auditParams: map[string]string{"cause": "step " + step.Name + " outcome unknown: " + failedStepResult(err)},
 	}
 	if step.Action == "agent.reboot" {
 		h.What = fmt.Sprintf("KubeNeuron asked the agent to reboot node %s in step %s but cannot confirm whether the reboot ran%s The next step was not run, and KubeNeuron starts no other repair on this node until you resolve this incident or the node comes back with a new boot ID.", inc.Target.Node, step.Name, ran)
@@ -1387,7 +1399,7 @@ func resetEvidenceHandover(inc *types.Incident, step *playbook.Step, err error, 
 		What:        fmt.Sprintf("KubeNeuron did not start the reset in step %s: before the deadline it did not get the device information it needs from node %s.", step.Name, inc.Target.Node),
 		Check:       "Check that the KubeNeuron agent on the node is running and reports the device, and whether earlier steps of this incident left the node cordoned or drained. After you handle the device by hand, run",
 		Command:     resolveCommand(inc.ID),
-		auditParams: map[string]string{"cause": "accelerator reset evidence still unavailable past the evidence deadline: " + err.Error()},
+		auditParams: map[string]string{"cause": "accelerator reset evidence still unavailable past the evidence deadline: " + failedStepResult(err)},
 	}
 	if cause := inventory.StartRefusalCause(refusal); cause != "" {
 		h.What = fmt.Sprintf("KubeNeuron did not run step %s on node %s: the agent there does not start because %s.", step.Name, inc.Target.Node, cause)
@@ -1428,7 +1440,7 @@ func (c *Controller) escalate(ctx context.Context, inc *types.Incident, reason f
 	return c.escalateAfterStep(ctx, inc, reason, false)
 }
 
-// escalateAfterStep keeps the full reason in the audit's detail; the result
+// escalateAfterStep keeps the classified reason in the audit's detail; the result
 // and the channels get only its own sentence.
 func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident, reason failure, completed bool) error {
 	if inc.Attempt >= maxEscalationAttempts {
@@ -1439,7 +1451,7 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 				What:        fmt.Sprintf("KubeNeuron stopped automatic repair after %d attempts.", inc.Attempt),
 				Check:       "Review the steps recorded in this incident and check whether the affected node still needs repair. Then run",
 				Command:     resolveCommand(inc.ID),
-				auditParams: map[string]string{"cause": reason.full},
+				auditParams: map[string]string{"cause": reason.cause()},
 			}), completed)
 	}
 	next, ok := c.runtimeConfig(ctx).Engine.Escalation(inc.Playbook)
@@ -1448,7 +1460,7 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 			What:        fmt.Sprintf("KubeNeuron could not continue the repair: no next playbook is configured after playbook %s.", inc.Playbook),
 			Check:       "Review the last step in the incident and check whether the affected node needs further repair. Then run",
 			Command:     resolveCommand(inc.ID),
-			auditParams: map[string]string{"cause": reason.full},
+			auditParams: map[string]string{"cause": reason.cause()},
 		}), completed)
 	}
 	previous := inc.Playbook
@@ -1460,7 +1472,7 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 		Message: fmt.Sprintf("escalated to playbook %s: %s", next.Name, reason.withDetails(inc.ID)),
 	})
 	if err := c.transitionWithRepairStep(nctx, inc, types.StateEvaluating, "system", "escalate",
-		fmt.Sprintf("%s; escalating %s -> %s (attempt %d)", reason.said, previous, next.Name, inc.Attempt), withDetail(nil, reason.detail()), "", completed); err != nil {
+		fmt.Sprintf("%s; escalating %s -> %s (attempt %d)", reason.said, previous, next.Name, inc.Attempt), withDetail(nil, reason.auditDetail), "", completed); err != nil {
 		return err
 	}
 	// Counted once written: a refused write, as when the incident changed
@@ -1491,7 +1503,7 @@ func (c *Controller) ladderEnd(ctx context.Context, inc *types.Incident, reason 
 	}
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
-		c.log.Warn("reading the audit trail for the handover failed", "incident", inc.ID, "err", err)
+		c.log.Warn("reading the audit trail for the handover failed", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 		return h
 	}
 	// The outcome of the step that failed is not written yet: the handover's
@@ -1578,8 +1590,8 @@ func (c *Controller) quarantineAfterStep(ctx context.Context, inc *types.Inciden
 // is evaluated again once the pause is lifted; the transition withdraws its
 // action.
 func (c *Controller) holdOnPausedNode(ctx context.Context, inc *types.Incident, step *playbook.Step, err error) {
-	if holdErr := c.transition(ctx, inc, types.StateEvaluating, "system", step.Name, errNodePaused.Error(), withDetail(step.Params, err.Error())); holdErr != nil {
-		c.log.Error("node pause hold transition failed", "incident", inc.ID, "err", holdErr)
+	if holdErr := c.transition(ctx, inc, types.StateEvaluating, "system", step.Name, errNodePaused.Error(), withDetail(step.Params, stepFailureDetail(err))); holdErr != nil {
+		c.log.Error("node pause hold transition failed", "incident", inc.ID, "err", stepLogError(holdErr))
 	}
 }
 
@@ -1628,7 +1640,7 @@ func withDetail(params map[string]string, detail string) map[string]string {
 }
 
 // failedStepResult is what the audit's result says of a step's error:
-// KubeNeuron's own sentence for it, the error itself going to the detail.
+// KubeNeuron's own sentence for it, with no dependency text in the detail.
 func failedStepResult(err error) string {
 	if why := errorKind(err); why != "" {
 		return why

@@ -70,12 +70,12 @@ func (s *Server) handleCreateRuntimeContractQualification(w http.ResponseWriter,
 	}
 	actor, err := s.resolveActor(r, request.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	qualificationRequest, err := request.compile()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	qualificationRequest.IdempotencyKey = key
@@ -115,7 +115,7 @@ func (s *Server) handleListRuntimeContractQualifications(w http.ResponseWriter, 
 	}
 	options, err := operationalListOptions(r, true, types.ResourceRuntimeContractQualification)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	items, err := manager.ListRuntimeContractQualifications(r.Context(), options)
@@ -143,7 +143,7 @@ func (s *Server) handleObserveRuntimeContractQualification(w http.ResponseWriter
 	}
 	actor, err := s.resolveActor(r, request.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {

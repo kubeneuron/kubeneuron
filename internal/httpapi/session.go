@@ -237,10 +237,10 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, value sess
 func writeSessionError(w http.ResponseWriter, err error) {
 	if errors.Is(err, errTooManySessions) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(sessionSweepInterval/time.Second)))
-		http.Error(w, "too many sessions; try again later", http.StatusServiceUnavailable)
+		writeAPIError(w, "too many sessions; try again later", http.StatusServiceUnavailable)
 		return
 	}
-	http.Error(w, "session unavailable", http.StatusInternalServerError)
+	writeAPIError(w, "session unavailable", http.StatusInternalServerError)
 }
 
 // sessionCookieName is the name of the session cookie that counts for r.
@@ -318,7 +318,7 @@ func decodeSignIn(body io.Reader, v any) error {
 		return err
 	}
 	if err := ensureJSONEOF(dec); err != nil {
-		if jsonFeedback(err) {
+		if jsonFeedback(err) != "" {
 			return errSignInTrailingData
 		}
 		return err
@@ -333,7 +333,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.BasicAuthEnabled() {
-		http.Error(w, "password sign-in is not configured", http.StatusNotFound)
+		writeAPIError(w, "password sign-in is not configured", http.StatusNotFound)
 		return
 	}
 	if status, reason := s.checkSignIn(r); status != 0 {
@@ -349,13 +349,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err := decodeSignIn(r.Body, &req); err != nil {
 		switch {
 		case errors.As(err, new(*http.MaxBytesError)):
-			http.Error(w, "sign-in request is too large", http.StatusRequestEntityTooLarge)
+			writeAPIError(w, "sign-in request is too large", http.StatusRequestEntityTooLarge)
 		case errors.Is(err, errSignInTrailingData):
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, errSignInTrailingData.Error(), http.StatusBadRequest)
 		case errors.Is(err, errSignInUnknownField):
-			http.Error(w, err.Error()+": send only username and password", http.StatusBadRequest)
+			writeAPIError(w, errSignInUnknownField.Error()+": send only username and password", http.StatusBadRequest)
 		default:
-			http.Error(w, "bad request", http.StatusBadRequest)
+			writeAPIError(w, "bad request", http.StatusBadRequest)
 		}
 		return
 	}
@@ -382,7 +382,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-s.loginSlots }()
 	default:
 		w.Header().Set("Retry-After", "1")
-		http.Error(w, "too many sign-in attempts in flight", http.StatusServiceUnavailable)
+		writeAPIError(w, "too many sign-in attempts in flight", http.StatusServiceUnavailable)
 		return
 	}
 	actor := "user:" + strings.TrimSpace(req.Username)
@@ -394,10 +394,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// the user name: a password is sometimes typed into that field.
 		slog.Warn("operator password sign-in failed", "remote", source, "status", http.StatusUnauthorized)
 		if s.authLimiter.blocked(source) {
-			http.Error(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
+			writeAPIError(w, TooManyFailedAuthentications, http.StatusTooManyRequests)
 			return
 		}
-		http.Error(w, "invalid username or password", http.StatusUnauthorized)
+		writeAPIError(w, "invalid username or password", http.StatusUnauthorized)
 		return
 	}
 	if err := s.issueSession(w, r, session{actor: actor, method: "basic", passwordFingerprint: fingerprint}); err != nil {

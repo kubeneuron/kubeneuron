@@ -25,10 +25,8 @@ func TestRefusalTextEscapesWhatATerminalActsOn(t *testing.T) {
 	}
 }
 
-// A decoder error that quotes part of the request, an object key in a JSON
-// type error or a value in a YAML one, comes back in the refusal escaped and
-// on one line, still naming what was refused.
-func TestRefusalsEchoRequestTextEscaped(t *testing.T) {
+// A decoder refusal names the problem without copying keys or values.
+func TestRefusalsDoNotEchoDecoderText(t *testing.T) {
 	webhook := New(&recordingBackend{})
 	webhook.SetWebhookToken("hook")
 	operational, closeStore := newOperationalHTTPServer(t)
@@ -45,26 +43,31 @@ func TestRefusalsEchoRequestTextEscaped(t *testing.T) {
 		handler http.Handler
 		request *http.Request
 		quoted  string
+		want    string
 	}{{
 		name:    "alert label key",
 		handler: webhook.Routes(),
 		request: post("/api/v1/webhooks/alertmanager", "hook", "application/json", `{"alerts":[{"status":"firing","labels":{"node\u001b[2J\nX":1}}]}`),
 		quoted:  `node\x1b[2J\nX`,
+		want:    "a JSON value has the wrong type",
 	}, {
 		name:    "agent fault attribute key",
 		handler: authenticatedAgentRoutes(&recordingBackend{}),
 		request: post("/api/v1/events", "", "application/json", `{"node":"node-a","fault":{"vendor":"nvidia","source":"x","code":"y","attributes":{"k\u001b]0;t\u0007":2}}}`),
 		quoted:  `k\x1b]0;t\a`,
+		want:    "a JSON value has the wrong type",
 	}, {
 		name:    "autonomy plan selector key",
 		handler: operational,
 		request: post("/api/v1/autonomy/plans", "secret", "application/json", `{"actor":"alice","selector":{"pool\u202e":1}}`),
 		quoted:  `pool\u202e`,
+		want:    "a JSON value has the wrong type",
 	}, {
 		name:    "candidate YAML value",
 		handler: operational,
 		request: post("/api/v1/candidates?actor=alice", "secret", "application/yaml", `"\e[2J\nX"`),
 		quoted:  "`\\x1b[2J\\nX`",
+		want:    "candidate schema:",
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
@@ -73,8 +76,8 @@ func TestRefusalsEchoRequestTextEscaped(t *testing.T) {
 				t.Fatalf("status = %d, want 400; answer %q", rec.Code, rec.Body.String())
 			}
 			requireSafeRefusal(t, rec)
-			if !strings.Contains(rec.Body.String(), tc.quoted) {
-				t.Fatalf("refusal %q does not quote %s", rec.Body.String(), tc.quoted)
+			if strings.Contains(rec.Body.String(), tc.quoted) || !strings.Contains(rec.Body.String(), tc.want) {
+				t.Fatalf("unclassified refusal %q or echoed input %s", rec.Body.String(), tc.quoted)
 			}
 		})
 	}

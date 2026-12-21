@@ -157,7 +157,7 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 		reason := fmt.Sprintf("circuit breaker: %d of %d nodes in the pool are unhealthy, above %d%%",
 			len(unhealthy), members, auto.MaxUnhealthyPercent)
 		if err := c.tripBreaker(ctx, pol, inc, reason); err != nil {
-			c.log.Error("recording the circuit breaker trip failed", "policy", pol.Name, "err", err)
+			c.log.Error("recording the circuit breaker trip failed", "policy", pol.Name, "err", stepLogError(err))
 		}
 		return policyPark, reason
 	}
@@ -463,7 +463,7 @@ func (c *Controller) logOnceStepUnavailable(inc *types.Incident, step *playbook.
 		c.log.Warn("step held: recovery unavailable", "incident", inc.ID, "step", step.Name, "reason", reason)
 	}
 	if err := c.recordRecoveryDenied(context.Background(), inc, step.Name+": "+reason); err != nil {
-		c.log.Error("recovery-unavailable audit append failed", "incident", inc.ID, "err", err)
+		c.log.Error("recovery-unavailable audit append failed", "incident", inc.ID, "err", stepLogError(err))
 	}
 }
 

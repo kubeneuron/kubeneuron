@@ -57,6 +57,8 @@ func TestANodePausedMidStepWithdrawsTheActionNoAgentTook(t *testing.T) {
 		c, _ := f.controller()
 		ctx, stop := context.WithCancel(context.Background())
 		defer func() { stop(); f.dead(c) }()
+		logs := &jsonLog{}
+		c.log = logs.logger()
 		id := f.startStep(ctx, c)
 
 		f.setNodePause(c, true)
@@ -65,6 +67,7 @@ func TestANodePausedMidStepWithdrawsTheActionNoAgentTook(t *testing.T) {
 		if a := f.action(id); !a.Cancelled || a.Attempts != 0 {
 			t.Fatalf("action = %+v, want withdrawn untaken", a)
 		}
+		logs.requireStepCause(t, "inc-rig", "diag", errNodePaused.Error())
 		held := f.entries("diag")
 		if last := held[len(held)-1]; last.ToState != types.StateEvaluating || last.Result != errNodePaused.Error() {
 			t.Fatalf("last step entry = %+v, want the pause hold", last)

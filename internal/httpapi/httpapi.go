@@ -292,23 +292,31 @@ const (
 	UnavailableWorkflowStore       = "workflow-store-unusable"
 )
 
+// writeAPIError marks plain text the panel can show to an operator.
+// Use it only for controller-authored guidance. Pass service errors
+// through writeOwnError before marking the response.
+func writeAPIError(w http.ResponseWriter, message string, status int) {
+	w.Header().Set("KubeNeuron-Error", "v1")
+	http.Error(w, message, status)
+}
+
 // TooManyFailedAuthentications is the 429 body after repeated failed sign-ins
 // from one address; kubeneuronctl recognises it to explain the wait.
 const TooManyFailedAuthentications = "too many failed authentication attempts"
 
 func writeStandby(w http.ResponseWriter) {
 	w.Header().Set(UnavailableHeader, UnavailableStandby)
-	http.Error(w, "standby: not the elected leader", http.StatusServiceUnavailable)
+	writeAPIError(w, "standby: not the elected leader", http.StatusServiceUnavailable)
 }
 
 func writeOperatorAPIDisabled(w http.ResponseWriter) {
 	w.Header().Set(UnavailableHeader, UnavailableOperatorAPIDisabled)
-	http.Error(w, "operator API disabled: no API token configured", http.StatusServiceUnavailable)
+	writeAPIError(w, "operator API disabled: no API token configured", http.StatusServiceUnavailable)
 }
 
 func writeStoreUnusable(w http.ResponseWriter) {
 	w.Header().Set(UnavailableHeader, UnavailableWorkflowStore)
-	http.Error(w, storeschema.APIBody, http.StatusServiceUnavailable)
+	writeAPIError(w, storeschema.APIBody, http.StatusServiceUnavailable)
 }
 
 // requireLeader admits a request on the leader while its store is usable.
@@ -1159,22 +1167,20 @@ func (s *Server) handleActionResult(w http.ResponseWriter, r *http.Request) {
 func writeJSONDecodeError(w http.ResponseWriter, prefix string, err error) {
 	var maxBytesErr *http.MaxBytesError
 	if errors.As(err, &maxBytesErr) {
-		http.Error(w, prefix+": "+err.Error(), http.StatusRequestEntityTooLarge)
+		writeAPIError(w, prefix+": request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	if !jsonFeedback(err) {
+	feedback := jsonFeedback(err)
+	if feedback == "" {
 		slog.Warn("request body could not be read", "err", err)
-		http.Error(w, prefix+": the request body could not be read", http.StatusBadRequest)
+		writeAPIError(w, prefix+": the request body could not be read", http.StatusBadRequest)
 		return
 	}
-	http.Error(w, prefix+": "+refusalText(err), http.StatusBadRequest)
+	writeAPIError(w, prefix+": "+feedback, http.StatusBadRequest)
 }
 
-// refusalText is err's text for a plain-text refusal. A decoder's error can
-// carry part of the request as it was sent, such as an object key in a JSON
-// type error or a value in a YAML one. Every character in the text that a
-// terminal or a log reader acts on, a line break included, is written as its
-// Go escape, so the refusal is one line that echoes nothing unescaped.
+// refusalText escapes control characters in application-authored guidance
+// that includes a public field, such as a class or an object name.
 func refusalText(err error) string {
 	text := err.Error()
 	var escaped strings.Builder
@@ -1194,20 +1200,28 @@ func refusalText(err error) string {
 	return escaped.String()
 }
 
-// jsonFeedback reports whether a decode error says what is wrong with the
-// JSON itself: its syntax, a value of the wrong type, an unknown field, an
-// end too early or a second value after the first.
-func jsonFeedback(err error) bool {
+// jsonFeedback classifies the failure without returning the decoder's text.
+// A body reader can also supply a JSON-looking error, including a quoted key.
+func jsonFeedback(err error) string {
 	var syntax *json.SyntaxError
 	var typeErr *json.UnmarshalTypeError
 	switch {
-	case errors.As(err, &syntax), errors.As(err, &typeErr),
-		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, errMultipleJSONValues):
-		return true
+	case errors.As(err, &typeErr):
+		if typeErr.Field == "requirements.min_duration" {
+			return "requirements.min_duration must be a positive Go duration string"
+		}
+		return "a JSON value has the wrong type"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "incomplete JSON body"
+	case errors.Is(err, errMultipleJSONValues):
+		return "multiple JSON values"
+	case strings.HasPrefix(err.Error(), "json: unknown field "):
+		return "unknown field in JSON body"
+	case errors.As(err, &syntax), strings.HasPrefix(err.Error(), "json: "):
+		return "invalid JSON body"
+	default:
+		return ""
 	}
-	// encoding/json writes its other errors, as an unknown field, with this
-	// prefix.
-	return strings.HasPrefix(err.Error(), "json: ")
 }
 
 var errMultipleJSONValues = errors.New("multiple JSON values")

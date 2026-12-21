@@ -55,9 +55,9 @@ var leaks = []string{poison, "://", "/subscriptions/", "projects/", "arn:", "i-0
 // it by contract, so "://" alone is not one.
 var payloadLeaks = []string{poison, "/subscriptions/0000", "projects/proj-123", "arn:aws", "i-0abc", "GPU-6f1c", "1324021000123"}
 
-// requireCleanChannels checks the notifications of incident id, and that its
-// audit kept the error when audited.
-func requireCleanChannels(t *testing.T, notifier *recordingNotifier, st *sqlite.Store, id string, audited bool) {
+// requireCleanChannels checks the notifications of incident id, and that only
+// successful step output can retain the fixture text in the audit.
+func requireCleanChannels(t *testing.T, notifier *recordingNotifier, st *sqlite.Store, id string, keepOutput bool) {
 	t.Helper()
 	notifier.mu.Lock()
 	events := append([]notify.NotifyEvent(nil), notifier.events...)
@@ -81,17 +81,14 @@ func requireCleanChannels(t *testing.T, notifier *recordingNotifier, st *sqlite.
 			}
 		}
 	}
-	if !audited {
-		return
-	}
 	found := false
 	for _, e := range trail(t, st, id) {
 		if strings.Contains(e.Result, poison) || strings.Contains(fmt.Sprint(e.Params), poison) {
 			found = true
 		}
 	}
-	if !found {
-		t.Errorf("the audit lost the error%s", dump(trail(t, st, id)))
+	if found != keepOutput {
+		t.Errorf("audit contains marker = %v, want %v%s", found, keepOutput, dump(trail(t, st, id)))
 	}
 }
 
@@ -126,8 +123,8 @@ func (a poisonedActuator) Execute(_ context.Context, node types.Node, act types.
 }
 
 // Every path that tells the channels why the ladder moved on or holds is fed
-// an error that a cloud or an agent could write. None of it reaches a
-// notification; all of it stays in the audit. TestChannelTextIsOurOwn keeps
+// an error that a cloud or an agent could write. Neither a notification nor
+// the failed step may carry that text. TestChannelTextIsOurOwn keeps
 // a new path from building its text from an error.
 func TestChannelsGetNoErrorText(t *testing.T) {
 	for provider, text := range poisonedText {
@@ -140,7 +137,7 @@ func TestChannelsGetNoErrorText(t *testing.T) {
 			if !notifier.hasMessage("escalated to playbook") || !notifier.hasMessage(detailsHint(id)) {
 				t.Fatalf("no escalation that points to the details: %+v", notifier.events)
 			}
-			requireCleanChannels(t, notifier, st, id, true)
+			requireCleanChannels(t, notifier, st, id, false)
 		})
 		t.Run(provider+"/a step that succeeded", func(t *testing.T) {
 			c, st, notifier := walkFixture(t, false)
@@ -237,6 +234,8 @@ func recycleRefusalFixture(t *testing.T, checkErr error) (*Controller, *sqlite.S
 	notifier := &recordingNotifier{}
 	c := New(st, st, engine, safety.NewGate(safety.Limits{MaxConcurrentRemediations: 4, MaxConcurrentReboots: 1}),
 		nil, p, nil, notifier, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	logs := &jsonLog{}
+	c.log = logs.logger()
 	ctx := context.Background()
 	inc := &types.Incident{
 		ID: "inc-recycle", Target: types.Target{Node: "node-a"}, CloudIdentity: recycleTestPin(),
@@ -249,6 +248,7 @@ func recycleRefusalFixture(t *testing.T, checkErr error) (*Controller, *sqlite.S
 	if err := c.advanceEvaluating(ctx, inc); err != nil {
 		t.Fatal(err)
 	}
+	logs.requireStepCause(t, inc.ID, "recycle", stepLogError(checkErr))
 	return c, st, notifier, inc.ID
 }
 
@@ -260,8 +260,8 @@ func TestErrorFailureNamesTheKind(t *testing.T) {
 	if got := f.withDetails(inc.ID); got != want {
 		t.Fatalf("said = %q, want %q", got, want)
 	}
-	if !strings.Contains(f.full, poison) {
-		t.Fatalf("full = %q, want the error", f.full)
+	if strings.Contains(f.auditDetail, poison) || !strings.Contains(f.auditDetail, errorKind(cloud.ErrReplacementCapacity)) {
+		t.Fatalf("expected a classified audit detail, got %q", f.auditDetail)
 	}
 	if got := errorFailure("step drain failed", errors.New(poison), cloudMachine(inc, "platform.drain")).withDetails("inc-1"); got != "step drain failed. Details: kubeneuronctl incidents show inc-1 --details" {
 		t.Fatalf("an error of no known kind on a step that is not a cloud machine's: %q", got)
@@ -371,8 +371,8 @@ func errorText(expr ast.Expr) string {
 			}
 		case *ast.SelectorExpr:
 			switch n.Sel.Name {
-			case "full":
-				why = "a failure's full text"
+			case "auditDetail":
+				why = "a failure's audit detail"
 			case "Output", "Error":
 				why = "a step's " + n.Sel.Name
 			}
@@ -508,6 +508,25 @@ func TestWebhookWithholdsLegacyReasonsOnEventAndApprovalRedelivery(t *testing.T)
 	for _, original := range []*types.Incident{stored, mustIncident(t, st, inc.ID)} {
 		if original.Successor.Reason != inc.Successor.Reason || original.RemoveFirst.Reason != inc.RemoveFirst.Reason {
 			t.Error("sending a webhook changed the original incident reasons")
+		}
+	}
+}
+
+func TestHandoverKeepsFailureCausePrivate(t *testing.T) {
+	inc := &types.Incident{ID: "inc-1", Target: types.Target{Node: "node-a"}}
+	step := &playbook.Step{Name: "reset", Action: "agent.gpu_reset"}
+	err := fmt.Errorf("%s: %w", poison, context.DeadlineExceeded)
+	for _, h := range []handover{
+		outcomeUnknownHandover(inc, step, err, ""),
+		outcomeNotRecordedHandover(inc, step, err),
+	} {
+		if cause := h.auditParams["cause"]; strings.Contains(cause, poison) || !strings.Contains(cause, "the step did not finish in time") {
+			t.Errorf("unclassified or missing cause: %q", cause)
+		}
+		before := h.message()
+		h.auditParams["cause"] = poison
+		if strings.Contains(before, poison) || h.message() != before {
+			t.Errorf("cause leaked into handover: %s", h.message())
 		}
 	}
 }

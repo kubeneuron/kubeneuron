@@ -67,7 +67,7 @@ func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident
 	if c.pauseHolds(ctx, inc) {
 		return repeatHold{kind: holdNodePause}, nil
 	}
-	if reason, params, quiet := c.unloadedConfig(ctx); reason != "" {
+	if reason, params, quiet := c.unloadedConfig(ctx, inc.ID, c.stepForLog(ctx, inc, "platform.replace_node")); reason != "" {
 		return repeatHold{kind: holdConfig, config: reason, files: params["config_reload_failed_since"] != "", quiet: quiet}, nil
 	}
 	pol, ok := config.Engine.PolicyFor(inc.Class, inc.Vendor)
@@ -163,7 +163,8 @@ func (c *Controller) observePoolSize(ctx context.Context, inc *types.Incident) (
 	defer cancel()
 	size, err := observer.ObservePinnedPoolSize(readCtx, inc.RemoveFirst.RemoveFirstPlan)
 	if err != nil {
-		c.log.Warn("reading the size of a pool with a held resize failed", "incident", inc.ID, "pool", inc.RemoveFirst.Pool, "err", err)
+		c.log.Warn("reading the size of a pool with a held resize failed",
+			"incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "pool", inc.RemoveFirst.Pool, "err", stepLogError(err))
 		return removefirst.PoolSize{}, false
 	}
 	return size, true

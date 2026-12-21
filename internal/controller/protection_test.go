@@ -14,6 +14,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -253,10 +254,13 @@ func TestDeviceHoldersAreCountedAsProtection(t *testing.T) {
 	if err := st.UpsertAcceleratorReport(ctx, &report); err != nil {
 		t.Fatal(err)
 	}
+	logs := &jsonLog{}
+	c.log = logs.logger()
 	before := snapshotDeferrals()
 	if err := c.advanceEvaluating(ctx, inc); err != nil {
 		t.Fatal(err)
 	}
+	logs.requireStepCause(t, inc.ID, "reset", "nv-fabricmanager")
 	assertDeferred(t, before, metrics.DeferDeviceHolders)
 }
 
@@ -268,10 +272,13 @@ func TestMissingAcceleratorEvidenceIsCountedAsProtection(t *testing.T) {
 	}}
 	c, _, inc := protectionFixture(t, book, nil, nil, nil)
 	allowResetOnProtectionNode(t, c) // only the agent's report is missing
+	logs := &jsonLog{}
+	c.log = logs.logger()
 	before := snapshotDeferrals()
 	if err := c.startStep(context.Background(), inc, &book.Steps[0], "test-approver"); err != nil {
 		t.Fatal(err)
 	}
+	logs.requireStepCause(t, inc.ID, "reset", "")
 	assertDeferred(t, before, metrics.DeferAcceleratorEvidence)
 }
 
@@ -351,6 +358,43 @@ func TestABrokenIdleProbeIsNotCountedAsProtection(t *testing.T) {
 	if delta := snapshotDeferrals()[metrics.DeferNotIdle] - before[metrics.DeferNotIdle]; delta != 0 {
 		t.Fatalf("deferrals[not_idle] moved by %v for a probe that never ran; "+
 			"a broken driver must not be reported as a protected workload", delta)
+	}
+}
+
+// A failed guard writes both a failed step and a handover. An agent's
+// description of the processes holding a GPU belongs in neither row.
+func TestIdleGuardKeepsAgentTextOutOfBothAuditRows(t *testing.T) {
+	c, inc, book := idleRefusalFixture(t, "")
+	const marker = "private probe output"
+	c.actuator = refusingActuator{err: errors.New(marker)}
+	ctx := context.Background()
+	logs := &jsonLog{}
+	c.log = logs.logger()
+	c.runStep(ctx, c.currentEngine(), inc, &book.Steps[0])
+	logs.requireStepCause(t, inc.ID, "idle", marker)
+	rows, err := c.store.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failed, handedOver bool
+	for _, row := range rows {
+		if strings.Contains(row.Result, marker) {
+			t.Fatalf("agent text in %s result", row.Action)
+		}
+		for key, value := range row.Params {
+			if strings.Contains(value, marker) {
+				t.Fatalf("agent text in %s parameter %s", row.Action, key)
+			}
+		}
+		if row.Action == "idle" && strings.HasPrefix(row.Result, types.FailedStepPrefix) {
+			failed = row.Params[types.AuditDetailParam] != ""
+		}
+		if row.Action == "quarantine" && row.ToState == types.StateNeedsHuman {
+			handedOver = strings.Contains(row.Params["cause"], "did not clear the device")
+		}
+	}
+	if !failed || !handedOver {
+		t.Fatalf("missing failed step or reason for handing over: %s", dump(rows))
 	}
 }
 

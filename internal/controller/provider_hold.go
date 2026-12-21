@@ -282,7 +282,7 @@ func (c *Controller) holdForProvider(ctx context.Context, inc *types.Incident, r
 	if !s.held() || s.last.Result != reason || s.last.Params["code"] != code {
 		if cause != nil && c.log != nil {
 			// The raw provider error goes to the log, once per new reason.
-			c.log.Warn("cloud recovery held", "incident", inc.ID, "reason", reason, "err", cloudDiagnosticCause(cause))
+			c.log.Warn("cloud recovery held", "incident", inc.ID, "reason", reason, "err", stepLogError(cause))
 		}
 		row := &types.AuditEntry{
 			IncidentID: inc.ID, Time: now, FromState: inc.State, ToState: inc.State,

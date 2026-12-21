@@ -67,7 +67,7 @@ async function fetch(path, opts){
 let entered = 0;
 function enterApp(){ entered++; }
 function showLogin(){}
-` + panelFunction(t, page, "boot") + "\n" + panelFunction(t, page, "signInWithToken") + "\n" + panelFunction(t, page, "saveToken") + "\n" + panelFunction(t, page, "actor") + "\n" + panelFunction(t, page, "api") + "\n" + panelFunction(t, page, "sessionEnded") + `
+` + panelFunction(t, page, "panelRequest") + "\n" + panelFunction(t, page, "boot") + "\n" + panelFunction(t, page, "signInWithToken") + "\n" + panelFunction(t, page, "saveToken") + "\n" + panelFunction(t, page, "actor") + "\n" + panelFunction(t, page, "api") + "\n" + panelFunction(t, page, "sessionEnded") + `
 (async () => {
   const out = {};
   sessionStorage.setItem("kn-token", "the-token");
@@ -175,5 +175,95 @@ async function api(){ const e = new Error(answer); e.status = 403; throw e; }
 	if !strings.HasSuffix(got.Kept, "kubeneuronctl autonomy approve <plan-id> --role <role>") || got.After != "" ||
 		len(got.Toasts) != 1 || got.Toasts[0] != "forbidden" {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+// The API and the sign-in forms can receive an error page from a proxy.
+// A status phrase, a JSON parser error and an exception can all quote it.
+func TestPanelOnlyShowsMarkedAPIRefusals(t *testing.T) {
+	var got struct {
+		Errors                    map[string]string
+		Ended                     int
+		Reads                     int
+		Conflict, Decision, Actor string
+	}
+	panelScript(t, []string{"panelRequest", "api", "apiBytes", "decidedHeaders", "doLogin", "signInWithToken"}, `
+const els = {}, $ = id => els[id] || (els[id] = {value:"", textContent:""});
+const out = {errors:{}, ended:0, reads:0};
+function sessionEnded(){ out.ended++; }
+let me;
+const proxy = "private proxy text";
+const reply = (status, marker, type, body=proxy) => ({
+  status, statusText:proxy, ok:status < 300,
+  headers:new Map([["KubeNeuron-Error", marker], ["Content-Type", type],
+    ["X-Approval-Conflict", "already-decided"], ["X-Approval-Decision", "approved"], ["X-Approval-Actor", "test%20actor"]]),
+  text:async () => { out.reads++; return body; },
+  json:async () => { throw new SyntaxError(proxy); }
+});
+const read = () => api("/api/v1/incidents");
+const upload = () => apiBytes("/api/v1/candidates", "test", "text/plain");
+const token = () => signInWithToken("test");
+const password = async () => { await doLogin({preventDefault(){}}); return $("loginErr").textContent; };
+async function check(name, request, response){
+  globalThis.fetch = async path => typeof response === "function" ? response(path) : response;
+  try { out.errors[name] = await request(); }
+  catch(e){
+    out.errors[name] = e.message;
+    if(name === "conflict"){
+      out.conflict = e.approvalConflict;
+      out.decision = e.decided?.decision;
+      out.actor = e.decided?.actor;
+    } else if(name === "stale" && (e.approvalConflict !== "request-changed" || e.decided)){
+      out.errors[name] = "expected only the preview reload signal";
+    } else if(name === "unmarked" && (e.approvalConflict || e.decided)) out.errors[name] = "unexpected approval details";
+  }
+}
+(async () => {
+  await check("unmarked", read, reply(409, null, "text/plain"));
+  const stale = reply(409, null, "text/plain");
+  stale.headers.set("X-Approval-Conflict", "request-changed");
+  await check("stale", read, stale);
+  await check("unknown", read, reply(502, "v2", "text/plain"));
+  await check("html", upload, reply(502, "v1", "text/html"));
+  await check("token", token, reply(401, null, "text/plain"));
+  await check("password", password, reply(503, null, "text/html"));
+  await check("session", token, path => path.endsWith("/token") ? reply(204) : reply(502));
+  await check("expired", upload, reply(401, "v1", "text/plain"));
+  await check("network", read, () => { throw new TypeError(proxy); });
+  await check("malformed", read, reply(200));
+  await check("sessionJSON", password, reply(200));
+  await check("loginRefused", password, reply(401, "v1", "text/plain", "sign-in failed\n"));
+  await check("bytesRefused", upload, reply(400, "v1", "text/plain", "invalid candidate\n"));
+  await check("conflict", read, reply(409, "v1", "Text/Plain; charset=utf-8", "already decided\n"));
+  process.stdout.write(JSON.stringify(out));
+})();
+`, nil, &got)
+	want := map[string]string{
+		"unmarked": "HTTP 409", "stale": "HTTP 409", "unknown": "HTTP 502", "html": "HTTP 502",
+		"token": "HTTP 401", "password": "HTTP 503", "session": "HTTP 502", "expired": "unauthorized",
+		"network": "no answer from the controller", "malformed": "The response was not valid JSON.",
+		"sessionJSON": "The response was not valid JSON.", "loginRefused": "sign-in failed",
+		"bytesRefused": "invalid candidate", "conflict": "already decided",
+	}
+	for name, message := range want {
+		if got.Errors[name] != message {
+			t.Errorf("%s showed %q, want %q", name, got.Errors[name], message)
+		}
+	}
+	if got.Ended != 1 || got.Reads != 3 || got.Conflict != "already-decided" || got.Decision != "approved" || got.Actor != "test actor" {
+		t.Fatalf("unexpected handling of session, bodies or approval headers: %+v", got)
+	}
+}
+
+func TestPanelTimelineIgnoresPrivateAuditParams(t *testing.T) {
+	var got string
+	panelScript(t, []string{"renderTimeline"}, `
+const utcTime = () => "now", recoveryActionLabel = action => action;
+const row = {actor:"system", action:"quarantine", from_state:"EXECUTING", to_state:"NEEDS_HUMAN",
+             result:"Repair stopped.", params:{cause:"private cause", detail:"private detail"}, details_withheld:true};
+process.stdout.write(JSON.stringify(renderTimeline("inc-1", [row])));
+`, nil, &got)
+	if strings.Contains(got, "private") || !strings.Contains(got, "Repair stopped.") || !strings.Contains(got, "inc-1 --details") {
+		t.Fatalf("timeline = %s", got)
 	}
 }

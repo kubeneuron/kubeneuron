@@ -382,10 +382,10 @@ func sqliteStorageQuantity(store kubeneuronv1alpha1.WorkflowStoreSpec) (resource
 	}
 	quantity, err := resource.ParseQuantity(size)
 	if err != nil {
-		return resource.Quantity{}, fmt.Errorf("spec.workflowStore.sqlite.size: %w", err)
+		return resource.Quantity{}, configAt(err, "spec.workflowStore.sqlite.size")
 	}
 	if quantity.Sign() <= 0 {
-		return resource.Quantity{}, fmt.Errorf("spec.workflowStore.sqlite.size must be positive")
+		return resource.Quantity{}, invalidConfigf("spec.workflowStore.sqlite.size must be positive")
 	}
 	return quantity, nil
 }

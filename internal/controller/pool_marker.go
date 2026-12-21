@@ -100,7 +100,7 @@ func (c *Controller) leftMarkerOf(ctx context.Context, inc *types.Incident) *lef
 	}
 	marking, err := c.poolMarking(ctx, *inc.CloudIdentity)
 	if err != nil && c.logOnce.first("pool-markers/"+inc.ID+"/"+err.Error()) {
-		c.log.Warn("could not read the replacement tags of the node's pool", "incident", inc.ID, "err", err)
+		c.log.Warn("could not read the replacement tags of the node's pool", "incident", inc.ID, "err", stepLogError(err))
 	}
 	if err == nil {
 		c.notePoolMarking(inc.Target.Node, marking.left)
@@ -246,7 +246,7 @@ func (c *Controller) removeFinishedSuccessorTag(ctx context.Context, l *leftMark
 	defer cancel()
 	if err := plat.FinishSuccessorReplacement(ctx, rec.Successor); err != nil {
 		if c.logOnce.first("successor-tag/" + owner.ID + "/" + err.Error()) {
-			c.log.Info("the tag of a handed-over add-first replacement stays on its pool", "incident", owner.ID, "operation", rec.Operation, "reason", err)
+			c.log.Info("the tag of a handed-over add-first replacement stays on its pool", "incident", owner.ID, "operation", rec.Operation, "reason", stepLogError(err))
 		}
 		return false
 	}
@@ -256,7 +256,7 @@ func (c *Controller) removeFinishedSuccessorTag(ctx context.Context, l *leftMark
 		Actor: "system", Action: successorTagRemovedAction, Result: result, DryRun: owner.DryRun,
 		Params: map[string]string{"operation": rec.Operation, "pool": m.Pool},
 	}); err != nil {
-		c.log.Error("recording the removal of a successor tag failed", "incident", owner.ID, "operation", rec.Operation, "err", err)
+		c.log.Error("recording the removal of a successor tag failed", "incident", owner.ID, "operation", rec.Operation, "err", stepLogError(err))
 	}
 	return true
 }
@@ -435,14 +435,14 @@ func (c *Controller) markerChecker(ctx context.Context) func(types.Node) (*leftM
 		}
 		if err != nil {
 			if c.logOnce.first("pool-markers-node/" + n.Name + "/" + err.Error()) {
-				c.log.Warn("could not find the cloud machine of a node, so the replacement tags of its pool were not read", "node", n.Name, "err", err)
+				c.log.Warn("could not find the cloud machine of a node, so the replacement tags of its pool were not read", "node", n.Name, "err", stepLogError(err))
 			}
 			return nil, "", types.PoolTagsMachineUnknown
 		}
 		marking, err := c.poolMarking(ctx, ref.Identity)
 		if err != nil {
 			if c.logOnce.first("pool-markers/" + n.Name + "/" + err.Error()) {
-				c.log.Warn("could not read the replacement tags of a pool", "node", n.Name, "err", err)
+				c.log.Warn("could not read the replacement tags of a pool", "node", n.Name, "err", stepLogError(err))
 			}
 			return nil, "", types.PoolTagsReadFailed
 		}

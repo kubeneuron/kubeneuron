@@ -207,7 +207,7 @@ func (c *Controller) skipRecycle(ctx context.Context, inc *types.Incident, step 
 		started, err := c.rungStarted(ctx, inc, book)
 		if err != nil {
 			c.log.Warn("cannot tell whether the rung started; holding the recycle skip",
-				"incident", inc.ID, "err", err)
+				"incident", inc.ID, "step", step.Name, "err", stepLogError(err))
 			return c.holdRecycle(inc, step, reason+"; whether the rung already started cannot be read")
 		}
 		if started {

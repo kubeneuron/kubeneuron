@@ -86,7 +86,7 @@ func (c *Controller) holdHostTooling(ctx context.Context, inc *types.Incident, s
 		Actor: "system", Action: agentStartHeldAction, Params: hostToolingParams(refusal),
 		Result: hostToolingHoldText(inc, step, refusal), DryRun: inc.DryRun,
 	}); err != nil {
-		c.log.Error("agent-start-held audit append failed", "incident", inc.ID, "err", err)
+		c.log.Error("agent-start-held audit append failed", "incident", inc.ID, "err", stepLogError(err))
 	}
 }
 

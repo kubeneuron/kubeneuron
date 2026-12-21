@@ -149,6 +149,40 @@ the backup download answer a fixed text, such as
 `invalid request; the controller log has the error`, and the controller log
 keeps the error.
 
+A route that reads a JSON body with the controller's common decoder answers
+a body it cannot read with a prefix (`bad request` for requests to the
+operator API, `bad payload` for the two alert webhooks), a colon and one of
+these explanations: `invalid JSON body`, `incomplete JSON body`,
+`unknown field in JSON body`, `a JSON value has the wrong type`,
+`multiple JSON values`, `the request body could not be read`, with `400`,
+or `request body too large`, with `413`. The explanation does not repeat a
+key or a value of the body. Sign-in and `POST /api/v1/candidates` have
+their own texts, and a field with its own rule can have its own error.
+`POST /api/v1/incidents` answers a node name that Kubernetes would not
+accept with
+`node is not the name of a Kubernetes node: use a lowercase DNS subdomain`.
+`POST /api/v1/candidates` answers YAML it cannot read with
+`candidate schema: check the YAML syntax, field names and value types`.
+When Kubernetes has deleted the Node object a request names, the node
+routes, `POST /api/v1/health-checks`, `POST /api/v1/simulations` and
+`POST /api/v1/incidents/from-simulation` can answer `404` with a text that
+names the node and ends `is gone: Kubernetes deleted its Node object`. In
+a case the controller does not recognise, the text is
+`Kubernetes deleted its Node object; the controller log has the error`.
+Status codes did not change with these texts.
+
+Plain-text guidance that the controller writes through its common error
+path carries the header `KubeNeuron-Error: v1` and the media type
+`text/plain`. Other error answers can lack the header, among them answers
+about a session's origin, single sign-on, webhook authentication and an
+unknown route. The panel shows the body of an error answer only when the
+body is not empty and the answer has that header and media type. Otherwise
+it shows `HTTP <status>`, or `no answer from the controller` when no answer
+came; a `401` that asks for a session ends the panel's session instead.
+The header is a convention between the controller and the panel. It is not
+a proof of where an answer came from: a proxy that keeps the header and
+puts in its own text can still have that text shown.
+
 Response headers: the panel page (`GET /`, `GET /ui/`) is served with a
 `Content-Security-Policy` that lets the browser run only the page's own
 inline script and apply only its own inline stylesheet, both named by their
@@ -294,22 +328,51 @@ the static token the claim is recorded as `token:<actor>`.
 
 ### Details in the audit trail
 
-An audit record's `result` is KubeNeuron's own sentence. The text behind it,
-an error from a cloud provider, Kubernetes or an agent, or a step's output,
-is in the record's `params["kubeneuron.detail"]`, and the error behind a
-handover in `params.cause`. That text can name a cloud account, a role, a
-provider ID, a node address or a GPU serial. A playbook step cannot have a
+An audit record's `result` is KubeNeuron's own sentence. For a step that succeeded, the output the agent reported, after the
+action's rule for serial numbers, is in the record's
+`params["kubeneuron.detail"]`. For a step that failed, a recovery that was
+held and a handover, a record written by this release holds in
+`params["kubeneuron.detail"]` or `params.cause` the stage and KubeNeuron's
+explanation or guidance; the record of a failed step can hold only that
+explanation, and the record of a result that arrived late only the
+outcome. That text can name a field, an action or a machine, it can be the
+same as the `result`, and either param can be absent. The error from the
+cloud provider, Kubernetes or the workflow store is not in such a record.
+It is in the controller log, in a line with the field `incident` and, for
+a step, the field `step`; a hold that is not part of a step has no `step`.
+The log keeps the line only as long as your log collection, level and
+rotation do. A record written by an earlier version is not rewritten: it
+can hold an error from a cloud provider, Kubernetes or an agent, which can
+name a cloud account, a role, a provider ID, a node address or a GPU
+serial.
+
+When KubeNeuron recognises the dependency's error, the `result` of the
+failed step, its detail and the escalation notification can use one of
+these sentences: `the request was refused. Check credentials and
+permissions`, `the request exceeded a quota or the required capacity was
+unavailable`, `the requested resource was not found`,
+`the step did not finish in time`, `the service was unavailable`. More
+specific guidance can stand in their place or beside them. For an error it
+does not recognise, the `result` and the detail can say
+`the step returned an error`, and the escalation notification can give
+only the stage and the command that prints the details. KubeNeuron
+recognises an error by its type, a structured reason, a code, a status or
+a time-out indication, never by the text of its message, so a cause
+reported without one of these gets the general sentence. A `429` answer
+alone is not read as a quota failure. A playbook step cannot have a
 param whose name starts with `kubeneuron.`. `GET /api/v1/incidents/{id}`
 leaves out `params["kubeneuron.detail"]` and `params.cause`, and it and the
 incident list leave such text out of the incident's own fields. A record
-written by an earlier release has no `params["kubeneuron.detail"]`; when its
-kind can carry such text in its `result`, the result is replaced with
+written by an earlier release can have no `params["kubeneuron.detail"]`;
+when it has none and its kind can carry such text in its `result`, the
+result is replaced with
 `details withheld: …`. These kinds are a failed step, the end of a step or
 the controller's own move out of a step, an escalation, a policy's or a cloud
 provider's hold of a recovery (`recovery-unavailable`,
 `provider-recovery-unavailable`), and the records of an add-first or
 remove-first replacement that kept an error. Each record that lost something
-carries `"details_withheld": true`, and `recovery_availability` is read from
+carries `"details_withheld": true`, also when the text left out says the
+same as the `result`, and `recovery_availability` is read from
 the records as sent, so its `reason` is withheld with them. The panel and
 `kubeneuronctl incidents show` print the own sentences and say how to read the
 rest: `kubeneuronctl incidents show <id> --details`, which reads

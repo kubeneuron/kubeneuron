@@ -286,6 +286,7 @@ func TestRemoveFirstPermissionHoldAudit(t *testing.T) {
 				t.Errorf("unexpected quarantine: %+v", q)
 			}
 			// The controller log has the provider's text, the hold's Cause.
+			logs.requireStepCause(t, id, "replace", diagnostic)
 			requireLoggedCause(t, logs, "cloud mutation failed", id, diagnostic)
 			requireCleanIncidentResponse(t, c, id, hold.Message(), diagnostic, true)
 			_, err := c.recycleNodeStep(t.Context(), inc, true)
@@ -1198,5 +1199,26 @@ func TestRefusedDeleteSettlesOnlyWithOriginalTarget(t *testing.T) {
 				t.Fatalf("second incident pool check: %v", err)
 			}
 		})
+	}
+}
+
+func TestRemoveFirstUnavailableLogsRecheckCause(t *testing.T) {
+	const cause = "provider-recheck-diagnostic"
+	p := newPlannedPlatform()
+	p.recheckErr = fmt.Errorf("%w: %s", cloud.ErrRemoveFirstUnavailable, cause)
+	c, st := plannedFixture(t, p)
+	logs := &jsonLog{}
+	c.log = logs.logger()
+	id := openOn(t, c, "n1")
+	inc := waitSettled(t, c, st, id, planEnded)
+	if inc.RemoveFirst.Outcome != types.RemoveFirstNotStarted {
+		t.Fatalf("unexpected plan outcome %s", inc.RemoveFirst.Outcome)
+	}
+	logs.requireStepCause(t, id, "replace", cause)
+	requireLoggedCause(t, logs, "remove-first plan unavailable", id, p.recheckErr.Error())
+	for _, row := range trail(t, st, id) {
+		if strings.Contains(row.Result, cause) || strings.Contains(fmt.Sprint(row.Params), cause) {
+			t.Fatal("provider response copied into remove-first audit")
+		}
 	}
 }

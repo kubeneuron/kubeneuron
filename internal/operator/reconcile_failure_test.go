@@ -186,3 +186,90 @@ func TestConfigurationInvalidEventLeavesTheCompileErrorToTheConditionAndTheLog(t
 		t.Fatal("no ConfigurationInvalid Event")
 	}
 }
+
+func TestCompileFailureTextKeepsDependencyErrorsInLog(t *testing.T) {
+	dependency := errors.New(failureMarker)
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"unknown source", dependency, "Configuration validation failed. Check the operator log for details."},
+		{"unknown wrapper", fmt.Errorf("%s: %w", failureMarker, invalidConfigf("an unrelated message")), "Configuration validation failed. Check the operator log for details."},
+		{"nested parser", configAt(configAt(dependency, "spec.automatic.nodeCooldown"), "policy %q", "recover"), `policy "recover": spec.automatic.nodeCooldown could not be validated. Check the operator log for details.`},
+		{"windows", configAt(dependency, "maintenance windows"), "maintenance windows could not be validated. Check the operator log for details."},
+		{"node configs", configAt(dependency, "node configurations"), "node configurations could not be validated. Check the operator log for details."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := compileFailureText(tc.err); got != tc.want || strings.Contains(got, failureMarker) {
+				t.Fatalf("condition = %q, want %q", got, tc.want)
+			}
+			if !strings.Contains(tc.err.Error(), failureMarker) {
+				t.Fatal("lost cause for operator log")
+			}
+		})
+	}
+}
+
+func TestReconcileCompileParserDetailStaysInLog(t *testing.T) {
+	var logged strings.Builder
+	ctx := ctrl.LoggerInto(t.Context(), funcr.New(func(_, args string) {
+		logged.WriteString(args + "\n")
+	}, funcr.Options{}))
+	scheme := newOperatorScheme(t)
+	installation := testKubeNeuron()
+	installation.Spec.Safety.FlapWindow = failureMarker
+	playbook, policy := reconcileConfiguration(installation)
+	window := &kubeneuronv1alpha1.GPUMaintenanceWindow{
+		ObjectMeta: metav1.ObjectMeta{Name: "during-upgrade"},
+		Spec:       kubeneuronv1alpha1.GPUMaintenanceWindowSpec{KubeNeuronRef: installation.Name},
+	}
+	node := &kubeneuronv1alpha1.GPUNodeConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker"},
+		Spec: kubeneuronv1alpha1.GPUNodeConfigSpec{KubeNeuronRef: installation.Name, NodeName: "worker",
+			SSHSecretRef: &kubeneuronv1alpha1.SecretReference{Name: "ssh"}},
+	}
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: installation.Spec.Namespace}}
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(installation, playbook, policy, window, node).
+		WithObjects(installation, namespace, playbook, policy, window, node).Build()
+	events := record.NewFakeRecorder(16)
+	r := &KubeNeuronReconciler{Client: c, Scheme: scheme, Recorder: events}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(installation)}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logged.String(), failureMarker) {
+		t.Fatalf("parser details missing from log: %q", logged.String())
+	}
+	for _, obj := range []client.Object{installation, window, node, playbook, policy} {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		conditions []metav1.Condition
+		kind, want string
+	}{
+		{installation.Status.Conditions, "ConfigurationValid", "spec.safety.flapWindow could not be validated. Check the operator log for details."},
+		{window.Status.Conditions, "Ready", `maintenance window "during-upgrade": startsAt and endsAt are required`},
+		{node.Status.Conditions, "Ready", `node config "worker": sshSecretRef/bmcSecretRef are not supported: no actuator consumes them yet`},
+		{playbook.Status.Conditions, "Ready", installationCompileFailed},
+		{policy.Status.Conditions, "Ready", installationCompileFailed},
+	} {
+		cond := meta.FindStatusCondition(tc.conditions, tc.kind)
+		if cond == nil || cond.Status != metav1.ConditionFalse || cond.Message != tc.want {
+			t.Fatalf("%s = %+v, want False and %q", tc.kind, cond, tc.want)
+		}
+		for _, other := range tc.conditions {
+			if strings.Contains(other.Message, failureMarker) {
+				t.Fatalf("parser detail in %s", other.Type)
+			}
+		}
+	}
+	close(events.Events)
+	for event := range events.Events {
+		if strings.Contains(event, failureMarker) {
+			t.Fatal("parser detail in Event")
+		}
+	}
+}

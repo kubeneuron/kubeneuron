@@ -164,7 +164,7 @@ func TestPanelHealthCheckHintRefusedSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	realAPI := strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
+	realAPI := panelFunction(t, string(raw), "panelRequest") + "\n" + strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
 	var got []struct {
 		Hidden, Loaded bool
 		Toasts         [][2]string
@@ -304,7 +304,7 @@ func TestPanelHealthCheckShowsAStoppedRunAndARoleRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	realAPI := strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
+	realAPI := panelFunction(t, string(raw), "panelRequest") + "\n" + strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
 	const roles = "this request needs the KubeNeuron role <operator>; see docs"
 	var got []struct {
 		Toasts [][2]string
@@ -318,7 +318,7 @@ globalThis.sessionEnded = () => {};
 globalThis.decidedHeaders = () => ({});
 const out = [];
 const answer = (status, body, refusal) => async () => ({status, ok: status < 300,
-  headers: {get: h => h === "KubeNeuron-Refusal" ? refusal : null},
+  headers: new Map([["KubeNeuron-Error", "v1"], ["Content-Type", "text/plain"], ["KubeNeuron-Refusal", refusal]]),
   text: async () => body, json: async () => JSON.parse(body)});
 for (const reply of [
   answer(201, JSON.stringify({id: "hc-1", state: "failed", outcome: "diagnostic action could not be queued before dispatch"})),
@@ -368,7 +368,7 @@ func TestPanelHealthCheckClearsTheNoteOnAMissingField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	realAPI := strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
+	realAPI := panelFunction(t, string(raw), "panelRequest") + "\n" + strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
 	const roles = "this request needs the KubeNeuron role <operator>; see docs"
 	var got []struct {
 		Toasts [][2]string
@@ -380,7 +380,7 @@ api = realApi;
 globalThis.sessionEnded = () => {};
 globalThis.decidedHeaders = () => ({});
 globalThis.fetch = async path => path === "/api/v1/health-checks"
-  ? {status: 403, ok: false, headers: {get: h => h === "KubeNeuron-Refusal" ? "roles" : null}, text: async () => %q + "\n"}
+  ? {status: 403, ok: false, headers: new Map([["KubeNeuron-Error", "v1"], ["Content-Type", "text/plain"], ["KubeNeuron-Refusal", "roles"]]), text: async () => %q + "\n"}
   : {status: 200, ok: true, headers: {get: () => null}, json: async () => ({items: []})};
 const out = [];
 for (const [node, reason] of [["gpu-a", "verify"], ["", "verify"], ["gpu-a", "verify"], ["gpu-a", ""]]) {

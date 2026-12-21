@@ -191,10 +191,10 @@ func (c *Controller) countGate(ctx context.Context) {
 	retry := c.gate.Uncounted()
 	if err := c.RebuildGateOccupancy(ctx); err != nil {
 		if retry {
-			c.log.Debug("counting the remediations in progress failed again", "err", err)
+			c.log.Debug("counting the remediations in progress failed again", "err", stepLogError(err))
 			return
 		}
-		c.log.Warn("counting the remediations in progress failed; no new remediation and no reboot-class step is admitted until they are counted, retried on each reconcile pass", "err", err)
+		c.log.Warn("counting the remediations in progress failed; no new remediation and no reboot-class step is admitted until they are counted, retried on each reconcile pass", "err", stepLogError(err))
 		return
 	}
 	if retry {
@@ -317,8 +317,10 @@ func (c *Controller) destructiveStepConfinement(ctx context.Context, inc *types.
 	}
 	labels, err := c.nodeLabelsForConfinement(ctx, inc.Target.Node)
 	if err != nil {
-		return fmt.Sprintf("cannot confirm destructive step %s on node %s is within the declared spec.safety.destructiveExecution.nodeSelector: %v",
-			step.Action, inc.Target.Node, err), confinementUnresolved
+		c.log.Info("could not check the destructive step's node selector",
+			"incident", inc.ID, "step", step.Name, "err", stepLogError(err))
+		return fmt.Sprintf("cannot confirm destructive step %s on node %s is within the declared spec.safety.destructiveExecution.nodeSelector",
+			step.Action, inc.Target.Node), confinementUnresolved
 	}
 	if !labelsMatchSelector(selector, labels) {
 		return fmt.Sprintf("refusing destructive step %s on node %s: it is outside the declared spec.safety.destructiveExecution.nodeSelector (blast radius), which the controller path must honor just as the agent path does",
@@ -382,7 +384,7 @@ func (c *Controller) allowNVIDIAReset(ctx context.Context, inc *types.Incident, 
 		Class: decision.ActionRemediate, AcceleratorAction: types.AcceleratorActionResetDevice,
 		Scope: types.AcceleratorScopePhysicalDevice, TargetDeviceID: target.GPUUUID,
 	}); err != nil {
-		c.log.Debug("shared evaluator could not capture live reset admission", "incident", inc.ID, "err", err)
+		c.log.Debug("shared evaluator could not capture live reset admission", "incident", inc.ID, "err", stepLogError(err))
 	} else if !result.Permitted() {
 		metrics.DecisionCompatibilityHolds.WithLabelValues(string(result.State)).Inc()
 		c.log.Debug("shared evaluator compatibility hold for live reset admission",
@@ -552,13 +554,13 @@ func (c *Controller) refuseUnrecyclableNode(ctx context.Context, inc *types.Inci
 	}
 	if errors.Is(err, cloud.ErrRecycleNotViable) {
 		if c.log != nil {
-			c.log.Warn("cloud recycle refused", "incident", inc.ID, "err", cloudDiagnosticCause(err))
+			c.log.Warn("cloud recycle refused", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
 		}
 		reason := errorFailure("refusing recycle_node before requesting approval", cloud.ErrRecycleNotViable, cloudMachine(inc, step.Action))
 		return reason, true
 	}
 	c.log.Debug("recycle viability could not be established; proceeding (RecycleNode re-checks before stopping)",
-		"incident", inc.ID, "node", inc.Target.Node, "err", err)
+		"incident", inc.ID, "step", step.Name, "node", inc.Target.Node, "err", stepLogError(err))
 	return failure{}, false
 }
 

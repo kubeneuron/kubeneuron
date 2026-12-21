@@ -30,7 +30,7 @@ type ProviderHoldBackend interface {
 func (s *Server) handleProviderHolds(w http.ResponseWriter, r *http.Request) {
 	backend, ok := s.operator.(ProviderHoldBackend)
 	if !ok {
-		http.Error(w, "provider holds unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "provider holds unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	writeJSON(w, ProviderHoldsInfo{Holds: listOrEmpty(backend.ProviderHolds(r.Context()))})

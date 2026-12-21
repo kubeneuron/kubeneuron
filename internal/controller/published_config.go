@@ -68,8 +68,8 @@ func (c *Controller) PublishedConfig(ctx context.Context) (digest string, at tim
 // the configuration files changed and could not be loaded. The params go to
 // the audit row of a held step. quiet is a failed reload not yet confirmed:
 // the step is held, but nobody is told yet.
-func (c *Controller) unloadedConfig(ctx context.Context) (reason string, params map[string]string, quiet bool) {
-	if reason, params := c.unpublishedConfig(ctx); reason != "" {
+func (c *Controller) unloadedConfig(ctx context.Context, incident, step string) (reason string, params map[string]string, quiet bool) {
+	if reason, params := c.unpublishedConfig(ctx, incident, step); reason != "" {
 		return reason, params, false
 	}
 	if failing, confirmed, since, pauseSet := c.configReloadState(); failing {
@@ -85,7 +85,7 @@ func (c *Controller) unloadedConfig(ctx context.Context) (reason string, params 
 // unpublishedConfig says why the loaded configuration cannot be taken as the
 // published one, or "" when it is. It never says "" on a failed read. The
 // digests it compared go to the audit row of a held step.
-func (c *Controller) unpublishedConfig(ctx context.Context) (string, map[string]string) {
+func (c *Controller) unpublishedConfig(ctx context.Context, incident, step string) (string, map[string]string) {
 	p := c.published
 	if p.maps == nil {
 		return "", nil
@@ -94,9 +94,10 @@ func (c *Controller) unpublishedConfig(ctx context.Context) (string, map[string]
 	digests := map[string]string{"loaded_config_digest": loaded}
 	cm, err := p.maps.Get(ctx, p.name, metav1.GetOptions{})
 	if err != nil {
-		reason := c.ownReason("published-config/"+p.name, err)
+		reason := c.ownReasonAtStep(incident, step, err)
 		if apierrors.IsForbidden(err) {
-			reason = fmt.Sprintf("access to ConfigMap %s was denied; %s", p.name, reason)
+			// The named ConfigMap gives a more specific permission failure.
+			reason = fmt.Sprintf("access to ConfigMap %s was denied; the controller log has the error", p.name)
 		}
 		return fmt.Sprintf(unloadedConfigReason, "the published configuration cannot be read: "+reason, p.name), digests
 	}
@@ -144,7 +145,7 @@ func (c *Controller) holdUnloadedConfig(ctx context.Context, inc *types.Incident
 	if strings.HasPrefix(step.Action, "notify.") {
 		return false
 	}
-	reason, params, quiet := c.unloadedConfig(ctx)
+	reason, params, quiet := c.unloadedConfig(ctx, inc.ID, step.Name)
 	if reason == "" {
 		return false
 	}

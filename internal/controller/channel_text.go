@@ -10,20 +10,19 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/actuator"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/stepfailure"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// failure is why the ladder moves on, in two texts. said is KubeNeuron's own
-// sentence and the only one the notification channels get: the error behind
-// it comes from a cloud SDK or an agent and can name a cloud account, a role,
-// a full provider ID or a GPU serial. full adds that error and is kept in the
-// audit's detail, where kubeneuronctl incidents show --details reads it. Build one with
-// ownFailure or errorFailure, never as a literal: TestChannelTextIsOurOwn
-// checks that.
+// failure gives the channels and the audit KubeNeuron's own description.
+// A cloud SDK or agent error can contain identifiers or response bodies.
+// Classify it before either use. Keep the underlying diagnostic in logs.
+// Build failures with ownFailure or errorFailure (TestChannelTextIsOurOwn).
 type failure struct {
-	said string
-	full string
+	said        string
+	auditDetail string
 	// denied is the refusal behind a failed add-first step whose successor
 	// the cloud refused. Where the ladder ends, the handover says what the
 	// cloud refused (ladderEnd).
@@ -32,11 +31,19 @@ type failure struct {
 	mutationOutcome       string
 }
 
+// cause returns the classified reason saved on the handover row.
+func (f failure) cause() string {
+	if f.auditDetail != "" {
+		return f.auditDetail
+	}
+	return f.said
+}
+
 // ownFailure is a reason KubeNeuron wrote itself, with nothing from a cloud or
 // an agent in it.
-func ownFailure(text string) failure { return failure{said: text, full: text} }
+func ownFailure(text string) failure { return failure{said: text} }
 
-// errorFailure is what, followed by err. The channels get what and the
+// errorFailure records the stage and error class. The channels get what and the
 // sentence that names err's kind, on machine when it is not "".
 func errorFailure(what string, err error, machine string) failure {
 	said := what
@@ -46,10 +53,10 @@ func errorFailure(what string, err error, machine string) failure {
 	if why := errorKind(err); why != "" {
 		said += ": " + why
 	}
-	f := failure{said: said, full: what + ": " + err.Error()}
+	f := failure{said: said, auditDetail: what + ": " + stepFailureDetail(err)}
 	var outcome *mutation.Failure
 	if errors.As(err, &outcome) {
-		f.mutationOutcome = outcome.Reason
+		f.mutationOutcome = mutationReason(outcome)
 	}
 	var failed cloudMutationError
 	if errors.As(err, &failed) && failed.logged {
@@ -63,24 +70,47 @@ func errorFailure(what string, err error, machine string) failure {
 	return f
 }
 
-// detail is what f.full adds to f.said, for types.AuditDetailParam: "" when
-// f is KubeNeuron's own sentence.
-func (f failure) detail() string {
-	if f.full == f.said {
-		return ""
+// stepFailureDetail retains guidance from the controller. An outer wrapper
+// can add a dependency's text, so only display the identified error itself.
+func stepFailureDetail(err error) string {
+	if outcome, ok := err.(*mutation.Failure); ok {
+		return mutationReason(outcome)
 	}
-	return f.full
+	if owntext.Is(err) {
+		return err.Error()
+	}
+	var denied deniedSuccessor
+	var mutationErr cloudMutationError
+	var provider *providerRefusal
+	var health *healthRefusal
+	var stays nodeStaysCordoned
+	var unfinished uncordonUnfinished
+	switch {
+	case errors.As(err, &denied):
+		// why is the capacity guidance, prepared without the cloud's message.
+		return "replacement capacity unavailable: " + denied.why
+	case errors.As(err, &mutationErr):
+		return mutationErr.Error()
+	case errors.As(err, &provider):
+		return provider.Error()
+	case errors.As(err, &health):
+		return health.Error()
+	case errors.As(err, &stays):
+		return stays.Error()
+	case errors.As(err, &unfinished):
+		return unfinished.Error()
+	}
+	return failedStepResult(err)
 }
 
-// successorRetryReason is the reason an open replacement records while a
-// failed step of it is retried. The error stays in the audit's detail and
-// the controller log.
-const successorRetryReason = "retrying after a failed step; the error is in the incident's details"
+// successorRetryReason is independent of the cloud response. The audit
+// distinguishes error classes even when the notification stays the same.
+const successorRetryReason = "retrying after a failed step; the controller log has the error"
 
 // withDetails is f.said for a channel, with where to read the rest when the
 // channel does not get all of it.
 func (f failure) withDetails(id string) string {
-	if f.said == f.full {
+	if f.auditDetail == "" {
 		return f.said
 	}
 	return f.said + ". " + detailsHint(id)
@@ -108,7 +138,7 @@ func errorKind(err error) string {
 	case errors.Is(err, cloud.ErrReplacementCapacity):
 		return "the cloud did not give a machine for the replacement (capacity or quota), and nothing was deleted"
 	case errors.As(err, &outcome):
-		return outcome.Reason
+		return mutationReason(outcome)
 	case errors.As(err, &hold) && hold.Message() != "":
 		// Message, not Error: the hold's Error can carry its Cause, which is
 		// the provider's text.
@@ -138,11 +168,11 @@ func errorKind(err error) string {
 	case errors.Is(err, errUncordonUnfinished):
 		return errUncordonUnfinished.Error()
 	case errors.Is(err, context.DeadlineExceeded):
-		return "the step did not finish in time"
+		return stepfailure.Timeout
 	case errors.Is(err, context.Canceled):
 		return "the step was cancelled"
 	}
-	return ""
+	return dependencyErrorKind(err)
 }
 
 // cloudMachine is the short name of the incident's machine for a step that
@@ -155,7 +185,7 @@ func cloudMachine(inc *types.Incident, action string) string {
 }
 
 // errAgentStepFailed marks a step that the node's agent ran and reported as
-// failed. The agent's own words stay in the audit.
+// failed. Its diagnostic belongs in the controller log.
 var errAgentStepFailed = errors.New("the agent reported a failure")
 
 type agentStepError struct {

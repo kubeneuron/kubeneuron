@@ -58,7 +58,7 @@ func TestUncordonStepFailsWhenTheReleaseFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := &Controller{platform: tc.platform, log: slog.New(slog.DiscardHandler)}
 			inc := &types.Incident{ID: "inc-1"}
-			res, err := c.uncordonForIncident(context.Background(), inc, "gpu-1", "kubeneuron: ecc-dbe (inc-1)")
+			res, err := c.uncordonForIncident(context.Background(), inc, "gpu-1", "kubeneuron: ecc-dbe (inc-1)", "uncordon")
 			if tc.wantErr != nil {
 				other := errNodeStaysCordoned
 				if tc.wantErr == errNodeStaysCordoned {
@@ -108,7 +108,7 @@ func TestUncordonStepOnANodeOthersStillHold(t *testing.T) {
 			var logs bytes.Buffer
 			c := &Controller{platform: p, log: slog.New(slog.NewTextHandler(&logs, nil))}
 			inc := &types.Incident{ID: "inc-1"}
-			res, err := c.uncordonForIncident(context.Background(), inc, "gpu-1", "kubeneuron: ecc-dbe (inc-1)")
+			res, err := c.uncordonForIncident(context.Background(), inc, "gpu-1", "kubeneuron: ecc-dbe (inc-1)", "uncordon")
 			if err != nil || res == nil || !res.OK || res.Output != want {
 				t.Fatalf("result=%+v err=%v, want ok %q", res, err, want)
 			}
@@ -129,7 +129,7 @@ func TestUncordonStepOnANodeOthersStillHold(t *testing.T) {
 // which can be an admission policy's own message — is in the controller log
 // only.
 func TestARefusedUncordonFailsTheStepInOurWords(t *testing.T) {
-	const policyText = "ValidatingAdmissionPolicy 'keep-cordon-7' denied request: owner-team-x"
+	const policyText = "ValidatingAdmissionPolicy 'keep-cordon-7' denied request: owner-team-x Bearer PRIVATE"
 	uncordonStepFailsInOurWords(t, refusedUncordon(`nodes "n1" is invalid: `+policyText),
 		"the node could not be uncordoned and stays cordoned",
 		"node n1 could not be uncordoned and stays cordoned")
@@ -138,7 +138,7 @@ func TestARefusedUncordonFailsTheStepInOurWords(t *testing.T) {
 // A release whose write got no answer may have landed, so the step's failure
 // does not say the node stays cordoned; the answer is in the log only.
 func TestAnUnansweredUncordonFailsTheStepWithoutClaimingTheNodesState(t *testing.T) {
-	uncordonStepFailsInOurWords(t, fmt.Errorf("patching n1: keep-cordon-7 proxy: %w", context.DeadlineExceeded),
+	uncordonStepFailsInOurWords(t, fmt.Errorf("patching n1: keep-cordon-7 proxy: token=PRIVATE %w", context.DeadlineExceeded),
 		"the uncordon of the node was not confirmed; the node may still be cordoned",
 		"the uncordon of node n1 was not confirmed; the node may still be cordoned")
 }
@@ -152,8 +152,8 @@ func uncordonStepFailsInOurWords(t *testing.T, releaseErr error, wantResult, wan
 	step := &playbook.Step{Name: "uncordon", Action: "platform.uncordon"}
 	c, st, notifier := executionRig(t, []playbook.Step{*step})
 	c.platform = &uncordonReleasePlatform{err: releaseErr}
-	var logs bytes.Buffer
-	c.log = slog.New(slog.NewTextHandler(&logs, nil))
+	logs := &jsonLog{}
+	c.log = logs.logger()
 	inc := rigIncident()
 	if err := st.CreateIncident(ctx, inc); err != nil {
 		t.Fatal(err)
@@ -182,7 +182,8 @@ func uncordonStepFailsInOurWords(t *testing.T, releaseErr error, wantResult, wan
 	if notifier.hasMessage("keep-cordon-7") {
 		t.Fatal("the API server's answer reached a notification")
 	}
-	if !strings.Contains(logs.String(), "keep-cordon-7") {
-		t.Fatalf("the controller log lost the API server's answer:\n%s", logs.String())
+	logs.requireStepCause(t, inc.ID, step.Name, "keep-cordon-7")
+	if strings.Contains(logs.String(), "PRIVATE") || !strings.Contains(logs.String(), "[redacted]") {
+		t.Fatalf("unfiltered release failure:\n%s", logs.String())
 	}
 }

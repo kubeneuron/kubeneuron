@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -120,17 +121,27 @@ func (n *Notifier) post(ctx context.Context, payload Payload) error {
 	return notify.RedactError(n.send(ctx, url, token, payload), url, token)
 }
 
+// Delivery errors preserve cancellation and timeout checks without exposing
+// a client error or a receiver-supplied reason phrase.
+type deliveryError struct {
+	stage string
+	cause error
+}
+
+func (e deliveryError) Error() string        { return "webhook: " + e.stage }
+func (e deliveryError) Is(target error) bool { return errors.Is(e.cause, target) }
+
 func (n *Notifier) send(ctx context.Context, url, token string, payload Payload) error {
 	// A delivery, including a retried approval for an older incident, carries
 	// the same recovery reasons as an ordinary incident read.
 	payload.Incident = types.WithholdRecordDetails(payload.Incident)
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("webhook: encode payload: %w", err)
+		return deliveryError{"could not encode notification", err}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("webhook: build request: %w", err)
+		return deliveryError{"could not build request", err}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
@@ -142,12 +153,12 @@ func (n *Notifier) send(ctx context.Context, url, token string, payload Payload)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("webhook: post: %w", err)
+		return deliveryError{"request failed", err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("webhook: endpoint returned %s", resp.Status)
+		return fmt.Errorf("webhook: endpoint returned HTTP %d", resp.StatusCode)
 	}
 	return nil
 }

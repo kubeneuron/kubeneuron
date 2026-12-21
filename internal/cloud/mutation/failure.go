@@ -8,6 +8,8 @@ package mutation
 type Failure struct {
 	Reason string
 	Cause  error
+	// DeadlineReported means Reason already describes how the step timed out.
+	DeadlineReported bool
 }
 
 func (e *Failure) Error() string { return e.Reason }

@@ -116,7 +116,7 @@ func (c *Controller) closeRefusedRequest(ctx context.Context, inc *types.Inciden
 		Actor: "system", Action: r.notAsked, Result: "the " + r.verb + " of instance " + pin.InstanceID + " was refused before the cloud was asked",
 		Params: map[string]string{"action_id": actionID(inc), "instance_id": pin.InstanceID},
 	}); aerr != nil {
-		c.log.Warn("recording a request refused before the cloud was asked failed", "incident", inc.ID, "action", r.verb, "err", aerr)
+		c.log.Warn("recording a request refused before the cloud was asked failed", "incident", inc.ID, "action", r.verb, "err", stepLogError(aerr))
 	}
 }
 

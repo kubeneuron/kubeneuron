@@ -125,7 +125,7 @@ func (c *Controller) reconcile(ctx context.Context) {
 				continue
 			}
 			c.log.Error("reconcile: advancing incident failed",
-				"incident", inc.ID, "state", state, "err", err)
+				"incident", inc.ID, "state", state, "err", stepLogError(err))
 		}
 	}
 	// Health-check completion is a read of the existing durable action queue;
@@ -362,7 +362,7 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 		// move on to a rung that can actually work.
 		if err := c.refuseInfeasibleReset(ctx, inc, book); err != nil {
 			c.log.Info("reset playbook refused before any disruptive step",
-				"incident", inc.ID, "playbook", inc.Playbook, "reason", err.Error())
+				"incident", inc.ID, "playbook", inc.Playbook, "step", c.stepForLog(ctx, inc, "agent.gpu_reset"), "reason", stepLogError(err))
 			// Escalation would re-enter EVALUATING, which the state machine forbids.
 			// Hand an infeasible reset to the operator here.
 			var reset resetHandoverError

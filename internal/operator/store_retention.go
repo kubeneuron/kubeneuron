@@ -39,10 +39,10 @@ func storeRetentionArgs(spec kubeneuronv1alpha1.WorkflowStoreSpec) ([]string, er
 		// or written past it, stops here instead of reaching the controller.
 		d, err := time.ParseDuration(window.value)
 		if err != nil {
-			return nil, fmt.Errorf("spec.workflowStore.retention.%s: %w", window.field, err)
+			return nil, configAt(err, "spec.workflowStore.retention.%s", window.field)
 		}
 		if d < store.MinRetention {
-			return nil, fmt.Errorf("spec.workflowStore.retention.%s must be at least %s, got %q", window.field, store.InHours(store.MinRetention), window.value)
+			return nil, invalidConfigf("spec.workflowStore.retention.%s must be at least %s, got %q", window.field, store.InHours(store.MinRetention), window.value)
 		}
 		args = append(args, window.flag+"="+window.value)
 	}

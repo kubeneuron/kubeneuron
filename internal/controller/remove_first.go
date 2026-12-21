@@ -238,8 +238,9 @@ func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Inciden
 	}
 	held, err := c.store.ListIncidents(ctx, store.IncidentFilter{UnsettledRemoveFirst: true})
 	if err != nil {
-		if c.logOnce.first("pool-held/" + inc.ID + "/" + err.Error()) {
-			c.log.Warn("could not read the replacements left for an operator", "incident", inc.ID, "err", err)
+		diagnostic := stepLogError(err)
+		if c.logOnce.first("pool-held/" + inc.ID + "/" + diagnostic) {
+			c.log.Warn("could not read the replacements left for an operator", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", diagnostic)
 		}
 		return nil, ""
 	}
@@ -277,20 +278,20 @@ func (c *Controller) continueRemoveFirst(ctx context.Context, inc *types.Inciden
 	}
 	switch {
 	case errors.Is(err, cloud.ErrRemoveFirstUnavailable) && rec.Phase == cloud.RemoveFirstPlanned:
-		// The error is the cloud's text: the record says why in KubeNeuron's
-		// words, and the audit's detail keeps the error.
-		if eerr := c.endRemoveFirstDetail(ctx, inc, types.RemoveFirstNotStarted, cloud.ErrRemoveFirstUnavailable.Error(), err.Error()); eerr != nil {
+		// Log the provider response without copying it to the audit.
+		c.log.Warn("remove-first plan unavailable", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
+		if eerr := c.endRemoveFirst(ctx, inc, types.RemoveFirstNotStarted, cloud.ErrRemoveFirstUnavailable.Error()); eerr != nil {
 			return errors.Join(err, eerr)
 		}
 		return err
 	case errors.Is(err, removefirst.ErrPoolGone):
 		return c.parkWithHandover(ctx, inc, handover{What: fmt.Sprintf("Pool %s no longer exists, so its size cannot be restored. Nothing more will be changed.", rec.Pool), Check: "Check the cluster, then run", Command: settlementCommand(inc.ID)})
 	case errors.Is(err, cloud.ErrNeedsOperator):
-		c.log.Warn("remove-first plan needs an operator", "incident", inc.ID, "operation", rec.Operation, "err", err)
+		c.logRemoveFirstHandover(ctx, inc, err)
 		return c.parkWithHandover(ctx, inc, restoreHandover(err, rec.Pool, c.plannedPoolSize(ctx, inc), inc.ID))
 	case err != nil:
 		if time.Since(rec.PlannedAt) > removeFirstDeadline && rec.Phase != cloud.RemoveFirstPlanned {
-			c.log.Warn("remove-first plan needs an operator", "incident", inc.ID, "operation", rec.Operation, "err", err)
+			c.logRemoveFirstHandover(ctx, inc, err)
 			return c.removeFirstOverdue(ctx, inc, rec)
 		}
 		return err
@@ -300,6 +301,15 @@ func (c *Controller) continueRemoveFirst(ctx context.Context, inc *types.Inciden
 		return c.endRemoveFirst(ctx, inc, types.RemoveFirstRestored, "")
 	}
 	return c.removeFirstOverdue(ctx, inc, inc.RemoveFirst)
+}
+
+// Handover consumes a provider error instead of returning it to the sweep.
+// An inconclusive read can also reach the deadline without an error.
+func (c *Controller) logRemoveFirstHandover(ctx context.Context, inc *types.Incident, err error) {
+	if err != nil {
+		c.log.Warn("remove-first plan needs an operator", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"),
+			"operation", inc.RemoveFirst.Operation, "err", stepLogError(err))
+	}
 }
 
 func (c *Controller) parkMissingRemoveFirstIdentity(ctx context.Context, inc *types.Incident) error {
@@ -423,14 +433,6 @@ func (c *Controller) saveRemoveFirstDetail(ctx context.Context, inc *types.Incid
 
 // endRemoveFirst closes the plan with an outcome.
 func (c *Controller) endRemoveFirst(ctx context.Context, inc *types.Incident, outcome, reason string) error {
-	return c.endRemoveFirstDetail(ctx, inc, outcome, reason, "")
-}
-
-// endRemoveFirstDetail is endRemoveFirst with detail, the text from the
-// cloud behind reason, for the audit. A not-started record always carries
-// the detail parameter, so that a reader tells it from one written before
-// reasons were KubeNeuron's own.
-func (c *Controller) endRemoveFirstDetail(ctx context.Context, inc *types.Incident, outcome, reason, detail string) error {
 	rec := inc.RemoveFirst.Clone()
 	if !rec.Open() {
 		return nil
@@ -448,8 +450,9 @@ func (c *Controller) endRemoveFirstDetail(ctx context.Context, inc *types.Incide
 		c.log.Error("a remove-first replacement needs an operator", "incident", inc.ID, "pool", rec.Pool, "reason", reason)
 	}
 	var kept *string
-	if outcome == types.RemoveFirstNotStarted || detail != "" {
-		kept = &detail
+	if outcome == types.RemoveFirstNotStarted {
+		// An empty marker distinguishes an authored result from legacy text.
+		kept = new(string)
 	}
 	if err := c.saveRemoveFirstDetail(ctx, inc, rec, "remove-first-"+outcome, result, kept); err != nil {
 		return err
@@ -469,7 +472,7 @@ func (c *Controller) sweepRemoveFirst(ctx context.Context) {
 	}
 	open, err := c.store.ListIncidents(ctx, store.IncidentFilter{OpenRemoveFirst: true})
 	if err != nil {
-		c.log.Error("listing open remove-first plans failed", "err", err)
+		c.log.Error("listing open remove-first plans failed", "err", stepLogError(err))
 		return
 	}
 	defer func() {
@@ -477,7 +480,7 @@ func (c *Controller) sweepRemoveFirst(ctx context.Context) {
 		// resolved.
 		parked, err := c.store.ListIncidents(ctx, store.IncidentFilter{States: []types.IncidentState{types.StateNeedsHuman}})
 		if err != nil {
-			c.log.Warn("listing incidents for held pools failed", "err", err)
+			c.log.Warn("listing incidents for held pools failed", "err", stepLogError(err))
 		}
 		c.noteHeldResizes(append(slices.Clone(open), parked...))
 	}()
@@ -488,25 +491,27 @@ func (c *Controller) sweepRemoveFirst(ctx context.Context) {
 		if rec := inc.RemoveFirst; rec.Version != 0 {
 			if rec.Version == 1 && rec.Phase == removefirst.PhaseGrowing {
 				if err := c.sweepGrow(ctx, inc); err != nil {
-					c.log.Warn("checking recorded grow failed", "incident", inc.ID, "err", err)
+					c.log.Warn("checking recorded grow failed",
+						"incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 				}
 			} else if rec.Version == 1 {
 				// Once per reason: the delete is not sent until it changes.
 				if err := c.sweepTargetedDelete(ctx, inc); err != nil && c.logOnce.first("remove-first-delete/"+inc.ID+"/"+err.Error()) {
-					c.log.Warn("checking recorded delete failed; the delete is not sent", "incident", inc.ID, "err", err)
+					c.log.Warn("checking recorded delete failed; the delete is not sent",
+						"incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 				}
 			}
 			continue
 		}
 		if inc.RemoveFirst.Phase == cloud.RemoveFirstPlanned {
 			if err := c.endRemoveFirst(ctx, inc, types.RemoveFirstNotStarted, "the step that planned it stopped before the delete; nothing was changed"); err != nil {
-				c.log.Error("recording an unstarted remove-first plan failed", "incident", inc.ID, "err", err)
+				c.log.Error("recording an unstarted remove-first plan failed", "incident", inc.ID, "err", stepLogError(err))
 			}
 			continue
 		}
 		if inc.CloudIdentity == nil {
 			if err := c.parkMissingRemoveFirstIdentity(ctx, inc); err != nil {
-				c.log.Error("recording a remove-first plan for an operator failed", "incident", inc.ID, "err", err)
+				c.log.Error("recording a remove-first plan for an operator failed", "incident", inc.ID, "err", stepLogError(err))
 			}
 			continue
 		}
@@ -522,7 +527,7 @@ func (c *Controller) sweepRemoveFirst(ctx context.Context) {
 			err = c.continueRemoveFirst(sctx, inc, plat, *inc.CloudIdentity)
 		}
 		if err != nil {
-			c.log.Warn("continuing a remove-first replacement failed; retrying", "incident", inc.ID, "operation", inc.RemoveFirst.Operation, "err", err)
+			c.log.Warn("continuing a remove-first replacement failed; retrying", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "operation", inc.RemoveFirst.Operation, "err", stepLogError(err))
 		}
 		cancel()
 	}
@@ -572,7 +577,7 @@ func (c *Controller) awaitDeletedTarget(ctx context.Context, inc *types.Incident
 				reason = "KubeNeuron sent the delete, and when the step timed out the cloud listed a machine by that name that KubeNeuron could not confirm as the original one"
 			}
 			return fmt.Errorf("platform.replace_node: machine %s in pool %s: %w", rec.MachineName, rec.Pool,
-				&mutation.Failure{Reason: reason, Cause: errors.Join(ctx.Err(), err)})
+				&mutation.Failure{Reason: reason, Cause: errors.Join(ctx.Err(), err), DeadlineReported: true})
 		}
 	}
 }
@@ -631,6 +636,7 @@ func (c *Controller) sweepTargetedDelete(ctx context.Context, inc *types.Inciden
 	case err == nil && state == removefirst.IdentityChanged && rec.Provider == "azure":
 		reason = fmt.Sprintf("The removal of machine %s from pool %s was started, but its outcome was not recorded. A machine with this name is listed now, and KubeNeuron cannot confirm that it is the original one, so the removal was not repeated.", rec.MachineName, rec.Pool)
 	case time.Since(rec.PlannedAt) > removeFirstDeadline:
+		c.logRemoveFirstHandover(ctx, inc, err)
 		reason = fmt.Sprintf("The removal of machine %s from pool %s was started more than an hour ago, and KubeNeuron could not confirm that it completed.", rec.MachineName, rec.Pool)
 	case listed:
 		var owner string

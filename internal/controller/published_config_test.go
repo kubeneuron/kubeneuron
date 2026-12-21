@@ -232,7 +232,7 @@ func TestAutomaticHoldsWhenThePublishedConfigurationCannotBeRead(t *testing.T) {
 	}{
 		"forbidden": {func(kube *fake.Clientset) {
 			kube.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
-				return true, nil, apierrors.NewForbidden(corev1.Resource("configmaps"), "kn-runtime", errors.New(dependencyText))
+				return true, nil, apierrors.NewForbidden(corev1.Resource("configmaps"), "kn-runtime", errors.New(dependencyText+" password=PRIVATE"))
 			})
 		}, "the published configuration cannot be read: access to ConfigMap kn-runtime was denied; the controller log has the error"},
 		"missing":   {func(*fake.Clientset) {}, "the published configuration cannot be read: "},
@@ -242,6 +242,8 @@ func TestAutomaticHoldsWhenThePublishedConfigurationCannotBeRead(t *testing.T) {
 			c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
 			kube := fake.NewSimpleClientset()
 			tc.react(kube)
+			logs := &jsonLog{}
+			c.log = logs.logger()
 			c.ConfigurePublishedConfig(kube.CoreV1().ConfigMaps("kube-neuron"), "kn")
 			loadDigest(t, c, "digest-old")
 			id := openOn(t, c, "n1")
@@ -249,6 +251,12 @@ func TestAutomaticHoldsWhenThePublishedConfigurationCannotBeRead(t *testing.T) {
 				t.Fatalf("state=%s, want the step held", inc.State)
 			}
 			held := heldRows(t, c, id)
+			if name == "forbidden" {
+				logs.requireStepCause(t, id, "cordon", dependencyText+" [redacted]")
+				if strings.Contains(logs.String(), "PRIVATE") {
+					t.Fatal("unfiltered configuration read")
+				}
+			}
 			if len(held) == 0 || !strings.Contains(held[0].Result, ": "+tc.reason) ||
 				strings.Contains(held[0].Result, dependencyText) || !strings.HasSuffix(held[0].Result, "; the step is retried when it is loaded. To check, compare source_digest in /api/v1/runtime-config with config-digest in ConfigMap kn-runtime") {
 				t.Fatalf("held rows %v, want %q in the unloaded-configuration frame", held, tc.reason)

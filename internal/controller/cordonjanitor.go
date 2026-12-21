@@ -693,7 +693,7 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 			// to recovery verification, including when history cannot be read,
 			// unless no cloud work of its own started.
 			if err != nil {
-				c.log.Info("node disappeared; awaiting cloud recovery confirmation", "incident", inc.ID, "err", err)
+				c.log.Info("node disappeared; awaiting cloud recovery confirmation", "incident", inc.ID, "err", stepLogError(err))
 				continue
 			}
 			c.endIfNodeRemovedOutside(ctx, inc)

@@ -30,7 +30,7 @@ const (
 func (s *Server) operationsManager(w http.ResponseWriter) *operations.Manager {
 	provider, ok := s.operator.(OperationsProvider)
 	if !ok || provider.Operations() == nil {
-		http.Error(w, "operational workflows are unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "operational workflows are unavailable", http.StatusServiceUnavailable)
 		return nil
 	}
 	return provider.Operations()
@@ -39,11 +39,11 @@ func (s *Server) operationsManager(w http.ResponseWriter) *operations.Manager {
 func operationalIdempotencyKey(w http.ResponseWriter, r *http.Request) (string, bool) {
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if key == "" {
-		http.Error(w, "Idempotency-Key header is required", http.StatusBadRequest)
+		writeAPIError(w, "Idempotency-Key header is required", http.StatusBadRequest)
 		return "", false
 	}
 	if len(key) > maxIdempotencyKeyBytes {
-		http.Error(w, "Idempotency-Key is too long", http.StatusBadRequest)
+		writeAPIError(w, "Idempotency-Key is too long", http.StatusBadRequest)
 		return "", false
 	}
 	return key, true
@@ -53,12 +53,12 @@ func operationalIdempotencyKey(w http.ResponseWriter, r *http.Request) (string, 
 func operationsError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, operations.ErrNodeGone):
-		http.Error(w, refusalText(err), http.StatusNotFound)
+		writeOwnError(w, err, http.StatusNotFound, operations.ErrNodeGone.Error())
 	case errors.Is(err, store.ErrNotFound):
 		if !owntext.Is(err) {
 			slog.Warn("operator API request failed", "status", http.StatusNotFound, "err", err)
 		}
-		http.Error(w, "resource not found", http.StatusNotFound)
+		writeAPIError(w, "resource not found", http.StatusNotFound)
 	case errors.Is(err, store.ErrOperationalConflict), errors.Is(err, operations.ErrIdempotencyConflict), errors.Is(err, operations.ErrInvalidState):
 		writeOwnError(w, err, http.StatusConflict, "conflicting request")
 	case errors.Is(err, operations.ErrIncompleteInventory):
@@ -74,11 +74,11 @@ func operationsError(w http.ResponseWriter, err error) {
 // all, and otherwise fixed, with err in the controller log.
 func writeOwnError(w http.ResponseWriter, err error, status int, fixed string) {
 	if owntext.Is(err) {
-		http.Error(w, refusalText(err), status)
+		writeAPIError(w, refusalText(err), status)
 		return
 	}
 	slog.Warn("operator API request failed", "status", status, "err", err)
-	http.Error(w, fixed+"; the controller log has the error", status)
+	writeAPIError(w, fixed+"; the controller log has the error", status)
 }
 
 func (s *Server) handleFleetReadiness(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +88,7 @@ func (s *Server) handleFleetReadiness(w http.ResponseWriter, r *http.Request) {
 	}
 	filter, err := readinessFilterFromRequest(r)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	items, nextNode, err := manager.FleetReadinessPage(r.Context(), filter)
@@ -178,7 +178,7 @@ func (s *Server) handleNodeRuntimeContract(w http.ResponseWriter, r *http.Reques
 	}
 	vendor, err := runtimeContractVendor(r)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	item, err := manager.NodeRuntimeContractCoverage(r.Context(), r.PathValue("node"), vendor)
@@ -199,7 +199,7 @@ func (s *Server) handleFleetRuntimeContractCoverage(w http.ResponseWriter, r *ht
 	}
 	filter, err := runtimeContractCoverageFilterFromRequest(r)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	items, nextNode, err := manager.FleetRuntimeContractCoveragePage(r.Context(), filter)
@@ -265,7 +265,7 @@ func (s *Server) handleCreateCandidate(w http.ResponseWriter, r *http.Request) {
 	}
 	contentType := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]))
 	if contentType != "application/yaml" && contentType != "application/x-yaml" && contentType != "application/json" && contentType != "text/yaml" {
-		http.Error(w, "candidate Content-Type must be application/yaml or application/json", http.StatusUnsupportedMediaType)
+		writeAPIError(w, "candidate Content-Type must be application/yaml or application/json", http.StatusUnsupportedMediaType)
 		return
 	}
 	key, ok := operationalIdempotencyKey(w, r)
@@ -274,25 +274,24 @@ func (s *Server) handleCreateCandidate(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, err := s.resolveActor(r, r.URL.Query().Get("actor"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	body := http.MaxBytesReader(w, r.Body, maxOperationalRequestBytes)
 	content, err := io.ReadAll(body)
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
-		http.Error(w, fmt.Sprintf("candidate is too large: one upload carries at most %d bytes", tooLarge.Limit), http.StatusRequestEntityTooLarge)
+	if errors.As(err, new(*http.MaxBytesError)) {
+		writeAPIError(w, fmt.Sprintf("candidate is too large: one upload carries at most %d bytes", maxOperationalRequestBytes), http.StatusRequestEntityTooLarge)
 		return
 	}
 	if err != nil {
-		http.Error(w, "reading candidate failed", http.StatusBadRequest)
+		writeAPIError(w, "reading candidate failed", http.StatusBadRequest)
 		return
 	}
 	var expiry time.Time
 	if raw := strings.TrimSpace(r.URL.Query().Get("expires_at")); raw != "" {
 		expiry, err = time.Parse(time.RFC3339, raw)
 		if err != nil {
-			http.Error(w, "expires_at must be RFC3339", http.StatusBadRequest)
+			writeAPIError(w, "expires_at must be RFC3339", http.StatusBadRequest)
 			return
 		}
 	}
@@ -331,7 +330,7 @@ func (s *Server) handleListCandidates(w http.ResponseWriter, r *http.Request) {
 	}
 	options, err := operationalListOptions(r, true, types.ResourceCandidateConfiguration)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	items, err := manager.ListCandidates(r.Context(), options)
@@ -363,7 +362,7 @@ func (s *Server) handleRevokeCandidate(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, err := s.resolveActor(r, request.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
@@ -399,7 +398,7 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, err := s.resolveActor(r, request.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	preview, replayed, err := manager.CreatePreview(r.Context(), actor, r.PathValue("id"), key)
@@ -446,7 +445,7 @@ func (s *Server) handleListPreviews(w http.ResponseWriter, r *http.Request) {
 	}
 	options, err := operationalListOptions(r, true, types.ResourcePolicyImpactPreview)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	items, err := manager.ListPreviews(r.Context(), options)
@@ -483,7 +482,7 @@ func (s *Server) handleCreateHealthCheck(w http.ResponseWriter, r *http.Request)
 	}
 	actor, err := s.resolveActor(r, request.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	elevatedAuthorizationGranted := false
@@ -535,7 +534,7 @@ func (s *Server) handleListHealthChecks(w http.ResponseWriter, r *http.Request) 
 	}
 	options, err := operationalListOptions(r, true, types.ResourceHealthCheckRun)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	items, err := manager.ListHealthChecks(r.Context(), options)
@@ -553,7 +552,7 @@ func (s *Server) handleListNodeHealthChecks(w http.ResponseWriter, r *http.Reque
 	}
 	options, err := operationalListOptions(r, true, types.ResourceHealthCheckRun)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	runs, nextAt, nextID, err := manager.ListNodeHealthChecksPage(r.Context(), r.PathValue("node"), options)
@@ -588,7 +587,7 @@ func (s *Server) handleCancelHealthCheck(w http.ResponseWriter, r *http.Request)
 	}
 	actor, err := s.resolveActor(r, request.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
@@ -633,7 +632,7 @@ func (s *Server) handleCreateSimulation(w http.ResponseWriter, r *http.Request) 
 	}
 	actor, err := s.resolveActor(r, request.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	simulation, replayed, err := manager.CreateSimulation(r.Context(), actor, operations.SimulationRequest{
@@ -671,7 +670,7 @@ func (s *Server) handleListSimulations(w http.ResponseWriter, r *http.Request) {
 	}
 	options, err := operationalListOptions(r, true, types.ResourceRemediationSimulation)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	items, err := manager.ListSimulations(r.Context(), options)
@@ -704,7 +703,7 @@ func (s *Server) handleCreateIncidentFromSimulation(w http.ResponseWriter, r *ht
 	}
 	actor, err := s.resolveActor(r, request.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if !versionNotNegative(w, "resource_version", request.ResourceVersion) {
@@ -932,12 +931,12 @@ func (s *Server) handleCreateAutonomyPlan(w http.ResponseWriter, r *http.Request
 	}
 	actor, err := s.resolveActor(r, request.Actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	planRequest, err := request.compile()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	planRequest.IdempotencyKey = key
@@ -960,7 +959,7 @@ func (s *Server) handleListAutonomyPlans(w http.ResponseWriter, r *http.Request)
 	}
 	options, err := operationalListOptions(r, true, types.ResourceAutonomyPlan)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	plans, err := manager.ListAutonomyPlansWithOptions(r.Context(), options)
@@ -1029,7 +1028,7 @@ func decodeAutonomyMutation[T any](s *Server, w http.ResponseWriter, r *http.Req
 	}
 	actor, err := s.resolveActor(r, claimedActor(request))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return "", false
 	}
 	return actor + "\x00" + key, true
@@ -1155,7 +1154,7 @@ func (s *Server) handleListOperationalAuditEvents(w http.ResponseWriter, r *http
 	}
 	limit, err := positiveLimit(r.URL.Query().Get("limit"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	filter := types.OperationalAuditFilter{
@@ -1168,7 +1167,7 @@ func (s *Server) handleListOperationalAuditEvents(w http.ResponseWriter, r *http
 		blob, decodeErr := base64.RawURLEncoding.DecodeString(cursor)
 		var decoded auditCursor
 		if decodeErr != nil || json.Unmarshal(blob, &decoded) != nil || decoded.ID < 0 {
-			http.Error(w, "cursor is invalid", http.StatusBadRequest)
+			writeAPIError(w, "cursor is invalid", http.StatusBadRequest)
 			return
 		}
 		filter.AfterID = decoded.ID
@@ -1182,7 +1181,7 @@ func (s *Server) handleListOperationalAuditEvents(w http.ResponseWriter, r *http
 		}
 		parsed, parseErr := time.Parse(time.RFC3339, field.raw)
 		if parseErr != nil {
-			http.Error(w, "since and until must be RFC3339 timestamps", http.StatusBadRequest)
+			writeAPIError(w, "since and until must be RFC3339 timestamps", http.StatusBadRequest)
 			return
 		}
 		*field.target = parsed

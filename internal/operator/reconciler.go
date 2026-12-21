@@ -316,7 +316,8 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		// The Event is in default, where more people may read it than the
 		// KubeNeuron object: the compile error can quote a value from the
-		// configuration, so only ConfigurationValid and the log carry it.
+		// configuration. Only the log gets the raw cause. ConfigurationValid
+		// shows the object, field and advice written by the operator.
 		ctrl.LoggerFrom(ctx).Error(err, "the installation's configuration does not compile")
 		r.event(&installation, corev1.EventTypeWarning, "ConfigurationInvalid", configurationInvalidNote(installation.Name))
 		statusErr := r.updateChildConfigurationStatuses(ctx, &installation, policies, playbooks, mappings, acceleratorProfiles, maintenance, nodeConfigs, nil, err)
@@ -682,7 +683,7 @@ func (r *KubeNeuronReconciler) updateStatus(ctx context.Context, installation *k
 			Type:               "ConfigurationValid",
 			Status:             metav1.ConditionFalse,
 			Reason:             "ValidationFailed",
-			Message:            validationErr.Error(),
+			Message:            compileFailureText(validationErr),
 			ObservedGeneration: installation.Generation,
 			LastTransitionTime: metav1.Now(),
 		})
@@ -998,10 +999,11 @@ func (r *KubeNeuronReconciler) updateGPUMaintenanceWindowStatus(
 	}
 	if _, err := compileMaintenanceWindows(installation.Name,
 		[]kubeneuronv1alpha1.GPUMaintenanceWindow{*window}); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "maintenance window did not compile", "window", window.Name)
 		// This window is the one that cannot compile. Say so HERE, on the
 		// object an operator would look at, rather than only on the root.
 		condition.Status, condition.Reason, condition.Message =
-			metav1.ConditionFalse, "CompilationFailed", err.Error()
+			metav1.ConditionFalse, "CompilationFailed", compileFailureText(err)
 	} else if validationErr != nil {
 		condition.Status, condition.Reason, condition.Message =
 			metav1.ConditionFalse, "CompilationFailed", installationCompileFailed
@@ -1035,8 +1037,9 @@ func (r *KubeNeuronReconciler) updateGPUNodeConfigStatus(
 	}
 	if _, err := compileNodeConfigs(installation.Name,
 		[]kubeneuronv1alpha1.GPUNodeConfig{*nodeConfig}); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "node configuration did not compile", "nodeConfig", nodeConfig.Name)
 		condition.Status, condition.Reason, condition.Message =
-			metav1.ConditionFalse, "CompilationFailed", err.Error()
+			metav1.ConditionFalse, "CompilationFailed", compileFailureText(err)
 	} else if validationErr != nil {
 		condition.Status, condition.Reason, condition.Message =
 			metav1.ConditionFalse, "CompilationFailed", installationCompileFailed

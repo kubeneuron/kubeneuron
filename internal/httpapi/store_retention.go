@@ -54,7 +54,7 @@ type StoreRetentionReporter interface {
 func (s *Server) handleStoreRetention(w http.ResponseWriter, r *http.Request) {
 	reporter, ok := s.operator.(StoreRetentionReporter)
 	if !ok {
-		http.Error(w, "store retention unavailable", http.StatusServiceUnavailable)
+		writeAPIError(w, "store retention unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	retention := reporter.StoreRetention(r.Context())

@@ -133,9 +133,17 @@ it. This rule covers every installation in the cluster:
 To limit it to one installation, add `resourceNames: ["<name>"]` to the rule,
 with the name of that KubeNeuron object.
 
-`kubeneuronctl incidents show <id> --details` reads the text from a cloud
-provider or an agent in an incident's audit trail (see
+`kubeneuronctl incidents show <id> --details` reads the details kept in an
+incident's audit trail: a step's output and KubeNeuron's explanation of a
+failure, and in records written by an earlier version the text from a cloud
+provider or an agent (see
 [Details in the audit trail](reference-api.md#details-in-the-audit-trail)).
+For a step that failed under this release, the error from the cloud
+provider or Kubernetes is in the controller log: search the log for the
+incident ID, then for the step. A recovery that was held outside a step
+has a line with the incident ID and no step. A failed step is logged at
+Warn and a held step can be logged at Info, so a log level above Info does
+not keep every such line.
 `get` on the object does not cover it either. Grant `get` on the subresource
 `kubeneurons/diagnostics` in the same way, in a ClusterRole bound with a
 ClusterRoleBinding:
@@ -217,9 +225,16 @@ backoff (~21 s total); after the final failure the payload is
 **dead-lettered to the controller log** and
 `kubeneuron_notifications_dropped_total{kind="dead_letter"}` increments —
 the `KubeNeuronNotificationsDropped` alert covers both queue overflow and
-dead-letters. Each line names the channel (`channel`). For an event the log
-line (`notification dead-lettered after retries`) includes the message, for
-manual replay. For an incident notice that is stored (see below) the controller
+dead-letters. Each line names the channel (`channel`). For the generic webhook, the retry
+warnings and the dead-letter line carry one of four errors:
+`webhook: could not encode notification`,
+`webhook: could not build request`, `webhook: request failed` or
+`webhook: endpoint returned HTTP <status>`. They do not carry the
+receiver's reason phrase or body, the transport error or the endpoint. For
+an event the log line (`notification dead-lettered after retries`) includes
+the message, for manual replay. The message of a notification about a
+resolved incident can include the name of the person who resolved it and
+the reason they typed, so the controller log can then hold them. For an incident notice that is stored (see below) the controller
 sends it again itself, so a replay by hand sends it twice. For an approval request the line (`approval request
 dead-lettered after retries`) names only the channel, the incident and the
 step; the approve and reject commands are in

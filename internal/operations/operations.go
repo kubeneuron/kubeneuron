@@ -889,10 +889,13 @@ type candidateRuntimeProfileCR struct {
 }
 
 type candidateSignalMatch struct {
-	Class    types.ProblemClass      `yaml:"class"`
-	Vendor   types.AcceleratorVendor `yaml:"vendor,omitempty"`
-	Source   string                  `yaml:"source,omitempty"`
-	Severity string                  `yaml:"severity,omitempty"`
+	// Decode the known unsupported selector explicitly, so the refusal can
+	// name it without copying an arbitrary YAML decoder error.
+	NodeSelector yaml.Node               `yaml:"nodeSelector,omitempty"`
+	Class        types.ProblemClass      `yaml:"class"`
+	Vendor       types.AcceleratorVendor `yaml:"vendor,omitempty"`
+	Source       string                  `yaml:"source,omitempty"`
+	Severity     string                  `yaml:"severity,omitempty"`
 }
 
 type candidateRemediationPolicySpec struct {
@@ -1076,12 +1079,13 @@ func compileCandidate(content []byte) (candidateBundle, json.RawMessage, error) 
 	return bundle, normalized, nil
 }
 
-// candidateSchemaError is a YAML decoder's error about an uploaded
-// candidate. Its text describes only the uploader's own document, so the
-// refusal quotes it (escaped) instead of a fixed text.
+// candidateSchemaError keeps the decoder error out of the refusal. It can
+// contain a value from the submitted document.
 type candidateSchemaError struct{ err error }
 
-func (e candidateSchemaError) Error() string { return "candidate schema: " + e.err.Error() }
+func (e candidateSchemaError) Error() string {
+	return "candidate schema: check the YAML syntax, field names and value types"
+}
 func (e candidateSchemaError) Unwrap() error { return e.err }
 func (candidateSchemaError) KubeNeuronText() {}
 
@@ -1162,6 +1166,9 @@ func compileCandidateRemediationPolicy(in candidateRemediationPolicyCR) (config.
 	}
 	if strings.TrimSpace(string(in.Spec.Match.Class)) == "" || strings.TrimSpace(in.Spec.PlaybookRef) == "" {
 		return config.Policy{}, owntext.Errorf("candidate GPURemediationPolicy %q requires spec.match.class and spec.playbookRef", in.Metadata.Name)
+	}
+	if !in.Spec.Match.NodeSelector.IsZero() {
+		return config.Policy{}, owntext.New("candidate GPURemediationPolicy does not support spec.match.nodeSelector")
 	}
 	if in.Spec.Match.Source != "" || in.Spec.Match.Severity != "" {
 		return config.Policy{}, owntext.Errorf("candidate GPURemediationPolicy %q uses unsupported match fields source or severity", in.Metadata.Name)

@@ -190,11 +190,19 @@ func (c *Controller) addFirstReason(incident string, err error) string {
 // that the log has the error; err goes to the log, once per incident and
 // error.
 func (c *Controller) ownReason(incident string, err error) string {
+	return c.ownReasonAtStep(incident, "", err)
+}
+
+func (c *Controller) ownReasonAtStep(incident, step string, err error) string {
 	if owntext.Is(err) {
 		return err.Error()
 	}
-	if c.log != nil && c.logOnce.first("reason-in-log/"+incident+"/"+err.Error()) {
-		c.log.Warn("recovery held", "incident", incident, "err", err)
+	if c.log != nil && c.logOnce.first("reason-in-log/"+incident+"/"+step+"/"+err.Error()) {
+		log := c.log
+		if step != "" {
+			log = log.With("step", step)
+		}
+		log.Warn("recovery held", "incident", incident, "err", stepLogError(err))
 	}
 	if why := errorKind(err); why != "" {
 		return why + "; the controller log has the error"
@@ -530,7 +538,7 @@ func capacityDeniedAfter(ended, rec *types.SuccessorRecord, action string) bool 
 // successor is not ready within the policy's timeout; a successor created by
 // then is removed if nothing runs on it, unless the node it was to replace is
 // gone.
-func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident) error {
+func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident, step string) error {
 	plat, ok := c.platform.(platform.SuccessorNodeRecycler)
 	if !ok || inc.CloudIdentity == nil {
 		return owntext.Errorf("%w: the platform cannot prepare a successor", cloud.ErrAddFirstUnavailable)
@@ -565,13 +573,13 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident) er
 			// Whether the node is still there is unknown, so nothing is
 			// removed on this pass; the node is read again.
 			c.log.Warn("add-first replacement: reading whether the node to replace exists failed; retrying",
-				"incident", inc.ID, "operation", rec.Operation, "err", err)
+				"incident", inc.ID, "step", step, "operation", rec.Operation, "err", stepLogError(err))
 			if !c.pause(ctx) {
 				return fmt.Errorf("add-first replacement: waiting for the successor: %w", ctx.Err())
 			}
 			continue
 		}
-		if err := c.advanceSuccessor(ctx, inc, plat, pin, rec); err != nil {
+		if err := c.advanceSuccessor(ctx, inc, plat, pin, rec, step); err != nil {
 			if successorStops(ctx, err) {
 				return err
 			}
@@ -586,16 +594,16 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident) er
 			// A failed cloud or cluster read is retried until the timeout:
 			// the request may already have been accepted.
 			c.log.Warn("add-first replacement: a step of the successor operation failed; retrying",
-				"incident", inc.ID, "operation", rec.Operation, "err", err)
+				"incident", inc.ID, "step", step, "operation", rec.Operation, "err", stepLogError(err))
 			// The error is the cloud's or the cluster's text: the record and
 			// its result say only that a step is retried, and the audit's
-			// detail keeps each new error once.
-			if detail := err.Error(); inc.Successor.Open() && (inc.Successor.Reason != successorRetryReason || c.lastSuccessorRetry(ctx, inc.ID) != detail) {
+			// detail keeps each change of error class.
+			if detail := stepFailureDetail(err); inc.Successor.Open() && (inc.Successor.Reason != successorRetryReason || c.lastSuccessorRetry(ctx, inc.ID) != detail) {
 				retry := inc.Successor.Clone()
 				retry.Reason = successorRetryReason
 				reason := successorRetryReason
 				if serr := c.saveSuccessorDetail(ctx, inc, retry, "successor-retrying", fmt.Sprintf("operation %s: %s", rec.Operation, reason), &detail); serr != nil {
-					c.log.Warn("recording a successor retry failed", "incident", inc.ID, "err", serr)
+					c.log.Warn("recording a successor retry failed", "incident", inc.ID, "step", step, "err", stepLogError(serr))
 				} else {
 					c.rememberSuccessorRetry(inc.ID, detail)
 				}
@@ -622,7 +630,7 @@ func successorStops(ctx context.Context, err error) bool {
 }
 
 // advanceSuccessor takes one step of the operation and records it.
-func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, plat platform.SuccessorNodeRecycler, pin cloud.NodeIdentity, rec *types.SuccessorRecord) error {
+func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, plat platform.SuccessorNodeRecycler, pin cloud.NodeIdentity, rec *types.SuccessorRecord, step string) error {
 	if rec.Phase == cloud.SuccessorCreated {
 		return c.acceptSuccessor(ctx, inc, plat, pin, rec)
 	}
@@ -638,10 +646,10 @@ func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, 
 	next, err := plat.PrepareSuccessor(ctx, pin, rec.Successor)
 	switch {
 	case errors.Is(err, cloud.ErrReplacementCapacity):
-		cause := c.capacityFailureReason(inc.ID, err) // logs what the provider said
+		cause := c.capacityFailureReason(inc.ID, step, err) // logs what the provider said
 		why := capacityreason.GuidanceOf(err)
 		if rerr := c.releaseSuccessor(ctx, inc, why); rerr != nil {
-			c.log.Warn("releasing successor after capacity failure", "incident", inc.ID, "err", rerr)
+			c.log.Warn("releasing successor after capacity failure", "incident", inc.ID, "step", step, "err", stepLogError(rerr))
 			return fmt.Errorf("add-first replacement: replacement capacity unavailable: %w: %s Removing what was requested failed and is retried", cloud.ErrReplacementCapacity, why)
 		}
 		if inc.Successor.Outcome == types.SuccessorNotCreated || inc.Successor.Outcome == types.SuccessorReleased {
@@ -793,16 +801,25 @@ func (c *Controller) endSuccessor(ctx context.Context, inc *types.Incident, outc
 	return c.endSuccessorFor(ctx, inc, outcome, ownFailure(reason))
 }
 
+// warnSuccessor keeps the cause of a failed cleanup or handover in the
+// same filtered log as the step, even when the step has already ended.
+func (c *Controller) warnSuccessor(ctx context.Context, inc *types.Incident, msg string, err error) {
+	if c.log != nil && err != nil {
+		c.log.Warn(msg, "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"),
+			"operation", inc.Successor.Operation, "err", stepLogError(err))
+	}
+}
+
 // handOverSuccessor ends the operation for an operator because of err. The
 // record keeps KubeNeuron's sentence, which the webhook sends with the
 // incident. The provider diagnostic stays in the controller log.
 func (c *Controller) handOverSuccessor(ctx context.Context, inc *types.Incident, err error) error {
 	if c.log != nil {
-		c.log.Warn("replacement handed to operator", "incident", inc.ID, "err", cloudDiagnosticCause(err))
+		c.log.Warn("replacement handed to operator", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 	}
 	reason := errorFailure("the replacement was handed to an operator", err, "")
 	reason.said += cloudLogHint
-	reason.full = reason.said
+	reason.auditDetail = ""
 	return c.endSuccessorFor(ctx, inc, types.SuccessorHandedOver, reason)
 }
 
@@ -826,7 +843,7 @@ func (c *Controller) endSuccessorNoticed(ctx context.Context, inc *types.Inciden
 	if reason.said != "" {
 		result += ": " + reason.said
 	}
-	detail := reason.detail()
+	detail := reason.auditDetail
 	if err := c.saveSuccessorDetail(ctx, inc, rec, "successor-"+outcome, result, &detail); err != nil {
 		return err
 	}
@@ -891,6 +908,8 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 			}
 		} else if !errors.Is(err, cloud.ErrReplacementCapacity) && !errors.Is(err, cloud.ErrNeedsOperator) {
 			return err
+		} else {
+			c.warnSuccessor(ctx, inc, "checking a requested successor before cleanup failed", err)
 		}
 	}
 	owner := successorReleaseOwner(inc.ID)
@@ -920,6 +939,7 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 	}
 	err := plat.ReleaseSuccessor(ctx, rec.Successor)
 	if errors.Is(err, cloud.ErrNeedsOperator) {
+		c.warnSuccessor(ctx, inc, "removing a successor needs an operator", err)
 		if cordoned != "" {
 			if _, _, rerr := c.platform.ReleaseCordonOwners(ctx, cordoned, []string{owner}); rerr != nil {
 				return successorHoldFailed(cordoned, false, rerr)
@@ -987,7 +1007,7 @@ func runningWork(workloads []platform.Workload) string {
 func (c *Controller) sweepSuccessors(ctx context.Context) {
 	open, err := c.store.ListIncidents(ctx, store.IncidentFilter{OpenSuccessor: true})
 	if err != nil {
-		c.log.Error("listing open successor operations failed", "err", err)
+		c.log.Error("listing open successor operations failed", "err", stepLogError(err))
 		return
 	}
 	for _, inc := range open {
@@ -1022,8 +1042,11 @@ func (c *Controller) sweepSuccessor(ctx context.Context, inc *types.Incident, wh
 	if gone, err := c.successorNodeGone(ctx, inc); gone || err != nil {
 		if gone {
 			if err := c.keepSweptSuccessor(ctx, inc, why); err != nil {
-				c.log.Error("recording a kept successor failed", "incident", inc.ID, "err", err)
+				c.log.Error("recording a kept successor failed", "incident", inc.ID,
+					"step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 			}
+		} else {
+			c.warnSuccessor(ctx, inc, "checking the original node before successor cleanup failed", err)
 		}
 		return
 	}
@@ -1034,11 +1057,11 @@ func (c *Controller) sweepSuccessor(ctx context.Context, inc *types.Incident, wh
 	}
 	var refused successorHoldRefused
 	if !errors.As(err, &refused) {
-		c.log.Warn("removing an abandoned successor failed; retrying", "incident", inc.ID, "operation", inc.Successor.Operation, "err", err)
+		c.warnSuccessor(ctx, inc, "removing an abandoned successor failed; retrying", err)
 		return
 	}
 	if c.logOnce.first("successor-sweep/" + refused.node + "/" + inc.ID) {
-		c.log.Warn("removing an abandoned successor failed; retrying", "incident", inc.ID, "operation", inc.Successor.Operation, "err", err)
+		c.warnSuccessor(ctx, inc, "removing an abandoned successor failed; retrying", err)
 	}
 	if c.failedReleases.add(inc.ID, successorSweepRefusals) >= abandonedReleaseNoticeAfter {
 		c.reportSuccessorKept(ctx, inc, refused, err)
@@ -1088,12 +1111,13 @@ func (c *Controller) reportSuccessorKept(ctx context.Context, inc *types.Inciden
 		return
 	}
 	c.log.Warn("an abandoned successor stays because its node could not be changed",
-		"node", refused.node, "incident", inc.ID, "operation", inc.Successor.Operation, "err", err)
+		"node", refused.node, "incident", inc.ID, "operation", inc.Successor.Operation,
+		"step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: refused.node, IncidentID: inc.ID, Message: message,
 	}); err != nil {
 		c.log.Warn("reporting an abandoned successor that stays failed, will retry",
-			"node", refused.node, "incident", inc.ID, "err", err)
+			"node", refused.node, "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 		c.forgetCordonReported(key, inc.ID)
 	}
 }

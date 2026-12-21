@@ -182,6 +182,9 @@ func TestOperatorAPIReadsAndDecisions(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list status = %d", rec.Code)
 	}
+	if got := rec.Result().Header.Get("KubeNeuron-Error"); got != "" {
+		t.Fatalf("successful incident list carries KubeNeuron-Error %q", got)
+	}
 	var incidents []*types.Incident
 	if err := json.Unmarshal(rec.Body.Bytes(), &incidents); err != nil || len(incidents) != 1 {
 		t.Fatalf("list body = %s", rec.Body.String())
@@ -958,6 +961,7 @@ func TestApprovalConflictHeaders(t *testing.T) {
 	} {
 		rec := httptest.NewRecorder()
 		operatorServer(&fakeOperator{decisionErr: tc.err}, "secret").ServeHTTP(rec, operatorRequest("POST", "/api/v1/incidents/inc/approve", "secret", `{"actor":"test"}`))
+		checkPanelError(t, rec)
 		if rec.Code != 409 || rec.Header().Get("X-Approval-Conflict") != tc.kind || rec.Header().Get("X-Approval-Decision") != tc.decision || strings.TrimSpace(rec.Body.String()) != tc.err.Error() {
 			t.Fatalf("unexpected conflict: %d %v %s", rec.Code, rec.Header(), rec.Body)
 		}

@@ -248,7 +248,7 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 		IncidentID: inc.ID, Time: now, FromState: inc.State, ToState: inc.State,
 		Actor: "system", Action: "recovery-held", Params: n.params, Result: text, DryRun: inc.DryRun,
 	}); err != nil {
-		c.log.Error("recovery-held audit append failed", "incident", inc.ID, "err", err)
+		c.log.Error("recovery-held audit append failed", "incident", inc.ID, "err", stepLogError(err))
 		return
 	}
 	c.holds.remember(inc.ID, heldRow{key: key, text: text, since: since, at: now})

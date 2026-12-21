@@ -210,6 +210,45 @@ func TestResetlessNodeMovesTheLadderOnBeforeTheFirstStep(t *testing.T) {
 	}
 }
 
+// The reset decision accepts any nonempty detail after the GPU index. Only
+// the known PCI probe messages may be quoted in the audit or handover.
+func TestResetlessReportKeepsOnlyProbeGuidance(t *testing.T) {
+	const full = noPCIResetReason + "; without it the agent cannot reset this GPU and does not declare the reset capability"
+	const methods = types.ReasonPrefixResetUnavailable + "GPU 12 cannot be reset: the kernel lists no usable reset method for PCI device 0000:ab:02.0"
+
+	for _, tc := range []struct{ name, reason, want string }{
+		{"no reset", full, full},
+		{"no usable method", methods, methods},
+		{"foreign suffix", full + " private-driver-text", types.ReasonPrefixResetUnavailable + "GPU 0 cannot be reset"},
+		{"foreign address", strings.ReplaceAll(methods, "0000:ab:02.0", "private-driver-text"), types.ReasonPrefixResetUnavailable + "GPU 12 cannot be reset"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newResetlessFixture(t, map[string]*playbook.Playbook{"drain-and-reset": resetPlaybook("")})
+			logs := &jsonLog{}
+			f.c.log = logs.logger()
+			f.report(t, time.Now(), func(r *types.AgentAcceleratorReport) {
+				r.ReadinessReasons = []string{tc.reason}
+			})
+			f.open(t, "inc-probe", "drain-and-reset", false)
+			if got := f.advance(t, "inc-probe"); got.State != types.StateNeedsHuman {
+				t.Fatalf("state %s, want NEEDS_HUMAN", got.State)
+			}
+			if tc.reason != tc.want {
+				logs.requireStepCause(t, "inc-probe", "reset", "private-driver-text")
+			}
+			entries := trail(t, f.st, "inc-probe")
+			last := entries[len(entries)-1]
+			if !strings.Contains(last.Result, "The agent reports: "+tc.want+".") ||
+				last.Params["cause"] != "playbook drain-and-reset resets a GPU, which cannot succeed on node node-a: "+tc.want {
+				t.Fatalf("unexpected handover %q, cause %q", last.Result, last.Params["cause"])
+			}
+			if strings.Contains(dump(entries)+strings.Join(f.messages(), ""), "private-driver-text") {
+				t.Fatal("agent detail in audit or notification")
+			}
+		})
+	}
+}
+
 // With no next playbook the incident goes to a person before the first step,
 // with the node not cordoned, and the handover says so and how to cordon it.
 func TestResetlessNodeWithNoNextPlaybookGoesToAPersonUncordoned(t *testing.T) {

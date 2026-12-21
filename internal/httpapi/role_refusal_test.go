@@ -40,6 +40,7 @@ func TestRoleRefusalNamesEveryMissingRole(t *testing.T) {
 	}
 	refused := func(t *testing.T, rec *httptest.ResponseRecorder, want string) {
 		t.Helper()
+		checkPanelError(t, rec)
 		if rec.Code != http.StatusForbidden || rec.Header().Get(RefusalHeader) != RefusalRoles {
 			t.Fatalf("refusal = %d %q %s, want 403 with %s: %s", rec.Code, rec.Header().Get(RefusalHeader), rec.Body.String(), RefusalHeader, RefusalRoles)
 		}

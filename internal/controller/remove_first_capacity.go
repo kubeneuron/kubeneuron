@@ -129,6 +129,7 @@ func (c *Controller) settleRefusedGrow(ctx context.Context, inc *types.Incident)
 	}
 	obs, err := c.observeGrow(ctx, g)
 	if err != nil {
+		c.logRemoveFirstHandover(ctx, inc, err)
 		return c.parkRemoveFirst(ctx, inc, fmt.Sprintf("The cloud provider refused to resize pool %s to replace machine %s. Check its current size.", g.Pool, g.Machine))
 	}
 	if obs.State != removefirst.GrowNotApplied {
@@ -139,13 +140,13 @@ func (c *Controller) settleRefusedGrow(ctx context.Context, inc *types.Incident)
 }
 
 // capacityFailureReason keeps provider details in the controller log.
-func (c *Controller) capacityFailureReason(id string, err error) capacityreason.Reason {
+func (c *Controller) capacityFailureReason(id, step string, err error) capacityreason.Reason {
 	diagnostic := err
 	var failure *capacityreason.Failure
 	if errors.As(err, &failure) && failure.Cause != nil {
 		diagnostic = failure.Cause
 	}
-	c.log.Warn("cloud replacement capacity unavailable", "incident", id, "err", diagnostic)
+	c.log.Warn("cloud replacement capacity unavailable", "incident", id, "step", step, "err", stepLogError(diagnostic))
 	return capacityreason.FromError(err)
 }
 
@@ -213,6 +214,7 @@ func (c *Controller) sweepGrow(ctx context.Context, inc *types.Incident) error {
 		return c.parkRemoveFirst(ctx, inc, fmt.Sprintf("The resize of pool %s to replace machine %s was started, but its outcome was not recorded, and the pool does not match it (%s), so it was not repeated.", g.Pool, g.Machine, obs.Detail)+
 			unremovedSizeSentence(g, obs.Size))
 	case time.Since(rec.PlannedAt) > removeFirstDeadline:
+		c.logRemoveFirstHandover(ctx, inc, err)
 		return c.parkRemoveFirst(ctx, inc, fmt.Sprintf("The resize of pool %s to replace machine %s was started more than an hour ago, and KubeNeuron could not confirm that it completed.", g.Pool, g.Machine)+
 			unremovedSizeSentence(g, obs.Size))
 	}
@@ -248,6 +250,10 @@ func (c *Controller) settleDeletedTarget(ctx context.Context, inc *types.Inciden
 			return err
 		}
 		if errors.Is(err, cloud.ErrNeedsOperator) {
+			// A bare marker only reports the size mismatch in the handover.
+			if err != cloud.ErrNeedsOperator {
+				c.logRemoveFirstHandover(ctx, inc, err)
+			}
 			reason := fmt.Sprintf("Machine %s was removed from pool %s.", rec.MachineName, rec.Pool)
 			if res.Extra {
 				reason += fmt.Sprintf(" Pool %s was resized to %d before the removal and now has one node more than planned.", rec.Pool, res.Size)
@@ -262,6 +268,7 @@ func (c *Controller) settleDeletedTarget(ctx context.Context, inc *types.Inciden
 		}
 		if err != nil {
 			if time.Since(rec.PlannedAt) > removeFirstDeadline {
+				c.logRemoveFirstHandover(ctx, inc, err)
 				reason := fmt.Sprintf("Machine %s was removed from pool %s more than an hour ago, and KubeNeuron could not confirm that the pool is back to its size.", rec.MachineName, rec.Pool)
 				if g, gerr := growOf(rec); gerr == nil {
 					reason = fmt.Sprintf("Machine %s was removed from pool %s more than an hour ago, and KubeNeuron could not confirm that pool %s is back to %d nodes.", rec.MachineName, rec.Pool, rec.Pool, g.Before)

@@ -304,7 +304,7 @@ func (c *Controller) logPoolChecks(checks []poolCheck, live map[[2]string]bool) 
 			c.poolWarnings = make(map[[3]string]string)
 		}
 		c.poolWarnings[key] = pc.reason
-		c.log.Warn(pc.check, "pool", pc.pool, "cloud", pc.cloud, "reason", pc.reason, "err", cloudDiagnosticCause(pc.err))
+		c.log.Warn(pc.check, "pool", pc.pool, "cloud", pc.cloud, "reason", pc.reason, "err", stepLogError(pc.err))
 	}
 }
 

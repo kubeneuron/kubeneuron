@@ -154,7 +154,7 @@ const (
 func (c *Controller) incidentHold(ctx context.Context, inc *types.Incident) nodeHold {
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
-		c.log.Warn("reading the audit trail for the handover failed", "incident", inc.ID, "err", err)
+		c.log.Warn("reading the audit trail for the handover failed", "incident", inc.ID, "err", stepLogError(err))
 		return holdUnknown
 	}
 	return trailHold(trail)

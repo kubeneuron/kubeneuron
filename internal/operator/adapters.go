@@ -77,28 +77,28 @@ func mergeAgentAdapters(defaults, own []kubeneuronv1alpha1.AgentAdapterSpec) []k
 // them for the operator's defaults and any object that bypassed admission.
 func validateAgentAdapters(field string, adapters []kubeneuronv1alpha1.AgentAdapterSpec) error {
 	if len(adapters) > maxAgentAdapters {
-		return fmt.Errorf("%s: at most %d adapters", field, maxAgentAdapters)
+		return invalidConfigf("%s: at most %d adapters", field, maxAgentAdapters)
 	}
 	seen := map[string]bool{}
 	devices := map[string]string{}
 	for _, adapter := range adapters {
 		if !types.AcceleratorVendor(adapter.Vendor).Valid() {
-			return fmt.Errorf("%s: vendor %q is not a valid vendor id (lowercase letters, digits, and hyphens, at most %d characters)",
+			return invalidConfigf("%s: vendor %q is not a valid vendor id (lowercase letters, digits, and hyphens, at most %d characters)",
 				field, adapter.Vendor, types.MaxAcceleratorVendorLength)
 		}
 		if seen[adapter.Vendor] {
-			return fmt.Errorf("%s: vendor %q is listed more than once", field, adapter.Vendor)
+			return invalidConfigf("%s: vendor %q is listed more than once", field, adapter.Vendor)
 		}
 		seen[adapter.Vendor] = true
 		if len(adapter.Options) > maxAdapterOptions {
-			return fmt.Errorf("%s[%s]: at most %d options", field, adapter.Vendor, maxAdapterOptions)
+			return invalidConfigf("%s[%s]: at most %d options", field, adapter.Vendor, maxAdapterOptions)
 		}
 		for key, value := range adapter.Options {
 			if !adapterOptionKeyPattern.MatchString(key) {
-				return fmt.Errorf("%s[%s]: option key %q must be 1-63 letters, digits, '.', '_', or '-'", field, adapter.Vendor, key)
+				return invalidConfigf("%s[%s]: option key %q must be 1-63 letters, digits, '.', '_', or '-'", field, adapter.Vendor, key)
 			}
 			if len(value) > maxAdapterOptionValue {
-				return fmt.Errorf("%s[%s]: option %q value exceeds %d characters", field, adapter.Vendor, key, maxAdapterOptionValue)
+				return invalidConfigf("%s[%s]: option %q value exceeds %d characters", field, adapter.Vendor, key, maxAdapterOptionValue)
 			}
 		}
 		tooling := adapter.HostTooling
@@ -106,23 +106,23 @@ func validateAgentAdapters(field string, adapters []kubeneuronv1alpha1.AgentAdap
 			continue
 		}
 		if len(tooling.BinDirs) > maxAdapterDirs || len(tooling.LibDirs) > maxAdapterDirs {
-			return fmt.Errorf("%s[%s]: at most %d binDirs and %d libDirs", field, adapter.Vendor, maxAdapterDirs, maxAdapterDirs)
+			return invalidConfigf("%s[%s]: at most %d binDirs and %d libDirs", field, adapter.Vendor, maxAdapterDirs, maxAdapterDirs)
 		}
 		if len(tooling.Devices) > maxAdapterDevices {
-			return fmt.Errorf("%s[%s]: at most %d devices", field, adapter.Vendor, maxAdapterDevices)
+			return invalidConfigf("%s[%s]: at most %d devices", field, adapter.Vendor, maxAdapterDevices)
 		}
 		for _, dir := range append(append([]string(nil), tooling.BinDirs...), tooling.LibDirs...) {
 			if !safeHostPath(dir) {
-				return fmt.Errorf("%s[%s]: host directory %q must be an absolute path without ':' or '..'", field, adapter.Vendor, dir)
+				return invalidConfigf("%s[%s]: host directory %q must be an absolute path without ':' or '..'", field, adapter.Vendor, dir)
 			}
 		}
 		for _, device := range tooling.Devices {
 			if !safeHostPath(device) || !strings.HasPrefix(device, "/dev/") || filepath.Clean(device) == "/dev/kmsg" {
-				return fmt.Errorf("%s[%s]: device %q must be a path under /dev/ without ':' or '..', other than /dev/kmsg", field, adapter.Vendor, device)
+				return invalidConfigf("%s[%s]: device %q must be a path under /dev/ without ':' or '..', other than /dev/kmsg", field, adapter.Vendor, device)
 			}
 			clean := filepath.Clean(device)
 			if other, dup := devices[clean]; dup {
-				return fmt.Errorf("%s[%s]: device %q is already mounted for %s", field, adapter.Vendor, device, other)
+				return invalidConfigf("%s[%s]: device %q is already mounted for %s", field, adapter.Vendor, device, other)
 			}
 			devices[clean] = adapter.Vendor
 		}

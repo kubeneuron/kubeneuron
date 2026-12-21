@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -43,11 +44,14 @@ func TestWriteJSONDecodeErrorAnswersOnlyJSONFeedback(t *testing.T) {
 		body       string
 		logsMarker bool
 	}{
-		{"syntax", decode(`{"name":`, plain), http.StatusBadRequest, "bad request: unexpected EOF", false},
-		{"unknown field", decode(`{"other":1}`, plain), http.StatusBadRequest, `bad request: json: unknown field "other"`, false},
-		{"wrong type", decode(`{"name":1}`, plain), http.StatusBadRequest, "bad request: json: cannot unmarshal number", false},
+		{"syntax", decode(`{"name":`, plain), http.StatusBadRequest, "bad request: incomplete JSON body", false},
+		{"unknown field", decode(`{"other":1}`, plain), http.StatusBadRequest, `bad request: unknown field in JSON body`, false},
+		{"wrong type", decode(`{"name":1}`, plain), http.StatusBadRequest, "bad request: a JSON value has the wrong type", false},
 		{"second value", decode(`{} {}`, plain), http.StatusBadRequest, "bad request: multiple JSON values", false},
-		{"too large", decode(`{"name":"long"}`, tooLarge), http.StatusRequestEntityTooLarge, "bad request: http: request body too large", false},
+		{"too large", decode(`{"name":"long"}`, tooLarge), http.StatusRequestEntityTooLarge, "bad request: request body too large", false},
+		{"bad syntax", decode(`{"name":]}`, plain), http.StatusBadRequest, "bad request: invalid JSON body", false},
+		{"forged unknown field", errors.New("json: unknown field " + marker), http.StatusBadRequest, "bad request: unknown field in JSON body", false},
+		{"wrapped limit", fmt.Errorf("%s: %w", marker, &http.MaxBytesError{Limit: 4}), http.StatusRequestEntityTooLarge, "bad request: request body too large", false},
 		{"body read", decode("", failing), http.StatusBadRequest, "bad request: the request body could not be read", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,7 +62,7 @@ func TestWriteJSONDecodeErrorAnswersOnlyJSONFeedback(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			writeJSONDecodeError(recorder, "bad request", tc.err)
 			got := recorder.Body.String()
-			if recorder.Code != tc.status || !strings.HasPrefix(got, tc.body) || strings.Contains(got, marker) {
+			if recorder.Code != tc.status || got != tc.body+"\n" || strings.Contains(got, marker) {
 				t.Fatalf("answer = %d %q, want %d %q", recorder.Code, got, tc.status, tc.body)
 			}
 			if strings.Contains(logged.String(), marker) != tc.logsMarker {

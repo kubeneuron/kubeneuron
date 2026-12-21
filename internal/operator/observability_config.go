@@ -3,8 +3,6 @@
 package operator
 
 import (
-	"errors"
-	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -60,10 +58,10 @@ func storeSize(store *kubeneuronv1alpha1.MetricsStoreSpec) (resource.Quantity, e
 	}
 	quantity, err := resource.ParseQuantity(size)
 	if err != nil {
-		return resource.Quantity{}, fmt.Errorf("spec.observability.store.managed.storage.size: %w", err)
+		return resource.Quantity{}, configAt(err, "spec.observability.store.managed.storage.size")
 	}
 	if quantity.Sign() <= 0 {
-		return resource.Quantity{}, fmt.Errorf("spec.observability.store.managed.storage.size must be positive")
+		return resource.Quantity{}, invalidConfigf("spec.observability.store.managed.storage.size must be positive")
 	}
 	return quantity, nil
 }
@@ -86,7 +84,7 @@ func validateObservability(s *kubeneuronv1alpha1.KubeNeuron) error {
 	obs := s.Spec.Observability
 	if obs.VictoriaMetrics != nil {
 		if obs.Store != nil {
-			return fmt.Errorf("spec.observability.victoriaMetrics is deprecated and replaced by store; set only store")
+			return invalidConfigf("spec.observability.victoriaMetrics is deprecated and replaced by store; set only store")
 		}
 		if err := validateDependency("victoriaMetrics", *obs.VictoriaMetrics); err != nil {
 			return err
@@ -97,10 +95,10 @@ func validateObservability(s *kubeneuronv1alpha1.KubeNeuron) error {
 			return err
 		}
 		if obs.Collector.Resources != nil && obs.Collector.Mode != kubeneuronv1alpha1.IntegrationModeManaged {
-			return fmt.Errorf("spec.observability.collector.resources apply only to a Managed collector")
+			return invalidConfigf("spec.observability.collector.resources apply only to a Managed collector")
 		}
 		if obs.Collector.DCGMExporter != nil && obs.Collector.Mode != kubeneuronv1alpha1.IntegrationModeManaged {
-			return fmt.Errorf("spec.observability.collector.dcgmExporter applies only to a Managed collector")
+			return invalidConfigf("spec.observability.collector.dcgmExporter applies only to a Managed collector")
 		}
 	}
 	if obs.Store != nil {
@@ -108,7 +106,7 @@ func validateObservability(s *kubeneuronv1alpha1.KubeNeuron) error {
 			return err
 		}
 		if obs.Store.Managed != nil && obs.Store.Mode != kubeneuronv1alpha1.IntegrationModeManaged {
-			return fmt.Errorf("spec.observability.store.managed applies only to a Managed store")
+			return invalidConfigf("spec.observability.store.managed applies only to a Managed store")
 		}
 		if obs.Store.Mode == kubeneuronv1alpha1.IntegrationModeManaged {
 			if _, err := storeSize(obs.Store); err != nil {
@@ -117,34 +115,34 @@ func validateObservability(s *kubeneuronv1alpha1.KubeNeuron) error {
 		}
 	}
 	if collectorMode(s) == kubeneuronv1alpha1.IntegrationModeExternal && storeMode(s) == kubeneuronv1alpha1.IntegrationModeManaged {
-		return fmt.Errorf("spec.observability: an external collector routes metrics itself, so the store cannot be Managed")
+		return invalidConfigf("spec.observability: an external collector routes metrics itself, so the store cannot be Managed")
 	}
 	if g := obs.Grafana; g != nil {
 		switch g.Mode {
 		case kubeneuronv1alpha1.IntegrationModeDisabled, kubeneuronv1alpha1.IntegrationModeExternal, kubeneuronv1alpha1.IntegrationModeManaged:
 		default:
-			return fmt.Errorf("spec.observability.grafana has unsupported mode %q", g.Mode)
+			return invalidConfigf("spec.observability.grafana has unsupported mode %q", g.Mode)
 		}
 		if g.Mode != kubeneuronv1alpha1.IntegrationModeManaged && (g.Datasource != nil || g.Resources != nil) {
-			return fmt.Errorf("spec.observability.grafana.datasource and resources apply only to a Managed grafana")
+			return invalidConfigf("spec.observability.grafana.datasource and resources apply only to a Managed grafana")
 		}
 		if g.Mode == kubeneuronv1alpha1.IntegrationModeManaged {
 			switch storeMode(s) {
 			case kubeneuronv1alpha1.IntegrationModeManaged:
 				if g.Datasource != nil {
-					return fmt.Errorf("spec.observability.grafana.datasource applies only to an External store; a Managed store is the datasource itself")
+					return invalidConfigf("spec.observability.grafana.datasource applies only to an External store; a Managed store is the datasource itself")
 				}
 			case kubeneuronv1alpha1.IntegrationModeExternal:
 				if g.Datasource == nil {
-					return fmt.Errorf("spec.observability.grafana: a Managed grafana with an External store requires datasource.url")
+					return invalidConfigf("spec.observability.grafana: a Managed grafana with an External store requires datasource.url")
 				}
 				if err := validateOTLPEndpoint("spec.observability.grafana.datasource", s.Spec.Namespace, kubeneuronv1alpha1.OTLPEndpointSpec{
 					Mode: kubeneuronv1alpha1.IntegrationModeExternal, Endpoint: g.Datasource.URL, AuthorizationSecretRef: g.Datasource.AuthorizationSecretRef,
 				}); err != nil {
-					return errors.New(strings.Replace(err.Error(), "datasource.endpoint", "datasource.url", 1))
+					return err
 				}
 			default:
-				return fmt.Errorf("spec.observability.grafana: a Managed grafana needs a Managed or External store to read")
+				return invalidConfigf("spec.observability.grafana: a Managed grafana needs a Managed or External store to read")
 			}
 		}
 	}
@@ -155,29 +153,33 @@ func validateOTLPEndpoint(field, namespace string, spec kubeneuronv1alpha1.OTLPE
 	switch spec.Mode {
 	case kubeneuronv1alpha1.IntegrationModeManaged, kubeneuronv1alpha1.IntegrationModeDisabled:
 		if spec.Endpoint != "" || spec.AuthorizationSecretRef != nil {
-			return fmt.Errorf("%s: endpoint and authorizationSecretRef apply only to External", field)
+			return invalidConfigf("%s: endpoint and authorizationSecretRef apply only to External", field)
 		}
 		return nil
 	case kubeneuronv1alpha1.IntegrationModeExternal:
 	default:
-		return fmt.Errorf("%s has unsupported mode %q", field, spec.Mode)
+		return invalidConfigf("%s has unsupported mode %q", field, spec.Mode)
+	}
+	address := field + ".endpoint"
+	if field == "spec.observability.grafana.datasource" {
+		address = field + ".url"
 	}
 	endpoint, err := url.Parse(strings.TrimSpace(spec.Endpoint))
 	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" {
-		return fmt.Errorf("%s.endpoint must be an http or https URL", field)
+		return invalidConfigf("%s must be an http or https URL", address)
 	}
 	if endpoint.User != nil {
-		return fmt.Errorf("%s.endpoint must not carry credentials; use authorizationSecretRef", field)
+		return invalidConfigf("%s must not carry credentials; use authorizationSecretRef", address)
 	}
 	if _, err := endpointPort(spec.Endpoint); err != nil {
-		return fmt.Errorf("%s.endpoint: %w", field, err)
+		return configAt(err, "%s", address)
 	}
 	if ref := spec.AuthorizationSecretRef; ref != nil {
 		if ref.Key == "" {
-			return fmt.Errorf("%s.authorizationSecretRef.key is required", field)
+			return invalidConfigf("%s.authorizationSecretRef.key is required", field)
 		}
 		if ref.Namespace != "" && ref.Namespace != namespace {
-			return fmt.Errorf("%s.authorizationSecretRef must be in the installation namespace %q", field, namespace)
+			return invalidConfigf("%s.authorizationSecretRef must be in the installation namespace %q", field, namespace)
 		}
 	}
 	return nil
@@ -192,7 +194,7 @@ func endpointPort(endpoint string) (int32, error) {
 	if p := parsed.Port(); p != "" {
 		port, err := strconv.ParseUint(p, 10, 16)
 		if err != nil || port == 0 {
-			return 0, fmt.Errorf("invalid port %q", p)
+			return 0, invalidConfigf("invalid port %q", p)
 		}
 		return int32(port), nil
 	}

@@ -209,7 +209,7 @@ type outcomeRefusingStore struct{ *sqlite.Store }
 
 func (s outcomeRefusingStore) AppendAudit(ctx context.Context, e *types.AuditEntry) error {
 	if strings.HasPrefix(e.Result, auditStepOutcomePrefix) {
-		return errors.New("store unavailable")
+		return errors.New("store unavailable api_key=PRIVATE")
 	}
 	return s.Store.AppendAudit(ctx, e)
 }
@@ -234,7 +234,10 @@ func TestRecycleWithoutItsOutcomeGoesToAPerson(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	logs := &jsonLog{}
+	c.log = logs.logger()
 	c.runStep(ctx, nil, inc, &playbook.Step{Name: "recycle", Action: "platform.recycle_node"})
+	logs.requireStepCause(t, inc.ID, "recycle", "store unavailable [redacted]")
 
 	if p.recycled != "i-old" {
 		t.Fatalf("recycled %q, want the pinned instance", p.recycled)
@@ -249,4 +252,13 @@ func TestRecycleWithoutItsOutcomeGoesToAPerson(t *testing.T) {
 	if !auditHas(trail(t, st, inc.ID), "quarantine", "KubeNeuron ran step recycle (platform.recycle_node) on node node-a but could not write its outcome") {
 		t.Fatalf("no handover naming the step that ran%s", dump(trail(t, st, inc.ID)))
 	}
+}
+
+func TestUncommittedStepAuditFiltersStoreError(t *testing.T) {
+	logs := &jsonLog{}
+	c := &Controller{store: outcomeRefusingStore{}, log: logs.logger()}
+	inc := rigIncident()
+	pending := &pendingStepAudit{entries: []*types.AuditEntry{{Result: auditStepOutcomePrefix + "ok"}}}
+	c.flushPendingStepAudit(t.Context(), inc, &playbook.Step{Name: "release"}, pending)
+	logs.requireStepCause(t, inc.ID, "release", "store unavailable [redacted]")
 }

@@ -150,7 +150,8 @@ async function fetch(path, opts) {
     const text = marker("error." + failing.conflict + ".text");
     return {
       ok: false, status: failing.status,
-      headers: {get: h => h === "X-Approval-Conflict" ? failing.conflict : h === "X-Approval-Decision" ? "approved" : marker("error.header." + h)},
+      headers: {get: h => h === "KubeNeuron-Error" ? "v1" : h === "Content-Type" ? "text/plain" :
+        h === "X-Approval-Conflict" ? failing.conflict : h === "X-Approval-Decision" ? "approved" : marker("error.header." + h)},
       text: async () => text, json: async () => ({}),
     };
   }

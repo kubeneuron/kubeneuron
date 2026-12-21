@@ -175,7 +175,7 @@ func (c *Controller) checkpointDryRunProjection(ctx context.Context, inc *types.
 	}
 	candidates, listed, unreadable, err := c.checkpointCandidates(ctx, policy, inc, op, drainForce(step), "checkpoint dry-run projection")
 	if err != nil {
-		c.log.Warn("checkpoint dry-run projection unavailable", "incident", inc.ID, "node", inc.Target.Node, "err", err)
+		c.log.Warn("checkpoint dry-run projection unavailable", "incident", inc.ID, "node", inc.Target.Node, "err", stepLogError(err))
 		return "; checkpoint projection unavailable (workload listing failed)"
 	}
 	return fmt.Sprintf("; checkpoint coordination would request %d candidate workload(s) of %d listed",
@@ -344,7 +344,7 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 		// and the disruption proceeds within its own budget: a listing
 		// failure must never hold or fail a remediation.
 		c.log.Warn("checkpoint: workload listing failed; proceeding without coordination",
-			"incident", inc.ID, "node", inc.Target.Node, "err", err)
+			"incident", inc.ID, "node", inc.Target.Node, "err", stepLogError(err))
 		summary.counts[checkpoint.OutcomeUnreachable]++
 		metrics.CheckpointRequests.WithLabelValues(string(checkpoint.OutcomeUnreachable)).Inc()
 		c.auditCheckpoint(coordCtx, inc, step, "checkpoint: workload listing failed; proceeding without coordination")
@@ -645,10 +645,10 @@ func (c *Controller) requestCheckpoint(ctx context.Context, checkpointer platfor
 				"incident", inc.ID, "workload", checkpointWorkloadID(w))
 			return tr, ""
 		}
-		c.log.Warn("checkpoint: request refused", "incident", inc.ID, "workload", checkpointWorkloadID(w), "err", err)
+		c.log.Warn("checkpoint: request refused", "incident", inc.ID, "workload", checkpointWorkloadID(w), "err", stepLogError(err))
 		return nil, checkpoint.OutcomeUnreachable
 	default:
-		c.log.Warn("checkpoint: request failed", "incident", inc.ID, "workload", checkpointWorkloadID(w), "err", err)
+		c.log.Warn("checkpoint: request failed", "incident", inc.ID, "workload", checkpointWorkloadID(w), "err", stepLogError(err))
 		return nil, checkpoint.OutcomeUnreachable
 	}
 }
@@ -698,7 +698,7 @@ func checkpointJoin(ids []string) string {
 // existing step start and outcome rows are untouched; these sit between them.
 func (c *Controller) auditCheckpoint(ctx context.Context, inc *types.Incident, step *playbook.Step, result string) {
 	if err := c.appendAudit(ctx, inc, "system", step.Name, result); err != nil {
-		c.log.Error("checkpoint audit append failed", "incident", inc.ID, "step", step.Name, "err", err)
+		c.log.Error("checkpoint audit append failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
 	}
 }
 

@@ -705,8 +705,11 @@ func TestAddFirstQuotaRefusalNamesTheQuota(t *testing.T) {
 		Quota: &capacityreason.NamedQuota{Name: "PREEMPTIBLE_NVIDIA_T4_GPUS", Region: "us-central1"},
 		Cause: errors.New("Instance 'gke-training-gpu-a-0003' creation failed: Quota 'PREEMPTIBLE_NVIDIA_T4_GPUS' exceeded.  Limit: 1.0 in region us-central1.")}
 	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+	logs := &jsonLog{}
+	c.log = logs.logger()
 	id := openOn(t, c, "n1")
 	inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State.Halted() })
+	logs.requireStepCause(t, id, "cordon", "gke-training-gpu-a-0003")
 	entries := trail(t, st, id)
 	const why = "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."
 	if s := inc.Successor; s == nil || s.Outcome != types.SuccessorCapacityDenied || s.Reason != why {
@@ -760,7 +763,7 @@ func TestAddFirstRefusalHandsOverAnUnchangedNode(t *testing.T) {
 			var handedOver bool
 			for _, e := range entries {
 				if e.Action == "quarantine" {
-					handedOver = e.Result == want && strings.Contains(e.Params["cause"], "replacement capacity unavailable")
+					handedOver = e.Result == want && strings.Contains(e.Params["cause"], "replacement capacity unavailable") && !strings.Contains(e.Params["cause"], cloudText)
 				}
 			}
 			if inc.State != types.StateNeedsHuman || !handedOver {
@@ -1128,17 +1131,20 @@ func TestAddFirstRetriesTransientCloudErrors(t *testing.T) {
 	p := newSuccessorPlatform()
 	p.prepareErrs, p.nodeErrs = 2, 1
 	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+	logs := &jsonLog{}
+	c.log = logs.logger()
 	registerSuccessorAgent(t, st, 8)
 	id := openOn(t, c, "n1")
 	inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State.Halted() || inc.State == types.StateVerifying })
+	logs.requireStepCause(t, id, "cordon", "timed out")
 	entries := trail(t, st, id)
 	requests, _, replaced, plain, _ := p.counts()
 	if requests != 1 || replaced != 1 || plain != 0 || inc.Successor.Outcome != types.SuccessorReplaced {
 		t.Fatalf("requests=%d replaced=%d plain=%d successor=%+v, want one request and a replacement after the retries%s",
 			requests, replaced, plain, inc.Successor, dump(entries))
 	}
-	if !auditHas(entries, "successor-retrying", "timed out") {
-		t.Fatalf("the retries are not recorded%s", dump(entries))
+	if !auditHas(entries, "successor-retrying", successorRetryReason) || auditHas(entries, "successor-retrying", "timed out") {
+		t.Fatalf("the retry needs a record without the provider's error%s", dump(entries))
 	}
 }
 

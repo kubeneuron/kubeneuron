@@ -4,9 +4,11 @@ package httpapi
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 // A sign-in body is one JSON object with only the route's fields and at most
@@ -63,6 +65,28 @@ func TestSignInRefusesDataAfterTheJSONBody(t *testing.T) {
 		}
 		if c.answer != "" && strings.TrimSpace(rec.Body.String()) != c.answer {
 			t.Errorf("%s %q: answer %q, want %q", c.path, c.body, rec.Body.String(), c.answer)
+		}
+	}
+}
+
+// A reader can wrap one of the sign-in errors. Only the fixed guidance
+// for that error may reach the panel.
+func TestSignInWrappedRefusals(t *testing.T) {
+	_, handler, _ := basicAuthServer(t)
+	for _, path := range []string{"/api/v1/login", "/api/v1/session/token"} {
+		for _, cause := range []error{errSignInUnknownField, errSignInTrailingData} {
+			req := foreignRequest(path, "", panelOrigin, nil)
+			req.Body = io.NopCloser(iotest.ErrReader(fmt.Errorf("%s: %w", errorPoison, cause)))
+			req.ContentLength = -1
+			rec := serve(handler, req)
+			checkPanelError(t, rec)
+			if rec.Code != http.StatusBadRequest || !strings.HasPrefix(rec.Body.String(), cause.Error()) || strings.Contains(rec.Body.String(), errorPoison) {
+				t.Errorf("%s returned %d %q for wrapped %v", path, rec.Code, rec.Body.String(), cause)
+			}
+		}
+		rec := serve(handler, foreignRequest(path, "{}", map[string]string{"Origin": "https://other.test"}, nil))
+		if rec.Code != http.StatusForbidden || rec.Result().Header.Get("KubeNeuron-Error") != "" {
+			t.Errorf("%s should leave the cross-origin refusal unmarked", path)
 		}
 	}
 }

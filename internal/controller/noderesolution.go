@@ -196,8 +196,14 @@ func (c *Controller) pauseHold(ctx context.Context, inc *types.Incident) (held, 
 		return false, false
 	}
 	if err != nil {
+		var step string
+		if rc := c.runtimeConfig(ctx); rc != nil && rc.Engine != nil && inc.StepIndex >= 0 {
+			if next, _, _ := rc.Engine.NextStep(inc); next != nil {
+				step = next.Name
+			}
+		}
 		c.log.Warn("cannot read the node's pause state; holding the incident",
-			"incident", inc.ID, "node", inc.Target.Node, "err", err)
+			"incident", inc.ID, "step", step, "node", inc.Target.Node, "err", stepLogError(err))
 		return true, true
 	}
 	return paused, false

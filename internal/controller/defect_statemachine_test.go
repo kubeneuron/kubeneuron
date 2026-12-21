@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -187,7 +188,9 @@ func (p *erroringPlatform) ListNodes(context.Context) ([]types.Node, error) {
 func TestTransientLabelFailureHoldsThenQuarantines(t *testing.T) {
 	c, st, _ := walkFixture(t, false)
 	ctx := context.Background()
-	c.platform = &erroringPlatform{err: errors.New("apiserver blip")}
+	logs := &jsonLog{}
+	c.log = logs.logger()
+	c.platform = &erroringPlatform{err: errors.New("apiserver blip " + successorLogSecret)}
 	c.SetDestructiveNodeSelector(map[string]string{"pool": "canary"})
 
 	inc := &types.Incident{
@@ -218,6 +221,13 @@ func TestTransientLabelFailureHoldsThenQuarantines(t *testing.T) {
 		t.Fatalf("state = %s, want EVALUATING: a transient label failure must hold-and-retry, not quarantine", got.State)
 	}
 
+	logs.requireStepCause(t, inc.ID, step.Name, "apiserver blip")
+	if strings.Contains(logs.String(), "PRIVATE") {
+		t.Fatal("unfiltered dependency error while holding")
+	}
+	logs = &jsonLog{}
+	c.log = logs.logger()
+
 	// Past the confinement deadline with labels still unresolvable: fail closed.
 	got.StateChangedAt = time.Now().Add(-24 * time.Hour)
 	if err := st.UpdateIncident(ctx, got); err != nil {
@@ -225,6 +235,15 @@ func TestTransientLabelFailureHoldsThenQuarantines(t *testing.T) {
 	}
 	if err := c.startStep(ctx, got, step, "system"); err != nil {
 		t.Fatal(err)
+	}
+	logs.requireStepCause(t, inc.ID, step.Name, "apiserver blip")
+	if strings.Contains(logs.String(), "PRIVATE") {
+		t.Fatal("unfiltered dependency error after the deadline")
+	}
+	for _, e := range trail(t, st, inc.ID) {
+		if strings.Contains(e.Params["cause"], "apiserver blip") {
+			t.Fatal("dependency error saved in the handover")
+		}
 	}
 	final, err := st.GetIncident(ctx, inc.ID)
 	if err != nil {

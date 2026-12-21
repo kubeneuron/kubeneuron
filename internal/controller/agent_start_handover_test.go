@@ -68,6 +68,8 @@ func TestAResetHeldPastTheDeadlineSaysWhyTheAgentDoesNotStart(t *testing.T) {
 			c := New(st, nil, nil,
 				safety.NewGate(safety.Limits{MaxConcurrentRemediations: 1, MaxConcurrentReboots: 1}),
 				nil, nil, actuator, notifier, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			logs := &jsonLog{}
+			c.log = logs.logger()
 			c.agentStartRefusals = tc.on("node-a", nil)
 			ctx := context.Background()
 			inc := &types.Incident{
@@ -86,6 +88,7 @@ func TestAResetHeldPastTheDeadlineSaysWhyTheAgentDoesNotStart(t *testing.T) {
 				t.Fatalf("incident in %s after %d executor calls, want NEEDS_HUMAN after none", inc.State, actuator.calls)
 			}
 
+			logs.requireStepCause(t, inc.ID, "reset", "")
 			want := "KubeNeuron did not start the reset in step reset: before the deadline it did not get the device information it needs from node node-a. " +
 				"Check that the KubeNeuron agent on the node is running and reports the device, and whether earlier steps of this incident left the node cordoned or drained. "
 			if tc.cause != "" {
@@ -131,7 +134,7 @@ func TestALostResetAnswerSaysWhyTheAgentDoesNotStart(t *testing.T) {
 			}
 			want += "Before anything is repeated, compare the action in the incident history with the actual state of the device on that node. Then run kubeneuronctl resolve " + inc.ID
 			row := handoverRow(t, st, inc.ID, "quarantine")
-			if len(act.actions) != 1 || row.Result != want || row.Params["cause"] != "device action outcome is unknown (agent.gpu_reset): context deadline exceeded" {
+			if len(act.actions) != 1 || row.Result != want || row.Params["cause"] != "step reset outcome unknown: the step did not finish in time" {
 				t.Errorf("%d executor calls, handover %q %v; want one call and %q", len(act.actions), row.Result, row.Params, want)
 			}
 		})

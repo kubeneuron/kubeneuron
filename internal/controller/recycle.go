@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -70,7 +71,7 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 			if rec.Version == 1 && rec.Outcome == types.RemoveFirstDeleteConfirmed {
 				return okResult(inc, "confirmed removal of the original machine"), nil
 			}
-			return nil, fmt.Errorf("platform.replace_node: check the recorded outcome of remove-first operation %s before another delete", rec.Operation)
+			return nil, owntext.Errorf("platform.replace_node: check the recorded outcome of remove-first operation %s before another delete", rec.Operation)
 		}
 		if planned, ok := c.platform.(platform.PlannedRemoveFirstRecycler); ok {
 			if res, handled, err := c.replaceRemoveFirst(ctx, inc, planned, pin); handled {
@@ -150,7 +151,7 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 		}
 		if err != nil {
 			if errors.Is(err, cloud.ErrReplacementCapacity) {
-				reason := c.capacityFailureReason(inc.ID, err)
+				reason := c.capacityFailureReason(inc.ID, c.stepForLog(ctx, inc, "platform.replace_node"), err)
 				return nil, fmt.Errorf("platform.replace_node: replacement capacity unavailable: %w: %s", cloud.ErrReplacementCapacity, reason.Guidance())
 			}
 			return nil, c.cloudMutationFailure(inc.ID, "platform.replace_node", err)
@@ -158,7 +159,7 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 		if named != "" {
 			// Not written, the replacement is still found by its pool.
 			if err := c.recordReplacementInstance(ctx, inc, pin, named); err != nil {
-				c.log.Warn("recording the replacement's instance failed; the replacement is looked for in its pool", "incident", inc.ID, "err", err)
+				c.log.Warn("recording the replacement's instance failed; the replacement is looked for in its pool", "incident", inc.ID, "err", stepLogError(err))
 			}
 		}
 		// Termination is not proof of replacement or accelerator recovery.
@@ -220,7 +221,7 @@ func (c *Controller) cloudMutationFailure(incident, action string, err error) er
 	if action == "checking add-first availability" || action == "checking remove-first availability" {
 		c.cloudCheckWarning(incident, action, reason, err)
 	} else if c.log != nil {
-		c.log.Warn("cloud mutation failed", "incident", incident, "action", action, "err", cloudDiagnosticCause(err))
+		c.log.Warn("cloud mutation failed", "incident", incident, "action", action, "err", stepLogError(err))
 	}
 	return cloudMutationError{message: action + ": " + reason + cloudLogHint, cause: err, logged: true}
 }

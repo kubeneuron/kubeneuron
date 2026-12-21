@@ -103,6 +103,7 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 		return done, nil
 	}
 	observed, oerr := c.observeSuccessorDelete(ctx, inc)
+	c.warnSuccessor(ctx, inc, "checking a recorded add-first delete failed", oerr)
 	switch {
 	case oerr == nil && observed == addfirst.Settled:
 		if ferr := c.finishSuccessorDelete(ctx, inc); ferr != nil {
@@ -194,7 +195,7 @@ func (c *Controller) sweepSuccessorDelete(ctx context.Context, inc *types.Incide
 	}
 	// Once per reason: nothing is sent again until it changes.
 	if err != nil && c.logOnce.first("add-first-delete/"+inc.ID+"/"+err.Error()) {
-		c.log.Warn("checking a recorded add-first delete failed", "incident", inc.ID, "operation", operation, "err", err)
+		c.warnSuccessor(ctx, inc, "checking a recorded add-first delete failed", err)
 	}
 }
 
@@ -217,9 +218,10 @@ func (c *Controller) followSuccessorDelete(ctx context.Context, inc *types.Incid
 		if ferr == nil || !overdue {
 			return ferr
 		}
-		c.log.Warn("closing an add-first replacement whose original machine is gone failed", "incident", inc.ID, "operation", rec.Operation, "err", ferr)
+		c.warnSuccessor(ctx, inc, "closing an add-first replacement whose original machine is gone failed", ferr)
 		return c.handOverSuccessorCleanup(ctx, inc, oldMachineGoneHandover(inc))
 	case overdue:
+		c.warnSuccessor(ctx, inc, "checking a recorded add-first delete failed", err)
 		return c.handOverSuccessorCleanup(ctx, inc, unconfirmedDeleteHandover(inc))
 	case err != nil:
 		return err
@@ -273,7 +275,7 @@ func (c *Controller) repeatSuccessorDelete(ctx context.Context, inc *types.Incid
 			why = hold.kind
 		}
 		if c.logOnce.first("add-first-held/" + inc.ID + "/" + why) {
-			c.log.Info("add-first delete not sent again", "incident", inc.ID, "operation", rec.Operation, "reason", why)
+			c.log.Info("add-first delete not sent again", "incident", inc.ID, "operation", rec.Operation, "reason", stepLogText(why))
 		}
 		return false, nil
 	}

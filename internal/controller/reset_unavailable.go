@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/approval"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -29,6 +31,13 @@ type resetUnavailableError struct {
 func (e resetUnavailableError) Error() string {
 	return fmt.Sprintf("playbook %s resets a GPU, which cannot succeed on node %s: %s", e.playbook, e.node, e.reason)
 }
+
+// ResetUnsupported validates the prefix and GPU index, but the detail
+// can be arbitrary. Quote only the known NVML probe sentences.
+const resetPCIAddress = `[[:xdigit:]]{4}:[[:xdigit:]]{2}:[[:xdigit:]]{2}\.[0-7]`
+
+var resetProbeDetail = regexp.MustCompile(`^the kernel (exposes no PCI reset for device ` + resetPCIAddress +
+	`(; without it the agent cannot reset this GPU and does not declare the reset capability)?|lists no usable reset method for PCI device ` + resetPCIAddress + `)$`)
 
 // resetUnavailable returns the agent's reason when the node's fresh report
 // proves that a reset of the incident's GPU cannot succeed there: the shared
@@ -55,6 +64,13 @@ func (c *Controller) resetUnavailable(ctx context.Context, inc *types.Incident) 
 	}
 	for _, reason := range snapshot.Report.ReadinessReasons {
 		if types.ResetUnsupported(reason) {
+			gpu, detail, _ := strings.Cut(reason, " cannot be reset: ")
+			if !resetProbeDetail.MatchString(detail) {
+				if c.log != nil {
+					c.log.Info("reset probe refused the device", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "agent.gpu_reset"), "err", stepLogText(reason))
+				}
+				return gpu + " cannot be reset", true
+			}
 			return reason, true
 		}
 	}
@@ -87,7 +103,7 @@ func (c *Controller) escalateUnavailableReset(ctx context.Context, inc *types.In
 	if _, next := c.runtimeConfig(ctx).Engine.Escalation(inc.Playbook); next {
 		return c.escalate(ctx, inc, errorFailure(
 			fmt.Sprintf("playbook %s resets a GPU, which cannot succeed on node %s", inc.Playbook, inc.Target.Node),
-			errors.New(refusal.reason), ""))
+			owntext.New(refusal.reason), ""))
 	}
 	return c.quarantine(ctx, inc, unavailableResetHandover(inc, refusal, step, c.incidentRepairRan(ctx, inc), resetNotParked))
 }
@@ -209,7 +225,7 @@ func unavailableResetHandover(inc *types.Incident, refusal resetUnavailableError
 func (c *Controller) incidentRepairRan(ctx context.Context, inc *types.Incident) bool {
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
-		c.log.Warn("reading the audit trail for the handover failed", "incident", inc.ID, "err", err)
+		c.log.Warn("reading the audit trail for the handover failed", "incident", inc.ID, "err", stepLogError(err))
 		return true
 	}
 	return repairRan(trail)
