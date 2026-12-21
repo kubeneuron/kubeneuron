@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -387,6 +388,88 @@ func TestJournalActionLimitCompactsInsteadOfWedging(t *testing.T) {
 	}
 }
 
+// RemoveExpiredContent leaves only the ID, the state and the time of what is
+// past the journal's own retention, after a restart too, and leaves the file
+// alone when there is nothing to remove. The action stays refused.
+func TestRemoveExpiredContentKeepsTheActionID(t *testing.T) {
+	old := reportedRetention
+	defer func() { reportedRetention = old }()
+
+	journal, path := openTestJournal(t)
+	secret := testAction("done")
+	secret.IncidentID = "incident-secret"
+	secret.Params = map[string]string{"param-secret": "value-secret"}
+	if _, err := journal.RecordReceived(secret); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.MarkRunning("done"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if _, err := journal.RecordOutcome("done", types.ActionResult{ActionID: "done", OK: true, Output: "output-secret", StartedAt: now, FinishedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	reported, err := journal.MarkReported("done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.RecordReceived(testAction("live")); err != nil {
+		t.Fatal(err)
+	}
+	unchanged := func(j *Journal, why string) {
+		t.Helper()
+		before, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if removed, err := j.RemoveExpiredContent(); err != nil || removed != 0 {
+			t.Fatalf("%s: removed = %d err=%v, want nothing", why, removed, err)
+		}
+		if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) {
+			t.Fatalf("%s: the file was rewritten (err=%v)", why, err)
+		}
+	}
+	unchanged(journal, "within the retention")
+
+	reportedRetention = 0
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := reopened.RemoveExpiredContent(); err != nil || removed != 1 {
+		t.Fatalf("removed = %d err=%v after a restart, want 1", removed, err)
+	}
+	unchanged(reopened, "already removed")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "secret") || !strings.Contains(string(data), `"done"`) || !strings.Contains(string(data), `"live"`) {
+		t.Fatalf("journal file after the clean-up: %s", data)
+	}
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, j := range map[string]*Journal{"same process": reopened, "after a restart": again} {
+		if _, err := j.RecordReceived(secret); !errors.Is(err, ErrAlreadyReported) {
+			t.Fatalf("%s: the action sent again: err = %v, want ErrAlreadyReported", name, err)
+		}
+		entry, ok := j.Get("done")
+		if !ok || entry.State != StateReported || !entry.UpdatedAt.Equal(reported.UpdatedAt) {
+			t.Fatalf("%s: entry = %+v, %v", name, entry, ok)
+		}
+		if _, err := j.SetClaim("done", "token", time.Now().Add(time.Minute)); err == nil {
+			t.Fatalf("%s: the action could be claimed again", name)
+		}
+	}
+	// At a limit the oldest reported entries still make room, as before.
+	if removed, err := again.CompactReported(0); err != nil || removed != 1 {
+		t.Fatalf("CompactReported = %d, %v", removed, err)
+	}
+}
+
 // An action the agent refused to start has a known outcome without ever
 // running.
 func TestReceivedActionCanRecordAKnownOutcomeWithoutRunning(t *testing.T) {
@@ -514,4 +597,54 @@ func TestDiagReadingSurvivesReopenAndCompaction(t *testing.T) {
 		t.Fatalf("CompactReported = %d, %v", removed, err)
 	}
 	check("compaction")
+}
+
+// rc2Journal is what the agent of v1.0.0-rc.2 writes for one reported and one
+// running action.
+const rc2Journal = `{"version":1,"entry":{"action":{"id":"rc2-done","incident_id":"incident-secret","type":"reset_gpu","params":{"param-secret":"value-secret"}},"state":"received","lease_expires_at":"0001-01-01T00:00:00Z","updated_at":"2026-12-01T10:00:00.5Z"}}
+{"version":1,"entry":{"action":{"id":"rc2-done","incident_id":"incident-secret","type":"reset_gpu","params":{"param-secret":"value-secret"}},"state":"running","lease_expires_at":"0001-01-01T00:00:00Z","updated_at":"2026-12-01T10:00:00.5Z"}}
+{"version":1,"entry":{"action":{"id":"rc2-running","incident_id":"incident-secret","type":"reset_gpu","params":{"param-secret":"value-secret"}},"state":"received","lease_expires_at":"0001-01-01T00:00:00Z","updated_at":"2026-12-01T10:00:00.5Z"}}
+{"version":1,"entry":{"action":{"id":"rc2-running","incident_id":"incident-secret","type":"reset_gpu","params":{"param-secret":"value-secret"}},"state":"running","lease_expires_at":"0001-01-01T00:00:00Z","updated_at":"2026-12-01T10:00:00.5Z"}}
+{"version":1,"entry":{"action":{"id":"rc2-done","incident_id":"incident-secret","type":"reset_gpu","params":{"param-secret":"value-secret"}},"state":"outcome-known","result":{"action_id":"rc2-done","ok":true,"output":"output-secret","started_at":"2026-12-01T10:00:00.5Z","finished_at":"2026-12-01T10:00:00.5Z"},"lease_expires_at":"0001-01-01T00:00:00Z","updated_at":"2026-12-01T10:00:00.5Z"}}
+{"version":1,"entry":{"action":{"id":"rc2-done","incident_id":"incident-secret","type":"reset_gpu","params":{"param-secret":"value-secret"}},"state":"reported","result":{"action_id":"rc2-done","ok":true,"output":"output-secret","started_at":"2026-12-01T10:00:00.5Z","finished_at":"2026-12-01T10:00:00.5Z"},"lease_expires_at":"0001-01-01T00:00:00Z","updated_at":"2026-12-01T10:00:00.5Z"}}
+`
+
+// A journal written by v1.0.0-rc.2 gets the same clean-up after an upgrade:
+// the content of the reported action goes, its ID stays and is refused, and
+// the action that was running, now of unknown outcome, is left whole.
+func TestRemoveExpiredContentFromAnRC2Journal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "actions.jsonl")
+	if err := os.WriteFile(path, []byte(rc2Journal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journal, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, ok := journal.Get("rc2-running")
+	if !ok || running.State != StateOutcomeUnknown {
+		t.Fatalf("running entry = %+v, %v", running, ok)
+	}
+	if removed, err := journal.RemoveExpiredContent(); err != nil || removed != 1 {
+		t.Fatalf("removed = %d err=%v, want 1", removed, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if strings.Contains(line, `"rc2-done"`) && strings.Contains(line, "secret") {
+			t.Fatalf("content of the reported action is still there: %s", line)
+		}
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.RecordReceived(types.Action{ID: "rc2-done", Type: types.ActionGPUReset}); !errors.Is(err, ErrAlreadyReported) {
+		t.Fatalf("the action sent again: err = %v, want ErrAlreadyReported", err)
+	}
+	if after, ok := reopened.Get("rc2-running"); !ok || !reflect.DeepEqual(after, running) {
+		t.Fatalf("running entry after the clean-up = %+v, want %+v", after, running)
+	}
 }

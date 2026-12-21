@@ -51,10 +51,11 @@ var (
 	maxJournalBytes int64 = 64 << 20
 	maxActions            = 10_000
 
-	// reportedRetention bounds how long acknowledged (reported) entries are
-	// kept for controller-replay dedup before compaction may drop them. It
-	// must comfortably exceed any redelivery/lease window; a dropped reported
-	// entry makes a very late duplicate delivery look like a fresh action.
+	// reportedRetention bounds how long acknowledged (reported) entries keep
+	// their content (RemoveExpiredContent), and how long they are kept at all
+	// once the journal is at a limit. It must comfortably exceed any
+	// redelivery/lease window; a dropped reported entry makes a very late
+	// duplicate delivery look like a fresh action.
 	reportedRetention = 24 * time.Hour
 )
 
@@ -63,6 +64,9 @@ var (
 	ErrNotFound = errors.New("action journal entry not found")
 	// ErrActionConflict means an action ID was reused for a different intent.
 	ErrActionConflict = errors.New("action journal action ID conflicts with existing intent")
+	// ErrAlreadyReported indicates an action whose outcome was reported and
+	// whose content the journal has removed since. It must not run again.
+	ErrAlreadyReported = errors.New("action was already reported to the controller")
 	// ErrOutcomeConflict means a completed action was given a different result.
 	ErrOutcomeConflict = errors.New("action journal outcome conflicts with existing outcome")
 	// ErrInvalidTransition means the requested state cannot follow the entry's
@@ -211,6 +215,9 @@ func (j *Journal) RecordReceived(action types.Action) (Entry, error) {
 		return Entry{}, err
 	}
 	if existing, ok := j.entries[action.ID]; ok {
+		if contentRemoved(existing) {
+			return Entry{}, fmt.Errorf("%w: %q", ErrAlreadyReported, action.ID)
+		}
 		if !sameAction(existing.Action, action) {
 			return Entry{}, fmt.Errorf("%w: %q", ErrActionConflict, action.ID)
 		}
@@ -362,6 +369,42 @@ func (j *Journal) CompactReported(retention time.Duration) (int, error) {
 	return j.compactReportedLocked(retention)
 }
 
+// removedActionType stands for the type of an action whose content was
+// removed. The rest of the entry is what every release of the agent reads:
+// one that does not know the type refuses the action's ID as a conflict.
+const removedActionType types.ActionType = "content-removed"
+
+func contentRemoved(entry Entry) bool {
+	return entry.State == StateReported && entry.Action.Type == removedActionType
+}
+
+// RemoveExpiredContent removes the content of the reported entries that are
+// past the journal's own retention, and returns how many. Their action IDs
+// stay with the time of the report, so that an action the controller sends
+// again, as after a restore of an older copy of its database, does not run
+// twice. It writes nothing when no entry has content to remove.
+func (j *Journal) RemoveExpiredContent() (int, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	cutoff := time.Now().UTC().Add(-reportedRetention)
+	entries := make(map[string]Entry, len(j.entries))
+	removed := 0
+	for id, entry := range j.entries {
+		if entry.State == StateReported && !contentRemoved(entry) && entry.UpdatedAt.Before(cutoff) {
+			entry = Entry{Action: types.Action{ID: id, Type: removedActionType}, State: StateReported, UpdatedAt: entry.UpdatedAt}
+			removed++
+		}
+		entries[id] = entry
+	}
+	if removed == 0 {
+		return 0, nil
+	}
+	if err := j.rewriteEntriesLocked(entries); err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
 // compactReportedLocked implements CompactReported with j.mu held.
 func (j *Journal) compactReportedLocked(retention time.Duration) (int, error) {
 	cutoff := time.Now().UTC().Add(-retention)
@@ -377,20 +420,29 @@ func (j *Journal) compactReportedLocked(retention time.Duration) (int, error) {
 	if removed == 0 {
 		return 0, nil
 	}
-	ids := make([]string, 0, len(survivors))
-	for id := range survivors {
+	if err := j.rewriteEntriesLocked(survivors); err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
+// rewriteEntriesLocked makes entries the whole content of the journal, as one
+// minimal valid history per action.
+func (j *Journal) rewriteEntriesLocked(entries map[string]Entry) error {
+	ids := make([]string, 0, len(entries))
+	for id := range entries {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	records := make([]diskRecord, 0, len(survivors)*4)
+	records := make([]diskRecord, 0, len(entries)*4)
 	for _, id := range ids {
-		records = append(records, entryHistory(survivors[id])...)
+		records = append(records, entryHistory(entries[id])...)
 	}
 	if err := j.rewriteRecordsLocked(records); err != nil {
-		return 0, fmt.Errorf("rewrite compacted action journal: %w", err)
+		return fmt.Errorf("rewrite compacted action journal: %w", err)
 	}
-	j.entries = survivors
-	return removed, nil
+	j.entries = entries
+	return nil
 }
 
 // entryHistory synthesizes the minimal record chain that reproduces entry

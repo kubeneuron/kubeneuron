@@ -745,6 +745,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	// Queued actions execute on their own loop: a long-running action (a
 	// reset or reboot) must not stall event capture or heartbeats.
 	go a.actionLoop(ctx)
+	go a.cleanActionJournal(ctx, actionJournalCleanInterval)
 
 	retry := time.NewTimer(time.Duration(scheduleRand.Float64() * float64(a.cfg.RegistrationInterval)))
 	defer retry.Stop()
@@ -850,6 +851,29 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.flushSpool(ctx)
 		case <-reregister:
 			failedRegistrations, reregister = a.heartbeat(ctx, failedRegistrations)
+		}
+	}
+}
+
+// actionJournalCleanInterval is how often the agent removes the content of the
+// reported actions past their retention from its action journal: it is gone at
+// most this long after the retention ends while the agent runs.
+const actionJournalCleanInterval = time.Hour
+
+// cleanActionJournal removes it once at the start, for the time the agent
+// was not running, and then on every interval until ctx ends.
+func (a *Agent) cleanActionJournal(ctx context.Context, interval time.Duration) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		if removed, err := a.journal.RemoveExpiredContent(); err != nil {
+			a.log.Warn("removing the content of old reported actions from the action journal failed, will retry", "err", err)
+		} else if removed > 0 {
+			a.log.Info("removed the content of old reported actions from the action journal", "actions", removed)
+		}
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
 		}
 	}
 }
