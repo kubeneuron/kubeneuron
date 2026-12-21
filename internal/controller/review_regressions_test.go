@@ -88,11 +88,12 @@ type refusingPreviewStore struct {
 	refuse bool
 }
 
-func (s *refusingPreviewStore) PutImpactPreviewWithAudit(ctx context.Context, p *types.ImpactPreview, audit *types.AuditEntry) error {
+// A recompute stores its preview in a transaction with its request.
+func (s *refusingPreviewStore) WithTx(ctx context.Context, fn func(store.Tx) error) error {
 	if s.refuse {
 		return fmt.Errorf("disk full")
 	}
-	return s.Store.PutImpactPreviewWithAudit(ctx, p, audit)
+	return s.Store.WithTx(ctx, fn)
 }
 
 // A recompute key answers with the preview THAT key computed, not the

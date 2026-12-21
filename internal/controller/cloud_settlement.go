@@ -58,6 +58,13 @@ func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor
 		return nil, false, owntext.New("actor, idempotency key and a reason describing what you verified are required")
 	}
 	digest := incidentOperationDigest("cloud-operation-settled", id, actor, reason, version)
+	// operationalAudit is the entry of what the settlement did, stored with it.
+	operationalAudit := func(op store.OperationalWriter, at time.Time, action string) error {
+		return op.AppendOperationalAudit(ctx, &types.OperationalAuditEvent{
+			Kind: types.ResourceIncidentOperation, ResourceID: id, Time: at, Actor: actor, Action: action,
+			RequestID: key, Params: map[string]string{"reason": reason}, Result: "settled",
+		})
+	}
 	var inc *types.Incident
 	var replay, held bool
 	err := c.store.WithTx(ctx, func(tx store.Tx) error {
@@ -96,7 +103,10 @@ func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor
 				if err := tx.UpdateIncident(ctx, inc); err != nil {
 					return err
 				}
-				return tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: now, FromState: from, ToState: from, Actor: actor, Action: "earlier-successor-settled", Result: reason, Params: map[string]string{"operation": s.Operation}})
+				if err := tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: now, FromState: from, ToState: from, Actor: actor, Action: "earlier-successor-settled", Result: reason, Params: map[string]string{"operation": s.Operation}}); err != nil {
+					return err
+				}
+				return operationalAudit(op, now, "earlier-successor-settled")
 			}
 			// A restart may leave the handover durable before quarantine. Record
 			// that transition and the operator's resolution in one transaction.
@@ -140,7 +150,10 @@ func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor
 		if err := tx.ReleaseRepairStep(ctx, id); err != nil {
 			return err
 		}
-		return tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: now, FromState: from, ToState: inc.State, Actor: actor, Action: "cloud-operation-settled", Result: reason})
+		if err := tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: now, FromState: from, ToState: inc.State, Actor: actor, Action: "cloud-operation-settled", Result: reason}); err != nil {
+			return err
+		}
+		return operationalAudit(op, now, "cloud-operation-settled")
 	})
 	if err != nil {
 		return nil, false, err

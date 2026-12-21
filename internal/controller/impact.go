@@ -69,14 +69,15 @@ func (c *Controller) impactStore() (store.ImpactPreviewStore, bool) {
 // — the human is told what was seen even when the record did not last. The
 // recompute path uses previewImpactDurable, which does not forgive that.
 func (c *Controller) previewImpact(ctx context.Context, inc *types.Incident, trigger string) *impact.Preview {
-	p, _ := c.previewImpactDurable(ctx, inc, trigger)
+	p, _ := c.previewImpactDurable(ctx, inc, trigger, nil)
 	return p
 }
 
 // previewImpactDurable is previewImpact with the persistence failure
 // reported: the preview computed (nil when the policy is off or the
-// incident has no round) and the store's refusal, if any.
-func (c *Controller) previewImpactDurable(ctx context.Context, inc *types.Incident, trigger string) (*impact.Preview, error) {
+// incident has no round) and the store's refusal, if any. request, when
+// given, is stored with the preview or not at all.
+func (c *Controller) previewImpactDurable(ctx context.Context, inc *types.Incident, trigger string, request *recomputeRequest) (*impact.Preview, error) {
 	policy := c.runtimeConfig(ctx).Impact
 	if !policy.Enabled || inc.ApprovalEpoch <= 0 {
 		return nil, nil
@@ -96,7 +97,7 @@ func (c *Controller) previewImpactDurable(ctx context.Context, inc *types.Incide
 	in.ZoneConstraintsUnreadable = inc.Successor != nil && inc.Successor.ZoneConstraintsUnreadable
 	step, done, err := c.runtimeConfig(ctx).Engine.NextStep(inc)
 	if err != nil || done || step == nil {
-		return c.storeImpact(roundCtx, inc, impact.Unavailable(in, impact.UnavailableNoPendingStep, "the round has no pending step"), trigger, started)
+		return c.storeImpact(roundCtx, inc, impact.Unavailable(in, impact.UnavailableNoPendingStep, "the round has no pending step"), trigger, started, request)
 	}
 	in.PendingStep = step.Name
 	in.Downstream, in.Op, in.Force, in.StepBudget = c.downstreamDisruptions(ctx, inc)
@@ -114,7 +115,7 @@ func (c *Controller) previewImpactDurable(ctx context.Context, inc *types.Incide
 		if errors.Is(err, context.DeadlineExceeded) || roundCtx.Err() != nil {
 			reason = impact.UnavailableListingTimeout
 		}
-		return c.storeImpact(roundCtx, inc, impact.Unavailable(in, reason, "list workloads on "+inc.Target.Node), trigger, started)
+		return c.storeImpact(roundCtx, inc, impact.Unavailable(in, reason, "list workloads on "+inc.Target.Node), trigger, started, request)
 	}
 	in.Workloads = workloads
 	in.ZoneConstraints = successorConstraints(inc.Successor)
@@ -140,7 +141,7 @@ func (c *Controller) previewImpactDurable(ctx context.Context, inc *types.Incide
 	// the round's budget; a read the budget cuts short is a timeout, and the
 	// pod is counted as using a GPU with that reason.
 	in.ClaimUnreadable, _ = c.resolveGPUClaims(roundCtx, inc, inc.Target.Node, "impact preview", workloads, false)
-	return c.storeImpact(roundCtx, inc, impact.Compute(in), trigger, started)
+	return c.storeImpact(roundCtx, inc, impact.Compute(in), trigger, started, request)
 }
 
 // previewContexts consults the read-only resolvers for the workloads the
@@ -238,7 +239,7 @@ func (c *Controller) downstreamDisruptions(ctx context.Context, inc *types.Incid
 // notification may carry), and the caller decides whether a preview that
 // is not durable is an answer — the park says so and goes on; a recompute
 // fails the request, because the digest it would hand back names nothing.
-func (c *Controller) storeImpact(ctx context.Context, inc *types.Incident, p impact.Preview, trigger string, started time.Time) (*impact.Preview, error) {
+func (c *Controller) storeImpact(ctx context.Context, inc *types.Incident, p impact.Preview, trigger string, started time.Time, request *recomputeRequest) (*impact.Preview, error) {
 	metrics.ImpactPreviewSeconds.Observe(time.Since(started).Seconds())
 	result := "computed"
 	switch {
@@ -277,9 +278,18 @@ func (c *Controller) storeImpact(ctx context.Context, inc *types.Incident, p imp
 	var stored error
 	if previews, ok := c.impactStore(); ok {
 		// The record and its audit entry are one transaction: a record the
-		// store refused has no entry either.
-		switch err := previews.PutImpactPreviewWithAudit(auditCtx, rec, entry); {
+		// store refused has no entry either. A recompute's request is in
+		// that transaction too.
+		put := func() error { return previews.PutImpactPreviewWithAudit(auditCtx, rec, entry) }
+		if request != nil {
+			put = func() error { return c.store.WithTx(auditCtx, request.with(auditCtx, rec, entry)) }
+		}
+		err := put()
+		_, taken := keyTaken(err)
+		switch {
 		case err == nil:
+		case taken:
+			stored = err
 		case errors.Is(err, store.ErrConflict):
 			// The same (incident, round, computed_at) is already there, with
 			// its entry. It is this record only if its digest matches; a
@@ -288,6 +298,9 @@ func (c *Controller) storeImpact(ctx context.Context, inc *types.Incident, p imp
 			if existing, getErr := c.impactPreviewByDigest(auditCtx, previews, inc.ID, inc.ApprovalEpoch, rec.Digest); getErr != nil || existing == nil {
 				stored = owntext.Errorf("impact preview %s collides with another record computed at the same instant", rec.Digest)
 				c.log.Error("impact preview: store refused a colliding record", "incident", inc.ID, "round", inc.ApprovalEpoch, "err", stored)
+			} else if request != nil {
+				// The record is stored; the request for it still has to be.
+				stored = c.store.WithTx(auditCtx, request.with(auditCtx, rec, nil))
 			}
 		default:
 			c.log.Error("impact preview: store failed", "incident", inc.ID, "round", inc.ApprovalEpoch, "err", err)
@@ -301,6 +314,56 @@ func (c *Controller) storeImpact(ctx context.Context, inc *types.Incident, p imp
 		}
 	}
 	return &p, stored
+}
+
+// recomputeRequest is what an operator's recompute stores beside the preview.
+type recomputeRequest struct {
+	inc   *types.Incident
+	actor string
+	// operator is nil when the store has no operational tables.
+	operator *operatorRequest
+}
+
+// with stores the request, rec and rec's own audit entry in a transaction. A
+// nil entry means that rec is stored already.
+func (r *recomputeRequest) with(ctx context.Context, rec *types.ImpactPreview, entry *types.AuditEntry) func(store.Tx) error {
+	return func(tx store.Tx) error {
+		if r.operator != nil {
+			r.operator.key.ResultDigest = rec.Digest
+			if err := r.operator.claim(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if entry != nil {
+			previews, ok := tx.(interface {
+				PutImpactPreview(context.Context, *types.ImpactPreview) error
+			})
+			if !ok {
+				return owntext.New("the workflow store cannot record an impact preview with its request")
+			}
+			if err := previews.PutImpactPreview(ctx, rec); err != nil {
+				return err
+			}
+			if err := tx.AppendAudit(ctx, entry); err != nil {
+				return err
+			}
+		}
+		now := time.Now()
+		if err := tx.AppendAudit(ctx, &types.AuditEntry{
+			IncidentID: r.inc.ID, Time: now, FromState: r.inc.State, ToState: r.inc.State,
+			Actor: r.actor, Action: auditActionImpactRecompute, DryRun: r.inc.DryRun,
+			Result: fmt.Sprintf("round %d: recompute requested; new preview %s", r.inc.ApprovalEpoch, rec.Digest),
+		}); err != nil {
+			return err
+		}
+		if r.operator == nil {
+			return nil
+		}
+		r.operator.event.Time = now
+		r.operator.event.Params = map[string]string{"round": fmt.Sprint(r.inc.ApprovalEpoch)}
+		r.operator.event.Result = rec.Digest
+		return r.operator.audit(ctx, tx)
+	}
 }
 
 func impactTopology(p impact.Preview) string {
@@ -345,13 +408,13 @@ func (c *Controller) ImpactPreview(ctx context.Context, id string, round int) (*
 // operational idempotency table when the store has one, audited under the
 // actor, and returns the new record. The incident must be awaiting approval.
 //
-// The order is compute, persist, THEN take the key: a key is a promise that
-// its result exists, so it is written only once the preview is durable,
-// carrying that preview's digest. A replay answers with the preview the key
-// computed — not the round's newest, which after another operator's
-// recompute is a different document — and a recompute whose record the
-// store refused fails the request without consuming the key, so the same
-// key can retry once the store is back.
+// The preview is computed first; then the key, the preview and their audit
+// entries are stored in one transaction. A key is a promise that its result
+// exists, so it is kept only with the preview and carries its digest. A
+// replay answers with the preview the key computed — not the round's newest,
+// which after another operator's recompute is a different document — and a
+// recompute whose record the store refused fails the request without
+// consuming the key, so the same key can retry once the store is back.
 func (c *Controller) RecomputeImpactPreview(ctx context.Context, id, actor, idempotencyKey string) (*types.ImpactPreview, bool, error) {
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(actor) == "" || strings.TrimSpace(idempotencyKey) == "" {
 		return nil, false, owntext.New("incident ID, actor, and idempotency key are required")
@@ -387,37 +450,22 @@ func (c *Controller) RecomputeImpactPreview(ctx context.Context, id, actor, idem
 			return nil, false, lookupErr
 		}
 	}
-	p, storeErr := c.previewImpactDurable(ctx, inc, "recomputed by "+actor)
+	request := &recomputeRequest{inc: inc, actor: actor}
+	if hasOperational {
+		request.operator = newOperatorRequest("impact-recompute", id, actor, idempotencyKey, digest)
+	}
+	p, storeErr := c.previewImpactDurable(ctx, inc, "recomputed by "+actor, request)
 	if p == nil {
 		return nil, false, owntext.Errorf("%w: recompute produced no record", ErrImpactPreviewUnavailable)
+	}
+	if record, taken := keyTaken(storeErr); taken {
+		// A concurrent request under the same key took it first; its result
+		// is the key's result, and this one stored nothing.
+		return replay(record)
 	}
 	if storeErr != nil {
 		c.log.Warn("the store refused a recomputed impact preview", "incident", id, "digest", p.Digest, "err", storeErr)
 		return nil, false, owntext.Errorf("%w: recompute computed %s but the store refused the record", ErrImpactPreviewUnavailable, p.Digest)
-	}
-	if err := c.appendAudit(ctx, inc, actor, auditActionImpactRecompute, fmt.Sprintf("round %d: recompute requested; new preview %s", inc.ApprovalEpoch, p.Digest)); err != nil {
-		c.log.Error("impact recompute audit append failed", "incident", id, "err", err)
-	}
-	if hasOperational {
-		record, created, putErr := operational.PutOperationalIdempotency(ctx, &types.OperationalIdempotencyRecord{
-			Kind: types.ResourceIncidentOperation, Actor: actor, Key: storageKey,
-			RequestDigest: digest, ResourceID: id, ResultDigest: p.Digest,
-		})
-		if putErr != nil {
-			return nil, false, putErr
-		}
-		if err := operational.AppendOperationalAudit(ctx, &types.OperationalAuditEvent{
-			Kind: types.ResourceIncidentOperation, ResourceID: id, Time: time.Now(),
-			Actor: actor, Action: "impact-recompute", RequestID: idempotencyKey,
-			Params: map[string]string{"round": fmt.Sprint(inc.ApprovalEpoch)}, Result: p.Digest,
-		}); err != nil {
-			c.log.Error("operational impact recompute audit append failed", "incident", id, "err", err)
-		}
-		if !created {
-			// A concurrent request under the same key took it first; its
-			// result is the key's result, and this one is a replay of it.
-			return replay(record)
-		}
 	}
 	rec, err := c.impactPreviewByDigest(ctx, previews, id, inc.ApprovalEpoch, p.Digest)
 	return rec, false, err

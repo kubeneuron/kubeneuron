@@ -1749,9 +1749,15 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 	params = markStepEnd(from, to, actor, c.decisionNodeContext(ctx, inc.Target.Node, params))
 	ending := takePendingStepAudit(ctx, inc, from)
 	notice := takeNotice(ctx, inc, to)
+	request := takeOperatorRequest(ctx, inc)
 	var noticeID int64
 	stepBusy := false
 	if err := c.store.WithTx(ctx, func(tx store.Tx) error {
+		if request != nil {
+			if err := request.claim(ctx, tx); err != nil {
+				return err
+			}
+		}
 		// Re-read the row inside the transaction and apply the change to the
 		// fresh copy rather than persisting this goroutine's snapshot. A long
 		// step runs in its own goroutine off a snapshot captured at
@@ -1876,6 +1882,12 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 				entry.Time = now
 			}
 			if err := tx.AppendAudit(ctx, entry); err != nil {
+				return err
+			}
+		}
+		if request != nil {
+			request.event.Time = now
+			if err := request.audit(ctx, tx); err != nil {
 				return err
 			}
 		}

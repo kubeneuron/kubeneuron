@@ -240,55 +240,49 @@ func (c *Controller) ResolveIncidentRequest(ctx context.Context, id, actor, reas
 	if err != nil {
 		return nil, false, err
 	}
-	digest := incidentOperationDigest("resolve", id, actor, reason, expectedVersion)
-	storageKey := incidentOperationKey("resolve", idempotencyKey)
-	if existing, lookupErr := operational.GetOperationalIdempotency(ctx, types.ResourceIncidentOperation, actor, storageKey); lookupErr == nil {
-		if existing.RequestDigest != digest || existing.ResourceID != id {
+	request := newOperatorRequest("resolve", id, actor, idempotencyKey, incidentOperationDigest("resolve", id, actor, reason, expectedVersion))
+	replay := func(record *types.OperationalIdempotencyRecord) (*types.Incident, bool, error) {
+		if !request.matches(record) {
 			return nil, false, store.ErrOperationalConflict
 		}
-		if current.State != types.StateResolved {
-			// A record without the terminal result means the original request
-			// lost a race or failed after reservation. Never masquerade that
-			// partial write as a successful resolution; the caller must reread
-			// and issue a fresh operation key if resolution is still appropriate.
+		// Read after the key was seen, so it has the change of that key.
+		incident, err := c.store.GetIncident(ctx, id)
+		if err != nil {
+			return nil, false, err
+		}
+		if incident.State != types.StateResolved {
+			// Releases before this one stored the key before the change, so a
+			// key can be left from a resolution that failed. Never answer it
+			// as a successful one: the caller must reread and use a new key if
+			// resolution is still appropriate.
 			return nil, false, owntext.Errorf("%w: prior resolution request did not reach a terminal incident state", store.ErrOperationalConflict)
 		}
-		return current, true, nil
+		return incident, true, nil
+	}
+	if existing, lookupErr := operational.GetOperationalIdempotency(ctx, types.ResourceIncidentOperation, actor, request.key.Key); lookupErr == nil {
+		return replay(existing)
 	} else if !errors.Is(lookupErr, store.ErrNotFound) {
 		return nil, false, lookupErr
 	}
 	if expectedVersion > 0 && current.Version != expectedVersion {
 		return nil, false, store.ErrConflict
 	}
-	// Validate the state transition before reserving the retry key. A typo or
-	// stale terminal row must not poison a key an operator needs after rereading
-	// the current incident.
 	probe := *current
 	if err := playbook.Transition(&probe, types.StateResolved); err != nil {
 		return nil, false, current.State.WithTerminalState(err)
 	}
-	record, created, err := operational.PutOperationalIdempotency(ctx, &types.OperationalIdempotencyRecord{
-		Kind: types.ResourceIncidentOperation, Actor: actor, Key: storageKey,
-		RequestDigest: digest, ResourceID: id,
-	})
-	if err != nil {
-		return nil, false, err
-	}
-	if !created {
-		if record.RequestDigest != digest || record.ResourceID != id {
-			return nil, false, store.ErrOperationalConflict
-		}
-		incident, getErr := c.store.GetIncident(ctx, id)
-		if getErr == nil && incident.State != types.StateResolved {
-			return nil, false, owntext.Errorf("%w: prior resolution request did not reach a terminal incident state", store.ErrOperationalConflict)
-		}
-		return incident, true, getErr
-	}
-	nctx, notice := withNotice(ctx, current, types.StateResolved, notify.NotifyEvent{
+	request.event.Params = map[string]string{"reason": firstNonBlank(reason, "manually resolved")}
+	request.event.Result = "resolved"
+	nctx, notice := withNotice(withOperatorRequest(ctx, request), current, types.StateResolved, notify.NotifyEvent{
 		Kind: notify.EventResolved, Incident: current,
 		Message: fmt.Sprintf("manually resolved by %s: %s", actor, firstNonBlank(reason, "no reason given")),
 	})
+	// The key, the resolution and both audit entries are one transaction: a
+	// request that fails changes nothing and leaves its key free.
 	if err := c.transition(nctx, current, types.StateResolved, actor, "manual-resolve", firstNonBlank(reason, "manually resolved"), nil); err != nil {
+		if record, taken := keyTaken(err); taken {
+			return replay(record)
+		}
 		return nil, false, err
 	}
 	if err := c.sendNotice(ctx, notice); err != nil {
@@ -296,13 +290,6 @@ func (c *Controller) ResolveIncidentRequest(ctx context.Context, id, actor, reas
 		// result. Do not turn a notifier outage into a retry that appears
 		// successful yet cannot re-deliver from this request key.
 		c.log.Warn("manual resolution notification failed", "incident", id, "err", err)
-	}
-	if err := operational.AppendOperationalAudit(ctx, &types.OperationalAuditEvent{
-		Kind: types.ResourceIncidentOperation, ResourceID: id, Time: current.UpdatedAt,
-		Actor: actor, Action: "resolve", RequestID: idempotencyKey,
-		Params: map[string]string{"reason": firstNonBlank(reason, "manually resolved")}, Result: "resolved",
-	}); err != nil {
-		c.log.Error("operational incident resolution audit append failed", "incident", id, "err", err)
 	}
 	return current, false, nil
 }
@@ -320,47 +307,31 @@ func (c *Controller) AcknowledgeIncident(ctx context.Context, id, actor, reason 
 	if !ok {
 		return nil, false, owntext.New("incident acknowledgement requires the operational store")
 	}
-	// Validate the caller's observed version before claiming the key. A bad
-	// request must never leave an idempotency reservation that makes a later
-	// corrected acknowledgement unretryable.
-	current, err := c.store.GetIncident(ctx, id)
-	if err != nil {
+	if _, err := c.store.GetIncident(ctx, id); err != nil {
 		return nil, false, err
 	}
-	digest := incidentOperationDigest("acknowledge", id, actor, reason, expectedVersion)
-	storageKey := incidentOperationKey("acknowledge", idempotencyKey)
-	if existing, lookupErr := operational.GetOperationalIdempotency(ctx, types.ResourceIncidentOperation, actor, storageKey); lookupErr == nil {
-		if existing.RequestDigest != digest || existing.ResourceID != id {
-			return nil, false, store.ErrOperationalConflict
-		}
-		return current, true, nil
-	} else if !errors.Is(lookupErr, store.ErrNotFound) {
-		return nil, false, lookupErr
-	}
-	if expectedVersion > 0 && current.Version != expectedVersion {
-		return nil, false, store.ErrConflict
-	}
-	if current.State.Terminal() {
-		return nil, false, owntext.Errorf("incident %q is already terminal", id)
-	}
-	record, created, err := operational.PutOperationalIdempotency(ctx, &types.OperationalIdempotencyRecord{
-		Kind: types.ResourceIncidentOperation, Actor: actor, Key: storageKey,
-		RequestDigest: digest, ResourceID: id,
-	})
-	if err != nil {
-		return nil, false, err
-	}
-	if !created {
-		if record.RequestDigest != digest || record.ResourceID != id {
+	request := newOperatorRequest("acknowledge", id, actor, idempotencyKey, incidentOperationDigest("acknowledge", id, actor, reason, expectedVersion))
+	replay := func(record *types.OperationalIdempotencyRecord) (*types.Incident, bool, error) {
+		if !request.matches(record) {
 			return nil, false, store.ErrOperationalConflict
 		}
 		incident, err := c.store.GetIncident(ctx, id)
 		return incident, true, err
 	}
+	if existing, lookupErr := operational.GetOperationalIdempotency(ctx, types.ResourceIncidentOperation, actor, request.key.Key); lookupErr == nil {
+		return replay(existing)
+	} else if !errors.Is(lookupErr, store.ErrNotFound) {
+		return nil, false, lookupErr
+	}
 
+	// The key, the acknowledgement and both audit entries are one
+	// transaction: a request that fails changes nothing and leaves its key
+	// free for a retry.
 	var acknowledged *types.Incident
-	var ackAt time.Time
-	err = c.store.WithTx(ctx, func(tx store.Tx) error {
+	err := c.store.WithTx(ctx, func(tx store.Tx) error {
+		if err := request.claim(ctx, tx); err != nil {
+			return err
+		}
 		incident, err := tx.GetIncident(ctx, id)
 		if err != nil {
 			return err
@@ -371,7 +342,7 @@ func (c *Controller) AcknowledgeIncident(ctx context.Context, id, actor, reason 
 		if incident.State.Terminal() {
 			return owntext.Errorf("incident %q is already terminal", id)
 		}
-		ackAt = time.Now().UTC()
+		ackAt := time.Now().UTC()
 		incident.UpdatedAt = ackAt
 		if err := tx.UpdateIncident(ctx, incident); err != nil {
 			return err
@@ -383,27 +354,20 @@ func (c *Controller) AcknowledgeIncident(ctx context.Context, id, actor, reason 
 		}); err != nil {
 			return err
 		}
+		request.event.Time = ackAt
+		request.event.Params = map[string]string{"reason": firstNonBlank(reason, "acknowledged")}
+		request.event.Result = "acknowledged"
+		if err := request.audit(ctx, tx); err != nil {
+			return err
+		}
 		acknowledged = incident
 		return nil
 	})
+	if record, taken := keyTaken(err); taken {
+		return replay(record)
+	}
 	if err != nil {
 		return nil, false, err
-	}
-	// The incident transition/audit above is the transactional system of
-	// record. The operational chain adds global explorer correlation without
-	// storing raw incident evidence a second time.
-	if err := operational.AppendOperationalAudit(ctx, &types.OperationalAuditEvent{
-		Kind: types.ResourceIncidentOperation, ResourceID: id, Time: ackAt,
-		Actor: actor, Action: "acknowledge", RequestID: idempotencyKey,
-		Params: map[string]string{"reason": firstNonBlank(reason, "acknowledged")}, Result: "acknowledged",
-	}); err != nil {
-		// The incident mutation and its native audit record committed together
-		// above, so reporting this secondary explorer-index failure as a failed
-		// acknowledgement would make a client retry look like an idempotent
-		// success while never repairing the outcome.  Keep the transactional
-		// incident trail authoritative and surface the degraded global explorer
-		// through logs/monitoring instead.
-		c.log.Error("operational incident acknowledgement audit append failed", "incident", id, "err", err)
 	}
 	return acknowledged, false, nil
 }
