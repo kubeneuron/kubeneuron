@@ -137,8 +137,12 @@ recorded the deletion of the machine and before the deletion is confirmed
 opens no `agent-down` incident, unless KubeNeuron could not read the Node.
 While the cluster still has the old Node with the same UID, the alert is
 recorded in the audit trail of the replacement incident as
-`replaced-node-signal` with `removal=unconfirmed`, and no step runs and no
-notification is sent for it. If the replacement is then handed to a person
+`replaced-node-signal` with `removal=unconfirmed`, and no step runs for
+it. With the first such record for a fault class and device, the
+controller queues one `action_taken` notice of the replacement incident:
+`KubeNeuron recorded agent-down for node <node> while it had no confirmation from the cloud provider that the node's machine was deleted. If the machine is still in service, check this signal now. KubeNeuron does not start a separate repair for this report.`
+The controller queues no periodic reminder for this record. Delivery
+can be retried, so the notice can arrive more than once. If the replacement is then handed to a person
 before the deletion is confirmed, the hand-over names `agent-down` among the
 signals recorded for the machine and asks you to check them if the machine is
 still in service. After a refused deletion that leaves the machine read as

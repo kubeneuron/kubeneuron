@@ -4,10 +4,12 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -32,7 +34,9 @@ import (
 // confirms it: the node goes on reporting its going from the moment the
 // cloud starts the delete. While automation works on the incident, a signal
 // of the machine it is removing is recorded the same way, marked as sent
-// before the cloud confirmed the delete. If the cloud refuses the delete or
+// before the cloud confirmed the delete. That machine may still be in
+// service, so the first report of each class and device also goes to the
+// operator without waiting for the cloud. If the cloud refuses the delete or
 // the step goes to a person, the machine may still be in service: its
 // signals open incidents again, and the hand-over names the classes it
 // recorded in the meantime.
@@ -215,8 +219,8 @@ func (c *Controller) RemovedMachineOf(ctx context.Context, node string) bool {
 
 // recordReplacedNodeSignal records sig on inc once for each class and device:
 // the sources repeat a signal while it holds (vmalert on every evaluation,
-// node health on every read), and a repeat adds nothing. Only the audit trail
-// changes: the incident's signal count, its last signal and its timestamps
+// node health on every read), and a repeat adds nothing. The signal and any
+// notice are written together. The incident's count, last signal and timestamps
 // stay as they are, so the signal neither delays nor fails its verification,
 // and retention deletes an ended incident when it would have without it.
 // The signal_ params name the signal beside its evidence, whose own keys
@@ -225,15 +229,15 @@ func (c *Controller) RemovedMachineOf(ctx context.Context, node string) bool {
 // deleted when none of the name existed any more. recurrence is whether sig
 // is inc's own fault, which would otherwise have counted as the fault coming
 // back.
-func recordReplacedNodeSignal(ctx context.Context, tx store.Tx, inc *types.Incident, sig types.Signal, node signalNode, recurrence bool) error {
+func (c *Controller) recordReplacedNodeSignal(ctx context.Context, tx store.Tx, inc *types.Incident, sig types.Signal, node signalNode, recurrence bool) (ingestOutcome, error) {
 	trail, err := tx.AuditTrail(ctx, inc.ID)
 	if err != nil {
-		return err
+		return ingestOutcome{}, err
 	}
 	for _, entry := range trail {
 		if entry.Action == replacedNodeSignalAction && entry.Params["signal_class"] == string(sig.Class) &&
 			entry.Params["signal_gpu_uuid"] == sig.Target.GPUUUID && entry.Params["signal_pci_addr"] == sig.Target.PCIAddr {
-			return nil
+			return ingestOutcome{}, nil
 		}
 	}
 	params := map[string]string{}
@@ -254,16 +258,12 @@ func recordReplacedNodeSignal(ctx context.Context, tx store.Tx, inc *types.Incid
 	if sig.Target.PCIAddr != "" {
 		params["signal_pci_addr"] = sig.Target.PCIAddr
 	}
-	if removedMachine(inc) == nil {
-		params[removalParam] = removalUnconfirmed
-		return tx.AppendAudit(ctx, &types.AuditEntry{
-			IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
-			Actor: "system", Action: replacedNodeSignalAction, Params: params, DryRun: inc.DryRun,
-			Result: removingSignalResult(sig, node, recurrence),
-		})
-	}
 	var result string
+	unconfirmed := removedMachine(inc) == nil
 	switch {
+	case unconfirmed:
+		params[removalParam] = removalUnconfirmed
+		result = removingSignalResult(sig, node, recurrence)
 	case node.deleted && recurrence:
 		result = fmt.Sprintf("%s was reported again for %s after this incident removed its machine and the cloud deleted its Node. It is recorded here and does not count as a recurrence", sig.Class, sig.Target.Node)
 	case node.deleted:
@@ -273,11 +273,37 @@ func recordReplacedNodeSignal(ctx context.Context, tx store.Tx, inc *types.Incid
 	default:
 		result = fmt.Sprintf("%s was reported for %s after this incident removed its machine. It is recorded here and no separate incident was opened", sig.Class, sig.Target.Node)
 	}
-	return tx.AppendAudit(ctx, &types.AuditEntry{
+	err = tx.AppendAudit(ctx, &types.AuditEntry{
 		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
 		Actor: "system", Action: replacedNodeSignalAction, Params: params, DryRun: inc.DryRun,
 		Result: result,
 	})
+	if err != nil || !unconfirmed {
+		return ingestOutcome{}, err
+	}
+	return c.removingSignalNotice(ctx, tx, inc, sig)
+}
+
+// removingSignalNotice queues an update for the replacement while its
+// deletion is uncertain. The incident version stays unchanged across
+// signals, so distinguish waiting notices by the same class and device as
+// the audit, without copying device identifiers into the notice.
+func (c *Controller) removingSignalNotice(ctx context.Context, tx store.Tx, inc *types.Incident, sig types.Signal) (ingestOutcome, error) {
+	message := fmt.Sprintf("KubeNeuron recorded %s for node %s while it had no confirmation from the cloud provider that the node's machine was deleted. If the machine is still in service, check this signal now. KubeNeuron does not start a separate repair for this report.", sig.Class, inc.Target.Node)
+	n := &storedNotice{
+		ev:         notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc, Message: message},
+		incidentID: inc.ID, to: inc.State,
+	}
+	if _, ok := c.store.(store.PendingNoticeStore); ok {
+		row := n.row(inc)
+		key := sha256.Sum256(fmt.Appendf(nil, "%q/%q/%q", sig.Class, sig.Target.GPUUUID, sig.Target.PCIAddr))
+		row.DedupKey = fmt.Sprintf("%s/%s/%x", inc.ID, replacedNodeSignalAction, key)
+		if added, err := tx.AddPendingNotice(ctx, row); err != nil || !added {
+			return ingestOutcome{}, err
+		}
+		n.id = row.ID
+	}
+	return ingestOutcome{removingNotice: n}, nil
 }
 
 // removalParam marks a signal recorded while the incident's delete of the

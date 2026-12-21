@@ -1075,7 +1075,7 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 			return ingestOutcome{}, err
 		}
 		if owner != nil {
-			return ingestOutcome{}, recordReplacedNodeSignal(ctx, tx, owner, sig, node, false)
+			return c.recordReplacedNodeSignal(ctx, tx, owner, sig, node, false)
 		}
 		opened, notice, err := c.openIncidentTx(ctx, tx, sig, node.identity)
 		return ingestOutcome{opened: opened, notice: notice}, err
@@ -1086,7 +1086,7 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 		return ingestOutcome{}, errSignalNodeNotRead
 	}
 	if fromRemovedMachine(inc, sig, node) {
-		return ingestOutcome{}, recordReplacedNodeSignal(ctx, tx, inc, sig, node, true)
+		return c.recordReplacedNodeSignal(ctx, tx, inc, sig, node, true)
 	}
 	if renewedBeforeStep(inc, sig) {
 		return ingestOutcome{}, recordSignalBeforeStep(ctx, tx, inc, sig)
@@ -1213,6 +1213,8 @@ type ingestOutcome struct {
 	opened *types.Incident
 	// notice is the stored row of opened's notice; 0 when none was stored.
 	notice int64
+	// removingNotice is for the existing replacement, not a new incident.
+	removingNotice *storedNotice
 }
 
 func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.Signal, identity *cloud.NodeIdentity) (*types.Incident, int64, error) {
@@ -1290,6 +1292,9 @@ func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.
 
 func (c *Controller) afterSignalCommitted(ctx context.Context, sig types.Signal, outcome ingestOutcome) error {
 	metrics.SignalsTotal.WithLabelValues(string(sig.Source), string(sig.Class)).Inc()
+	if outcome.removingNotice != nil {
+		return c.sendNotice(ctx, outcome.removingNotice)
+	}
 	opened := outcome.opened
 	if opened == nil {
 		return nil

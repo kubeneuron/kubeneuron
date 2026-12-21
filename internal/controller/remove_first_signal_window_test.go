@@ -4,14 +4,22 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
+
+func removalNoticeText(class, node string) string {
+	return fmt.Sprintf("KubeNeuron recorded %s for node %s while it had no confirmation from the cloud provider that the node's machine was deleted. If the machine is still in service, check this signal now. KubeNeuron does not start a separate repair for this report.", class, node)
+}
 
 // The machine reports its going from the moment the cloud starts the delete:
 // agent-down, for one, comes before the cloud confirms it. A GKE pool under
@@ -27,15 +35,20 @@ func TestGKEAutoscaledPoolRefusedDeleteAfterTheMachineReported(t *testing.T) {
 	id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
 	ctx := context.Background()
 	var inWindow []error
+	var notices int
 	g.beforeDelete = func() {
 		g.set(func(g *gkePool) { g.beforeDelete = nil })
 		inWindow = append(inWindow, c.ingest(ctx, agentDown("n1")), c.ingest(ctx, agentDown("n1")))
+		notices = notifications(c.notifier.(*recordingNotifier), id, notify.EventActionTaken, removalNoticeText("agent-down", "n1"))
 	}
 	inc, entries := reconcileUntil(t, c, st, id, endedOrHeld)
 	for _, err := range inWindow {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	if notices != 1 {
+		t.Errorf("notices before the provider answered = %d, want one", notices)
 	}
 	if inc.State != types.StateNeedsHuman || inc.RemoveFirst.Outcome != types.RemoveFirstNotStarted {
 		t.Fatalf("state = %s, record %+v; want the refused delete with a person%s", inc.State, inc.RemoveFirst, dump(entries))
@@ -68,10 +81,9 @@ func TestGKEAutoscaledPoolRefusedDeleteAfterTheMachineReported(t *testing.T) {
 }
 
 // The controller ends between the record and the delete. The restarted
-// controller cannot tell whether the delete was sent: the record stays open
-// and the machine's signals are recorded on the replacement until the hour
-// after the record, when the incident goes to a person with them named. From
-// then on they open incidents of their own.
+// controller cannot tell whether the delete was sent. It reports the
+// machine's signals at once. After an hour the incident goes to a person
+// with those signals named. From then on they open incidents of their own.
 func TestGKEAutoscaledPoolRestartBetweenTheRecordAndTheDeleteTakesTheSignals(t *testing.T) {
 	g := newGKEPool()
 	g.holdAt = holdBeforeDelete
@@ -103,6 +115,12 @@ func TestGKEAutoscaledPoolRestartBetweenTheRecordAndTheDeleteTakesTheSignals(t *
 		t.Errorf("signals %d, want %d: the fault counted", after.SignalSeen, inc.SignalSeen)
 	}
 
+	for _, class := range []string{"agent-down", "fell-off-bus"} {
+		if n := notifications(c.notifier.(*recordingNotifier), id, notify.EventActionTaken, removalNoticeText(class, "n1")); n != 1 {
+			t.Fatalf("notices for %s after restart before the deadline = %d, want one", class, n)
+		}
+	}
+
 	inc.RemoveFirst.PlannedAt = time.Now().Add(-removeFirstDeadline)
 	if err := st.UpdateIncident(ctx, inc); err != nil {
 		t.Fatal(err)
@@ -114,6 +132,15 @@ func TestGKEAutoscaledPoolRestartBetweenTheRecordAndTheDeleteTakesTheSignals(t *
 	named := "these signals from n1 were recorded on this incident and opened no incident of their own: agent-down, fell-off-bus."
 	if !anyEntryHas(entries, named) {
 		t.Fatalf("the hand-over does not name the signals%s", dump(entries))
+	}
+	rec := c.notifier.(*recordingNotifier)
+	if notifications(rec, id, notify.EventNeedsHuman, "") != 1 || !rec.hasMessage(named) {
+		t.Error("want one hand-over notice naming both signals")
+	}
+	for _, class := range []string{"agent-down", "fell-off-bus"} {
+		if n := notifications(rec, id, notify.EventActionTaken, removalNoticeText(class, "n1")); n != 1 {
+			t.Errorf("got %d updates for %s, want no repeat at hand-over", n, class)
+		}
 	}
 	if err := c.ingest(ctx, agentDown("n1")); err != nil {
 		t.Fatal(err)
@@ -167,8 +194,13 @@ func TestSignalOfAMachineBeingRemovedIsRecordedOnItsReplacement(t *testing.T) {
 				if all := incidentsOn(t, st); len(all) != 1 {
 					t.Fatalf("%d incidents, want only the replacement: %+v", len(all), all[1:])
 				}
-				if len(rec.events) != 0 {
-					t.Fatalf("notified %+v, want nothing", rec.events)
+				if len(rec.events) != 2 {
+					t.Fatalf("got %d notices, want agent-down and the repeated fault once each", len(rec.events))
+				}
+				for _, class := range []string{"agent-down", "fell-off-bus"} {
+					if n := notifications(rec, inc.ID, notify.EventActionTaken, removalNoticeText(class, "node-a")); n != 1 {
+						t.Errorf("notices for %s = %d, want one", class, n)
+					}
 				}
 				after := mustIncident(t, st, inc.ID)
 				if after.SignalSeen != inc.SignalSeen || !after.LastSignalAt.Equal(inc.LastSignalAt) || after.State != inc.State {
@@ -208,7 +240,7 @@ func TestSignalOfAMachineBeingRemovedIsRecordedOnItsReplacement(t *testing.T) {
 // removal, without the mark; one recorded before stays as it was.
 func TestSignalAfterTheConfirmedDeleteIsNoLongerMarked(t *testing.T) {
 	inc := removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, "", machineOf("node-a", "uid-a"), "i-uid-a")
-	c, st, _, _ := replacedNodeFixture(t, inc)
+	c, st, rec, _ := replacedNodeFixture(t, inc)
 	ctx := context.Background()
 	if err := c.ingest(ctx, agentDown("node-a")); err != nil {
 		t.Fatal(err)
@@ -225,6 +257,9 @@ func TestSignalAfterTheConfirmedDeleteIsNoLongerMarked(t *testing.T) {
 	if len(got) != 2 || got[0].Params[removalParam] != removalUnconfirmed || got[1].Params[removalParam] != "" ||
 		got[1].Result != "ecc-dbe was reported for node-a after this incident removed its machine. It is recorded here and no separate incident was opened" {
 		t.Fatalf("recorded %+v", got)
+	}
+	if len(rec.events) != 1 || rec.events[0].Message != removalNoticeText("agent-down", "node-a") {
+		t.Error("only the signal before confirmation should be notified")
 	}
 	if h := c.withRemovingSignals(ctx, inc, handover{What: "x"}); h.What != "x" {
 		t.Errorf("the hand-over after the confirmed delete names the signals: %q", h.What)
@@ -255,4 +290,114 @@ func TestRemovedMachineOfWhileTheDeleteIsUnconfirmed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A crash after the signal transaction but before the send must not
+// silence the update, even if the source never sends the signal again.
+func TestRemovingSignalNoticeSurvivesRestartBeforeDelivery(t *testing.T) {
+	ctx := t.Context()
+	inc := removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, "", machineOf("node-a", "uid-a"), "i-uid-a")
+	c, st, rec, _ := replacedNodeFixture(t, inc)
+	first, second := eccAlert("node-a", "GPU-1"), eccAlert("node-a", "GPU-2")
+	first.Evidence["summary"] = "private evidence"
+
+	// Neither the signal nor the notice survives a failed commit.
+	cause := errors.New("rollback")
+	_, err := c.ingestWithNode(ctx, first, func(fn func(store.Tx) error) error {
+		return st.WithTx(ctx, func(tx store.Tx) error {
+			if err := fn(tx); err != nil {
+				return err
+			}
+			return cause
+		})
+	})
+	if !errors.Is(err, cause) || len(waitingNotices(t, st)) != 0 || len(replacedNodeSignals(t, st, inc.ID)) != 0 {
+		t.Fatalf("signal or notice escaped the failed transaction: %v", err)
+	}
+
+	// Commit the signals without running afterSignalCommitted. The second
+	// device has the same class and incident version as the first.
+	for _, sig := range []types.Signal{first, first, second} {
+		if _, err := c.ingestWithNode(ctx, sig, func(fn func(store.Tx) error) error { return st.WithTx(ctx, fn) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending := waitingNotices(t, st)
+	if len(rec.events) != 0 || len(pending) != 2 || len(replacedNodeSignals(t, st, inc.ID)) != 2 {
+		t.Fatalf("before dispatch got %d events and %d pending notices, want one pending per device", len(rec.events), len(pending))
+	}
+	want := removalNoticeText("ecc-dbe", "node-a")
+	for _, p := range pending {
+		if p.Message != want || strings.Contains(p.DedupKey, "GPU-") || strings.Contains(p.DedupKey, "private evidence") {
+			t.Error("unexpected text or private signal data in the stored notice")
+		}
+	}
+	c = restartWith(t, c, st, c.platform)
+	c.sweepPendingNotices(ctx)
+	c.sweepPendingNotices(ctx)
+	if err := c.ingest(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	rec = c.notifier.(*recordingNotifier)
+	if len(waitingNotices(t, st)) != 0 || len(rec.events) != 2 || notifications(rec, inc.ID, notify.EventActionTaken, want) != 2 {
+		t.Fatalf("got %d notices after restart and repeat, want the two committed updates", len(rec.events))
+	}
+}
+
+// Repeated reports from the agent outbox and node health each produce one
+// update, including the agent's report of the replacement's own fault.
+func TestRemovingSignalNoticesFromAgentAndNodeHealth(t *testing.T) {
+	inc := removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, "", machineOf("node-a", "uid-a"), "i-uid-a")
+	c, st, rec, m := replacedNodeFixture(t, inc)
+	clock := &fakeClock{now: time.Now()}
+	plat := &healthPlatform{clock: clock}
+	c.platform = struct {
+		*healthPlatform
+		*machines
+	}{plat, m}
+	c.checkpointNow = clock.Now
+	snapshot := nvidiaNode(clock, "node-a", "NvidiaXID48Error")
+	snapshot.UID = "uid-a"
+	plat.set(snapshot)
+	for range 3 {
+		if err := sendXID79(c); err != nil {
+			t.Fatal(err)
+		}
+		c.pollNodeHealth(t.Context())
+		clock.Advance(10 * time.Second)
+	}
+	if len(incidentsOn(t, st)) != 1 || len(replacedNodeSignals(t, st, inc.ID)) != 2 || len(rec.events) != 2 {
+		t.Fatalf("want one replacement with two distinct reports and updates, got %d updates", len(rec.events))
+	}
+	for _, class := range []string{"fell-off-bus", "ecc-dbe"} {
+		if notifications(rec, inc.ID, notify.EventActionTaken, removalNoticeText(class, "node-a")) != 1 {
+			t.Errorf("want one update for %s", class)
+		}
+	}
+}
+
+// The cloud interruption poller can receive a queued warning again while
+// the replacement owns the machine. The operator gets one update for it.
+func TestRemovingSignalNoticeForQueuedCloudInterruption(t *testing.T) {
+	inc := removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, "", machineOf("node-a", "uid-a"), "i-uid-a")
+	c, st, rec, m := replacedNodeFixture(t, inc)
+	q := &queuePlatform{interruptionPlatform: &interruptionPlatform{}}
+	c.platform = struct {
+		*queuePlatform
+		*machines
+	}{q, m}
+	if err := st.UpsertNode(t.Context(), &types.Node{Name: "node-a", UID: "uid-a"}); err != nil {
+		t.Fatal(err)
+	}
+	spot := queuedSpot("node-a")
+	spot.InstanceID = "i-uid-a"
+	q.deliver(spot)
+	for range 2 {
+		c.pollInterruptions(t.Context())
+	}
+	if len(incidentsOn(t, st)) != 1 || len(replacedNodeSignals(t, st, inc.ID)) != 1 ||
+		notifications(rec, inc.ID, notify.EventActionTaken, removalNoticeText("cloud-interruption", "node-a")) != 1 {
+		t.Fatal("want one replacement with one cloud-interruption report and one update")
+	}
+	t.Logf("queued spot acknowledged=%v pending=%v", q.wasAcked(spot.Key), q.pending(spot.Key))
 }
