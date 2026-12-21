@@ -113,7 +113,8 @@ type versionsLock struct {
 			Tag string `yaml:"tag"`
 		} `yaml:"victoriaMetricsOperator"`
 		VMAgent struct {
-			Tag string `yaml:"tag"`
+			Tag    string `yaml:"tag"`
+			Digest string `yaml:"digest"`
 		} `yaml:"victoriaMetricsAgent"`
 		DCGMExporter struct {
 			Tag string `yaml:"tag"`
@@ -127,7 +128,7 @@ func loadLock(t *testing.T) versionsLock {
 	if err := yaml.Unmarshal(readFile(t, versionsLockPath), &lock); err != nil {
 		t.Fatalf("%s: %v", versionsLockPath, err)
 	}
-	if lock.Artifacts.GPUOperatorChart.Version == "" || lock.Images.VMAgent.Tag == "" || lock.Images.VMOperator.Tag == "" {
+	if lock.Artifacts.GPUOperatorChart.Version == "" || lock.Images.VMAgent.Tag == "" || lock.Images.VMAgent.Digest == "" || lock.Images.VMOperator.Tag == "" {
 		t.Fatalf("%s: lock is missing the pins these tests need: %+v", versionsLockPath, lock)
 	}
 	return lock

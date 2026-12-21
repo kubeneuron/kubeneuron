@@ -498,7 +498,7 @@ func TestVMAgentKeepsOperatorRBACAndPinnedImage(t *testing.T) {
 	if doc.Spec.SelectAllByDefault == nil || *doc.Spec.SelectAllByDefault {
 		t.Error("spec.selectAllByDefault must stay false: the inline config is the whole scrape contract")
 	}
-	if doc.Spec.Image.Tag != lock.Images.VMAgent.Tag || doc.Spec.Image.Repository != "victoriametrics/vmagent" {
-		t.Errorf("image %s:%s, lock says vmagent %s", doc.Spec.Image.Repository, doc.Spec.Image.Tag, lock.Images.VMAgent.Tag)
+	if want := lock.Images.VMAgent.Tag + "@" + lock.Images.VMAgent.Digest; doc.Spec.Image.Tag != want || doc.Spec.Image.Repository != "victoriametrics/vmagent" {
+		t.Errorf("image %s:%s, lock says vmagent %s", doc.Spec.Image.Repository, doc.Spec.Image.Tag, want)
 	}
 }

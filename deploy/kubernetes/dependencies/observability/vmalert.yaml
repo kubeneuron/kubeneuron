@@ -8,7 +8,7 @@ metadata:
 spec:
   image:
     repository: victoriametrics/vmalert
-    tag: v1.157.0
+    tag: v1.157.0@sha256:c550cfc345a1f3e130a3c78b3f5a910122448c66b3008d9a29eaa0559e9a23dd
     pullPolicy: IfNotPresent
   datasource:
     url: http://vmsingle-kubeneuron.kubeneuron-monitoring.svc:8429

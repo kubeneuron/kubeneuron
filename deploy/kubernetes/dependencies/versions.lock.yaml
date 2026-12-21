@@ -31,6 +31,9 @@ charts:
   nodeFeatureDiscovery:
     version: 0.18.3
 
+# A digest is the multi-arch index digest the registry returned for the tag;
+# the profile names the image by tag and that digest. The NVIDIA images are
+# tag only.
 images:
   nvidiaGpuOperator:
     repository: nvcr.io/nvidia/gpu-operator
@@ -66,9 +69,11 @@ images:
   nodeFeatureDiscovery:
     repository: registry.k8s.io/nfd/node-feature-discovery
     tag: v0.18.3
+    digest: sha256:f9ef2ebee55141a1758d3c0a87bb701f5db2adf6856f7218b11bc2bac7b63862
   victoriaMetricsOperator:
     repository: docker.io/victoriametrics/operator
     tag: v0.73.1
+    digest: sha256:de263adc8ab575aa636ce9974ebf282a951559297e54e26cda77e07d003403d7
   # The digest is the image a Managed spec.observability.store runs
   # (operator.DefaultMetricsStoreImage); referenced, not redistributed.
   victoriaMetricsSingle:
@@ -85,6 +90,7 @@ images:
   victoriaMetricsAgent:
     repository: victoriametrics/vmagent
     tag: v1.157.0
+    digest: sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070
   # The digest is the image of the recording rules evaluator a Managed
   # spec.observability.store comes with (operator.DefaultMetricsRulesImage);
   # referenced, not redistributed. Apache-2.0. Move tag and digest together.
@@ -109,6 +115,7 @@ images:
   prometheusAlertmanager:
     repository: prom/alertmanager
     tag: v0.32.2
+    digest: sha256:b85533a2eb45865835315810315f6951331b2dbc8c93a6cf9a51e156a006a706
   # The image a Managed spec.observability.grafana runs (the operator's
   # DefaultGrafanaImage; AGPL-3.0, unmodified; referenced, not
   # redistributed), also used by the kind GPU observability fixture
@@ -131,3 +138,4 @@ images:
   kueue:
     repository: registry.k8s.io/kueue/kueue
     tag: v0.20.11
+    digest: sha256:315857f9c1de705267fc3b15009e36e9c970c361d21e34d5c6c9d2369c1f5671

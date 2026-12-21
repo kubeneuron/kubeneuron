@@ -36,6 +36,15 @@ func (i lockImage) ref() string {
 	return i.Version
 }
 
+// pinned is how a manifest names the entry: the tag and, when the lock
+// records one, its digest.
+func (i lockImage) pinned() string {
+	if i.Digest == "" {
+		return i.ref()
+	}
+	return i.ref() + "@" + i.Digest
+}
+
 type lockArtifact struct {
 	Version string `yaml:"version"`
 	Variant string `yaml:"variant"`
@@ -114,6 +123,11 @@ func TestLockIsSelfConsistent(t *testing.T) {
 		if img.Tag != "" && img.Version != "" {
 			t.Errorf("images.%s sets both tag and version", name)
 		}
+		// The NVIDIA images are tag only; every other image carries the
+		// digest of its tag.
+		if img.Digest == "" && !strings.HasPrefix(img.Repository, "nvcr.io/nvidia/") {
+			t.Errorf("images.%s (%s) has no digest", name, img.Repository)
+		}
 	}
 
 	chart := lock.artifact(t, "nvidiaGpuOperatorChart")
@@ -173,8 +187,8 @@ func TestValuesImagesMatchLock(t *testing.T) {
 		}
 		img := lock.image(t, name)
 		got := found[p]
-		if !sameRepository(got.repository, img.Repository) || got.tag != img.ref() {
-			t.Errorf("%s: %s is %s:%s, lock images.%s is %s:%s", valuesPath, p, got.repository, got.tag, name, img.Repository, img.ref())
+		if !sameRepository(got.repository, img.Repository) || got.tag != img.pinned() {
+			t.Errorf("%s: %s is %s:%s, lock images.%s is %s:%s", valuesPath, p, got.repository, got.tag, name, img.Repository, img.pinned())
 		}
 	}
 	for p := range want {
@@ -231,8 +245,16 @@ func TestManifestPinsMatchLock(t *testing.T) {
 		}
 		img := lock.image(t, name)
 		repo, tag := str(dig(docs[0], "spec", "image", "repository")), str(dig(docs[0], "spec", "image", "tag"))
-		if !sameRepository(repo, img.Repository) || tag != img.Tag {
-			t.Errorf("%s: image %s:%s, lock images.%s is %s:%s", path, repo, tag, name, img.Repository, img.Tag)
+		if !sameRepository(repo, img.Repository) || tag != img.pinned() {
+			t.Errorf("%s: image %s:%s, lock images.%s is %s:%s", path, repo, tag, name, img.Repository, img.pinned())
+		}
+		// The operator reads the Alertmanager version from image.tag to turn
+		// on utf8-strict-mode and reads none from a tag with a digest, so the
+		// CR sets the flag itself.
+		if file == "vmalertmanager.yaml" {
+			if got := str(dig(docs[0], "spec", "extraArgs", "enable-feature")); got != "utf8-strict-mode" {
+				t.Errorf("%s: spec.extraArgs.enable-feature is %q, want utf8-strict-mode", path, got)
+			}
 		}
 	}
 

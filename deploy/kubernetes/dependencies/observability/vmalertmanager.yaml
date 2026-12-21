@@ -8,9 +8,14 @@ metadata:
 spec:
   image:
     repository: prom/alertmanager
-    tag: v0.32.2
+    tag: v0.32.2@sha256:b85533a2eb45865835315810315f6951331b2dbc8c93a6cf9a51e156a006a706
     pullPolicy: IfNotPresent
   replicaCount: 1
+  # The operator turns this feature on from the Alertmanager version it reads
+  # in image.tag, and cannot read one followed by a digest. Set it here so the
+  # digest pin keeps the arguments the operator passes for a bare tag.
+  extraArgs:
+    enable-feature: utf8-strict-mode
   # The controller webhook is never anonymous: Alertmanager presents the
   # token from this Secret, which must hold the same token as the
   # KubeNeuron installation's webhook-token Secret (Secrets are

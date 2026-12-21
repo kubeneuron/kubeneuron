@@ -241,7 +241,7 @@ func sha(s string) string {
 // The two programs that ran on kind. A change to one of the README's blocks
 // they read changes its hash: run the kind check again, then update it.
 const (
-	installProgramSHA = "a5c265bc316baeb853386add283209b3056640282e7e86de0b32a3ac132e196a"
+	installProgramSHA = "5e46f1185c8653112d9b34e71f6a688d87733df5a3999d2e4f3ebd33583ef244"
 	// The upgrade section's step 3 block, de-indented, as rehearsed.
 	upgradeRolloutSHA = "5697f3af9da27990ca645e111b208ddc92242ed43aa126727292eb6648666c61"
 )

@@ -20,7 +20,8 @@ def pins():
     images = lock.split("\nimages:\n", 1)[1]
     found = set(re.findall(r'^    repository: (\S+)\n    (?:tag|version): "?([\w.-]+)"?$', images, re.M))
     digests = {}
-    files = subprocess.check_output(["git", "ls-files", "hack", "examples", "internal/operator", ".github/workflows"], cwd=ROOT, text=True)
+    files = subprocess.check_output(["git", "ls-files", "hack", "examples", "internal/operator", ".github/workflows",
+                                     "deploy/kubernetes/backup"], cwd=ROOT, text=True)
     for path in files.splitlines():
         if path.endswith("_test.go"):
             continue

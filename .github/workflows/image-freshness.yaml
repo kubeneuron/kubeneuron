@@ -1,0 +1,35 @@
+name: Image freshness
+
+# A weekly read of the public registries: for every third-party image the
+# repository pins (the dependency lock, the digests in hack/, examples/,
+# internal/operator, the workflows and the backup sample), the newest tag on
+# the same release line and whether the publisher's notes for the releases in
+# between mention security. It reports and changes nothing; a newer image
+# goes through the update procedure in docs/release-checklist.md,
+# "Pinned inputs and tool versions".
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare pinned images with the registries
+        run: |
+          set -euo pipefail
+          make check-image-freshness | tee "$RUNNER_TEMP/freshness.txt"
+          {
+            echo '```'
+            cat "$RUNNER_TEMP/freshness.txt"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"

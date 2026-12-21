@@ -203,11 +203,14 @@ base_run() {
 	fi
 }
 
-# images_of <lock.json>: the images a lock allows in the monitoring
-# namespace, with the operator's config-reloader. Docker Hub references with
-# and without docker.io/ name the same image.
+# images_of <lock.json> [tag]: the images a lock allows in the monitoring
+# namespace, with the operator's config-reloader. An image the lock records
+# with a digest is allowed by tag and that digest; with "tag", by its tag
+# alone too, as the manifests of a lock from before the digest pins name it.
+# Docker Hub references with and without docker.io/ name the same image.
 images_of() {
-	"$JQ_BIN" -c '[.images[] | "\(.repository):\(.tag // empty)" | sub("^docker\\.io/"; "")]
+	"$JQ_BIN" -c --arg form "${2:-}" '[.images[] | "\(.repository):\(.tag // empty)" as $t
+		| if .digest then "\($t)@\(.digest)", (select($form == "tag") | $t) else $t end | sub("^docker\\.io/"; "")]
 		+ ["\(.images.victoriaMetricsOperator.repository | sub("^docker\\.io/"; "")):config-reloader-\(.images.victoriaMetricsOperator.tag)"]' "$1"
 }
 # mon_pods_run <allowed>: every container of the monitoring namespace runs an
@@ -247,7 +250,7 @@ rules_loaded() {
 }
 note "created $MON_NS/$TOKEN_SECRET with the README's command for a cluster without KubeNeuron"
 base_run "$work/base.sh"
-wait_for "the Pods of $MON_NS to run the images of $BASE_REF" mon_pods_run "$(images_of "$work/base-lock.json")"
+wait_for "the Pods of $MON_NS to run the images of $BASE_REF" mon_pods_run "$(images_of "$work/base-lock.json" tag)"
 note "the Pods of $MON_NS run the images of the lock of $BASE_REF"
 before_pods=$(pod_uids)
 token_before=$(secret_state)

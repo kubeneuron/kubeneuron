@@ -34,9 +34,11 @@
 #   8. KubeNeuronControllerDown, which fires when the controller has no scrape
 #      target, fires in vmalert, reaches Alertmanager on the human-default
 #      receiver and is stored as an ALERTS series in VMSingle;
-#   9. every container in the profile's namespaces runs a lock image, or the
-#      config-reloader the VictoriaMetrics operator adds from its own release,
-#      and none restarted.
+#   9. every container in the profile's namespaces runs a lock image (by tag
+#      and digest where the lock records one), or the config-reloader the
+#      VictoriaMetrics operator adds from its own release, and none
+#      restarted; Alertmanager runs with utf8-strict-mode, which the operator
+#      does not set for a tag with a digest.
 #
 # Not checked, as kind has no GPU: the driver, the container toolkit, the
 # device plugin, GPU Feature Discovery, dcgm-exporter and the MIG manager
@@ -298,9 +300,11 @@ wait_for "the firing KubeNeuronControllerDown ALERTS series in VMSingle" control
 note "KubeNeuronControllerDown fires in vmalert, is active in Alertmanager on human-default and stored in VMSingle"
 
 # --- 8. Images and restarts --------------------------------------------------------
-# Docker Hub references with and without docker.io/ name the same image.
-allowed=$("$JQ_BIN" -c '[.images[] | "\(.repository):\(.tag // empty)" | sub("^docker\\.io/"; "")]
-	+ ["\(.images.victoriaMetricsOperator.repository | sub("^docker\\.io/"; "")):config-reloader-\(.images.victoriaMetricsOperator.tag)"]' "$work/lock.json")
+# Docker Hub references with and without docker.io/ name the same image. An
+# image the lock records with a digest runs by tag and that digest, except the
+# VictoriaMetrics operator, which runs as its release manifest names it, by tag.
+allowed=$("$JQ_BIN" -c '[.images[] | "\(.repository):\(.tag // empty)\(if .digest then "@\(.digest)" else "" end)" | sub("^docker\\.io/"; "")]
+	+ (.images.victoriaMetricsOperator | ["\(.repository):\(.tag)", "\(.repository):config-reloader-\(.tag)"] | map(sub("^docker\\.io/"; "")))' "$work/lock.json")
 for ns in "$GPU_NS" "$VM_NS" "$MON_NS"; do
 	"$KUBECTL_BIN" -n "$ns" get pods -o json
 done | "$JQ_BIN" -s -e -r --argjson allowed "$allowed" '
@@ -315,5 +319,21 @@ restarts=$(for ns in "$GPU_NS" "$VM_NS" "$MON_NS"; do "$KUBECTL_BIN" -n "$ns" ge
 	  | .status.containerStatuses[]? | select(.restartCount > 0) | "\($ns)/\($pod) \(.name) restarted \(.restartCount)×"] | join("; ")')
 [[ -z $restarts ]] || die "containers restarted: $restarts"
 note "every container runs a lock image or the VictoriaMetrics operator's config-reloader, none restarted"
+# The operator starts its config-reloader next to vmagent, vmalert and
+# Alertmanager, and not next to VMSingle, which this profile runs ingest-only.
+reloader=$("$JQ_BIN" -r '.images.victoriaMetricsOperator | "\(.repository):config-reloader-\(.tag)" | sub("^docker\\.io/"; "")' "$work/lock.json")
+reloader_owners=$(for ns in "$GPU_NS" "$VM_NS" "$MON_NS"; do "$KUBECTL_BIN" -n "$ns" get pods -o json; done |
+	"$JQ_BIN" -s -r --arg image "$reloader" '
+	[.[].items[] | select(((.spec.initContainers // []) + .spec.containers)
+	  | any(.image | sub("^docker\\.io/"; "") == $image))
+	  | .metadata.labels["app.kubernetes.io/name"] // .metadata.name] | unique | join(" ")')
+[[ $reloader_owners == "vmagent vmalert vmalertmanager" ]] ||
+	die "the config-reloader runs next to: ${reloader_owners:-nothing}; want vmagent vmalert vmalertmanager"
+note "the config-reloader runs next to vmagent, vmalert and Alertmanager only"
+"$KUBECTL_BIN" -n "$MON_NS" get statefulset vmalertmanager-kubeneuron -o json |
+	"$JQ_BIN" -e '[.spec.template.spec.containers[] | select(.name == "alertmanager") | .args[]
+		| select(startswith("--enable-feature"))] == ["--enable-feature=utf8-strict-mode"]' >/dev/null ||
+	die "Alertmanager does not run with --enable-feature=utf8-strict-mode"
+note "Alertmanager runs with --enable-feature=utf8-strict-mode"
 note "not run, as kind has no GPU: driver, container toolkit, device plugin, GPU Feature Discovery, dcgm-exporter, MIG manager"
 note "PASS"

@@ -34,9 +34,13 @@ Alertmanager workloads with different versions and service names.
 The machine-readable source of truth is [versions.lock.yaml](versions.lock.yaml).
 On 2026-12-19 the four files in the lock were downloaded from the addresses
 in the lock and their SHA-256 compared with the lock, the seven image digests
-in the lock were compared with the digest each registry returns for the tag,
-and every image tag in the lock was found in its registry, the NVIDIA driver
-tag with the `ubuntu22.04` and `ubuntu24.04` suffixes.
+then in the lock were compared with the digest each registry returns for the
+tag, and every image tag in the lock was found in its registry, the NVIDIA
+driver tag with the `ubuntu22.04` and `ubuntu24.04` suffixes. Five more
+image digests were added to the lock later (Node Feature Discovery, the
+VictoriaMetrics Operator, vmagent, Alertmanager and Kueue): each is the
+digest of the image index that the registry returned for the tag in the lock
+on 2026-12-21 (UTC).
 
 | Component | Pin | Installation source |
 |---|---:|---|
@@ -67,12 +71,28 @@ The locked VictoriaMetrics Operator manifest SHA-256 is
 
 The lock holds a SHA-256 for the four downloaded files: the GPU Operator
 chart, the VictoriaMetrics Operator manifest, the Kueue manifest and the
-KubeRay operator chart. The manifests of this profile name every container
-image by version tag, not by digest. The lock records a digest for seven
-images (VictoriaMetrics, vmalert, vmalert-tool, Prometheus, the OpenTelemetry
-Collector, Grafana and Ray); the profile's manifests do not use those digests.
-Pin the images by digest yourself before you use this profile where images
-must be immutable.
+KubeRay operator chart. The manifests of this profile name the
+VictoriaMetrics, vmagent, vmalert, Alertmanager and Node Feature Discovery
+images by version tag and digest
+(`<tag>@sha256:<digest>`), with the digest the lock records for the image.
+They name the NVIDIA images by version tag, not by digest. The
+VictoriaMetrics Operator runs from the upstream manifest, which names its
+image by version tag; the lock records a digest for that tag, and nothing in
+this profile uses it. The operator also starts its config-reloader image
+(`victoriametrics/operator:config-reloader-v0.73.1`) next to vmagent, vmalert
+and Alertmanager; that is the operator's default, by version tag, and the
+profile does not set it. The lock records a digest for twelve images
+(VictoriaMetrics, vmagent, vmalert, Alertmanager, Node Feature Discovery,
+the VictoriaMetrics Operator, vmalert-tool, Prometheus, the OpenTelemetry
+Collector, Grafana, Ray and Kueue). If your cluster must run only images
+named by digest, pin the NVIDIA images, the VictoriaMetrics Operator image
+and its config-reloader image yourself.
+
+`vmalertmanager.yaml` sets Alertmanager's `--enable-feature=utf8-strict-mode`
+in `extraArgs`: the VictoriaMetrics Operator v0.73.1 sets that flag from the
+version in the image tag and, by reading its code, does not do so when a
+digest follows the tag. Keep that line while the image is named with a
+digest.
 
 The lock also carries an `images.grafana` entry (tag plus digest). The profile
 installs no Grafana. The same image is the default image of the Grafana that
@@ -952,7 +972,9 @@ until they have finalized their custom resources.
 
 VMSingle retains metrics for 30 days but this profile provides no backup job.
 Alertmanager has no persistent volume, so silences and notification state are
-ephemeral. Pin the images by digest before relying on this profile in production.
+ephemeral. The NVIDIA images, the VictoriaMetrics Operator image and its
+config-reloader image are named by version tag only; pin them by digest
+before relying on this profile in production.
 
 ## Deliberate exclusions
 

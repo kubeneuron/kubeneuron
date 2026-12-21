@@ -8,7 +8,7 @@ metadata:
 spec:
   image:
     repository: victoriametrics/vmagent
-    tag: v1.157.0
+    tag: v1.157.0@sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070
     pullPolicy: IfNotPresent
   selectAllByDefault: false
   scrapeInterval: 30s

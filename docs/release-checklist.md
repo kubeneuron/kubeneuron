@@ -155,6 +155,24 @@ which fails on an unpinned `uses:` or an image tag without a digest in
 in every tracked file: only the Docker Hub image, as
 `busybox:<version>@sha256:<digest>`, and one such image in what a user applies
 (`README.md`, `config/`, `configs/`, `deploy/`, `docs/`, `examples/`).
+In every tracked file under `deploy/` it also fails on an image named by
+tag without a digest. This is a pattern check on the forms this tree
+uses, not a YAML parser. It reads two forms: an image reference on one
+line (`image:`, `--image=`, `FROM`, `docker run`, `docker pull`), and, in
+a YAML file, a `repository:` key followed by a `tag:` or `version:` key at
+the same indent. Skipped on one line: comment lines, and a line that
+names an image this repository builds (`kubeneuron-…`,
+`ghcr.io/kubeneuron/…`) or the `dcgm-fixture` test image. Skipped in the
+`repository:` form: the images under `ghcr.io/kubeneuron/` and
+`nvcr.io/nvidia/`; the dependency profile's lock file is not read in that
+form, and a unit test compares its digests with the profile's manifests.
+Among the forms it does not catch: an image named with no tag, a `tag:`
+before its `repository:`, and the flow form
+(`{repository: …, tag: …}`). The workflow
+`.github/workflows/image-freshness.yaml` runs `make check-image-freshness`
+every Monday and when started by hand; it reports a newer tag or a failed
+lookup in its log and job summary, changes nothing, and does not fail on
+them.
 
 To update a pin:
 
