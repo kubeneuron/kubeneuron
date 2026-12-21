@@ -25,6 +25,7 @@ var (
 	_ platform.SuccessorDeleteIntents  = (*Platform)(nil)
 	_ platform.PinnedInstanceReader    = (*Platform)(nil)
 	_ platform.PoolNodeLister          = (*Platform)(nil)
+	_ platform.PoolSizeRecorder        = (*Platform)(nil)
 )
 
 func (p *Platform) successorProvider() (cloud.SuccessorProvider, error) {
@@ -358,4 +359,29 @@ func (p *Platform) FinishSuccessorReplacement(ctx context.Context, s cloud.Succe
 		return finisher.FinishSuccessorReplacement(ctx, s)
 	}
 	return false, nil
+}
+
+// RecordsPoolSize reports whether the provider implements
+// addfirst.SizeRecorder.
+func (p *Platform) RecordsPoolSize() bool {
+	_, ok := p.recycler.(addfirst.SizeRecorder)
+	return ok
+}
+
+var errNoRecordedSize = errors.New("the cloud provider keeps no pool size of its own")
+
+func (p *Platform) ObserveRecordedSize(ctx context.Context, s cloud.Successor) (addfirst.RecordedSize, error) {
+	recorder, ok := p.recycler.(addfirst.SizeRecorder)
+	if !ok {
+		return addfirst.RecordedSize{}, errNoRecordedSize
+	}
+	return recorder.ObserveRecordedSize(ctx, s)
+}
+
+func (p *Platform) SetRecordedSize(ctx context.Context, s cloud.Successor) (addfirst.RecordedSize, error) {
+	recorder, ok := p.recycler.(addfirst.SizeRecorder)
+	if !ok {
+		return addfirst.RecordedSize{}, errNoRecordedSize
+	}
+	return recorder.SetRecordedSize(ctx, s)
 }

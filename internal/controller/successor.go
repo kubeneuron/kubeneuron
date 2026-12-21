@@ -47,6 +47,13 @@ const defaultSuccessorPoll = 15 * time.Second
 // abandoned successor from the reconcile pass.
 const successorSweepTimeout = 2 * time.Minute
 
+// The audit actions of a plan and of the request that follows it: both wait
+// for the pool's recorded size (refusePoolSizeOpen).
+const (
+	successorPlannedAction    = "successor-planned"
+	successorRequestingAction = "successor-requesting"
+)
+
 // addFirstCheckTTL bounds how long one provider answer about add-first is
 // reused across reconcile passes.
 const addFirstCheckTTL = time.Minute
@@ -188,7 +195,7 @@ func poolHoldMessage(reason, consequence string) string {
 
 func (c *Controller) addFirstReason(incident string, err error) string {
 	text := c.ownReason(incident, err)
-	if errors.Is(err, cloud.ErrAddFirstUnavailable) {
+	if errors.Is(err, cloud.ErrAddFirstUnavailable) || errors.Is(err, errPoolSizeOpen) {
 		return text
 	}
 	return "whether the node's pool can add a replacement first could not be read: " + text
@@ -293,7 +300,8 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 	}
 	// A replacement in the pool left for an operator holds the pool until
 	// its outcome is recorded, with the tag or without it.
-	held, pool := c.poolHeldForOperator(ctx, inc)
+	pool := c.nodePool(ctx, inc)
+	held := c.poolHeldForOperator(ctx, inc, pool)
 	if left := c.leftMarkerOf(ctx, inc); left != nil {
 		hold := "recovery unavailable: " + left.reason() + suffix
 		return hold, holdNotificationMessage(hold, left.holdAction(held))
@@ -301,6 +309,13 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 	if held != nil {
 		hold := "recovery unavailable: " + poolWaitsForOperator(pool, held) + suffix
 		return hold, holdNotificationMessage(hold, "This replacement continues once that outcome is recorded; KubeNeuron checks again every minute.")
+	}
+	if c.poolSizeRecorder() != nil {
+		// Until the size is recorded the provider would take the pool for a
+		// short one; its answer would also be reused for a minute after.
+		if other, err := openPoolSize(ctx, c.store, providerOf(inc), pool); err == nil && other != nil {
+			return poolHoldMessage(poolSizeWaits(pool, other), suffix), ""
+		}
 	}
 	key := successorOperation(inc)
 	c.removeFirst.mu.Lock()
@@ -431,7 +446,7 @@ func (c *Controller) planSuccessor(ctx context.Context, inc *types.Incident) err
 			}
 		}
 	}
-	return c.saveSuccessor(ctx, inc, rec, "successor-planned",
+	return c.saveSuccessor(ctx, inc, rec, successorPlannedAction,
 		fmt.Sprintf("operation %s: a successor of %s is planned in pool %s", planned.Operation, inc.Target.Node, planned.Pool))
 }
 
@@ -499,12 +514,24 @@ func (c *Controller) saveSuccessorDetail(ctx context.Context, inc *types.Inciden
 // A cleanup can outlive the incident or its current step. Choose the
 // separate notice from the same read that commits the outcome.
 func (c *Controller) saveSuccessorWithFallback(ctx context.Context, inc *types.Incident, rec *types.SuccessorRecord, action, result string, detail *string, fallback *handover) error {
+	growing := action == successorPlannedAction || action == successorRequestingAction
+	if growing {
+		// A write of the pool's recorded size checks for this record under
+		// the same lock (sendPoolSize).
+		c.removeFirstPools.Lock()
+		defer c.removeFirstPools.Unlock()
+	}
 	now := time.Now()
 	var saved *types.Incident
 	err := c.store.WithTx(ctx, func(tx store.Tx) error {
 		fresh, err := tx.GetIncident(ctx, inc.ID)
 		if err != nil {
 			return err
+		}
+		if growing {
+			if err := refusePoolSizeOpen(ctx, tx, inc, rec.Pool); err != nil {
+				return err
+			}
 		}
 		if fresh.Successor != nil && fresh.Successor.Operation != rec.Operation && (fresh.Successor.Open() || fresh.Successor.Outcome == types.SuccessorHandedOver) {
 			return store.ErrConflict
@@ -518,9 +545,19 @@ func (c *Controller) saveSuccessorWithFallback(ctx context.Context, inc *types.I
 			// read the record before must not write over its outcome.
 			return store.ErrConflict
 		}
+		var size *types.PoolSizeRecord
+		if fresh.Successor != nil && fresh.Successor.Operation == rec.Operation {
+			size = fresh.Successor.PoolSize
+		}
+		earlier := earlierNotices(fresh.Successor, rec.Operation)
 		fresh.Successor = rec.Clone()
 		if fallback != nil && (fresh.State.Halted() || rec.Operation != successorOperation(fresh)) {
 			fresh.Successor.Notice, fresh.Successor.NoticeState = keptSuccessorNotice(fresh, *fallback), types.SuccessorNoticePending
+		}
+		fresh.Successor.EarlierNotices = earlier
+		if size != nil {
+			// Only savePoolSize moves a follow-up on.
+			fresh.Successor.PoolSize = size
 		}
 		fresh.UpdatedAt = now
 		if err := tx.UpdateIncident(ctx, fresh); err != nil {
@@ -565,8 +602,15 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident, st
 	if !ok || inc.CloudIdentity == nil {
 		return owntext.Errorf("%w: the platform cannot prepare a successor", cloud.ErrAddFirstUnavailable)
 	}
-	if err := c.planSuccessor(ctx, inc); err != nil {
-		return fmt.Errorf("add-first replacement: %w", err)
+	for {
+		err := c.planSuccessor(ctx, inc)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errPoolSizeOpen) || !c.pause(ctx) {
+			return fmt.Errorf("add-first replacement: %w", err)
+		}
+		c.advanceOwnPoolSize(ctx, inc)
 	}
 	pin := *inc.CloudIdentity
 	timeout := recoverymode.EffectiveSuccessorTimeout(c.incidentPolicy(ctx, inc).SuccessorTimeout)
@@ -607,6 +651,14 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident, st
 		if err := c.advanceSuccessor(ctx, inc, plat, pin, rec, step); err != nil {
 			if successorStops(ctx, err) {
 				return err
+			}
+			if errors.Is(err, errPoolSizeOpen) {
+				// Nothing was requested yet; the reconcile pass records the
+				// size.
+				if !c.pause(ctx) {
+					return fmt.Errorf("add-first replacement: %w", err)
+				}
+				continue
 			}
 			// Refused for another replacement's marker: waited for while
 			// that one runs, held for an operator once it has ended.
@@ -664,7 +716,7 @@ func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, 
 		// Record the request time before the request, so the timeout runs
 		// from the first attempt even across a restart.
 		rec.RequestedAt = time.Now().UTC()
-		if err := c.saveSuccessor(ctx, inc, rec, "successor-requesting",
+		if err := c.saveSuccessor(ctx, inc, rec, successorRequestingAction,
 			fmt.Sprintf("operation %s: requesting a successor of %s in pool %s", rec.Operation, inc.Target.Node, rec.Pool)); err != nil {
 			return err
 		}
@@ -871,6 +923,7 @@ func (c *Controller) endSuccessorWithFallback(ctx context.Context, inc *types.In
 		return nil
 	}
 	now := time.Now().UTC()
+	rec.PoolSize = c.poolSizeAfter(rec, outcome)
 	rec.Outcome, rec.Reason, rec.OwnReason, rec.EndedAt = outcome, reason.said, reason.said != "", &now
 	if notice != "" {
 		rec.Notice, rec.NoticeState = notice, types.SuccessorNoticePending

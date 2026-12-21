@@ -275,6 +275,25 @@ func TestSuccessorKeptNoticeIsItsOwnWarning(t *testing.T) {
 	}
 }
 
+// A pool size the cloud did not record is its own warning too, apart from the
+// alert of a kept successor of the same operation.
+func TestPoolSizeNotRecordedIsItsOwnWarning(t *testing.T) {
+	n, got, done := capture(t)
+	defer done()
+	inc := &types.Incident{ID: "inc-1", Target: types.Target{Node: "n1"}, State: types.StateResolved,
+		Successor: &types.SuccessorRecord{Successor: cloud.Successor{Operation: "inc-1-a0"}}}
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventPoolSizeNotRecorded, Incident: inc, Message: "run the command"}); err != nil {
+		t.Fatal(err)
+	}
+	if got.EventAction != "trigger" || got.DedupKey != "pool-size-not-recorded/inc-1/inc-1-a0" || got.Payload == nil {
+		t.Fatalf("event = %+v", got)
+	}
+	p := got.Payload
+	if p.Summary != "KubeNeuron: the node pool of incident inc-1 needs an operator: run the command" || p.Source != "n1" || p.Severity != "warning" {
+		t.Fatalf("payload = %+v", p)
+	}
+}
+
 // A withdrawn approval request is announced on the alert the request opened:
 // the same dedup key, so PagerDuty adds it to that alert instead of paging
 // again. The alert stays open until the incident resolves, as after an

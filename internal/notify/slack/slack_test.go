@@ -116,6 +116,17 @@ func TestStoreOtherNoticeIsTheMessage(t *testing.T) {
 	}
 }
 
+func TestPoolSizeNotRecordedNoticeIsAWarning(t *testing.T) {
+	n, texts := capture(t, http.StatusOK)
+	const message = "Incident inc-1: the pool's size was not recorded with GKE"
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventPoolSizeNotRecorded, Incident: &types.Incident{ID: "inc-1"}, Message: message}); err != nil {
+		t.Fatal(err)
+	}
+	if got := (*texts)[0]; !strings.HasPrefix(got, ":warning: ") || !strings.HasSuffix(got, "\n"+message) {
+		t.Fatalf("text = %q", got)
+	}
+}
+
 func TestConfigNotLoadedNoticeIsTheMessage(t *testing.T) {
 	n, texts := capture(t, http.StatusOK)
 	message := fmt.Sprintf(notify.ConfigNotLoadedMessage, "2026-12-08T10:00:00Z")

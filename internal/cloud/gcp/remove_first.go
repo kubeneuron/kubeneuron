@@ -115,7 +115,7 @@ func (p *Provider) belowRecorded(pl nodePool, size int32) error {
 // sizeCommands are the two ways to bring a pool and GKE's record of its size
 // together: at the size it has now, or at the larger one on record.
 func (p *Provider) sizeCommands(pool string, size, recorded int32) string {
-	return fmt.Sprintf("%s to keep %d per zone, or %s to go back to %d per zone, which adds nodes that your cloud bills",
+	return fmt.Sprintf("%s to keep %d per zone, or %s to go back to %d per zone, which adds nodes that the cloud provider can bill",
 		p.restoreCommand(pool, size), size, p.restoreCommand(pool, recorded), recorded)
 }
 

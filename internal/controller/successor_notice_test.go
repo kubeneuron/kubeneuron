@@ -449,6 +449,20 @@ func TestWaitingNoticeIsListed(t *testing.T) {
 	if listed, err := st.ListIncidents(ctx, store.IncidentFilter{SuccessorNotice: true}); err != nil || len(listed) != 0 {
 		t.Fatalf("listed %d, %v once sent; want none", len(listed), err)
 	}
+	// So is an operation whose pool size is still to record.
+	for _, state := range []string{types.PoolSizePending, types.PoolSizeSending, types.PoolSizeSet, types.PoolSizeUnchanged, types.PoolSizeAutoscaled, types.PoolSizeNotSet} {
+		inc.Successor.PoolSize = &types.PoolSizeRecord{State: state}
+		if err := st.UpdateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+		want := 0
+		if state == types.PoolSizePending || state == types.PoolSizeSending {
+			want = 1
+		}
+		if listed, err := st.ListIncidents(ctx, store.IncidentFilter{SuccessorNotice: true}); err != nil || len(listed) != want {
+			t.Fatalf("listed %d, %v with the pool size %s; want %d", len(listed), err, state, want)
+		}
+	}
 }
 
 // namedChannel is a synchronous channel that names itself and may be down.

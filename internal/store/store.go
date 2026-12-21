@@ -86,8 +86,9 @@ type IncidentFilter struct {
 	// OpenSuccessor keeps only incidents whose add-first successor operation
 	// has not ended.
 	OpenSuccessor bool
-	// SuccessorNotice keeps only incidents whose successor notice waits for
-	// a notification channel.
+	// SuccessorNotice keeps only incidents whose successor record has work
+	// left after its operation (SuccessorRecord.FollowUp): a notice that
+	// waits for a notification channel, or a pool size to record.
 	SuccessorNotice bool
 	// KeptSuccessor keeps only incidents whose successor was left running for
 	// an operator and is not settled yet.

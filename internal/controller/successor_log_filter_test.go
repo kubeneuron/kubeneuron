@@ -227,7 +227,7 @@ func TestSuccessorLogFilterHandover(t *testing.T) {
 	logs := &jsonLog{}
 	c.log = logs.logger()
 	c.store = failingListStore{Store: st, err: errors.New("list: " + successorLogSecret)}
-	if held, pool := c.poolHeldForOperator(ctx, inc); held != nil || pool != "" {
+	if held := c.poolHeldForOperator(ctx, inc, "gpu"); held != nil {
 		t.Fatal("unexpected pool hold")
 	}
 	requireSuccessorLog(t, logs, "could not read the replacements left for an operator", "list:")

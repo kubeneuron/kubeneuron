@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -113,20 +114,76 @@ func (c *Controller) sweepSuccessorNotices(ctx context.Context) {
 	}
 }
 
+// earlierNotices is what a record of operation keeps of old, the record it is
+// written over: the notices that still wait there and, when operation is a new
+// one, old's own about its pool's size. No later notice tells what that one
+// says. (A machine that old left running refuses a new operation until it is
+// settled, so the other kind of notice cannot wait here.)
+func earlierNotices(old *types.SuccessorRecord, operation string) []types.EarlierNotice {
+	if old == nil {
+		return nil
+	}
+	out := slices.Clone(old.EarlierNotices)
+	if old.Operation != operation && old.NoticePending() && old.PoolSize.NotSet() {
+		out = append(out, types.EarlierNotice{
+			Operation: old.Operation, Pool: old.Pool,
+			Notice: old.Notice + " KubeNeuron started another replacement for this incident after this message was written, so check the pool's size before you act on it.",
+		})
+	}
+	return out
+}
+
+// sendEarlierNotice sends the oldest notice of the operations before inc's
+// last one. It waits until that one ended with its pool's size settled: a
+// resize before would work against the replacement.
+func (c *Controller) sendEarlierNotice(ctx context.Context, inc *types.Incident) error {
+	s := inc.Successor
+	if s.Open() || s.PoolSize.Open() || c.isInFlight(inc.ID) {
+		return nil
+	}
+	first := s.EarlierNotices[0]
+	if s.PoolSize != nil && s.PoolSize.State == types.PoolSizeSet && s.Pool == first.Pool {
+		return c.endEarlierNotice(ctx, inc.ID, first.Operation, "successor-notice-dropped", "the pool's size was recorded since")
+	}
+	// The event is about the earlier operation: a channel that keys its
+	// alerts by operation must not take the last one's for this one.
+	about := *inc
+	about.Successor = &types.SuccessorRecord{Successor: s.Successor}
+	about.Successor.Operation, about.Successor.Pool = first.Operation, first.Pool
+	return c.sendOperationNotice(ctx, &about, notify.EventPoolSizeNotRecorded, first.Operation, first.Notice, func(ctx context.Context, _, action, result string) error {
+		return c.endEarlierNotice(ctx, inc.ID, first.Operation, action, result)
+	})
+}
+
 func (c *Controller) sendSuccessorNotice(ctx context.Context, inc *types.Incident) error {
 	s := inc.Successor
+	if s != nil && len(s.EarlierNotices) > 0 {
+		return c.sendEarlierNotice(ctx, inc)
+	}
 	if !s.NoticePending() {
 		return nil
 	}
-	if s.Outcome != types.SuccessorHandedOver {
+	kind := notify.EventSuccessorKept
+	if s.PoolSize.NotSet() {
+		kind = notify.EventPoolSizeNotRecorded
+	} else if s.Outcome != types.SuccessorHandedOver {
 		// An operator settled the operation before any channel took the
 		// notice: they know of the machine.
 		return c.endSuccessorNotice(ctx, inc.ID, s.Operation, types.SuccessorNoticeDropped, "successor-notice-dropped", "the operation was settled first")
 	}
+	return c.sendOperationNotice(ctx, inc, kind, s.Operation, s.Notice, func(ctx context.Context, state, action, result string) error {
+		return c.endSuccessorNotice(ctx, inc.ID, s.Operation, state, action, result)
+	})
+}
+
+// sendOperationNotice sends operation's notice when it is due, and calls end once a
+// channel accepted it or when none is configured.
+func (c *Controller) sendOperationNotice(ctx context.Context, inc *types.Incident, kind notify.EventKind, operation, message string,
+	end func(ctx context.Context, state, action, result string) error) error {
 	if len(notify.Channels(c.notifier)) == 0 {
-		return c.endSuccessorNotice(ctx, inc.ID, s.Operation, types.SuccessorNoticeSkipped, "successor-notice-skipped", "no notification channel")
+		return end(ctx, types.SuccessorNoticeSkipped, "successor-notice-skipped", "no notification channel")
 	}
-	due, before := c.successorNotices.due(inc.ID, s.Operation, time.Now())
+	due, before := c.successorNotices.due(inc.ID, operation, time.Now())
 	if !due {
 		return nil
 	}
@@ -135,18 +192,18 @@ func (c *Controller) sendSuccessorNotice(ctx context.Context, inc *types.Inciden
 		if before == 1 {
 			// Once per notice: the metric shows that it keeps failing.
 			c.log.Warn("successor notice not accepted by a notification channel yet; sending it again until one does",
-				"incident", inc.ID, "operation", s.Operation)
+				"incident", inc.ID, "operation", operation)
 		}
 	}
-	id, operation := inc.ID, s.Operation
+	id := inc.ID
 	var once sync.Once
 	return notify.NotifyReported(ctx, c.notifier, notify.NotifyEvent{
-		Kind: notify.EventSuccessorKept, Incident: inc, Message: s.Notice,
+		Kind: kind, Incident: inc, Message: message,
 		Delivered: func(channel string) {
 			once.Do(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				if err := c.endSuccessorNotice(ctx, id, operation, types.SuccessorNoticeSent, "successor-notice-sent", channel); err != nil {
+				if err := end(ctx, types.SuccessorNoticeSent, "successor-notice-sent", channel); err != nil {
 					// The notice is sent again: a duplicate is the cost,
 					// not a lost notice.
 					c.log.Warn("could not record that a successor notice was delivered", "incident", id, "channel", channel, "err", err)
@@ -158,17 +215,50 @@ func (c *Controller) sendSuccessorNotice(ctx context.Context, inc *types.Inciden
 
 // endSuccessorNotice records that operation's notice is no longer waiting.
 func (c *Controller) endSuccessorNotice(ctx context.Context, id, operation, state, action, result string) error {
+	return c.endNotice(ctx, id, operation, action, result, func(s *types.SuccessorRecord, now time.Time) bool {
+		if s != nil && s.Operation != operation {
+			// Another attempt started while the notice was being sent.
+			return removeEarlierNotice(s, operation)
+		}
+		if !s.NoticePending() {
+			return false
+		}
+		s.NoticeState, s.NoticeAt = state, &now
+		return true
+	})
+}
+
+// endEarlierNotice is endSuccessorNotice for a notice of an operation before
+// the incident's last one: the audit keeps what became of it.
+func (c *Controller) endEarlierNotice(ctx context.Context, id, operation, action, result string) error {
+	return c.endNotice(ctx, id, operation, action, result, func(s *types.SuccessorRecord, _ time.Time) bool {
+		return s != nil && removeEarlierNotice(s, operation)
+	})
+}
+
+// removeEarlierNotice takes operation's notice off the ones that wait in s,
+// and reports whether it was there.
+func removeEarlierNotice(s *types.SuccessorRecord, operation string) bool {
+	i := slices.IndexFunc(s.EarlierNotices, func(n types.EarlierNotice) bool { return n.Operation == operation })
+	if i < 0 {
+		return false
+	}
+	s.EarlierNotices = slices.Delete(s.EarlierNotices, i, i+1)
+	return true
+}
+
+// endNotice saves what end does to the incident's record, with one audit row,
+// unless end finds nothing to do.
+func (c *Controller) endNotice(ctx context.Context, id, operation, action, result string, end func(*types.SuccessorRecord, time.Time) bool) error {
 	err := c.store.WithTx(ctx, func(tx store.Tx) error {
 		inc, err := tx.GetIncident(ctx, id)
 		if err != nil {
 			return err
 		}
-		s := inc.Successor
-		if !s.NoticePending() || s.Operation != operation {
+		now := time.Now().UTC()
+		if !end(inc.Successor, now) {
 			return nil
 		}
-		now := time.Now().UTC()
-		s.NoticeState, s.NoticeAt = state, &now
 		inc.UpdatedAt = now
 		if err := tx.UpdateIncident(ctx, inc); err != nil {
 			return err

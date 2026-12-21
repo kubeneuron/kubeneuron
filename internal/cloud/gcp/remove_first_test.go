@@ -525,7 +525,7 @@ func TestRemoveFirstRefusesAPoolBelowItsRecord(t *testing.T) {
 	for name, zones := range map[string][]string{"one zone": {testZone}, "two zones": {testZone, "us-central1-b"}} {
 		t.Run(name, func(t *testing.T) {
 			f := short(3, zones...)
-			want := []string{"has 2 nodes per zone, fewer than the 3 GKE has on record", "--num-nodes 2 ", "--num-nodes 3 ", "adds nodes that your cloud bills"}
+			want := []string{"has 2 nodes per zone, fewer than the 3 GKE has on record", "--num-nodes 2 ", "--num-nodes 3 ", "adds nodes that the cloud provider can bill"}
 			refusedPool(t, f, testProvider(f).CheckRemoveFirst(t.Context(), testInstance(1)), want...)
 			_, err := testProvider(f).PlanRemoveFirst(t.Context(), testInstance(1), removeFirstOp)
 			refusedPool(t, f, err, want...)

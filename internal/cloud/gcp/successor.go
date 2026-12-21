@@ -22,17 +22,18 @@ import (
 )
 
 // State keys of a GCP successor operation. The plan records the pool's group,
-// size and members, and the resize operations it already had; the request
-// adds the name of the GKE operation that grew it; a release adds the name of
-// a new member it found leaving, and that of the operation if the request's
-// answer was lost. Nothing is written into Google Cloud to mark the
-// operation.
+// size and members, the size GKE had on record, and the resize operations it
+// already had; the request adds the name of the GKE operation that grew it; a
+// release adds the name of a new member it found leaving, and that of the
+// operation if the request's answer was lost. Nothing is written into Google
+// Cloud to mark the operation.
 const (
 	stateGroup              = "group"
-	stateSize               = "size"
+	stateSize               = removefirst.StateSize
 	stateMembers            = "members"
 	stateSeen               = "seen"
 	stateOperation          = "operation"
+	stateRecorded           = "recorded"
 	stateResizeAcknowledged = "resize_acknowledged"
 	stateLeaving            = "leaving"
 )
@@ -120,10 +121,11 @@ func (p *Provider) planSuccessor(ctx context.Context, s cloud.Successor) (cloud.
 	}
 	s.Pool, s.Phase = t.pool.Name, cloud.SuccessorPlanned
 	s.State = map[string]string{
-		stateGroup:   t.group.url(),
-		stateSize:    strconv.Itoa(int(g.TargetSize)),
-		stateMembers: strings.Join(memberNames(t.members), ","),
-		stateSeen:    strings.Join(p.resizes(ops, t.pool.Name), ","),
+		stateGroup:    t.group.url(),
+		stateSize:     strconv.Itoa(int(g.TargetSize)),
+		stateMembers:  strings.Join(memberNames(t.members), ","),
+		stateSeen:     strings.Join(p.resizes(ops, t.pool.Name), ","),
+		stateRecorded: strconv.Itoa(int(t.pool.InitialNodeCount)),
 	}
 	return s, nil
 }

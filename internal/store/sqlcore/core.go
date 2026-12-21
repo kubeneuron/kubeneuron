@@ -374,7 +374,7 @@ func (q *Queries) CreateIncident(ctx context.Context, inc *types.Incident) error
 		string(inc.Class), string(inc.State), inc.Playbook,
 		inc.StepIndex, inc.Attempt, b2i(inc.DryRun), inc.SignalSeen, b2i(inc.RemediationSlotHeld), inc.ApprovalEpoch,
 		string(inc.Vendor), ts(inc.OpenedAt), ts(inc.UpdatedAt), ts(stateChanged), inc.Version, string(identity),
-		string(successor), b2i(inc.Successor.Open()), b2i(inc.Successor.NoticePending()), b2i(inc.Successor.Kept()), string(removeFirst), b2i(inc.RemoveFirst.Open()), b2i(inc.RemoveFirst.HoldsPool()), string(accelerators), inc.RepairNodeUID, ts(lastSignal))
+		string(successor), b2i(inc.Successor.Open()), b2i(inc.Successor.FollowUp()), b2i(inc.Successor.Kept()), string(removeFirst), b2i(inc.RemoveFirst.Open()), b2i(inc.RemoveFirst.HoldsPool()), string(accelerators), inc.RepairNodeUID, ts(lastSignal))
 	return err
 }
 
@@ -418,7 +418,7 @@ func (q *Queries) UpdateIncident(ctx context.Context, inc *types.Incident) error
 		string(inc.State), inc.Playbook, inc.StepIndex, inc.Attempt, b2i(inc.DryRun),
 		inc.SignalSeen, b2i(inc.RemediationSlotHeld), inc.ApprovalEpoch, string(inc.Vendor),
 		ts(inc.UpdatedAt), ts(inc.StateChangedAt), resolved, string(identity),
-		string(successor), b2i(inc.Successor.Open()), b2i(inc.Successor.NoticePending()), b2i(inc.Successor.Kept()), string(removeFirst), b2i(inc.RemoveFirst.Open()), b2i(inc.RemoveFirst.HoldsPool()), lastSignal, lastSignal, inc.ID, inc.Version)
+		string(successor), b2i(inc.Successor.Open()), b2i(inc.Successor.FollowUp()), b2i(inc.Successor.Kept()), string(removeFirst), b2i(inc.RemoveFirst.Open()), b2i(inc.RemoveFirst.HoldsPool()), lastSignal, lastSignal, inc.ID, inc.Version)
 	if err != nil {
 		return err
 	}

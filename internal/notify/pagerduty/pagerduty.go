@@ -66,15 +66,16 @@ type payload struct {
 }
 
 var eventSeverity = map[notify.EventKind]string{
-	notify.EventOpened:          "warning",
-	notify.EventActionTaken:     "info",
-	notify.EventNeedsHuman:      "critical",
-	notify.EventExpired:         "critical",
-	notify.EventNodeKept:        "critical",
-	notify.EventSuccessorKept:   "warning",
-	notify.EventStoreOlder:      "critical",
-	notify.EventStoreOther:      "critical",
-	notify.EventConfigNotLoaded: "warning",
+	notify.EventOpened:              "warning",
+	notify.EventActionTaken:         "info",
+	notify.EventNeedsHuman:          "critical",
+	notify.EventExpired:             "critical",
+	notify.EventNodeKept:            "critical",
+	notify.EventSuccessorKept:       "warning",
+	notify.EventPoolSizeNotRecorded: "warning",
+	notify.EventStoreOlder:          "critical",
+	notify.EventStoreOther:          "critical",
+	notify.EventConfigNotLoaded:     "warning",
 }
 
 // Notify implements notify.Notifier.
@@ -111,16 +112,20 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 	if ev.Incident == nil {
 		return fmt.Errorf("pagerduty: notify event %q carries no incident", ev.Kind)
 	}
-	if ev.Kind == notify.EventSuccessorKept {
+	if ev.Kind == notify.EventSuccessorKept || ev.Kind == notify.EventPoolSizeNotRecorded {
 		// Its own alert: the incident's may be resolved already, and a
 		// trigger on its key would open it again.
-		summary := summaryText(fmt.Sprintf("KubeNeuron: a replacement machine of incident %s needs an operator: %s", ev.Incident.ID, ev.Message))
+		key, what := "successor-kept/", "a replacement machine"
+		if ev.Kind == notify.EventPoolSizeNotRecorded {
+			key, what = "pool-size-not-recorded/", "the node pool"
+		}
+		summary := summaryText(fmt.Sprintf("KubeNeuron: %s of incident %s needs an operator: %s", what, ev.Incident.ID, ev.Message))
 		operation := ""
 		if ev.Incident.Successor != nil {
 			operation = ev.Incident.Successor.Operation
 		}
 		return n.post(ctx, event{
-			RoutingKey: n.RoutingKey, EventAction: "trigger", DedupKey: "successor-kept/" + ev.Incident.ID + "/" + operation,
+			RoutingKey: n.RoutingKey, EventAction: "trigger", DedupKey: key + ev.Incident.ID + "/" + operation,
 			Payload: &payload{
 				Summary: summary, Source: detail(ev.Incident.Target.Node), Severity: eventSeverity[ev.Kind],
 				CustomDetails: map[string]any{"incident_id": detail(ev.Incident.ID)},

@@ -33,6 +33,10 @@ const (
 	// running that the pool may not need, and nobody else was told: the
 	// incident had ended or gone on to another attempt.
 	EventSuccessorKept EventKind = "successor_kept"
+	// EventPoolSizeNotRecorded says an add-first replacement ended and the
+	// size its pool has was not recorded with the cloud, which stops a later
+	// remove-first replacement in that pool.
+	EventPoolSizeNotRecorded EventKind = "pool_size_not_recorded"
 	// EventStoreOlder says the controller paused automation because the
 	// workflow store is older than the one it last used. It carries only
 	// Message.

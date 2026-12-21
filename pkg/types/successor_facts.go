@@ -51,10 +51,31 @@ func (s *SuccessorRecord) Facts(now time.Time, settlement *CloudSettlement) []Su
 	if s.Reason != "" {
 		facts = append(facts, SuccessorFact{"why", settlement.WithoutCommand(s.Reason)})
 	}
+	if size := s.PoolSize.text(); size != "" {
+		facts = append(facts, SuccessorFact{"pool size", size})
+	}
 	if notice := SuccessorNoticeText(s.NoticeState, s.NoticeAt); notice != "" {
 		facts = append(facts, SuccessorFact{"notice", notice})
 	}
 	return facts
+}
+
+// text says where the write of the pool's size to the cloud's record stands,
+// or "" when none was needed.
+func (p *PoolSizeRecord) text() string {
+	switch {
+	case p.Open():
+		return "being recorded with GKE"
+	case p == nil:
+		return ""
+	case p.State == PoolSizeSet:
+		return "recorded with GKE: " + p.Size
+	case p.State == PoolSizeAutoscaled:
+		return "not recorded: the pool is under the cluster autoscaler, which owns its size"
+	case p.State == PoolSizeNotSet:
+		return "not recorded with GKE: " + p.Reason
+	}
+	return ""
 }
 
 // SuccessorNoticeText says whether the operator was told about a kept

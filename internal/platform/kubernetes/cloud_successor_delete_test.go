@@ -207,3 +207,39 @@ func TestSuccessorDeleteIntentsReachTheProvider(t *testing.T) {
 		}
 	}
 }
+
+// sizingRecycler is successorRecycler whose cloud keeps a pool size.
+type sizingRecycler struct {
+	successorRecycler
+	calls []string
+}
+
+func (r *sizingRecycler) ObserveRecordedSize(_ context.Context, s cloud.Successor) (addfirst.RecordedSize, error) {
+	r.calls = append(r.calls, "observe "+s.Operation)
+	return addfirst.RecordedSize{State: addfirst.SizeStale}, nil
+}
+
+func (r *sizingRecycler) SetRecordedSize(_ context.Context, s cloud.Successor) (addfirst.RecordedSize, error) {
+	r.calls = append(r.calls, "set "+s.Operation)
+	return addfirst.RecordedSize{State: addfirst.SizeRecorded}, nil
+}
+
+// A provider that keeps a pool size is asked for it; any other leaves the
+// platform with none to record.
+func TestPoolSizeGoesToTheProviderThatKeepsOne(t *testing.T) {
+	ctx, s := context.Background(), createdSuccessor()
+	r := &sizingRecycler{}
+	p := &Platform{recycler: r}
+	seen, err := p.ObserveRecordedSize(ctx, s)
+	set, setErr := p.SetRecordedSize(ctx, s)
+	if !p.RecordsPoolSize() || err != nil || setErr != nil || seen.State != addfirst.SizeStale || set.State != addfirst.SizeRecorded || len(r.calls) != 2 || r.calls[0] != "observe op" || r.calls[1] != "set op" {
+		t.Fatalf("records %v, seen %+v %v, set %+v %v, calls %q", p.RecordsPoolSize(), seen, err, set, setErr, r.calls)
+	}
+	for name, p := range map[string]*Platform{"another provider": {recycler: &successorRecycler{}}, "no provider": {}} {
+		_, err := p.ObserveRecordedSize(ctx, s)
+		_, setErr := p.SetRecordedSize(ctx, s)
+		if p.RecordsPoolSize() || err == nil || setErr == nil {
+			t.Errorf("%s: records %v, observe %v, set %v", name, p.RecordsPoolSize(), err, setErr)
+		}
+	}
+}

@@ -86,6 +86,9 @@ func (c *Controller) replaceRemoveFirst(ctx context.Context, inc *types.Incident
 		defer cancel()
 	}
 	for !inc.RemoveFirst.Open() {
+		if err := c.awaitPoolSize(ctx, inc); err != nil {
+			return nil, true, fmt.Errorf("platform.replace_node: %w", err)
+		}
 		plan, err := plat.PlanRemoveFirst(ctx, pin, op)
 		if errors.Is(err, cloud.ErrRemoveFirstUnplanned) {
 			return nil, false, nil
@@ -95,7 +98,7 @@ func (c *Controller) replaceRemoveFirst(ctx context.Context, inc *types.Incident
 		}
 		// A plan of another incident on the pool is waited for; the plan is
 		// made again once it ends, since the pool's size may have changed.
-		if err := c.claimRemoveFirst(ctx, inc, plan); err != nil && (!errors.Is(err, errPoolPlanOpen) || !c.pause(ctx)) {
+		if err := c.claimRemoveFirst(ctx, inc, plan); err != nil && (!errors.Is(err, errPoolPlanOpen) && !errors.Is(err, errPoolSizeOpen) || !c.pause(ctx)) {
 			return nil, true, fmt.Errorf("platform.replace_node: %w", err)
 		}
 	}
@@ -146,8 +149,12 @@ func (c *Controller) claimRemoveFirst(ctx context.Context, inc *types.Incident, 
 	c.removeFirstPools.Lock()
 	defer c.removeFirstPools.Unlock()
 	rec := &types.RemoveFirstRecord{RemoveFirstPlan: plan}
+	size := removefirst.PlannedSize(plan)
+	if size == "" {
+		size = "its size"
+	}
 	return c.saveRemoveFirst(ctx, inc, rec, "remove-first-planned",
-		fmt.Sprintf("planned operation %s: delete the instance, then set node pool %s back to its size", plan.Operation, plan.Pool))
+		fmt.Sprintf("planned operation %s: delete the instance, then set node pool %s back to %s", plan.Operation, plan.Pool, size))
 }
 
 // plannedAgain reports whether action plans again an operation that ended
@@ -219,6 +226,12 @@ func poolPlanOpen(ctx context.Context, tx store.Tx, inc *types.Incident, rec *ty
 			return fmt.Errorf("%w: incident %s is still setting node pool %s back to its size (operation %s); waiting", errPoolPlanOpen, other.ID, rec.Pool, other.RemoveFirst.Operation)
 		}
 	}
+	if rec.Phase == cloud.RemoveFirstPlanned {
+		// The plan was made while the size on record was being written.
+		if err := refusePoolSizeOpen(ctx, tx, inc, rec.Pool); err != nil {
+			return err
+		}
+	}
 	held, err := tx.ListIncidents(ctx, store.IncidentFilter{UnsettledRemoveFirst: true})
 	if err != nil {
 		return err
@@ -240,31 +253,15 @@ func poolWaitsForOperator(pool string, held *types.Incident) string {
 		pool, held.ID, held.RemoveFirst.Operation, settlementCommand(held.ID))
 }
 
-// poolHeldForOperator is the incident whose remove-first replacement in the
-// pool of inc's node was left for an operator and has no recorded outcome,
-// and the pool's name; nil when there is none or the pool is unknown. The
-// pool is the node's pool label, which is where the record's pool name comes
-// from, read live as before a remove-first delete. Once a step of inc that
-// takes the node out of service has started, it is nil too: the node may be
-// cordoned already, and the replacement's plan is refused instead
+// poolHeldForOperator is the incident whose remove-first replacement in pool,
+// that of inc's node (nodePool), was left for an operator and has no recorded
+// outcome; nil when there is none or the pool is unknown. Once a step of inc
+// that takes the node out of service has started, it is nil too: the node may
+// be cordoned already, and the replacement's plan is refused instead
 // (poolPlanOpen).
-func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Incident) (*types.Incident, string) {
-	observer, ok := c.platform.(platform.CloudNodeObserver)
-	if !ok || inc.CloudIdentity == nil {
-		return nil, ""
-	}
-	ref, err := observer.CloudNode(ctx, inc.CloudIdentity.Node)
-	if err != nil {
-		return nil, ""
-	}
-	var pool string
-	for _, l := range poolLabels {
-		if pool = ref.Labels[l.label]; pool != "" {
-			break
-		}
-	}
+func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Incident, pool string) *types.Incident {
 	if pool == "" {
-		return nil, ""
+		return nil
 	}
 	held, err := c.store.ListIncidents(ctx, store.IncidentFilter{UnsettledRemoveFirst: true})
 	if err != nil {
@@ -272,23 +269,23 @@ func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Inciden
 		if c.logOnce.first("pool-held/" + inc.ID + "/" + diagnostic) {
 			c.log.Warn("could not read the replacements left for an operator", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", diagnostic)
 		}
-		return nil, ""
+		return nil
 	}
 	for _, other := range held {
 		if other.ID != inc.ID && other.RemoveFirst.Pool == pool && providerOf(other) == providerOf(inc) {
 			trail, err := c.store.AuditTrail(ctx, inc.ID)
 			if err != nil {
-				return nil, ""
+				return nil
 			}
 			for _, e := range trail {
 				if action, ok := strings.CutPrefix(e.Result, auditStepStartPrefix); ok && takesNodeOutOfService(action) {
-					return nil, ""
+					return nil
 				}
 			}
-			return other, pool
+			return other
 		}
 	}
-	return nil, ""
+	return nil
 }
 
 // continueRemoveFirst moves the incident's open plan on by one step and
@@ -492,6 +489,9 @@ func (c *Controller) endRemoveFirst(ctx context.Context, inc *types.Incident, ou
 		rec.Phase = cloud.RemoveFirstDone
 	}
 	result := fmt.Sprintf("operation %s ended %s", rec.Operation, outcome)
+	if size := removefirst.PlannedSize(rec.RemoveFirstPlan); size != "" {
+		result += fmt.Sprintf(" (planned size of node pool %s: %s)", rec.Pool, size)
+	}
 	if reason != "" {
 		result += ": " + reason
 	}

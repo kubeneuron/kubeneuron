@@ -85,6 +85,7 @@ func (c *Controller) reconcile(ctx context.Context) {
 	}(time.Now())
 	c.recountGate(ctx)
 	c.sweepSuccessors(ctx)
+	c.sweepPoolSizes(ctx)
 	c.sweepSuccessorNotices(ctx)
 	c.sweepPendingNotices(ctx)
 	c.sweepRemoveFirst(ctx)

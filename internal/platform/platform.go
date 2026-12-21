@@ -1107,6 +1107,20 @@ type PinnedInstanceReader interface {
 	PinnedInstanceState(ctx context.Context, s cloud.Successor) (addfirst.InstanceState, error)
 }
 
+// PoolSizeRecorder is a SuccessorNodeRecycler whose cloud may keep a pool size
+// of its own that an ended add-first operation leaves one node too high (see
+// addfirst.SizeRecorder).
+type PoolSizeRecorder interface {
+	// RecordsPoolSize reports whether the provider keeps such a size; the
+	// other two are asked only then.
+	RecordsPoolSize() bool
+	// ObserveRecordedSize reads and changes nothing.
+	ObserveRecordedSize(ctx context.Context, s cloud.Successor) (addfirst.RecordedSize, error)
+	// SetRecordedSize writes the size the pool has, if a new read still shows
+	// the record stale.
+	SetRecordedSize(ctx context.Context, s cloud.Successor) (addfirst.RecordedSize, error)
+}
+
 // PoolNodeLister lists the Kubernetes nodes of a node pool: after a
 // remove-first replacement the provider names no new instance, so the node
 // that took the old one's place is looked for among the pool's members.

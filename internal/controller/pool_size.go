@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// Some clouds keep a pool size of their own, which growing the pool for a
+// successor raises and deleting the old machine does not lower. Once such an
+// operation has ended, its record carries a PoolSizeRecord until the cloud
+// has the size the pool is left at on record, or a person was told that it
+// does not. The operation's outcome never depends on it.
+
+const (
+	// poolSizeDeadline is how long after the operation's end a pool that
+	// cannot be read, or keeps changing, is waited for.
+	poolSizeDeadline = time.Hour
+	// poolSizeResend is how long a write may take to show before it is sent
+	// again, and poolSizeSends how often it is sent.
+	poolSizeResend = time.Minute
+	poolSizeSends  = 3
+)
+
+const (
+	poolSizeIntentAction  = "successor-size-intent"
+	poolSizeSetAction     = "successor-size-set"
+	poolSizeNotSentAction = "successor-size-not-sent"
+	poolSizeNotSetAction  = "successor-size-not-recorded"
+)
+
+// poolSizeAutoscaledResult is the audit's word for a pool whose size nobody
+// needs to record.
+const poolSizeAutoscaledResult = "size not recorded: the pool is under the cluster autoscaler, which owns its size"
+
+// errPoolSizeOpen is a pool whose recorded size is still being written after
+// an add-first replacement: a write that crossed another change of the pool's
+// size would undo it, and a remove-first plan would take the pool for a short
+// one.
+var errPoolSizeOpen = owntext.New("the node pool's size is still being recorded after another replacement")
+
+// poolSizeRecorder is the platform's recorder, or nil when its cloud keeps no
+// pool size of its own.
+func (c *Controller) poolSizeRecorder() platform.PoolSizeRecorder {
+	if plat, ok := c.platform.(platform.PoolSizeRecorder); ok && plat.RecordsPoolSize() {
+		return plat
+	}
+	return nil
+}
+
+// poolSizeAfter is the follow-up an operation that ends with outcome leaves,
+// or nil: only one that asked the cloud for a successor changed the recorded
+// size, and one handed to an operator leaves the pool's size to them.
+func (c *Controller) poolSizeAfter(rec *types.SuccessorRecord, outcome string) *types.PoolSizeRecord {
+	if outcome == types.SuccessorHandedOver || rec.Phase == "" || rec.UnrequestedPlan() || c.poolSizeRecorder() == nil {
+		return nil
+	}
+	return &types.PoolSizeRecord{State: types.PoolSizePending}
+}
+
+type incidentLister interface {
+	ListIncidents(ctx context.Context, f store.IncidentFilter) ([]*types.Incident, error)
+}
+
+// openPoolSize is an incident whose follow-up on the pool is open, or nil.
+func openPoolSize(ctx context.Context, st incidentLister, provider, pool string) (*types.Incident, error) {
+	if pool == "" {
+		return nil, nil
+	}
+	waiting, err := st.ListIncidents(ctx, store.IncidentFilter{SuccessorNotice: true})
+	if err != nil {
+		return nil, err
+	}
+	for _, other := range waiting {
+		if other.Successor.PoolSize.Open() && other.Successor.Pool == pool && providerOf(other) == provider {
+			return other, nil
+		}
+	}
+	return nil, nil
+}
+
+// poolSizeWaits says that pool waits for the follow-up of other.
+func poolSizeWaits(pool string, other *types.Incident) string {
+	return fmt.Sprintf("node pool %s waits until its size is recorded with GKE after the replacement of incident %s", pool, other.ID)
+}
+
+// refusePoolSizeOpen is errPoolSizeOpen while a follow-up on the pool is
+// open, read in tx.
+func refusePoolSizeOpen(ctx context.Context, tx store.Tx, inc *types.Incident, pool string) error {
+	other, err := openPoolSize(ctx, tx, providerOf(inc), pool)
+	if err != nil || other == nil {
+		return err
+	}
+	return owntext.Errorf("%w: %s", errPoolSizeOpen, poolSizeWaits(pool, other))
+}
+
+// awaitPoolSize waits while the recorded size of the pool of inc's node is
+// open. The reconcile pass writes it for other incidents, but not for one
+// whose step is running, so a follow-up of inc's own is moved on here. A pool
+// that cannot be told is not waited for: its plan is refused instead.
+func (c *Controller) awaitPoolSize(ctx context.Context, inc *types.Incident) error {
+	if c.poolSizeRecorder() == nil {
+		return nil
+	}
+	pool := c.nodePool(ctx, inc)
+	var held *types.Incident
+	for {
+		c.advanceOwnPoolSize(ctx, inc)
+		other, err := openPoolSize(ctx, c.store, providerOf(inc), pool)
+		if err == nil {
+			if other == nil {
+				return nil
+			}
+			held = other
+		}
+		if !c.pause(ctx) {
+			// The last read may have failed only because the step ended.
+			if held == nil {
+				return err
+			}
+			return owntext.Errorf("%w: %s", errPoolSizeOpen, poolSizeWaits(pool, held))
+		}
+	}
+}
+
+// advanceOwnPoolSize moves inc's own follow-up on from inside its step.
+func (c *Controller) advanceOwnPoolSize(ctx context.Context, inc *types.Incident) {
+	if inc.Successor == nil || !inc.Successor.PoolSize.Open() {
+		return
+	}
+	if err := c.advancePoolSize(ctx, inc); err != nil {
+		c.logPoolSize(inc, err)
+	}
+}
+
+func (c *Controller) logPoolSize(inc *types.Incident, err error) {
+	c.log.Warn("recording the size of a node pool after a replacement failed; retrying",
+		"incident", inc.ID, "operation", inc.Successor.Operation, "err", err, "cause", cloudDiagnosticCause(err))
+}
+
+// sweepPoolSizes moves every open follow-up on. Like sweepSuccessors it runs
+// while automation is paused: it finishes an operation that was approved, and
+// adds or removes no machine. An incident whose step is running is left to a
+// later pass, since a write under the step would make its result a conflict.
+func (c *Controller) sweepPoolSizes(ctx context.Context) {
+	if c.poolSizeRecorder() == nil {
+		// Nothing can be read or written: the records stay open, and a
+		// controller that can go on finds them.
+		return
+	}
+	waiting, err := c.store.ListIncidents(ctx, store.IncidentFilter{SuccessorNotice: true})
+	if err != nil {
+		c.log.Error("listing pool sizes to record failed", "err", err)
+		return
+	}
+	for _, inc := range waiting {
+		if !inc.Successor.PoolSize.Open() || c.isInFlight(inc.ID) {
+			continue
+		}
+		func() {
+			ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
+			defer cancel()
+			if err := c.advancePoolSize(ctx, inc); err != nil {
+				c.logPoolSize(inc, err)
+			}
+		}()
+	}
+}
+
+// poolSizeBusy reports whether another replacement is changing the size of
+// the pool of inc's ended operation: an add-first one that asked for its
+// successor, or a remove-first one that is planned.
+func poolSizeBusy(ctx context.Context, st incidentLister, inc *types.Incident) (bool, error) {
+	adding, err := st.ListIncidents(ctx, store.IncidentFilter{OpenSuccessor: true})
+	if err != nil {
+		return false, err
+	}
+	pool, provider := inc.Successor.Pool, providerOf(inc)
+	for _, other := range adding {
+		if s := other.Successor; s.Pool == pool && s.Phase != "" && !s.UnrequestedPlan() && providerOf(other) == provider {
+			return true, nil
+		}
+	}
+	removing, err := st.ListIncidents(ctx, store.IncidentFilter{OpenRemoveFirst: true})
+	if err != nil {
+		return false, err
+	}
+	for _, other := range removing {
+		if other.RemoveFirst.Pool == pool && providerOf(other) == provider {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// anotherPoolSizeOpen reports whether a follow-up of another incident on the
+// same pool is open: its write may settle this one too.
+func (c *Controller) anotherPoolSizeOpen(ctx context.Context, inc *types.Incident) (bool, error) {
+	waiting, err := c.store.ListIncidents(ctx, store.IncidentFilter{SuccessorNotice: true})
+	if err != nil {
+		return false, err
+	}
+	for _, other := range waiting {
+		if other.ID != inc.ID && other.Successor.PoolSize.Open() && other.Successor.Pool == inc.Successor.Pool && providerOf(other) == providerOf(inc) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// advancePoolSize takes one step of the follow-up of inc's ended operation.
+// Each write is on the record before it is sent, and only a later read of the
+// cloud ends the follow-up, so a restart anywhere in between goes on from the
+// record.
+func (c *Controller) advancePoolSize(ctx context.Context, inc *types.Incident) error {
+	rec := inc.Successor
+	plat := c.poolSizeRecorder()
+	if plat == nil {
+		return errors.New("the platform cannot record the size of a node pool")
+	}
+	if busy, err := poolSizeBusy(ctx, c.store, inc); err != nil || busy {
+		return err
+	}
+	overdue := rec.EndedAt != nil && time.Since(*rec.EndedAt) > poolSizeDeadline
+	size, err := plat.ObserveRecordedSize(ctx, rec.Successor)
+	if err != nil {
+		if !overdue {
+			return err
+		}
+		return c.poolSizeNotSet(ctx, inc, size, "it could not be read for more than an hour"+cloudLogHint, err.Error(), true)
+	}
+	sent := ""
+	if rec.PoolSize.Sends > 0 {
+		sent = "KubeNeuron sent GKE " + rec.PoolSize.Size + ", and "
+	}
+	switch size.State {
+	case addfirst.SizeRecorded:
+		if sent != "" && size.Now != "" && size.Now != rec.PoolSize.Size {
+			return c.poolSizeChanged(ctx, inc, size, sent+"the pool is set to "+size.Now+" now", "size")
+		}
+		if sent == "" {
+			return c.endPoolSize(ctx, inc, types.PoolSizeRecord{State: types.PoolSizeUnchanged, Size: size.Size}, "", "", "", nil)
+		}
+		return c.endPoolSize(ctx, inc, types.PoolSizeRecord{State: types.PoolSizeSet, Size: size.Size}, "", poolSizeSetAction,
+			fmt.Sprintf("operation %s: GKE has the size of node pool %s on record: %s", rec.Operation, rec.Pool, size.Size), nil)
+	case addfirst.SizeAutoscaled:
+		if sent != "" {
+			return c.poolSizeChanged(ctx, inc, size, sent+"GKE shows the pool under the cluster autoscaler now", "settings")
+		}
+		none := ""
+		return c.endPoolSize(ctx, inc, types.PoolSizeRecord{State: types.PoolSizeAutoscaled}, "", poolSizeNotSetAction,
+			fmt.Sprintf("operation %s: %s", rec.Operation, poolSizeAutoscaledResult), &none)
+	case addfirst.SizeUnclear:
+		if other, err := c.anotherPoolSizeOpen(ctx, inc); err != nil || other && !overdue {
+			return err
+		}
+		return c.poolSizeNotSet(ctx, inc, size, sent+size.Why, "", false)
+	case addfirst.SizeStale:
+		return c.sendPoolSize(ctx, inc, plat, size)
+	}
+	if !overdue {
+		return nil
+	}
+	return c.poolSizeNotSet(ctx, inc, size, "the pool was still changing more than an hour after the replacement ended", "", true)
+}
+
+// sendPoolSize records a write and sends it.
+func (c *Controller) sendPoolSize(ctx context.Context, inc *types.Incident, plat platform.PoolSizeRecorder, size addfirst.RecordedSize) error {
+	rec := inc.Successor
+	before := *rec.PoolSize.Clone()
+	next := *rec.PoolSize.Clone()
+	if next.SentAt != nil && time.Since(*next.SentAt) < poolSizeResend {
+		return nil
+	}
+	if next.Sends >= poolSizeSends {
+		return c.poolSizeNotSet(ctx, inc, size, fmt.Sprintf("KubeNeuron sent it %d times and GKE did not take it%s", next.Sends, cloudLogHint), "", false)
+	}
+	now := time.Now().UTC()
+	next.State, next.Size, next.SentAt = types.PoolSizeSending, size.Size, &now
+	next.Sends++
+	action := ""
+	if next.Sends == 1 {
+		action = poolSizeIntentAction
+	}
+	if err := func() error {
+		// The replacements of this controller that change the size of a pool
+		// check for this record under the same lock.
+		c.removeFirstPools.Lock()
+		defer c.removeFirstPools.Unlock()
+		return c.savePoolSize(ctx, inc, next, "", action,
+			fmt.Sprintf("operation %s: recording the size of node pool %s with GKE: %s", rec.Operation, rec.Pool, size.Size), nil,
+			func(tx store.Tx) error {
+				busy, err := poolSizeBusy(ctx, tx, inc)
+				if err == nil && busy {
+					err = errPoolSizeBusy
+				}
+				return err
+			})
+	}(); err != nil {
+		if errors.Is(err, errPoolSizeBusy) {
+			return nil
+		}
+		return err
+	}
+	read, err := plat.SetRecordedSize(ctx, inc.Successor.Successor)
+	if read.State == addfirst.SizeStale {
+		return err
+	}
+	// The pool changed since the first read, or could not be read again:
+	// nothing was sent, so nothing counts as sent.
+	return errors.Join(err, c.savePoolSize(ctx, inc, before, "", poolSizeNotSentAction,
+		fmt.Sprintf("operation %s: the size of node pool %s was not sent to GKE: the pool changed or could not be read right before", rec.Operation, rec.Pool), nil, nil))
+}
+
+// errPoolSizeBusy is another replacement that began between the read of the
+// pool and the record of the write.
+var errPoolSizeBusy = errors.New("another replacement is changing the size of the node pool")
+
+// poolSizeNotSet ends the follow-up for a person: the outcome of the
+// replacement stays, and a notice says that the size is not on record, what
+// that stops and the command. unread is that the size the pool has now is not
+// known, so the command holds only for the size it names.
+func (c *Controller) poolSizeNotSet(ctx context.Context, inc *types.Incident, size addfirst.RecordedSize, why, detail string, unread bool) error {
+	rec := inc.Successor
+	return c.endPoolSize(ctx, inc, types.PoolSizeRecord{State: types.PoolSizeNotSet, Size: size.Size, Reason: why},
+		poolSizeNotice(inc, size, why, unread), poolSizeNotSetAction,
+		fmt.Sprintf("operation %s: the size of node pool %s was not recorded with GKE: %s", rec.Operation, rec.Pool, why), &detail)
+}
+
+// poolSizeChanged ends the follow-up of a pool that is not as it was written:
+// something else may have changed it at about the same time, and either change
+// may have undone the other. what says what was sent and what the pool is now,
+// check what of the pool a person has to look at.
+func (c *Controller) poolSizeChanged(ctx context.Context, inc *types.Incident, size addfirst.RecordedSize, what, check string) error {
+	rec, none := inc.Successor, ""
+	return c.endPoolSize(ctx, inc, types.PoolSizeRecord{State: types.PoolSizeNotSet, Size: size.Size, Reason: what},
+		fmt.Sprintf("Incident %s: "+poolSizeDone(rec)+". To record the pool's size, %s; something else may have changed the pool at about the same time. Check that pool %s has the %s you want.",
+			inc.ID, rec.Pool, what, rec.Pool, check), poolSizeNotSetAction,
+		fmt.Sprintf("operation %s: the size of node pool %s changed: %s", rec.Operation, rec.Pool, what), &none)
+}
+
+// poolSizeDone says how rec's operation ended; %s is the pool.
+func poolSizeDone(rec *types.SuccessorRecord) string {
+	if rec.Outcome == types.SuccessorReplaced {
+		return "the node in node pool %s was replaced"
+	}
+	return "the replacement in node pool %s was withdrawn"
+}
+
+func poolSizeNotice(inc *types.Incident, size addfirst.RecordedSize, why string, unread bool) string {
+	rec := inc.Successor
+	text := fmt.Sprintf("Incident %s: "+poolSizeDone(rec)+", but the pool's size was not recorded with GKE: %s.", inc.ID, rec.Pool, strings.TrimSuffix(why, ".")) +
+		" Until GKE has it on record, KubeNeuron may refuse to replace a node of this pool by removing it first."
+	switch {
+	case size.Command == "":
+		return text + fmt.Sprintf(" Check the size of pool %s.", rec.Pool)
+	case unread && size.Size != "":
+		return text + fmt.Sprintf(" Check the size of pool %s: if it has %s, run %s.", rec.Pool, size.Size, size.Command)
+	}
+	return text + " Run " + size.Command + "."
+}
+
+func (c *Controller) endPoolSize(ctx context.Context, inc *types.Incident, end types.PoolSizeRecord, notice, action, result string, detail *string) error {
+	now := time.Now().UTC()
+	end.Sends, end.SentAt, end.EndedAt = inc.Successor.PoolSize.Sends, inc.Successor.PoolSize.SentAt, &now
+	return c.savePoolSize(ctx, inc, end, notice, action, result, detail, nil)
+}
+
+// savePoolSize persists next, with notice unless it is "" and one audit row
+// unless action is "", and keeps inc in step with what was written. check,
+// when not nil, may refuse it in the same transaction.
+func (c *Controller) savePoolSize(ctx context.Context, inc *types.Incident, next types.PoolSizeRecord, notice, action, result string, detail *string, check func(store.Tx) error) error {
+	operation, sends := inc.Successor.Operation, inc.Successor.PoolSize.Sends
+	now := time.Now().UTC()
+	var saved *types.Incident
+	err := c.store.WithTx(ctx, func(tx store.Tx) error {
+		fresh, err := tx.GetIncident(ctx, inc.ID)
+		if err != nil {
+			return err
+		}
+		if s := fresh.Successor; s == nil || s.Operation != operation || !s.PoolSize.Open() || s.PoolSize.Sends != sends {
+			return store.ErrConflict
+		}
+		if check != nil {
+			if err := check(tx); err != nil {
+				return err
+			}
+		}
+		fresh.Successor.PoolSize = next.Clone()
+		if notice != "" {
+			fresh.Successor.Notice, fresh.Successor.NoticeState, fresh.Successor.NoticeAt = notice, types.SuccessorNoticePending, nil
+		}
+		fresh.UpdatedAt = now
+		if err := tx.UpdateIncident(ctx, fresh); err != nil {
+			return err
+		}
+		saved = fresh
+		if action == "" {
+			return nil
+		}
+		params := map[string]string{"operation": operation, "pool": fresh.Successor.Pool, "size": next.State}
+		if detail != nil {
+			params[types.AuditDetailParam] = *detail
+		}
+		return tx.AppendAudit(ctx, &types.AuditEntry{
+			IncidentID: inc.ID, Time: now, FromState: fresh.State, ToState: fresh.State,
+			Actor: "system", Action: action, Result: result, DryRun: fresh.DryRun, Params: params,
+		})
+	})
+	if err != nil {
+		return err
+	}
+	inc.Successor, inc.Version, inc.UpdatedAt = saved.Successor.Clone(), saved.Version, saved.UpdatedAt
+	return nil
+}
+
+// nodePool is the pool of inc's node, or "" when it is unknown: the node's
+// pool label, which is where a record's pool name comes from, read live as
+// before a remove-first delete.
+func (c *Controller) nodePool(ctx context.Context, inc *types.Incident) string {
+	observer, ok := c.platform.(platform.CloudNodeObserver)
+	if !ok || inc.CloudIdentity == nil {
+		return ""
+	}
+	ref, err := observer.CloudNode(ctx, inc.CloudIdentity.Node)
+	if err != nil {
+		return ""
+	}
+	for _, l := range poolLabels {
+		if pool := ref.Labels[l.label]; pool != "" {
+			return pool
+		}
+	}
+	return ""
+}

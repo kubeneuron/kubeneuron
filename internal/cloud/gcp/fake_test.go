@@ -65,8 +65,12 @@ type fakeGKE struct {
 	// clusterErr, groupErr and membersErr fail those reads; instanceErrs fail the
 	// next reads of an instance, one each, in order.
 	clusterErr, groupErr, membersErr error
-	// opsErr fails the list of GKE operations, operationErr the read of one.
+	// opsErr fails the lists of operations, operationErr the read of one.
+	// atOps runs before each list with its number, from 1: what changes
+	// there, the reads after the list see.
 	opsErr, operationErr error
+	atOps                func(n int)
+	opsN                 int
 	instanceErrs         []error
 	// hold leaves the next resize running, with no new member, until
 	// Deliver; lose applies the next resize and fails its answer.
@@ -184,6 +188,10 @@ func (f *fakeGKE) Members(_ context.Context, ref groupRef) ([]member, error) {
 }
 
 func (f *fakeGKE) Operations(context.Context) ([]operation, error) {
+	f.opsN++
+	if f.atOps != nil {
+		f.atOps(f.opsN)
+	}
 	return slices.Clone(f.ops), f.opsErr
 }
 

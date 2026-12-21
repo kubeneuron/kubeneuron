@@ -586,6 +586,72 @@ type SuccessorRecord struct {
 	Notice      string     `json:"notice,omitempty"`
 	NoticeState string     `json:"notice_state,omitempty"`
 	NoticeAt    *time.Time `json:"notice_at,omitempty"`
+	// PoolSize follows the write of the pool's size to the cloud's own record
+	// after the operation ended; nil when the cloud keeps none, or nothing
+	// was requested. The operation's outcome does not depend on it.
+	PoolSize *PoolSizeRecord `json:"pool_size,omitempty"`
+	// EarlierNotices are the waiting notices about a pool's size of the
+	// operations before this one, oldest first. Each is removed once a
+	// channel accepted it, or none is configured.
+	EarlierNotices []EarlierNotice `json:"earlier_notices,omitempty"`
+}
+
+// EarlierNotice is the notice of an ended operation whose incident went on
+// with another one before any channel accepted it.
+type EarlierNotice struct {
+	Operation string `json:"operation"`
+	Pool      string `json:"pool,omitempty"`
+	Notice    string `json:"notice"`
+}
+
+// PoolSizeRecord is how far the size of a pool was written to the cloud's own
+// record of it, which growing the pool for a successor left one node too high.
+type PoolSizeRecord struct {
+	State string `json:"state"`
+	// Size is the size to be on record, in words.
+	Size string `json:"size,omitempty"`
+	// Sends counts the writes, each recorded here before it is sent, the
+	// last one at SentAt.
+	Sends  int        `json:"sends,omitempty"`
+	SentAt *time.Time `json:"sent_at,omitempty"`
+	// Reason is why the size was not recorded.
+	Reason  string     `json:"reason,omitempty"`
+	EndedAt *time.Time `json:"ended_at,omitempty"`
+}
+
+// States of PoolSizeRecord.
+const (
+	PoolSizePending    = "pending"      // to be read, and written if needed
+	PoolSizeSending    = "sending"      // a write was recorded and may have reached the cloud
+	PoolSizeSet        = "set"          // the cloud has the size on record after a write
+	PoolSizeUnchanged  = "unchanged"    // no write was needed
+	PoolSizeAutoscaled = "autoscaled"   // the cloud's autoscaler owns the size
+	PoolSizeNotSet     = "not-recorded" // left for an operator, with the reason
+)
+
+// Open reports whether the size may still be written.
+func (p *PoolSizeRecord) Open() bool {
+	return p != nil && (p.State == PoolSizePending || p.State == PoolSizeSending)
+}
+
+// NotSet reports whether the size was left for an operator to record.
+func (p *PoolSizeRecord) NotSet() bool { return p != nil && p.State == PoolSizeNotSet }
+
+// Clone returns a deep copy.
+func (p *PoolSizeRecord) Clone() *PoolSizeRecord {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	if p.SentAt != nil {
+		t := *p.SentAt
+		c.SentAt = &t
+	}
+	if p.EndedAt != nil {
+		t := *p.EndedAt
+		c.EndedAt = &t
+	}
+	return &c
 }
 
 // States of SuccessorRecord.Notice.
@@ -630,6 +696,12 @@ func (s *SuccessorRecord) NoticePending() bool {
 	return s != nil && s.NoticeState == SuccessorNoticePending
 }
 
+// FollowUp reports whether the record has work left after its operation: a
+// notice to send, its own or an earlier one, or a pool size to record.
+func (s *SuccessorRecord) FollowUp() bool {
+	return s.NoticePending() || s != nil && (s.PoolSize.Open() || len(s.EarlierNotices) > 0)
+}
+
 // Clone returns a deep copy.
 func (s *SuccessorRecord) Clone() *SuccessorRecord {
 	if s == nil {
@@ -672,6 +744,8 @@ func (s *SuccessorRecord) Clone() *SuccessorRecord {
 		t := *s.NoticeAt
 		c.NoticeAt = &t
 	}
+	c.PoolSize = s.PoolSize.Clone()
+	c.EarlierNotices = slices.Clone(s.EarlierNotices)
 	return &c
 }
 

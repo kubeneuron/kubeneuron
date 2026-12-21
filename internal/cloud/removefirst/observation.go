@@ -7,6 +7,8 @@ package removefirst
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -188,9 +190,11 @@ type SettleResult struct {
 // operation's own report.
 const (
 	StateResizeOperation = "operation"
-	StateEvidence        = "evidence"
-	EvidenceOperation    = "operation"
-	EvidenceFinalState   = "final-state"
+	// StateSize is the node count per zone the pool is set back to.
+	StateSize          = "size"
+	StateEvidence      = "evidence"
+	EvidenceOperation  = "operation"
+	EvidenceFinalState = "final-state"
 )
 
 // ResizeMaySend reports whether continuing the plan may send the resize: it
@@ -219,4 +223,17 @@ func WithoutSend(ctx context.Context) context.Context {
 func MaySend(ctx context.Context) bool {
 	held, _ := ctx.Value(noSendKey{}).(bool)
 	return !held
+}
+
+// PlannedSize is the size a plan sets its pool back to, for the audit; empty
+// when the plan has none on record.
+func PlannedSize(plan cloud.RemoveFirstPlan) string {
+	n, err := strconv.ParseInt(plan.State[StateSize], 10, 32)
+	switch {
+	case err != nil || n < 0:
+		return ""
+	case n == 1:
+		return "1 node per zone"
+	}
+	return fmt.Sprintf("%d nodes per zone", n)
 }
