@@ -733,8 +733,8 @@ JSON
 # The cluster run.
 kc() { "$KUBECTL_BIN" --kubeconfig "$KUBECONFIG_PATH" --request-timeout=30s "$@"; }
 api() {
-	"$CURL_BIN" --silent --show-error --noproxy '*' --max-time 20 \
-		-H "Authorization: Bearer $OPERATOR_TOKEN" "$@"
+	printf 'Authorization: Bearer %s\n' "$OPERATOR_TOKEN" |
+		"$CURL_BIN" --silent --show-error --noproxy '*' --max-time 20 -H @- "$@"
 }
 wait_until() {
 	# wait_until <description> <command...>: polls until the command succeeds

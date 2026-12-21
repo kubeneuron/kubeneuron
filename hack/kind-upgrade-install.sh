@@ -395,7 +395,8 @@ start_port_forward() {
 }
 base_url() { printf 'http://127.0.0.1:%s' "$public_port"; }
 api() {
-	curl --silent --show-error --noproxy '*' --max-time 10 -H "Authorization: Bearer $operator_token" "$@"
+	printf 'Authorization: Bearer %s\n' "$operator_token" |
+		curl --silent --show-error --noproxy '*' --max-time 10 -H @- "$@"
 }
 api_code() {
 	local out=$1

@@ -728,8 +728,8 @@ start_port_forward() {
 api() {
 	local store=$1
 	shift
-	curl --silent --show-error --noproxy '*' --max-time 10 \
-		-H "Authorization: Bearer $(operator_token "$store")" "$@"
+	printf 'Authorization: Bearer %s\n' "$(operator_token "$store")" |
+		curl --silent --show-error --noproxy '*' --max-time 10 -H @- "$@"
 }
 api_code() {
 	local store=$1 out=$2

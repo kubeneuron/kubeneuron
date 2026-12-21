@@ -366,8 +366,8 @@ start_port_forward() {
 	[[ -n $public_port ]] || die "port-forward allocated no local port"
 }
 api_curl() {
-	curl --silent --show-error --noproxy '*' --max-time 10 \
-		-H "Authorization: Bearer $OPERATOR_TOKEN" "$@"
+	printf 'Authorization: Bearer %s\n' "$OPERATOR_TOKEN" |
+		curl --silent --show-error --noproxy '*' --max-time 10 -H @- "$@"
 }
 
 note "seeding durable workflow state through the $BASELINE operator API"

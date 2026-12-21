@@ -1992,13 +1992,15 @@ api_status() {
 	_ensure_portforward
 	local base="http://127.0.0.1:${_API_LOCAL_PORT}"
 	if [ "$method" = POST ]; then
-		curl -sS --max-time "$API_MAX_TIME" -o /dev/null -w '%{http_code}' -X POST \
-			-H 'Content-Type: application/json' -H "Authorization: Bearer ${_API_TOKEN}" \
-			-H "Idempotency-Key: hw-e2e-$(date -u +%s%N)-$$-$RANDOM" \
-			--data "$body" "${base}${path}"
+		printf 'Authorization: Bearer %s\n' "${_API_TOKEN}" |
+			curl -sS --max-time "$API_MAX_TIME" -o /dev/null -w '%{http_code}' -X POST \
+				-H 'Content-Type: application/json' -H @- \
+				-H "Idempotency-Key: hw-e2e-$(date -u +%s%N)-$$-$RANDOM" \
+				--data "$body" "${base}${path}"
 	else
-		curl -sS --max-time "$API_MAX_TIME" -o /dev/null -w '%{http_code}' \
-			-H "Authorization: Bearer ${_API_TOKEN}" "${base}${path}"
+		printf 'Authorization: Bearer %s\n' "${_API_TOKEN}" |
+			curl -sS --max-time "$API_MAX_TIME" -o /dev/null -w '%{http_code}' \
+				-H @- "${base}${path}"
 	fi
 }
 
@@ -3334,13 +3336,15 @@ api() {
 		# one with 400, and close_incident used to swallow that: run 10 left
 		# every phase's incident open, and the next phase on the node attached
 		# to it. One fresh key per call; nothing here is ever retried.
-		curl -fsS --max-time "$API_MAX_TIME" -X POST -H 'Content-Type: application/json' \
-			-H "Authorization: Bearer ${_API_TOKEN}" \
-			-H "Idempotency-Key: hw-e2e-$(date -u +%s%N)-$$-$RANDOM" \
-			--data "$body" "${base}${path}"
+		printf 'Authorization: Bearer %s\n' "${_API_TOKEN}" |
+			curl -fsS --max-time "$API_MAX_TIME" -X POST -H 'Content-Type: application/json' \
+				-H @- \
+				-H "Idempotency-Key: hw-e2e-$(date -u +%s%N)-$$-$RANDOM" \
+				--data "$body" "${base}${path}"
 	else
-		curl -fsS --max-time "$API_MAX_TIME" \
-			-H "Authorization: Bearer ${_API_TOKEN}" "${base}${path}"
+		printf 'Authorization: Bearer %s\n' "${_API_TOKEN}" |
+			curl -fsS --max-time "$API_MAX_TIME" \
+				-H @- "${base}${path}"
 	fi
 }
 
