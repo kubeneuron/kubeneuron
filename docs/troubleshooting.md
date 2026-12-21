@@ -300,22 +300,23 @@ page says that a GPU is faulty, and none says that a GPU has no fault.
 
 ### Read the result
 
-`kubeneuronctl health-check <node> --profile Quick --reason <text>` prints the
-check as JSON. Read these fields:
+`kubeneuronctl health-check show <id>` prints the record of a check as JSON.
+`kubeneuronctl health-check list` prints the recorded checks, up to 10,000 of
+them; when more remain, it says so on standard error. Read these fields:
 
 - `state`: `completed`, `failed`, `blocked`, `timed_out`, `cancelled` or
   `queued`.
-- `outcome`: one sentence in KubeNeuron's own words.
+- `outcome`: KubeNeuron's own text about how the check ended.
 - `decision.reason_codes`, `decision.explanation` and
   `decision.required_actions`: for a `blocked` check, why the request was
   refused and what to change.
 
-`kubeneuronctl health-check show <id>` prints the same record later, and
-`kubeneuronctl health-check list` prints all of them. The command exits 0
-whenever the controller recorded the check, also for `failed`, `blocked` and
-`timed_out`, so a script reads `state` and not the exit code. The panel's
-Health checks table shows the state and the outcome; it does not show the
-reason codes or the required actions as separate fields.
+`kubeneuronctl health-check <node> --profile Quick --reason <text>` asks for a
+new check and prints its record in the same form. When it prints the record,
+it exits 0, also for `failed`, `blocked` and `timed_out`, so a script reads
+`state` and not the exit code. The panel's Health checks table shows the state
+and the outcome; it does not show the reason codes or the required actions as
+separate fields.
 
 ### `failed`: DCGM named a failed test
 
@@ -344,7 +345,7 @@ or says that the diagnostic completed on a second run without DCGM's
 persistence-mode requirement, read
 [GPU persistence mode and DCGM's software test](operations.md#gpu-persistence-mode-and-dcgms-software-test).
 
-### The diagnostic ran, and KubeNeuron has no reading of its result
+### KubeNeuron has no reading of the diagnostic result
 
 | Outcome begins | State | What it says |
 |---|---|---|
@@ -428,6 +429,18 @@ Quick or Extended check for that node is still `queued`: see
 `queued` in the installation. A `403` on an Extended check names the roles
 that the check needs: see
 [Roles for Extended health checks and autonomy approvals](operations.md#roles-for-extended-health-checks-and-autonomy-approvals).
+
+### A diagnostic step of an incident failed
+
+This section is about health checks that you ask for. A diagnostic step that a
+playbook runs for an incident is not a health check: its record is in the
+incident's audit trail, and `kubeneuronctl health-check list` does not print
+it. `kubeneuronctl incidents show <id>` prints KubeNeuron's own sentence for
+the step. `kubeneuronctl incidents show <id> --details` also prints any detail
+that KubeNeuron saved for the step. It needs the operator API token, or a
+Kubernetes token with `get` on the subresource `kubeneurons/diagnostics` of
+the installation: see
+[Details in the audit trail](reference-api.md#details-in-the-audit-trail).
 
 The outcomes on this page are checked in unit tests. Except for the
 persistence-mode outcome described in
