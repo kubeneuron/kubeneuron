@@ -316,7 +316,9 @@ ready=$("$KUBECTL_BIN" get node "$node" -o jsonpath='{.status.conditions[?(@.typ
 )
 # The quickstart closes its incident with resolve.
 (
-	ctl=(env "KUBENEURONCTL_TOKEN=$(sed 's/^Authorization: Bearer //' "$work/header")" kubeneuronctl --server "http://127.0.0.1:$port")
+	KUBENEURONCTL_TOKEN=$(sed 's/^Authorization: Bearer //' "$work/header")
+	export KUBENEURONCTL_TOKEN
+	ctl=(kubeneuronctl --server "http://127.0.0.1:$port")
 	"${ctl[@]}" resolve "$incident" >"$work/resolve.out" || fail "resolve of the quickstart incident failed"
 	grep -q "^resolved: $incident " "$work/resolve.out" || fail "resolve did not name the quickstart incident"
 	"${ctl[@]}" incidents show "$incident" >"$work/resolved.out"

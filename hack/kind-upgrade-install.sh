@@ -411,9 +411,10 @@ password_sign_in() {
 	local label=$1 jar="$work_dir/cookies" code='' session deadline=$((SECONDS + 120))
 	while ((SECONDS < deadline)); do
 		rm -f "$jar"
-		code=$(curl --silent --noproxy '*' --max-time 10 -c "$jar" -o /dev/null -w '%{http_code}' \
+		code=$(printf '{"username":"%s","password":"%s"}' "$PROBE_USER" "$probe_password" |
+			curl --silent --noproxy '*' --max-time 10 -c "$jar" -o /dev/null -w '%{http_code}' \
 			-H 'Content-Type: application/json' -H "Origin: $(base_url)" \
-			--data-binary "{\"username\":\"$PROBE_USER\",\"password\":\"$probe_password\"}" "$(base_url)/api/v1/login" || true)
+			--data-binary @- "$(base_url)/api/v1/login" || true)
 		[[ $code == 200 ]] && break
 		sleep 5
 	done
@@ -461,8 +462,8 @@ journal_count() {
 
 note "installing $BASELINE with its install.sh"
 "$KUBECTL_BIN" create namespace "$NS" >/dev/null
-"$KUBECTL_BIN" -n "$NS" create secret generic "$NAME-operator-api-token" \
-	--from-literal=token="$operator_token" >/dev/null
+printf '%s' "$operator_token" | "$KUBECTL_BIN" -n "$NS" create secret generic "$NAME-operator-api-token" \
+	--from-file=token=/dev/stdin >/dev/null
 "$KUBECTL_BIN" -n "$NS" create secret generic "$NAME-panel-users" \
 	--from-literal="$PROBE_USER=$probe_hash" >/dev/null
 rewrite_operator_image "$install_manifest" "${BASELINE_REGISTRY}/operator:${BASELINE}" "$work_dir/install-baseline.yaml"
@@ -475,7 +476,7 @@ if ! (cd "$work_dir" && bash "$baseline_installer" --manifest "$work_dir/install
 	sed -n '$p' "$work_dir/install-baseline.log" >&2
 	die "$BASELINE install.sh failed"
 fi
-grep -Eq "$operator_token|$probe_password" "$work_dir/install-baseline.log" &&
+grep -qFf <(printf '%s\n' "$operator_token" "$probe_password") "$work_dir/install-baseline.log" &&
 	die "$BASELINE install.sh printed a credential this run made"
 note "$BASELINE install.sh: $(grep -c . "$work_dir/install-baseline.log") lines of output, exit 0"
 
@@ -501,7 +502,7 @@ if [[ $STORE == postgres ]]; then
 	db_password=$(openssl rand -hex 16)
 	[[ ${GITHUB_ACTIONS:-} == true ]] && echo "::add-mask::$db_password"
 	"$KUBECTL_BIN" create namespace "$db_ns" >/dev/null
-	"$KUBECTL_BIN" -n "$db_ns" create secret generic postgres --from-literal=password="$db_password" >/dev/null
+	printf '%s' "$db_password" | "$KUBECTL_BIN" -n "$db_ns" create secret generic postgres --from-file=password=/dev/stdin >/dev/null
 	"$KUBECTL_BIN" apply -f - >/dev/null <<EOF
 apiVersion: apps/v1
 kind: Deployment
@@ -533,8 +534,8 @@ spec:
   ports: [{port: 5432}]
 EOF
 	"$KUBECTL_BIN" -n "$db_ns" rollout status deployment/postgres --timeout="${TIMEOUT_SECONDS}s" >/dev/null
-	"$KUBECTL_BIN" -n "$NS" create secret generic "$NAME-postgres-dsn" \
-		--from-literal=dsn="postgres://kubeneuron:${db_password}@postgres.${db_ns}.svc:5432/kubeneuron?sslmode=disable" >/dev/null
+	printf 'postgres://kubeneuron:%s@postgres.%s.svc:5432/kubeneuron?sslmode=disable' "$db_password" "$db_ns" |
+		"$KUBECTL_BIN" -n "$NS" create secret generic "$NAME-postgres-dsn" --from-file=dsn=/dev/stdin >/dev/null
 	"$KUBECTL_BIN" get kubeneuron "$NAME" -o json | "$JQ_BIN" --arg dsn "$NAME-postgres-dsn" '
 		{apiVersion, kind, metadata: {name: .metadata.name}, spec: (.spec | .workflowStore = {type: "Postgres", secretRef: {name: $dsn}})}' \
 		>"$work_dir/root-postgres.json"
@@ -623,7 +624,7 @@ if ! bash "$REPO_ROOT/deploy/install.sh" --manifest "$work_dir/install-head.yaml
 	sed -n '/ERROR/,$p' "$work_dir/install-head.log" >&2
 	die "HEAD install.sh failed on the $BASELINE installation"
 fi
-grep -Eq "$operator_token|$probe_password" "$work_dir/install-head.log" &&
+grep -qFf <(printf '%s\n' "$operator_token" "$probe_password") "$work_dir/install-head.log" &&
 	die "HEAD install.sh printed a credential this run made"
 grep -q 'is Ready' "$work_dir/install-head.log" || die "HEAD install.sh did not report the installation Ready"
 note "HEAD install.sh upgraded the $BASELINE installation in one call in $((SECONDS - upgrade_started))s"

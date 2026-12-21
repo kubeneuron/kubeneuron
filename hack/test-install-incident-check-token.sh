@@ -94,7 +94,7 @@ real_printf=$(type -P printf)
 
 # check [VAR=VALUE...]: runs the check in the temporary directory.
 check() {
-	env "$@" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" ST_STATE="$tmp/state" ST_TOKEN="$token" ST_MKTEMP="$real_mktemp" ST_PRINTF="$real_printf" \
+	ST_TOKEN=$token env "$@" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/t" ST_STATE="$tmp/state" ST_MKTEMP="$real_mktemp" ST_PRINTF="$real_printf" \
 		bash "$tmp/run.sh" </dev/null
 }
 
