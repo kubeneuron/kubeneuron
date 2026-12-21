@@ -160,7 +160,9 @@ func (c *Controller) syncDegradedTaint(ctx context.Context, inc *types.Incident,
 		if err := tainter.RemoveDegradedTaint(ctx, inc.Target.Node); err != nil {
 			c.degradedTaintChangeFailed("removing the degraded taint failed; the janitor will retry",
 				inc.Target.Node, err, "incident", inc.ID)
+			return
 		}
+		c.degradedTaintRemoved(inc.Target.Node)
 	case from == types.StateOpen, from.Halted():
 		// from == StateOpen is the first non-terminal state the walk routes a
 		// fresh incident into — OBSERVING for observe-first classes, EVALUATING
@@ -240,6 +242,8 @@ func (c *Controller) reconcileTaintSnapshot(ctx context.Context, recorded map[st
 	for _, node := range marked {
 		isMarked[node] = true
 		if incidents, stillOpen := open[node]; stillOpen {
+			// Keeping the taint for an incident ends the removal attempt.
+			c.failedReleases.reset(node, degradedTaintRemovalKey)
 			if owners, ok := recorded[node]; ok {
 				ids := make([]string, 0, len(incidents))
 				for _, inc := range incidents {
@@ -267,6 +271,7 @@ func (c *Controller) reconcileTaintSnapshot(ctx context.Context, recorded map[st
 			continue
 		}
 		if stillOpen {
+			c.failedReleases.reset(node, degradedTaintRemovalKey)
 			continue
 		}
 		c.releaseClosedTaint(ctx, tainter, node, "no open incident on it holds the mark any more")
@@ -429,6 +434,10 @@ func (c *Controller) removeDegradedTaint(ctx context.Context, tainter platform.N
 		return
 	}
 	c.log.Info("removed a degraded taint", "node", node, "reason", why)
+	c.degradedTaintRemoved(node)
+}
+
+func (c *Controller) degradedTaintRemoved(node string) {
 	c.failedReleases.reset(node, degradedTaintRemovalKey)
 	c.forgetCordonReported(degradedTaintKeptAction+"/"+node, "")
 }
@@ -469,9 +478,8 @@ func (c *Controller) degradedTaintRemovalRefused(ctx context.Context, node strin
 // degradedTaintKeptMessage is the notice for a node whose degraded taint
 // KubeNeuron could not remove.
 func degradedTaintKeptMessage(node string) string {
-	return "KubeNeuron could not remove the taint kubeneuron.io/degraded from node " + node + ", and the node " +
-		"stays tainted. KubeNeuron tries again on every pass. Find out why KubeNeuron's change to the Node does " +
-		"not go through (the controller log has the last answer of the API server) and remove the cause; " +
-		"KubeNeuron then removes the taint on a later pass, unless it has to keep it by then. Do not remove the " +
-		"taint or edit the annotations by hand."
+	return "KubeNeuron could not remove the taint kubeneuron.io/degraded from node " + node + ". " +
+		"The node stays tainted. Check the controller log and correct the cause of the refusal. " +
+		"KubeNeuron retries removal unless it needs to keep the taint. " +
+		"Do not remove the taint or edit the annotations by hand."
 }

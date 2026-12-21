@@ -47,11 +47,10 @@ func TestDegradedTaintKeptAfterThreeRefusedRemovalsIsReportedOnce(t *testing.T) 
 		t.Fatalf("notices = %d after three refused passes, want one", len(notifier.events))
 	}
 	ev := notifier.events[0]
-	want := "KubeNeuron could not remove the taint kubeneuron.io/degraded from node n1, and the node stays " +
-		"tainted. KubeNeuron tries again on every pass. Find out why KubeNeuron's change to the Node does not go " +
-		"through (the controller log has the last answer of the API server) and remove the cause; KubeNeuron " +
-		"then removes the taint on a later pass, unless it has to keep it by then. Do not remove the taint or " +
-		"edit the annotations by hand."
+	want := "KubeNeuron could not remove the taint kubeneuron.io/degraded from node n1. " +
+		"The node stays tainted. Check the controller log and correct the cause of the refusal. " +
+		"KubeNeuron retries removal unless it needs to keep the taint. " +
+		"Do not remove the taint or edit the annotations by hand."
 	if ev.Kind != notify.EventNodeKept || ev.Node != "n1" || ev.IncidentID != "" || ev.Incident != nil || ev.Message != want {
 		t.Fatalf("notice = %+v", ev)
 	}
@@ -174,5 +173,75 @@ func TestDegradedTaintKeptNoticeIsSentAgainAfterAFailure(t *testing.T) {
 	}
 	if len(notifier.events) != 1 || notifier.events[0].Node != "n1" {
 		t.Fatalf("notices = %+v, want one after the failed one", notifier.events)
+	}
+}
+
+func TestDegradedTaintOpenIncidentBreaksRefusalStreak(t *testing.T) {
+	c, st, p, notifier, _ := refusingTaintFixture(t, 0)
+	openIncident(t, st, "inc-1", "n1", types.StateResolved)
+	p.mark("n1", "PreferNoSchedule")
+	p.owners["n1"], p.recorded["n1"] = []string{"inc-1"}, true
+	p.removeErr = errRefusedRecord
+	for range 2 {
+		c.reconcileDegradedTaints(t.Context())
+	}
+	inc := openIncident(t, st, "inc-2", "n1", types.StateObserving)
+	c.reconcileDegradedTaints(t.Context())
+	inc.State = types.StateResolved
+	if err := st.UpdateIncident(t.Context(), inc); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		c.reconcileDegradedTaints(t.Context())
+	}
+	if len(notifier.events) != 0 {
+		t.Fatal("counted refused removals from before the incident")
+	}
+	c.reconcileDegradedTaints(t.Context())
+	if len(notifier.events) != 1 {
+		t.Fatalf("got %d notices after three more refusals", len(notifier.events))
+	}
+}
+
+func TestDegradedTaintRemovalOnCloseRestartsNotices(t *testing.T) {
+	for _, before := range []int{2, 3} {
+		c, st, p, notifier, _ := refusingTaintFixture(t, 0)
+		openIncident(t, st, "inc-1", "n1", types.StateResolved)
+		p.mark("n1", "PreferNoSchedule")
+		p.owners["n1"], p.recorded["n1"] = []string{"inc-1"}, true
+		p.removeErr = errRefusedRecord
+		for range before {
+			c.reconcileDegradedTaints(t.Context())
+		}
+		inc := openIncident(t, st, "inc-2", "n1", types.StateObserving)
+		c.syncDegradedTaint(t.Context(), inc, types.StateOpen, types.StateObserving)
+		p.removeErr = nil
+		inc.State = types.StateResolved
+		if err := st.UpdateIncident(t.Context(), inc); err != nil {
+			t.Fatal(err)
+		}
+		c.syncDegradedTaint(t.Context(), inc, types.StateObserving, types.StateResolved)
+		if _, ok := p.marked("n1"); ok {
+			t.Fatal("sync removal did not happen")
+		}
+		next := openIncident(t, st, "inc-3", "n1", types.StateObserving)
+		c.syncDegradedTaint(t.Context(), next, types.StateOpen, types.StateObserving)
+		if _, ok := p.marked("n1"); !ok {
+			t.Fatal("sync application did not happen")
+		}
+		next.State = types.StateResolved
+		if err := st.UpdateIncident(t.Context(), next); err != nil {
+			t.Fatal(err)
+		}
+		p.removeErr = errRefusedRecord
+		c.syncDegradedTaint(t.Context(), next, types.StateObserving, types.StateResolved)
+		old := len(notifier.events)
+		for n := 1; n <= 3; n++ {
+			c.reconcileDegradedTaints(t.Context())
+			t.Logf("before=%d, retry=%d, new notices=%d", before, n, len(notifier.events)-old)
+			if n < 3 && len(notifier.events) != old || n == 3 && len(notifier.events) != old+1 {
+				t.Errorf("wanted exactly one new notification at retry 3")
+			}
+		}
 	}
 }

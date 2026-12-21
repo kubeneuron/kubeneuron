@@ -354,8 +354,14 @@ the node, the notice is sent with no incident, under the same rule of three
 refused passes in a row. The same rule holds when the API server refuses
 KubeNeuron's removal of the taint `kubeneuron.io/degraded` from a node: the
 notice is sent with no incident, and the node stays tainted until the
-removal goes through. Do not remove the taint by hand: that can leave
-KubeNeuron's records of the taint on the node. Notices with no incident for
+removal goes through. A pass on which KubeNeuron keeps the taint for an
+open incident starts the count of refusals again. The notice says
+`KubeNeuron could not remove the taint kubeneuron.io/degraded from node <node>. The node stays tainted. Check the controller log and correct the cause of the refusal. KubeNeuron retries removal unless it needs to keep the taint. Do not remove the taint or edit the annotations by hand.`
+Do not remove the taint by hand while the installation runs: that can leave
+KubeNeuron's records of the taint on the node. The command in the
+[uninstall guide](uninstall.md) is for a node after the installation was
+removed. The controller does not log every refusal, so the log may not
+show the API server's last answer. Notices with no incident for
 the same node have the same `dedup_key`, so PagerDuty keeps them in one
 alert while it is open. The alert is not resolved automatically. Resolve it
 in PagerDuty after you have checked the node.
