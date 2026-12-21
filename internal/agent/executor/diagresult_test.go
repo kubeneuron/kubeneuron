@@ -320,3 +320,62 @@ func TestQuickPersistenceRetry(t *testing.T) {
 		})
 	}
 }
+
+// The Deployment heading names a group. Only the named global row
+// identifies a failed test, even if a warning names a GPU or a setting.
+func TestQuickTableFailure(t *testing.T) {
+	const header = "+---------------------------+------------------------------------------------+\n" +
+		"| Diagnostic                | Result                                         |\n" +
+		"|-----  Deployment  --------+------------------------------------------------|\n"
+	const footer = "+---------------------------+------------------------------------------------+\n"
+	const row = "| software                  | Fail                                           |\n"
+	const table = header + row + "|                           | GPU0: Fail                                     |\n" +
+		"| Warning: GPU0             | private text about persistence mode            |\n" + footer
+	const unread = "v1;result=unread;reason=no-json"
+	const once = ";runs=1"
+	const failed = "v1;result=fail;failed=software"
+	for _, tc := range []struct {
+		name, out, want string
+	}{
+		{"named", table, failed + once},
+		{"two tests", header + row + "| memory | Fail |\n" + footer, "v1;result=fail;failed=memory,software" + once},
+		{"unknown", header + "| private123 | Fail |\n" + footer, unread + once},
+		{"group", header + "| Deployment | Fail |\n" + footer, unread + once},
+		{"warning", header + "| Warning | software Fail |\n" + footer, unread + once},
+		{"prose", row, unread + once},
+		{"truncated", header + row, unread + once},
+		{"conflict", header + row + "| software | Pass |\n" + footer, unread + once},
+		{"two reports", table + table, unread + once},
+		{"oversize", strings.Repeat(" ", maxDiagJSONBytes) + table, unread + once},
+		{"no failure", strings.ReplaceAll(table, "Fail", "Pass"), unread + once},
+		{"exit zero", table, unread + once},
+		{"playbook", table, unread},
+		{"extended", table, unread},
+		{"old controller", table, failed},
+		{"json requested", table, "v1;result=unread;reason=unreadable" + once},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			help := "Usage: dcgmi diag"
+			err := errors.New("exit status 226")
+			a := types.Action{ID: "quick", Type: types.ActionRunDiag, Params: map[string]string{"health_check_id": "quick", "diag_level": "1", types.QuickPersistenceRetryParam: "true"}}
+			switch tc.name {
+			case "json requested":
+				help += " --json"
+			case "old controller":
+				delete(a.Params, types.QuickPersistenceRetryParam)
+			case "playbook":
+				a.IncidentID = "incident"
+			case "extended":
+				a.Params["diag_level"] = "2"
+			case "exit zero":
+				err = nil
+			}
+			run := &scripted{outputs: []string{help, tc.out}, errs: []error{nil, err}}
+			e := newTestExecutor(t, "boot-1", run)
+			res, _ := e.Execute(context.Background(), a)
+			if res.OK != (err == nil) || res.Diag != tc.want || len(run.calls) != 2 {
+				t.Fatalf("OK=%v, reading %q, want %q, calls %v", res.OK, res.Diag, tc.want, run.calls)
+			}
+		})
+	}
+}

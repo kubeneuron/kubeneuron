@@ -361,6 +361,12 @@ persistence-mode requirement, read
 | `diagnostic capability is unsupported by the reporting agent` | `failed` | The agent's answer says that the diagnostic is not supported. See the agent's log as below. |
 | `the DCGM diagnostic did not start: the agent has no DCGM client` | `failed` | Nothing ran. Set `spec.agent.hostTooling.dcgmiPath` as the outcome says. |
 
+After their first sentence, the three outcomes that begin
+`diagnostic failed and its result could not be read` say
+`KubeNeuron could not identify the failed test.` This holds for Quick and
+Extended health checks. It does not say that no test failed, and it is not
+a finding about the GPU.
+
 No KubeNeuron command or API route shows the raw output of a health check's
 diagnostic. To see more, you need access to the node:
 

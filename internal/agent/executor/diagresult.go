@@ -245,3 +245,54 @@ func diagReading(useJSON, helpRead bool, out []byte) string {
 	}
 	return types.FormatDiagResult(types.DiagResult{Unread: reason})
 }
+
+// quickTableFailure reads only named global Fail rows from a complete
+// dcgmi text table. Device rows, warnings and group headings cannot name
+// a failed test. Text never establishes a pass or a retryable error code.
+func quickTableFailure(out []byte) string {
+	if len(out) > maxDiagJSONBytes {
+		return ""
+	}
+	const border = "+---------------------------+------------------------------------------------+"
+	inside, done := false, false
+	seen := make(map[string]bool)
+	var failed []string
+	for line := range strings.Lines(string(out)) {
+		line = strings.TrimSpace(line)
+		if inside && line == border {
+			inside, done = false, true
+			continue
+		}
+		if !strings.HasPrefix(line, "|") || !strings.HasSuffix(line, "|") || strings.Count(line, "|") != 3 {
+			continue
+		}
+		name, status, _ := strings.Cut(line[1:len(line)-1], "|")
+		name, status = strings.TrimSpace(name), strings.TrimSpace(status)
+		if name == "Diagnostic" && status == "Result" {
+			if inside || done {
+				return ""
+			}
+			inside = true
+			continue
+		}
+		if !inside || !types.KnownDiagTestName(name) {
+			continue
+		}
+		if seen[name] {
+			return ""
+		}
+		seen[name] = true
+		if status == "Fail" {
+			failed = append(failed, name)
+		}
+	}
+	if !done || len(failed) == 0 {
+		return ""
+	}
+	slices.Sort(failed)
+	var result types.DiagResult
+	for _, name := range failed {
+		result.Failed = append(result.Failed, types.DiagFailedTest{Name: name})
+	}
+	return types.FormatDiagResult(result)
+}

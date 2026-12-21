@@ -85,6 +85,29 @@ type DiagFailedTest struct {
 	Codes []int
 }
 
+// diagTestNames are the DCGM tests an outcome names, in DCGM's own spelling
+// so that a user finds them in NVIDIA's documentation. A failed test outside
+// the list is counted, not named: its name comes from the node.
+var diagTestNames = map[string]bool{
+	"context_create":   true,
+	"diagnostic":       true,
+	"eud":              true,
+	"memory":           true,
+	"memory_bandwidth": true,
+	"nvbandwidth":      true,
+	"pcie":             true,
+	"pulse_test":       true,
+	"software":         true,
+	"targeted_power":   true,
+	"targeted_stress":  true,
+}
+
+// KnownDiagTestName reports whether an outcome may show this name.
+// The text table reader accepts only these exact names.
+func KnownDiagTestName(name string) bool {
+	return diagTestNames[name]
+}
+
 // ValidDiagTestName reports whether name may be carried as a test name:
 // 1 to MaxDiagTestNameBytes bytes of [a-z0-9_].
 func ValidDiagTestName(name string) bool {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,5 +165,43 @@ func TestQuickRecordsTheNumberOfRunsAndTheQualifiedOutcome(t *testing.T) {
 				t.Fatal(ev)
 			}
 		})
+	}
+}
+
+func TestUnknownFailedTest(t *testing.T) {
+	for _, reason := range []string{"empty", "no-json", "unreadable"} {
+		for _, off := range [][]int{nil, {0}} {
+			result := &types.ActionResult{Diag: "v1;result=unread;reason=" + reason, Output: "Warning: private"}
+			state, outcome, _, _ := diagnosticActionResultSummary(result, func() []int { return off })
+			if state != "failed" || !strings.Contains(outcome, "KubeNeuron could not identify the failed test.") || strings.Contains(outcome, "private") {
+				t.Errorf("%s %v: %s", reason, off, outcome)
+			}
+		}
+	}
+	result := &types.ActionResult{Diag: "v1;result=fail;failed=software;runs=1", Output: "Warning: private"}
+	state, outcome, _, reading := diagnosticActionResultSummary(result, func() []int { return nil })
+	if state != "failed" || outcome != "DCGM's software test failed" || reading != "" {
+		t.Errorf("unexpected attribution for a failure without a code: %s %s %s", state, outcome, reading)
+	}
+}
+
+func TestSoftwareFailureKeepsFreshPersistenceHint(t *testing.T) {
+	for _, tc := range []struct {
+		reading  string
+		wantHint bool
+	}{
+		{"software;runs=1", true},
+		{"software", true},
+		{"memory", false},
+		{"memory,software", false},
+		{"software:3", false},
+		{"software;unnamed=1", false},
+	} {
+		result := &types.ActionResult{Diag: "v1;result=fail;failed=" + tc.reading}
+		state, outcome, _, reading := diagnosticActionResultSummary(result, func() []int { return []int{0, 2} })
+		if state != "failed" || reading != "" || strings.Contains(outcome, "persistence mode off on GPUs 0, 2") != tc.wantHint ||
+			(tc.wantHint && (!strings.HasPrefix(outcome, "DCGM's software test failed.") || !strings.Contains(outcome, "This does not establish the cause of the failure."))) {
+			t.Errorf("%s: %s %s %s", tc.reading, state, outcome, reading)
+		}
 	}
 }

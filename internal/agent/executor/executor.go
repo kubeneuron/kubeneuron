@@ -707,14 +707,18 @@ func (e *Executor) runDiag(ctx context.Context, a types.Action, res *types.Actio
 	}
 	out, err := e.run(ctx, client, args...)
 	// Read before the output is cut to its captured size.
+	requestedQuick := level == "1" && a.IncidentID == "" && a.ID != "" && a.Params["health_check_id"] == a.ID
 	res.Diag = diagReading(useJSON, helpRead, out)
+	if requestedQuick && !useJSON && err != nil && ctx.Err() == nil {
+		if failed := quickTableFailure(out); failed != "" {
+			res.Diag = failed
+		}
+	}
 	// The output can name each GPU's serial number. It is removed before
 	// the output is kept anywhere: the journal, the posted result, the
 	// store. The reading above came from the bytes as DCGM printed them.
 	res.Output = capturedOutput(a.Type, diagredact.Bytes(out))
-	quickRetry := level == "1" && a.IncidentID == "" && a.ID != "" && a.Params["health_check_id"] == a.ID &&
-		a.Params[types.QuickPersistenceRetryParam] == "true"
-	if quickRetry {
+	if requestedQuick && a.Params[types.QuickPersistenceRetryParam] == "true" {
 		stock, _ := types.ParseDiagResult(res.Diag)
 		stock.Runs = 1
 		if err != nil && ctx.Err() == nil && useJSON && stock.OnlyPersistenceModeFailure() && readDiagResult(out, true) == res.Diag {

@@ -2781,6 +2781,15 @@ func diagnosticActionResultSummary(result *types.ActionResult, persistenceOff fu
 	// Failed tests the agent read come first: DCGM's JSON can say "not
 	// supported" of a test it skipped, which is not the agent's capability.
 	if read && !diag.Passed {
+		// A text table identifies the test but carries no error code.
+		// Keep the fresh setting hint separate from DCGM's finding.
+		if len(diag.Failed) == 1 && diag.Unnamed == 0 && diag.Failed[0].Name == "software" &&
+			len(diag.Failed[0].Codes) == 0 && persistenceOff != nil {
+			if gpus := persistenceOff(); len(gpus) > 0 {
+				return "failed", "DCGM's software test failed. The agent's latest report shows DCGM reading persistence mode off on " +
+					diagGPUs(gpus) + ". This does not establish the cause of the failure. See docs/operations.md#gpu-persistence-mode-and-dcgms-software-test", evidence, ""
+			}
+		}
 		return "failed", diagFailedOutcome(diag), evidence, ""
 	}
 	combined := strings.ToLower(result.Error + "\n" + result.Output)
@@ -2812,6 +2821,12 @@ func (m *Manager) persistenceModeOffGPUs(ctx context.Context, node string) []int
 // whose fresh report says persistence mode is off on gpus, in product's
 // words: "on GPU 0", "on GPUs 0, 1".
 func diagUnreadPersistenceOutcome(gpus []int) string {
+	return "diagnostic failed and its result could not be read; the agent's latest report shows DCGM reading persistence mode off on " +
+		diagGPUs(gpus) + ". KubeNeuron could not identify the failed test. DCGM's software test can fail a GPU with persistence mode off: " +
+		"see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test. This outcome does not say that the GPU is faulty"
+}
+
+func diagGPUs(gpus []int) string {
 	names := make([]string, len(gpus))
 	for i, gpu := range gpus {
 		names[i] = strconv.Itoa(gpu)
@@ -2820,9 +2835,7 @@ func diagUnreadPersistenceOutcome(gpus []int) string {
 	if len(gpus) > 1 {
 		on = "GPUs "
 	}
-	return "diagnostic failed and its result could not be read; the agent's latest report shows DCGM reading persistence mode off on " +
-		on + strings.Join(names, ", ") + ". DCGM's software test can fail a GPU with persistence mode off: " +
-		"see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test. This outcome does not say that the GPU is faulty"
+	return on + strings.Join(names, ", ")
 }
 
 // maxDiagTestsShown is how many failed tests an outcome names.
@@ -2834,29 +2847,12 @@ const (
 	diagPersistenceExcludedOutcome = "diagnostic completed on a second run without DCGM's persistence-mode requirement; the DCGM tests that ran passed. In the first run DCGM's software test failed: DCGM reported that persistence mode is disabled for a GPU on the node. See docs/operations.md#gpu-persistence-mode-and-dcgms-software-test. This outcome does not say that persistence mode is on"
 	diagPassedOutcome              = "diagnostic completed; the DCGM tests that ran passed"
 	diagUnreadNoJSONOutcome        = "diagnostic failed and its result could not be read: the DCGM client on this node has no JSON output for diagnostics. " +
-		"This outcome does not say that the GPU is faulty. Use a DCGM version whose dcgmi diag accepts --json, then run the check again"
+		"KubeNeuron could not identify the failed test. This outcome does not say that the GPU is faulty. Use a DCGM version whose dcgmi diag accepts --json, then run the check again"
 	diagUnreadOutcome = "diagnostic failed and its result could not be read on this node. " +
-		"This outcome does not say that the GPU is faulty. " +
+		"KubeNeuron could not identify the failed test. This outcome does not say that the GPU is faulty. " +
 		"No KubeNeuron command shows the raw output; the agent writes it to its action journal on the node, /var/lib/kube-neuron/actions.jsonl, in the record with this health check's ID"
 	diagPersistenceOutcome = "DCGM's software test failed: DCGM reported that persistence mode is disabled for a GPU on the node. Whether persistence mode is on depends on how the driver was installed on the node: see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test"
 )
-
-// diagTestNames are the DCGM tests an outcome names, in DCGM's own spelling
-// so that a user finds them in NVIDIA's documentation. A failed test outside
-// the list is counted, not named: its name comes from the node.
-var diagTestNames = map[string]bool{
-	"context_create":   true,
-	"diagnostic":       true,
-	"eud":              true,
-	"memory":           true,
-	"memory_bandwidth": true,
-	"nvbandwidth":      true,
-	"pcie":             true,
-	"pulse_test":       true,
-	"software":         true,
-	"targeted_power":   true,
-	"targeted_stress":  true,
-}
 
 // diagFailedOutcome is the outcome of a diagnostic whose result the agent
 // read as failed.
@@ -2869,7 +2865,7 @@ func diagFailedOutcome(diag types.DiagResult) string {
 	var names []string
 	other := diag.Unnamed
 	for _, test := range diag.Failed {
-		if diagTestNames[test.Name] {
+		if types.KnownDiagTestName(test.Name) {
 			names = append(names, test.Name)
 		} else {
 			other++

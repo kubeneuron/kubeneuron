@@ -1834,15 +1834,34 @@ empty diagnostic.
 A health check can fail without a result KubeNeuron can read: the DCGM client
 on the node has no JSON output for diagnostics, the output is empty, or it is
 not in a form KubeNeuron reads. The outcome then says that the result could
-not be read and does not name a failed test, and it is not a finding about the
-GPU. If the agent's latest report shows DCGM reading persistence mode off, the
+not be read and that KubeNeuron could not identify the failed test, and it
+is not a finding about the GPU. When you ask for a Quick health check,
+the agent of this release runs the diagnostic without `-j` and the
+diagnostic fails, the agent can read failed tests from the table that
+the client prints. It reads a table only in the layout it knows, with its
+heading and its closing border, and in it only the rows that name one of
+the tests KubeNeuron knows with the result `Fail`; it passes over other
+rows, so the outcome may not name every failure the table shows. The
+outcome then names the test, for example `DCGM's software test failed`. A
+table in another layout, a table that is cut short before its closing
+border, has a second heading or names a known test twice, or a table with no such row is not read, and
+the outcome is the one for a result that could not be read. A table
+reading never ends a health check as passed and never starts the second
+run without DCGM's persistence-mode requirement. Where the agent ran the
+diagnostic with `-j`, it does not read a table, and an Extended health
+check does not read tables. If the agent's latest report shows DCGM reading persistence mode off, the
 outcome says so and points to [GPU persistence mode and DCGM's software
 test](#gpu-persistence-mode-and-dcgms-software-test); it reports the mode and
-does not claim it caused the failure. The health check still ends as `failed`,
-because the state follows the exit status of the diagnostic. An agent of an
-earlier version does not send the reading, and the outcome is then as before.
+does not claim it caused the failure. The same is added, for a Quick and
+an Extended health check, when the only failed test the agent read is
+DCGM's software test, it read no failure it could not name and the agent
+reported no error code for that test:
+`DCGM's software test failed. The agent's latest report shows DCGM reading persistence mode off on GPU 0. This does not establish the cause of the failure. See docs/operations.md#gpu-persistence-mode-and-dcgms-software-test` The health check still ends as `failed`,
+because the state follows the exit status of the diagnostic. An agent of an earlier version does not send the reading, and the outcome
+then does not name a failed test.
 A failed `RunDiag` step of a playbook is not changed by this. The audit record
-of the health check carries the reading as `diag_reading`. It also carries `diag_runs`, the number of diagnostic runs the agent made
+of the health check carries the reading as `diag_reading`; a failure whose
+test the agent read from a table has no `diag_reading`. It also carries `diag_runs`, the number of diagnostic runs the agent made
 for the health check, when the agent reports it.
 
 ### Roles for Extended health checks and autonomy approvals
@@ -3033,10 +3052,14 @@ notification that the restore keeps failing.
     records the health check as `failed`, and its summary names the DCGM
     test that failed where the agent read one. When the only failure is
     DCGM's software test reporting that persistence mode is disabled, the
-    summary says so. With an agent of an earlier version, a DCGM client
-    whose `diag` help does not list `--json`, or a result in which the agent
+    summary says so. With an agent of an earlier version, or a result in which the agent
     read no failed test, the summary does not name the test, so it cannot
-    distinguish a node setting from a GPU fault. The software-test failure was
+    distinguish a node setting from a GPU fault; when the agent reports that
+    it could not read the result, the summary also says that KubeNeuron could
+    not identify the failed test. When the agent ran the diagnostic without
+    `-j`, for example because the DCGM client's `diag` help does not list
+    `--json`, it reads the failed test from the client's table where the
+    table has the layout it knows. The software-test failure was
     seen on an AKS and a GKE cluster, on nodes with one NVIDIA T4 and
     persistence mode off; the summary said that DCGM's software test failed and
     that DCGM reported persistence mode disabled for a GPU on the node. Whether

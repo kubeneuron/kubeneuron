@@ -667,7 +667,7 @@ func TestDiagnosticResultSummarySaysWhyTheResultWasNotRead(t *testing.T) {
 // TestUnreadPersistenceOutcomeNamesTheGPUs pins product's wording of P for
 // one GPU and for several.
 func TestUnreadPersistenceOutcomeNamesTheGPUs(t *testing.T) {
-	const tail = ". DCGM's software test can fail a GPU with persistence mode off: " +
+	const tail = ". KubeNeuron could not identify the failed test. DCGM's software test can fail a GPU with persistence mode off: " +
 		"see docs/operations.md#gpu-persistence-mode-and-dcgms-software-test. This outcome does not say that the GPU is faulty"
 	const head = "diagnostic failed and its result could not be read; the agent's latest report shows DCGM reading persistence mode off on "
 	for _, tt := range []struct {
