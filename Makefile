@@ -404,6 +404,28 @@ test-upgrade-rollback-kind:
 	KIND_BIN="$(KIND)" KUBECTL_BIN="$(KUBECTL)" \
 	./hack/kind-upgrade-rollback.sh
 
+# The BASELINE -> HEAD upgrade from docs/upgrade.md in its documented order on
+# a disposable kind cluster (SQLite store), with the state between the steps:
+# after the operator upgrade the controller still runs the baseline image and
+# the API answers (hack/kind-upgrade.sh). BASELINE is required here: the
+# script alone treats an empty BASELINE as "skipped" and exits 0. Pulls the
+# published baseline images from GHCR. Deletes its cluster on exit unless
+# KEEP_CLUSTER=1.
+.PHONY: test-upgrade-kind
+test-upgrade-kind:
+	@test -n "$(BASELINE)" || { echo "test-upgrade-kind: set BASELINE to a published release, for example BASELINE=v1.0.0-rc.2" >&2; exit 2; }
+	BASELINE="$(BASELINE)" KIND_BIN="$(KIND)" KUBECTL_BIN="$(KUBECTL)" \
+	./hack/kind-upgrade.sh
+
+# The DRA device-taint read against a Kubernetes 1.36.4 API server in kind:
+# a hand-written ResourceSlice with a device taint, read by the platform code
+# (hack/kind-dra-health.sh). No DRA driver runs. Deletes its cluster on exit
+# unless KEEP_CLUSTER=1.
+.PHONY: test-dra-health-kind
+test-dra-health-kind:
+	KIND_BIN="$(KIND)" KUBECTL_BIN="$(KUBECTL)" \
+	./hack/kind-dra-health.sh
+
 # GPU observability fixture on its own disposable kind cluster
 # (kubeneuron-gpu-observability): a synthetic dcgm-exporter stand-in
 # (hack/dcgmfixture, CPU-only, no DCGM/NVML) scraped by vmagent with the

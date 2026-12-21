@@ -1,0 +1,229 @@
+name: Weekly kind checks
+
+# Checks that no pull request or push job runs, once a week and by hand:
+# the documented upgrade with the state between its steps (the operator
+# upgraded, the controller still on the baseline), the DRA device-taint read
+# on Kubernetes 1.36, the GPU observability fixture, and an agent and a
+# controller of different releases. None of them is a required check; a
+# failure here reports, it does not block a merge. A schedule runs only on
+# the default branch; workflow_dispatch starts a run on any branch.
+on:
+  schedule:
+    - cron: "0 6 * * 2"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  # hack/kind-upgrade.sh from each baseline docs/upgrade.md covers. The
+  # make target fails on an empty BASELINE instead of skipping.
+  upgrade:
+    name: upgrade mixed state (${{ matrix.baseline }})
+    if: github.repository == 'kubeneuron/kubeneuron'
+    runs-on: ubuntu-24.04
+    # Three image builds of this commit, the baseline pull and one upgrade.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      # A failure from one baseline says nothing about the other: let both
+      # finish.
+      fail-fast: false
+      matrix:
+        baseline: [v1.0.0-rc.2, v1.0.0-rc.1]
+    env:
+      BASELINE: ${{ matrix.baseline }}
+      # The published release (its install manifest and images.txt) lives in
+      # the repository the tag is pushed to.
+      RELEASE_REPO: ${{ github.repository }}
+      CLUSTER_NAME: kubeneuron-upgrade-ci
+      # Kept for the log export below; the runner ends with the job.
+      KEEP_CLUSTER: "1"
+      KIND_VERSION: v0.32.0
+      KIND_SHA256: 50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54
+      KUBECTL_VERSION: v1.33.12
+      KUBECTL_SHA256: fe80ae4133b44fa2077db4af144e80765eb1b3b2eede55fbff6933c4374d8c6e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      # As in release-preflight's upgrade-rehearsal.
+      - name: Install pinned Kubernetes clients
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          tools="$RUNNER_TEMP/kubeneuron-tools"
+          mkdir -p "$tools"
+          curl --fail --location --retry 3 \
+            --output "$tools/kind" \
+            "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          printf '%s  %s\n' "$KIND_SHA256" "$tools/kind" | sha256sum --check -
+          curl --fail --location --retry 3 \
+            --output "$tools/kubectl" \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          printf '%s  %s\n' "$KUBECTL_SHA256" "$tools/kubectl" | sha256sum --check -
+          chmod 0755 "$tools/kind" "$tools/kubectl"
+          echo "$tools" >> "$GITHUB_PATH"
+
+      - name: Upgrade from ${{ env.BASELINE }} in the documented order
+        env:
+          # `gh release download` of the baseline install manifest and
+          # images.txt, and the GHCR login fallback for the baseline images.
+          GH_TOKEN: ${{ github.token }}
+        run: make test-upgrade-kind
+
+      - name: Export kind logs
+        if: failure()
+        shell: bash
+        run: |
+          set +e
+          for cluster in $(kind get clusters 2>/dev/null); do
+            kind export logs "$RUNNER_TEMP/kind-artifacts/$cluster" --name "$cluster"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: kind-upgrade-${{ matrix.baseline }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kind-artifacts
+          if-no-files-found: warn
+          retention-days: 7
+
+  kind:
+    name: ${{ matrix.name }}
+    if: github.repository == 'kubeneuron/kubeneuron'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # A hand-written ResourceSlice with a device taint on Kubernetes
+          # 1.36.4 (the node image is pinned in the script).
+          - name: kind-dra-health
+            target: test-dra-health-kind
+          # Synthetic DCGM series through the checked-in scrape, rule, route
+          # and dashboard configuration. Pulls VictoriaMetrics, Alertmanager
+          # and Grafana from Docker Hub.
+          - name: kind-gpu-observability
+            target: test-gpu-observability-kind
+            pyyaml: true
+    env:
+      # Kept for the log export below; the runner ends with the job.
+      KEEP_CLUSTER: "1"
+      KIND_VERSION: v0.32.0
+      KIND_SHA256: 50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54
+      KUBECTL_VERSION: v1.33.12
+      KUBECTL_SHA256: fe80ae4133b44fa2077db4af144e80765eb1b3b2eede55fbff6933c4374d8c6e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      # As in the upgrade job.
+      - name: Install pinned Kubernetes clients
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          tools="$RUNNER_TEMP/kubeneuron-tools"
+          mkdir -p "$tools"
+          curl --fail --location --retry 3 \
+            --output "$tools/kind" \
+            "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          printf '%s  %s\n' "$KIND_SHA256" "$tools/kind" | sha256sum --check -
+          curl --fail --location --retry 3 \
+            --output "$tools/kubectl" \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          printf '%s  %s\n' "$KUBECTL_SHA256" "$tools/kubectl" | sha256sum --check -
+          chmod 0755 "$tools/kind" "$tools/kubectl"
+          echo "$tools" >> "$GITHUB_PATH"
+
+      # The fixture reads YAML: PyYAML pinned by version and hash in
+      # hack/ci-requirements.txt, in its own venv, as in ci.yaml's lint job.
+      - id: ci-python
+        if: matrix.pyyaml
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          update-environment: false
+
+      - name: Install the pinned CI Python modules (hashes required)
+        if: matrix.pyyaml
+        env:
+          CI_PYTHON: ${{ steps.ci-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          "$CI_PYTHON" -m venv "$RUNNER_TEMP/ci-venv"
+          "$RUNNER_TEMP/ci-venv/bin/python" -m pip install --require-hashes -r hack/ci-requirements.txt
+          echo "PYTHON_BIN=$RUNNER_TEMP/ci-venv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Raise inotify limits for the multi-node cluster
+        run: |
+          sudo sysctl fs.inotify.max_user_instances=512 \
+            fs.inotify.max_user_watches=524288
+
+      - name: Run ${{ matrix.target }}
+        env:
+          MAKE_TARGET: ${{ matrix.target }}
+          KIND_ARTIFACTS_DIR: ${{ runner.temp }}/kind-artifacts/fixture
+        run: make "$MAKE_TARGET"
+
+      - name: Export kind logs
+        if: failure()
+        shell: bash
+        run: |
+          set +e
+          for cluster in $(kind get clusters 2>/dev/null); do
+            kind export logs "$RUNNER_TEMP/kind-artifacts/$cluster" --name "$cluster"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: ${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kind-artifacts
+          if-no-files-found: warn
+          retention-days: 7
+
+  # An agent of the release before this one with this commit's controller,
+  # and this commit's agent with that release's controller, in one
+  # privileged container without Kubernetes (hack/agent-skew.sh).
+  agent-skew:
+    if: github.repository == 'kubeneuron/kubeneuron'
+    runs-on: ubuntu-24.04
+    # Two trees built for linux/amd64, then the tests.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The earlier release is built from its tag.
+          fetch-depth: 0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Run an agent and a controller of different releases
+        run: make test-agent-skew
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: agent-skew-${{ github.run_id }}-${{ github.run_attempt }}
+          path: bin/agent-skew
+          if-no-files-found: ignore
