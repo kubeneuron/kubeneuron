@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	stdlog "log"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -39,6 +40,7 @@ import (
 	// playbook against a provider's declared capabilities at compile time.
 	_ "github.com/kubeneuron/kubeneuron/internal/cloud/providers"
 	"github.com/kubeneuron/kubeneuron/internal/operator"
+	"github.com/kubeneuron/kubeneuron/internal/serverlog"
 	"github.com/kubeneuron/kubeneuron/internal/telemetry"
 )
 
@@ -81,6 +83,10 @@ func main() {
 	}
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&logOptions)))
+	// The metrics and probe servers are controller-runtime's own and write
+	// their errors to Go's standard logger, with the peer's address.
+	stdlog.SetFlags(0)
+	stdlog.SetOutput(serverlog.Writer{Log: slog.New(logr.ToSlogHandler(ctrl.Log.WithName("http")))})
 	scheme := runtime.NewScheme()
 	utilruntime.Must(appsv1.AddToScheme(scheme))
 	utilruntime.Must(authorizationv1.AddToScheme(scheme))

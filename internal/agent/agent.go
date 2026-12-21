@@ -52,6 +52,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/journal"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
+	"github.com/kubeneuron/kubeneuron/internal/serverlog"
 	"github.com/kubeneuron/kubeneuron/pkg/accelerator"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -2730,6 +2731,7 @@ func (a *Agent) startHealthServer() (*http.Server, <-chan error, error) {
 		return nil, nil, fmt.Errorf("listen for health probes on %s: %w", a.cfg.HealthListenAddress, err)
 	}
 	server := &http.Server{
+		ErrorLog:          serverlog.New(a.log),
 		Handler:           a.healthHandler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}

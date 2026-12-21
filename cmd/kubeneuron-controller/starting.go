@@ -5,10 +5,13 @@ package main
 import (
 	"crypto/tls"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/serverlog"
 )
 
 // Why the public listener refuses a request while the controller starts.
@@ -56,8 +59,9 @@ func (h *startingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // certificate is given. The address is bound and the certificate read before
 // it returns, so that neither fails unseen while the store opens; the channel
 // receives what ends the listener.
-func listenPublic(addr, certFile, keyFile string, handler http.Handler) (*http.Server, <-chan error, error) {
+func listenPublic(addr, certFile, keyFile string, handler http.Handler, log *slog.Logger) (*http.Server, <-chan error, error) {
 	server := &http.Server{
+		ErrorLog:          serverlog.New(log),
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,

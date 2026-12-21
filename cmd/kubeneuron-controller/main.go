@@ -48,6 +48,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/platform/kubernetes"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
+	"github.com/kubeneuron/kubeneuron/internal/serverlog"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/postgres"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlcore"
@@ -288,7 +289,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 
 	// The public listener answers before the store opens; see startingHandler.
 	starting := newStartingHandler(storeMigrationInProgress)
-	publicServer, publicDone, err := listenPublic(listenAddr, publicTLSCert, publicTLSKey, starting)
+	publicServer, publicDone, err := listenPublic(listenAddr, publicTLSCert, publicTLSKey, starting, log)
 	if err != nil {
 		return err
 	}
@@ -696,6 +697,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		}
 	}
 	secureAgentServer := &http.Server{
+		ErrorLog:          serverlog.New(log),
 		Addr:              agentServer.ListenAddr,
 		Handler:           api.AgentRoutes(authenticator),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -726,7 +728,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			}
 			receiver.ServeHTTP(w, r)
 		})
-		trainingServer = &http.Server{Addr: addr, Handler: mux, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: serverReadTimeout, WriteTimeout: serverWriteTimeout, IdleTimeout: serverIdleTimeout, MaxHeaderBytes: serverMaxHeaders}
+		trainingServer = &http.Server{ErrorLog: serverlog.New(log), Addr: addr, Handler: mux, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: serverReadTimeout, WriteTimeout: serverWriteTimeout, IdleTimeout: serverIdleTimeout, MaxHeaderBytes: serverMaxHeaders}
 	}
 	var pairing *pairPorts
 	var leader *leaderAddress

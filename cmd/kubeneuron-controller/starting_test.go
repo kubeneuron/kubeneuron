@@ -12,12 +12,14 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -74,7 +76,7 @@ func TestListenPublicServesBeforeItReturns(t *testing.T) {
 	h := newStartingHandler(storeMigrationInProgress)
 
 	t.Run("http", func(t *testing.T) {
-		server, done, err := listenPublic("127.0.0.1:0", "", "", h)
+		server, done, err := listenPublic("127.0.0.1:0", "", "", h, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +88,7 @@ func TestListenPublicServesBeforeItReturns(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("/healthz = %d, want 200", resp.StatusCode)
 		}
-		if _, _, err := listenPublic(server.Addr, "", "", h); err == nil {
+		if _, _, err := listenPublic(server.Addr, "", "", h, slog.New(slog.DiscardHandler)); err == nil {
 			t.Fatal("a second listener on the same address must fail at once")
 		}
 		if err := server.Shutdown(context.Background()); err != nil {
@@ -99,7 +101,7 @@ func TestListenPublicServesBeforeItReturns(t *testing.T) {
 
 	t.Run("https", func(t *testing.T) {
 		certFile, keyFile, pool := selfSignedCertificate(t)
-		server, done, err := listenPublic("127.0.0.1:0", certFile, keyFile, h)
+		server, done, err := listenPublic("127.0.0.1:0", certFile, keyFile, h, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,9 +120,36 @@ func TestListenPublicServesBeforeItReturns(t *testing.T) {
 		}
 	})
 
+	t.Run("failed handshake", func(t *testing.T) {
+		certFile, keyFile, _ := selfSignedCertificate(t)
+		lines := make(chan string, 1)
+		log := slog.New(slog.NewJSONHandler(lineWriter(lines), nil))
+		server, _, err := listenPublic("127.0.0.1:0", certFile, keyFile, h, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = server.Close() }()
+		conn, err := net.Dial("tcp", server.Addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		if _, err := conn.Write([]byte("not a TLS client hello\n")); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case line := <-lines:
+			if !strings.Contains(line, "TLS handshake error") || strings.Contains(line, "127.0.0.1") {
+				t.Fatalf("logged %s, want the handshake error without the client's address", line)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the failed handshake was not logged")
+		}
+	})
+
 	t.Run("certificate missing", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "tls.crt")
-		if _, _, err := listenPublic("127.0.0.1:0", missing, missing, h); err == nil {
+		if _, _, err := listenPublic("127.0.0.1:0", missing, missing, h, slog.New(slog.DiscardHandler)); err == nil {
 			t.Fatal("a certificate that cannot be read must fail at once")
 		}
 	})
@@ -164,4 +193,11 @@ func selfSignedCertificate(t *testing.T) (certFile, keyFile string, pool *x509.C
 	pool = x509.NewCertPool()
 	pool.AddCert(cert)
 	return certFile, keyFile, pool
+}
+
+type lineWriter chan string
+
+func (w lineWriter) Write(p []byte) (int, error) {
+	w <- string(p)
+	return len(p), nil
 }
