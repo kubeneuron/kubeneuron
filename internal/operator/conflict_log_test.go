@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -123,3 +124,91 @@ func TestLastingReconcileConflictIsLoggedOnce(t *testing.T) {
 }
 
 var errConflictForTest = errors.New("the object has been modified")
+
+func TestLastingReconcileConflictWarnsOncePerStreak(t *testing.T) {
+	scheme := newOperatorScheme(t)
+	installation := testKubeNeuron()
+	conflict := true
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(installation).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(_ context.Context, _ client.Client, _ string, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+				if !conflict {
+					return errConflictForTest // plain error, not a Conflict
+				}
+				return apierrors.NewConflict(schema.GroupResource{Resource: "kubeneurons"}, obj.GetName(), errConflictForTest)
+			},
+		}).Build()
+	rec := record.NewFakeRecorder(10)
+	r := &KubeNeuronReconciler{Client: c, Scheme: scheme, Recorder: rec}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(installation)}
+	for streak := range 2 {
+		if streak > 0 {
+			conflict = false
+			if _, err := r.Reconcile(t.Context(), req); !errors.Is(err, errConflictForTest) {
+				t.Fatalf("intervening pass returned %v", err)
+			}
+			conflict = true
+		}
+		for pass := 1; pass <= 40; pass++ {
+			if result, err := r.Reconcile(t.Context(), req); err != nil || result.RequeueAfter != time.Second {
+				t.Fatalf("pass %d = %v, %v", pass, result, err)
+			}
+			want := ""
+			if pass == 20 {
+				want = "Warning ReconcileConflict The operator could not apply a change because of a write conflict on 20 consecutive passes. It keeps retrying. Check the operator log for the last conflict."
+			}
+			got := ""
+			select {
+			case got = <-rec.Events:
+			default:
+			}
+			if got != want || len(rec.Events) != 0 {
+				t.Fatalf("pass %d event %q, want %q", pass, got, want)
+			}
+		}
+	}
+}
+
+func TestConflictCountStartsOverOnNewUID(t *testing.T) {
+	for _, first := range []int{19, 20} {
+		scheme := newOperatorScheme(t)
+		installation := testKubeNeuron()
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(installation).
+			WithInterceptorFuncs(interceptor.Funcs{
+				SubResourcePatch: func(_ context.Context, _ client.Client, _ string, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+					return apierrors.NewConflict(schema.GroupResource{Resource: "kubeneurons"}, obj.GetName(), errConflictForTest)
+				},
+			}).Build()
+		rec := record.NewFakeRecorder(10)
+		r := &KubeNeuronReconciler{Client: c, Scheme: scheme, Recorder: rec}
+		req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(installation)}
+		pass := func(n int) []int {
+			got := []int{}
+			for i := 1; i <= n; i++ {
+				if res, err := r.Reconcile(t.Context(), req); err != nil || res.RequeueAfter == 0 {
+					t.Fatal(res, err)
+				}
+				select {
+				case <-rec.Events:
+					got = append(got, i)
+				default:
+				}
+			}
+			return got
+		}
+		old := pass(first)
+		if err := c.Delete(t.Context(), installation); err != nil {
+			t.Fatal(err)
+		}
+		replacement := testKubeNeuron()
+		replacement.UID = "replacement-uid"
+		if err := c.Create(t.Context(), replacement); err != nil {
+			t.Fatal(err)
+		}
+		newEvents := pass(25)
+		t.Logf("old UID passes=%d event at=%v, new UID passes=25 event at=%v", first, old, newEvents)
+		if len(newEvents) != 1 || newEvents[0] != 20 {
+			t.Error("expected one event on new UID at 20")
+		}
+	}
+}

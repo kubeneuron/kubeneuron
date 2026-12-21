@@ -34,6 +34,14 @@ kubectl get kubeneuron <name> -o jsonpath='{range .status.conditions[*]}{.type}=
   Validation is deliberately fail-closed (unsupported modes, label
   matchers, credential refs, reboot without approval…). Fix the CR; the
   operator requeues automatically.
+- A `Warning` Event with the reason `ReconcileConflict` for the KubeNeuron
+  object, in the `default` namespace — the operator could not apply a
+  change because of a write conflict on 20 passes in a row:
+  `The operator could not apply a change because of a write conflict on 20 consecutive passes. It keeps retrying. Check the operator log for the last conflict.`
+  The operator asks for this Event once for such a row of conflicts, and a
+  pass without a conflict or a restart of the operator starts the count
+  again. Kubernetes can drop an Event, so its absence does not say that
+  there is no conflict.
 - `Ready=False/ReconciliationFailed` with an ownership message — a
   pre-existing object with a managed name is not owned by this
   installation. The operator does not adopt it; rename or delete the

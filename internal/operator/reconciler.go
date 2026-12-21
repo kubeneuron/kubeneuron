@@ -119,7 +119,7 @@ type KubeNeuronReconciler struct {
 	// conflicts counts each installation's reconcile passes in a row that
 	// ended in a write conflict.
 	conflictsMu sync.Mutex
-	conflicts   map[types.NamespacedName]int
+	conflicts   map[types.NamespacedName]conflictRun
 }
 
 // lastingConflictPasses is how many reconcile passes in a row may end in a
@@ -215,17 +215,28 @@ func observeDeniedPlaybooks(installation string, books []kubeneuronv1alpha1.GPUP
 // Reconcile compiles CRD configuration, publishes an immutable configuration
 // snapshot, and converges the controller and agent workloads.
 func (r *KubeNeuronReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	result, err := r.reconcile(ctx, req)
+	var installation kubeneuronv1alpha1.KubeNeuron
+	var result ctrl.Result
+	err := r.Get(ctx, req.NamespacedName, &installation)
+	if err == nil {
+		result, err = r.reconcile(ctx, installation)
+	} else {
+		err = client.IgnoreNotFound(err)
+	}
 	if apierrors.IsConflict(err) {
 		// Optimistic-concurrency conflicts are the normal cost of cached
 		// reads with concurrent writers (kubelet status, GC, our own earlier
 		// write not yet reflected in the cache). They self-heal on the next
 		// pass; surfacing them as reconciler errors floods the error stream
 		// on slow clusters and trips log-based test gates. One that does
-		// not heal is logged once.
-		if r.countConflict(req.NamespacedName) == lastingConflictPasses {
+		// not heal is logged once and reported on the object we read.
+		if r.countConflict(req.NamespacedName, installation.UID) == lastingConflictPasses {
 			ctrl.LoggerFrom(ctx).Info("reconcile passes keep ending in a write conflict",
 				"installation", req.Name, "passes", lastingConflictPasses, "lastConflict", err.Error())
+			if installation.UID != "" {
+				r.event(&installation, corev1.EventTypeWarning, "ReconcileConflict",
+					"The operator could not apply a change because of a write conflict on 20 consecutive passes. It keeps retrying. Check the operator log for the last conflict.")
+			}
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
@@ -233,16 +244,27 @@ func (r *KubeNeuronReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return result, err
 }
 
+type conflictRun struct {
+	uid    types.UID
+	passes int
+}
+
 // countConflict adds a conflict to the installation's run and returns its
 // length.
-func (r *KubeNeuronReconciler) countConflict(key types.NamespacedName) int {
+func (r *KubeNeuronReconciler) countConflict(key types.NamespacedName, uid types.UID) int {
 	r.conflictsMu.Lock()
 	defer r.conflictsMu.Unlock()
 	if r.conflicts == nil {
-		r.conflicts = map[types.NamespacedName]int{}
+		r.conflicts = map[types.NamespacedName]conflictRun{}
 	}
-	r.conflicts[key]++
-	return r.conflicts[key]
+	run := r.conflicts[key]
+	if run.uid != uid {
+		// A new installation can reuse the name between two reads.
+		run = conflictRun{uid: uid}
+	}
+	run.passes++
+	r.conflicts[key] = run
+	return run.passes
 }
 
 // endConflicts ends the installation's run of conflicts.
@@ -252,11 +274,7 @@ func (r *KubeNeuronReconciler) endConflicts(key types.NamespacedName) {
 	delete(r.conflicts, key)
 }
 
-func (r *KubeNeuronReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var installation kubeneuronv1alpha1.KubeNeuron
-	if err := r.Get(ctx, req.NamespacedName, &installation); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
+func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kubeneuronv1alpha1.KubeNeuron) (ctrl.Result, error) {
 	if message := r.namespaceNotPermittedMessage(installation.Spec.Namespace); message != "" {
 		return ctrl.Result{}, r.updateNamespaceNotPermitted(ctx, &installation, message)
 	}

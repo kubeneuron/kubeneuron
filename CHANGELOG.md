@@ -24,6 +24,7 @@ API is `v1alpha1`.
 - The controller now logs `the workflow store had no recorded schema version; applied the full schema` when it opens a workflow store that has no recorded schema version, as on a database without the workflow tables, and applies the full schema. It logs this on a first installation too. Before, it did so without a log line. Checked in unit tests; not run on a cluster.
 
 - The controller now keeps a random ID in the workflow store and a copy of it on its Lease. When it starts or becomes leader and finds in the store another ID than the one on its Lease, it pauses automation, sends a `store_other` notice, and `GET /api/v1/pause` returns `store_other`; `kubeneuronctl status` and the control panel say why. Copies of the same store are not told apart, a store that has no ID yet is not reported, and nothing is compared while the controller runs; the operations page lists the limits. Checked in unit tests with a SQLite store and with a PostgreSQL 16 server, and rehearsed once on a local kind cluster with a SQLite store and one controller Pod.
+- A `Warning` Event with the reason `ReconcileConflict` for the KubeNeuron object, in the `default` namespace, when the operator could not apply a change because of a write conflict on 20 passes in a row. The operator keeps retrying and asks for the Event once for such a row; a pass without a conflict or a restart of the operator starts the count again. Before, only the operator log said so. Checked in unit tests; it has not run on a cluster.
 
 ### Changed
 
