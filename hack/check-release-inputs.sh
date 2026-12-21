@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Validate the 16 inputs before generating the checksum list and its signature.
+# Validate the 17 inputs before generating the checksum list and its signature.
 set -euo pipefail
 root=${1:?artifact directory required}
 version=${2:?release version required}
 expected=(images-dist/images.txt manifest-dist/install.sh
-  "manifest-dist/install-${version}.sh" "manifest-dist/kubeneuron-install-${version}.yaml")
+  "manifest-dist/install-${version}.sh" "manifest-dist/kubeneuron-install-${version}.yaml"
+  "manifest-dist/kubeneuron-operator-grants-policy-${version}.yaml")
 for arch in amd64 arm64; do
   for component in operator controller agent kubeneuronctl; do
     expected+=("images-dist/sbom-${component}-${version}-linux-${arch}.spdx.json")
@@ -34,7 +35,7 @@ shopt -s nullglob dotglob
 groups=("$root"/*)
 files=("$root"/*/*)
 if (( ${#groups[@]} != 3 || ${#files[@]} != ${#expected[@]} )); then
-  echo "Unexpected release inputs in $root; expected three artifacts containing 16 files." >&2
+  echo "Unexpected release inputs in $root; expected three artifacts containing 17 files." >&2
   exit 1
 fi
 

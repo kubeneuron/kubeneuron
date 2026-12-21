@@ -281,6 +281,10 @@ jobs:
           bash hack/stamp-installer.sh "$version" "$controller_digest" "$agent_digest" \
             deploy/install.sh "dist/install-${version}.sh"
           cp "dist/install-${version}.sh" dist/install.sh
+          # Not part of the manifest above: that one is applied to Kubernetes
+          # 1.29 as well, which does not serve this policy.
+          cp config/admission/operator_grants_policy.yaml \
+            "dist/kubeneuron-operator-grants-policy-${version}.yaml"
           # The Helm chart and the kustomize base pin their own image tag, and
           # this job used to sed the tag's version over them at release time.
           # That hid stale pins instead of fixing them: the tree at the tag

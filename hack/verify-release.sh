@@ -142,9 +142,15 @@ v1.0.0-rc.1)
 	blob_flags=(--bundle "$sums.sigstore.json")
 	;;
 esac
+# The first two release candidates were published without the policy file.
+policy_assets=()
+case "$TAG" in
+v1.0.0-rc.1 | v1.0.0-rc.2) ;;
+*) policy_assets=("$work/kubeneuron-operator-grants-policy-${TAG}.yaml") ;;
+esac
 shopt -s nullglob
 for f in "$work"/*; do
-	for asset in "${signature_assets[@]}"; do
+	for asset in "${signature_assets[@]}" ${policy_assets[@]+"${policy_assets[@]}"}; do
 		[[ $f != "$asset" ]] || continue 2
 	done
 	case "$(basename "$f")" in
@@ -195,6 +201,9 @@ require_one "installer script" "$work/install*.sh"
 require_one "checksum file" "$work/checksums-${TAG}.txt"
 for asset in "${signature_assets[@]}"; do
 	require_one "checksum signing material" "$asset"
+done
+for asset in ${policy_assets[@]+"${policy_assets[@]}"}; do
+	require_one "operator grants policy" "$asset"
 done
 
 # --- checksums cover everything and match -------------------------------------
