@@ -147,7 +147,10 @@ func (p *Provider) PlanRemoveFirst(ctx context.Context, instanceID, operation st
 // resize is returned as resizing first, which the caller records before it
 // is sent; its operation and location are recorded after. A recorded
 // operation is read back: one that failed is not sent again, and one that
-// cannot be read leaves the plan to the pool's final state.
+// cannot be read leaves the plan to the pool's final state. A group that no
+// longer lists the instance does not show it deleted: the plan goes on from
+// the delete only once Compute Engine no longer finds the instance, and
+// returns removefirst.InstanceNotDeleted, unchanged, until then.
 func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFirstPlan) (cloud.RemoveFirstPlan, error) {
 	if plan.Phase == cloud.RemoveFirstDone {
 		return plan, nil
@@ -257,6 +260,11 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 			return plan, &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting instance %s from node pool %s failed", old.name, pl.Name), Cause: err}
 		}
 		return plan, nil
+	}
+	// The group no longer lists the instance, which can have left it without
+	// being deleted.
+	if state, err := p.instanceState(ctx, old); err != nil || state.Remains() {
+		return plan, &removefirst.InstanceNotDeleted{State: state, Cause: err}
 	}
 	// The instance is gone: set the size back, if its zone is short.
 	evidence := EvidenceFinalState

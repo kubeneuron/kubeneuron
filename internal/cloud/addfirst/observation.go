@@ -58,7 +58,8 @@ const (
 	// NotRead: the provider does not read the instance apart from its pool.
 	NotRead InstanceState = ""
 	// Terminated: the cloud is deleting the instance, has deleted it, or
-	// knows no instance of that ID.
+	// knows no instance of that ID. Compute Engine calls a stopped instance
+	// terminated: that one is Stopped here.
 	Terminated InstanceState = "terminated"
 	// The states of an instance that is not terminated: it can still run and
 	// be billed.
@@ -67,6 +68,9 @@ const (
 	Stopping   InstanceState = "stopping"
 	Stopped    InstanceState = "stopped"
 	OtherState InstanceState = "in an unknown state"
+	// Ending: the cloud is stopping the instance or deleting it, and does not
+	// tell which. It is read again, and settles as one or the other.
+	Ending InstanceState = "being stopped or deleted"
 )
 
 // Remains reports whether the instance was read and is not terminated.

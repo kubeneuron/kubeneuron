@@ -4,14 +4,55 @@ package gcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
-var _ addfirst.Observer = (*Provider)(nil)
+var (
+	_ addfirst.Observer       = (*Provider)(nil)
+	_ addfirst.InstanceReader = (*Provider)(nil)
+)
+
+// PinnedInstanceState reads the pinned instance from Compute Engine: one that
+// was abandoned by its managed instance group still runs. See
+// addfirst.InstanceReader.
+func (p *Provider) PinnedInstanceState(ctx context.Context, s cloud.Successor) (addfirst.InstanceState, error) {
+	in, err := parseInstanceID(s.Instance)
+	if err != nil {
+		return addfirst.NotRead, err
+	}
+	return p.instanceState(ctx, in)
+}
+
+// instanceState reads in itself, not its group. Only Compute Engine's "not
+// found" for that instance is a deleted one: it keeps no record of a deleted
+// instance, and its TERMINATED is an instance that is stopped and still
+// there. STOPPING is the way to both.
+func (p *Provider) instanceState(ctx context.Context, in instance) (addfirst.InstanceState, error) {
+	v, err := p.api.Instance(ctx, in)
+	if errors.Is(err, errGone) {
+		return addfirst.Terminated, nil
+	}
+	if err != nil {
+		return addfirst.NotRead, &mutation.Failure{Reason: fmt.Sprintf("gcp: reading instance %s failed", in.name), Cause: err}
+	}
+	switch v.Status {
+	case "PROVISIONING", "STAGING", "PENDING":
+		return addfirst.Pending, nil
+	case "RUNNING":
+		return addfirst.Running, nil
+	case "PENDING_STOP", "STOPPING", "DEPROVISIONING":
+		return addfirst.Ending, nil
+	case "STOPPED", "TERMINATED":
+		return addfirst.Stopped, nil
+	}
+	return addfirst.OtherState, nil
+}
 
 // ObserveSuccessorReplacement reads from the instance group how far the
 // delete of the pinned instance has got; see addfirst.Observer.

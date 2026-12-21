@@ -85,6 +85,10 @@ type fakeGKE struct {
 	// The provider never reads it.
 	recorded int32
 	deleted  []string
+	// statuses are the states of instances that are not RUNNING.
+	statuses map[string]string
+	// instanceReads counts the reads of an instance.
+	instanceReads int
 	// now is GKE's clock: the start time of new operations.
 	now time.Time
 
@@ -127,6 +131,7 @@ func (f *fakeGKE) Cluster(context.Context) (cluster, error) {
 }
 
 func (f *fakeGKE) Instance(_ context.Context, in instance) (vm, error) {
+	f.instanceReads++
 	if len(f.instanceErrs) > 0 {
 		err := f.instanceErrs[0]
 		f.instanceErrs = f.instanceErrs[1:]
@@ -137,7 +142,22 @@ func (f *fakeGKE) Instance(_ context.Context, in instance) (vm, error) {
 	if slices.Contains(f.deleted, in.name) {
 		return vm{}, errGone
 	}
-	return vm{Labels: f.labels, Maintenance: f.maintenance}, nil
+	status := "RUNNING"
+	if s, ok := f.statuses[in.name]; ok {
+		status = s
+	}
+	return vm{Labels: f.labels, Status: status, Maintenance: f.maintenance}, nil
+}
+
+// leave takes the instance out of its group and leaves it in Compute Engine,
+// as gcloud's abandon-instances does: the group's size falls by one.
+func (f *fakeGKE) leave(name string) {
+	for _, g := range f.groups {
+		if n := len(g.members); n > 0 {
+			g.members = slices.DeleteFunc(g.members, func(m member) bool { return m.Name == name })
+			g.target -= int32(n - len(g.members))
+		}
+	}
 }
 
 func (f *fakeGKE) Group(_ context.Context, ref groupRef) (group, error) {

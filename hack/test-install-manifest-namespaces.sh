@@ -254,12 +254,13 @@ PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-ch
 [[ -s $UNINSTALL_MUTATIONS && $(grep -c 'WARNING' "$tmp/skipped.err") == 1 ]]
 grep -Fq 'waiting for the operator: inc-42 (add-first, pool gpu), inc-43 (remove-first, pool gpu-b), inc-44 (add-first). This uninstall leaves their cloud changes without a record.' "$tmp/skipped.err"
 grep -Fq 'the successor, an extra node that is billed, and on AKS the kubeneuron-successor tag.' "$tmp/skipped.err"
-grep -Fq 'on AKS keep the kubeneuron-replacing tag. Check each of these pools with your cloud provider, as described in step 1 of "Remove an installation and keep its data" in docs/uninstall.md.' "$tmp/skipped.err"
+grep -Fq 'on AKS keep the kubeneuron-replacing tag. On GKE the old machine can also still exist and be billed when its group no longer lists it. Check each of these pools with your cloud provider, as described in step 1 of "Remove an installation and keep its data" in docs/uninstall.md.' "$tmp/skipped.err"
 if grep -Eq 'sub-1|rm -rf|az aks|inc-45' "$tmp/skipped" "$tmp/skipped.err"; then exit 1; fi
 echo '[{"id":"inc-43","remove_first":{"pool":"gpu-b"}}]' >"$INCIDENT_LIST"
 PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check >"$tmp/skipped" 2>"$tmp/skipped.err"
 grep -Fq 'waiting for the operator: inc-43 (remove-first, pool gpu-b).' "$tmp/skipped.err"
-if grep -Fq 'kubeneuron-successor' "$tmp/skipped.err"; then exit 1; fi
+grep -Fq 'On GKE the old machine can also still exist and be billed when its group no longer lists it.' "$tmp/skipped.err"
+if grep -Eq 'kubeneuron-successor|On AWS and GKE' "$tmp/skipped.err"; then exit 1; fi
 
 # A Node with the whole identity of a machine an incident's replacement
 # deleted gets no command to return it to service; one that changed does.
@@ -289,7 +290,8 @@ if INCIDENT_LIST="$tmp/detached-incidents" NODE_LIST="$tmp/detached-nodes" PATH=
 grep -Fq 'waiting for the operator: inc-56.' "$tmp/detached"
 INCIDENT_LIST="$tmp/detached-incidents" NODE_LIST="$tmp/detached-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check >"$tmp/detached" 2>"$tmp/detached.err"
 grep -Fq 'waiting for the operator: inc-56 (add-first, pool gpu).' "$tmp/detached.err"
-grep -Fq 'On AWS the old machine can also still be running and billed when its Auto Scaling group no longer lists it.' "$tmp/detached.err"
+grep -Fq 'On AWS and GKE the old machine can also still exist and be billed when its group no longer lists it.' "$tmp/detached.err"
+if grep -Fq 'After remove-first' "$tmp/detached.err"; then exit 1; fi
 grep -Fq 'on their own: gone (incident inc-50), drained (incident inc-53), resized (incident inc-54). If' "$tmp/detached"
 grep -Fxq 'kubectl uncordon detached' "$tmp/detached"
 

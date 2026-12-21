@@ -65,10 +65,13 @@ var errOldInstanceUnread = errors.New("the state of the old machine, which its p
 
 // oldInstanceRemains is the error of a replacement whose old machine left its
 // pool and is not terminated.
-type oldInstanceRemains struct{ state addfirst.InstanceState }
+type oldInstanceRemains struct {
+	state addfirst.InstanceState
+	gone  string // the cloud's word for a machine that is no more
+}
 
 func (e oldInstanceRemains) Error() string {
-	return "the pool no longer lists the old machine, and it is not terminated: it is " + string(e.state)
+	return "the pool no longer lists the old machine, and it is not " + e.gone + ": it is " + string(e.state)
 }
 
 // checkOldInstance returns nil once the old machine, which its pool no longer
@@ -86,7 +89,10 @@ func (c *Controller) checkOldInstance(ctx context.Context, inc *types.Incident) 
 		return errOldInstanceUnread
 	}
 	if state.Remains() {
-		return oldInstanceRemains{state}
+		if onComputeEngine(inc) {
+			return oldInstanceRemains{state, "deleted"}
+		}
+		return oldInstanceRemains{state, "terminated"}
 	}
 	return nil
 }
@@ -99,6 +105,14 @@ func oldInstanceHandover(inc *types.Incident, err error, overdue bool) (handover
 	rec := inc.Successor
 	var remains oldInstanceRemains
 	var what string
+	if left := errors.As(err, &remains); onComputeEngine(inc) && (left || errors.Is(err, errOldInstanceUnread)) {
+		what, ok := computeEngineOldMachine(inc.Target.Node, rec.Pool, remains.state, overdue)
+		return handover{
+			What:    what + fmt.Sprintf(" The new node %s was kept.", rec.Node),
+			Check:   "Find the old machine with your cloud provider, and delete it if nothing needs it. Then run",
+			Command: settlementCommand(inc.ID),
+		}, ok
+	}
 	switch {
 	case errors.As(err, &remains):
 		what = fmt.Sprintf("Pool %s no longer lists the old machine of node %s, but the machine is not terminated: the cloud provider shows it as %s.", rec.Pool, inc.Target.Node, remains.state)

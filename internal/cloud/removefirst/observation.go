@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -47,6 +48,33 @@ var (
 	ErrUnequalZones = errors.New("zones have different sizes")
 	ErrChangedZones = errors.New("pool zones changed")
 )
+
+// InstanceNotDeleted is the error of a plan past its delete whose pool no
+// longer lists the instance, while the cloud does not show it deleted. State
+// is what the cloud shows, or addfirst.NotRead when reading the instance
+// failed with Cause. The caller continues the plan again while State is
+// NotRead or addfirst.Ending; any other state needs an operator.
+type InstanceNotDeleted struct {
+	State addfirst.InstanceState
+	Cause error
+}
+
+func (e *InstanceNotDeleted) Error() string {
+	if e.State == addfirst.NotRead {
+		return "the state of the old machine, which its pool no longer lists, could not be read"
+	}
+	return "the pool no longer lists the old machine, and it is not deleted: it is " + string(e.State)
+}
+
+func (e *InstanceNotDeleted) Unwrap() error {
+	if e.State.Remains() && e.State != addfirst.Ending {
+		return cloud.ErrNeedsOperator
+	}
+	return e.Cause
+}
+
+// KubeNeuronText marks the error's text as KubeNeuron's own (owntext.Own).
+func (e *InstanceNotDeleted) KubeNeuronText() {}
 
 type Observation string
 

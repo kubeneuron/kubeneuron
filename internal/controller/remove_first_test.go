@@ -39,8 +39,11 @@ type plannedPlatform struct {
 	// loseDelete / loseResize fail the answer of the next call, which is
 	// made; needsOperator fails the next resize for good.
 	loseDelete, loseResize, needsOperator, poolGone bool
-	planErr, recheckErr, resizeErr, sizeErr         error
-	deletes, resizes                                map[string]int
+	// left is what the cloud shows of an instance that left the pool without
+	// being deleted; nil once it is deleted.
+	left                                    *removefirst.InstanceNotDeleted
+	planErr, recheckErr, resizeErr, sizeErr error
+	deletes, resizes                        map[string]int
 	// plans counts the plans asked for, by operation.
 	plans map[string]int
 	// atDelete runs before each delete is sent.
@@ -100,6 +103,9 @@ func (p *plannedPlatform) ContinueRemoveFirst(_ context.Context, _ cloud.NodeIde
 		return plan, nil
 	}
 	defer p.pmu.Unlock()
+	if p.left != nil {
+		return plan, p.left
+	}
 	if p.size >= p.before {
 		plan.Phase = cloud.RemoveFirstDone
 		if plan.State["operation"] == "" {

@@ -96,6 +96,8 @@ type member struct {
 // vm is what this package reads from a Compute Engine instance.
 type vm struct {
 	Labels map[string]string
+	// Status is Compute Engine's name for the instance's state, as RUNNING.
+	Status string
 	// Maintenance is the instance's upcoming host maintenance, if any.
 	Maintenance string
 }
@@ -208,7 +210,7 @@ func (a *sdkAPI) Instance(ctx context.Context, in instance) (vm, error) {
 	if err != nil {
 		return vm{}, err
 	}
-	v := vm{Labels: out.GetLabels()}
+	v := vm{Labels: out.GetLabels(), Status: out.GetStatus()}
 	if m := out.GetResourceStatus().GetUpcomingMaintenance(); m != nil {
 		v.Maintenance = strings.TrimSpace(m.GetType() + " " + m.GetWindowStartTime())
 		if v.Maintenance == "" {

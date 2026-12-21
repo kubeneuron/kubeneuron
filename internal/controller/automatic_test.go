@@ -73,12 +73,17 @@ type autoCloudPlatform struct {
 	platform.Platform
 	ineligible     string // non-empty: the provider's reason recovery is unavailable
 	recycleRefused bool
+	gce            bool // the nodes are Compute Engine instances, not EC2 ones
 }
 
 func (p *autoCloudPlatform) Name() string { return "auto-cloud-test" }
 func (p *autoCloudPlatform) CloudNode(_ context.Context, node string) (cloud.NodeRef, error) {
+	id := "aws:///zone/i-" + node
+	if p.gce {
+		id = "gce://project/zone/i-" + node
+	}
 	return cloud.NodeRef{Identity: cloud.NodeIdentity{Node: node, NodeUID: "uid-" + node,
-		ProviderID: "aws:///zone/i-" + node, InstanceID: "i-" + node, BootID: "boot-" + node}}, nil
+		ProviderID: id, InstanceID: "i-" + node, BootID: "boot-" + node}}, nil
 }
 func (p *autoCloudPlatform) RecoveryEligibility(_ context.Context, pin cloud.NodeIdentity) (cloud.RecoveryEligibility, error) {
 	return cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairOff, ReplaceAllowed: p.ineligible == "",

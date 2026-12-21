@@ -306,7 +306,24 @@ func (c *Controller) continueRemoveFirst(ctx context.Context, inc *types.Inciden
 			return errors.Join(err, serr)
 		}
 	}
+	var left *removefirst.InstanceNotDeleted
 	switch {
+	case errors.As(err, &left):
+		what, ok := computeEngineOldMachine(inc.Target.Node, rec.Pool, left.State, time.Since(rec.PlannedAt) > removeFirstDeadline)
+		if !ok {
+			return err
+		}
+		c.log.Warn("remove-first plan needs an operator", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"),
+			"operation", rec.Operation, "err", stepLogError(err))
+		if rec.Phase == cloud.RemoveFirstDeleting {
+			what += " KubeNeuron did not set the size of the pool back."
+		}
+		return c.parkWithHandover(ctx, inc, handover{
+			What: what,
+			Check: fmt.Sprintf("Find the old machine with your cloud provider, and delete it if nothing needs it. Check the size of the pool; if it is one node short, set it back to %s. Then run",
+				c.plannedPoolSize(ctx, inc)),
+			Command: settlementCommand(inc.ID),
+		})
 	case errors.Is(err, cloud.ErrRemoveFirstUnavailable) && rec.Phase == cloud.RemoveFirstPlanned:
 		// Log the provider response without copying it to the audit.
 		c.log.Warn("remove-first plan unavailable", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))

@@ -88,3 +88,40 @@ func TestDeleteInstancesRefusesOnlyTheRequest(t *testing.T) {
 		})
 	}
 }
+
+// Only a 404 is an instance that is no more; its state is the one Compute
+// Engine gives, and any other answer is an error.
+func TestInstanceReadsTheState(t *testing.T) {
+	for _, tc := range []struct {
+		answer int
+		status string
+		gone   bool
+	}{
+		{answer: http.StatusOK, status: "TERMINATED"},
+		{answer: http.StatusNotFound, gone: true},
+		{answer: http.StatusForbidden},
+		{answer: http.StatusBadRequest},
+	} {
+		t.Run(http.StatusText(tc.answer), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.answer)
+				if tc.answer == http.StatusOK {
+					_, _ = fmt.Fprintf(w, `{"name":"x","status":%q}`, tc.status)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"error":{"code":%d,"message":"answer %d"}}`, tc.answer, tc.answer)
+			}))
+			defer srv.Close()
+			instances, err := compute.NewInstancesRESTClient(t.Context(), option.WithEndpoint(srv.URL), option.WithHTTPClient(srv.Client()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = instances.Close() }()
+			got, err := (&sdkAPI{instances: instances}).Instance(t.Context(), instance{project: testProject, zone: testZone, name: "x"})
+			if got.Status != tc.status || (err == nil) != (tc.answer == http.StatusOK) || errors.Is(err, errGone) != tc.gone {
+				t.Fatalf("state %q, %v; want %q, gone %t", got.Status, err, tc.status, tc.gone)
+			}
+		})
+	}
+}

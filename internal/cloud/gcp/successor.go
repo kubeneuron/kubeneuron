@@ -256,7 +256,7 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 		_, listed := memberNamed(members, old.name)
 		switch obs := replacementObservation(s, g, gr, members); {
 		case obs == addfirst.Settled:
-			return fmt.Errorf("gcp: instance %s of operation %s was deleted from node pool %s, and successor %s serves in its place: %w: %w", old.name, s.Operation, pl.Name, s.ProviderID, cloud.ErrNeedsOperator, addfirst.ErrOldInstanceGone)
+			return fmt.Errorf("gcp: node pool %s no longer lists instance %s of operation %s, and successor %s serves in its place: %w: %w", pl.Name, old.name, s.Operation, s.ProviderID, cloud.ErrNeedsOperator, addfirst.ErrOldInstanceGone)
 		case obs == addfirst.Deleting || !listed:
 			return fmt.Errorf("gcp: instance %s of operation %s is gone or being deleted from node pool %s, so successor %s stays: %w", old.name, s.Operation, pl.Name, s.ProviderID, cloud.ErrNeedsOperator)
 		}

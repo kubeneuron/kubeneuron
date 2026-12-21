@@ -105,7 +105,36 @@ The phases are those of [Add-first replacement](playbook-authoring.md#add-first-
    operator.
 4. **Replace.** After the successor's node is ready and the old node is
    drained, KubeNeuron deletes only the old instance, which brings the pool
-   back to its size.
+   back to its size. When the instance group no longer lists the old
+   instance, KubeNeuron reads the instance from Compute Engine before it ends
+   the replacement. It ends the replacement as replaced without this read
+   only right after Compute Engine accepted KubeNeuron's own delete of the
+   instance. An instance that was abandoned by its group is no longer listed
+   and can still run and be billed. Only the answer that Compute Engine finds
+   no such instance counts as deleted: the replacement then ends as replaced.
+   When Compute Engine shows the instance as running, as being created, as
+   stopped (`TERMINATED` in Compute Engine means stopped, and its disks can
+   still be billed) or in a state KubeNeuron does not know, the replacement
+   is left to an operator with the outcome `needs-operator`. While Compute
+   Engine shows the instance as being stopped or deleted, and while
+   KubeNeuron cannot read it, KubeNeuron reads again, and after an hour it
+   leaves the replacement to an operator in the same way. The hand-over says
+   what KubeNeuron found and that the new node was kept. While the incident
+   waits for this replacement, the incident goes to an operator, and
+   `kubeneuronctl incidents show`, the panel and, where a channel is set up,
+   the notification carry the hand-over. When the incident has already ended
+   or has gone on to another attempt, the incident does not change: the
+   record of the replacement gets the outcome, and the text is sent as a
+   notification of its own. When a replacement is cancelled after the new
+   node was added, the hand-over says that the old machine was deleted only
+   after KubeNeuron has read the instance from Compute Engine once and
+   Compute Engine found no such instance. When that read shows the instance,
+   or fails, the hand-over says that instead, at once and without the hour of
+   reads. KubeNeuron does not delete the old instance on this path. Find it
+   in Compute Engine, delete it if nothing needs it, and then run the command
+   the hand-over prints. The read is by the instance's name: a different
+   instance with the same name in the same zone counts as the old one, and
+   the replacement is left to an operator.
 
 When the replacement is abandoned, KubeNeuron deletes only the successor (if
 nothing but DaemonSet and static (mirror) pods runs on it), by name, whether
@@ -178,7 +207,8 @@ calls, or a call whose answer is lost, still ends with the size set back, or wit
    that the delete is about to be sent, and deletes the instance by name. A
    resent delete carries the same request ID, so Compute Engine runs it
    once.
-3. **Resizing.** Once the instance is gone, KubeNeuron records that the
+3. **Resizing.** Once the instance group no longer lists the instance and
+   Compute Engine finds no instance of that name, KubeNeuron records that the
    resize is about to be sent, then sets the pool's node count back to the
    planned count through GKE (`setSize`), only while the node's zone is
    below it, every other zone is at it, and no other GKE operation runs on
@@ -192,6 +222,28 @@ calls, or a call whose answer is lost, still ends with the size set back, or wit
    recorded operation could not be read, or its name was never received,
    the plan ends on the zone sizes alone, and the audit trail says
    `confirmed by the pool's final state, not by the cloud operation`.
+
+Each time the instance group no longer lists the old instance, KubeNeuron
+reads the instance from Compute Engine, before the size is set back and
+again before the plan ends. Only the answer that Compute Engine finds no
+such instance counts as deleted. When Compute Engine shows the instance as
+running, as being created, as stopped (`TERMINATED` in Compute Engine means
+stopped, and its disks can still be billed) or in a state KubeNeuron does
+not know, the plan ends as needs-operator. While Compute Engine shows the
+instance as being stopped or deleted, and while KubeNeuron cannot read it,
+KubeNeuron reads again, and after an hour the plan ends as needs-operator in
+the same way. When this happens before the resize, KubeNeuron does not set
+the size back, and the pool can stay one node short until an operator acts;
+the hand-over says so. While the incident waits for this plan, the incident
+goes to an operator, and `kubeneuronctl incidents show`, the panel and,
+where a channel is set up, the notification carry the hand-over. When the
+incident has already ended, the incident does not change: the record of the
+plan gets the outcome, and the audit trail holds the text. KubeNeuron does
+not delete the old instance on this path. Find it in Compute Engine, delete
+it if nothing needs it, check the size of the pool, and then run the command
+the hand-over prints. The read is by the instance's name: a different
+instance with the same name in the same zone counts as the old one, and the
+plan ends as needs-operator.
 
 When the node's zonal group has up to 100 instances, the plan also records
 them before the delete. If exactly one instance is new once the

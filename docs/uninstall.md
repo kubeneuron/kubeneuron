@@ -53,6 +53,9 @@ kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE
    On AWS, when the hand-over of an add-first replacement says that the old
    machine may still be running, find it in EC2 and terminate it if nothing
    needs it.
+   On GKE, when the hand-over of a replacement says that the old machine may
+   still be billed, find it in Compute Engine and delete it if nothing needs
+   it; after remove-first, check the size of the pool too.
    Once you verify that the operation completed or was canceled, run the printed
    command with your findings:
    `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you found>"`.
