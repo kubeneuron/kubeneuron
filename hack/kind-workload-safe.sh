@@ -749,6 +749,28 @@ wait_until() {
 	fail "timed out after ${TIMEOUT_SECONDS}s waiting for $desc"
 }
 
+# wait_controller_serving waits until the controller Deployment has finished
+# its rollout (Recreate: the old Pod is gone, the new one available) and its
+# Service has a ready endpoint. The tls integration suite ends by switching the
+# root to operator-issued TLS, and the operator then restarts the controller:
+# for up to about a minute after that suite there is no Pod behind the Service,
+# and a port-forward started then allocates no port.
+wait_controller_serving() {
+	local deployment="${ROOT_NAME}-controller" rollout='' ready=0
+	local start=$SECONDS end=$((SECONDS + TIMEOUT_SECONDS))
+	while ((SECONDS < end)); do
+		rollout=$(kc -n "$ROOT_NAMESPACE" rollout status "deployment/$deployment" --timeout=1s 2>&1) || true
+		ready=$(kc -n "$ROOT_NAMESPACE" get endpointslices -l "kubernetes.io/service-name=$deployment" -o json 2>/dev/null |
+			"$JQ_BIN" '[.items[].endpoints[]? | select(.conditions.ready == true)] | length' 2>/dev/null) || ready=0
+		if [[ $rollout == *"successfully rolled out"* ]] && ((${ready:-0} > 0)); then
+			note "controller $deployment serving: rollout finished, ${ready} ready endpoint(s), after $((SECONDS - start))s"
+			return 0
+		fi
+		sleep 3
+	done
+	fail "controller $ROOT_NAMESPACE/$deployment is not serving after ${TIMEOUT_SECONDS}s (rollout: ${rollout//$'\n'/; }; ready endpoints: ${ready:-0}). After the tls integration suite the operator restarts the controller; if no new Pod becomes Ready, look at its Pods and events"
+}
+
 work_dir=
 pf_pid=
 public_port=
@@ -1139,6 +1161,7 @@ run_cluster() {
 	saved_safety=$(kc get kubeneuron "$ROOT_NAME" -o json | "$JQ_BIN" -c '.spec.safety // null')
 
 	# The controller API, through a port-forward, before anything is changed.
+	wait_controller_serving
 	# kubectl runs directly, not through kc: a function sent to the background
 	# runs in a subshell, $! names that subshell, and the kill in cleanup would
 	# leave kubectl itself running.
