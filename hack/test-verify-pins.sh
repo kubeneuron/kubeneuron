@@ -161,4 +161,79 @@ reset_tree
 printf '    - uses: ./.github/actions/other\n' >>"$work/.github/actions/setup/action.yml"
 check >/dev/null 2>&1 || fail "a local action called from a composite action is rejected"
 
+# An image this repository builds is told by the reference, not by the rest
+# of the line: a path under another owner or a word in a comment skips
+# nothing; a bare local name passes.
+foreign=docker.io/someone/kubeneuron-agent:v1
+reset_tree
+printf 'spec:\n  image: %s\n' "$foreign" >"$work/deploy/x.yaml"
+expect_fail "an image of this repository's name under another owner" deploy/x.yaml:2
+
+reset_tree
+printf 'spec:\n  image: %s # kubeneuron-agent\n' "$registry" >"$work/deploy/x.yaml"
+expect_fail "an image by tag with kubeneuron- in a comment" deploy/x.yaml:2
+
+local_image=kubeneuron-build-check:ci
+reset_tree
+printf '    - shell: bash\n      run: docker run --rm %s\n' "$local_image" >>"$work/.github/actions/setup/action.yml"
+check >/dev/null 2>&1 || fail "a local image this repository builds is rejected"
+
+kind_image=kindest/node:v1.35.0
+reset_tree
+printf 'docker pull %s\n' "$kind_image" >"$work/hack/kind.sh"
+expect_fail "a kind node image by tag in hack/" hack/kind.sh:1
+
+reset_tree
+printf 'spec:\n  image: kubeneuron-mirror.example.com/%s\n' "$registry" >"$work/deploy/x.yaml"
+expect_fail "an image by tag from a registry whose name starts with kubeneuron-" deploy/x.yaml:2
+
+reset_tree
+printf '    - shell: bash\n      run: docker run --rm -v kubeneuron-cache:data %s\n' "$registry" >>"$work/.github/actions/setup/action.yml"
+expect_fail "an image by tag after a volume named kubeneuron-" .github/actions/setup/action.yml:8
+
+# The repository form: a tag before its repository, the flow form, more than
+# one space after a list dash; a key of the next list item is not the
+# image's; a Helm chart source is not an image.
+reset_tree
+printf 'other:\n  tag: "16"\n  repository: docker.io/library/postgres\n' >>"$work/deploy/values.yaml"
+expect_fail "a tag before its repository in deploy/" deploy/values.yaml:14
+
+reset_tree
+printf 'other: {repository: docker.io/library/postgres, tag: "16"}\n' >>"$work/deploy/values.yaml"
+expect_fail "an image by tag in the flow form in deploy/" deploy/values.yaml:13
+
+reset_tree
+printf 'other: {repository: docker.io/library/postgres, tag: "16@%s"}\n' "$digest" >>"$work/deploy/values.yaml"
+check >/dev/null 2>&1 || fail "an image by digest in the flow form is rejected"
+
+reset_tree
+printf 'items:\n  -   repository: docker.io/library/postgres\n      tag: "16"\n' >>"$work/deploy/values.yaml"
+expect_fail "an image by tag after a list dash and spaces in deploy/" deploy/values.yaml:15
+
+reset_tree
+printf 'items:\n  - repository: docker.io/library/postgres\n    tag: "16@%s"\n  - name: other\n    tag: v1\n' "$digest" >>"$work/deploy/values.yaml"
+check >/dev/null 2>&1 || fail "a tag in the next list item is taken for the image's"
+
+reset_tree
+printf 'dependencies:\n  - name: chart\n    version: 1.2.3\n    repository: https://charts.example.com\n' >>"$work/deploy/values.yaml"
+check >/dev/null 2>&1 || fail "a Helm chart source is taken for an image"
+
+# An image with no tag at all, unless a repository key beside it makes the
+# name a split one (as the NVIDIA values above).
+reset_tree
+printf 'spec:\n  image: postgres\nnext: 1\n' >"$work/deploy/x.yaml"
+expect_fail "an image with no tag in deploy/" deploy/x.yaml:2
+
+reset_tree
+printf 'items:\n  - image: postgres\n  - name: other\n' >"$work/deploy/x.yaml"
+expect_fail "an image with no tag in a list item in deploy/" deploy/x.yaml:2
+
+reset_tree
+printf 'spec:\n  image: postgres\n' >"$work/deploy/x.yaml"
+expect_fail "an image with no tag on the last line in deploy/" deploy/x.yaml:2
+
+reset_tree
+printf 'spec:\n  image: postgres\n  repository: docker.io/library\n  tag: "16@%s"\n' "$digest" >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "a split image name with a repository key is rejected"
+
 echo "verify-pins: OK (pinned tree passes; unpinned actions and images fail in workflows, composite actions and deploy/)"

@@ -157,18 +157,25 @@ in every tracked file: only the Docker Hub image, as
 (`README.md`, `config/`, `configs/`, `deploy/`, `docs/`, `examples/`).
 In every tracked file under `deploy/` it also fails on an image named by
 tag without a digest. This is a pattern check on the forms this tree
-uses, not a YAML parser. It reads two forms: an image reference on one
-line (`image:`, `--image=`, `FROM`, `docker run`, `docker pull`), and, in
-a YAML file, a `repository:` key followed by a `tag:` or `version:` key at
-the same indent. Skipped on one line: comment lines, and a line that
-names an image this repository builds (`kubeneuron-…`,
-`ghcr.io/kubeneuron/…`) or the `dcgm-fixture` test image. Skipped in the
-`repository:` form: the images under `ghcr.io/kubeneuron/` and
-`nvcr.io/nvidia/`; the dependency profile's lock file is not read in that
-form, and a unit test compares its digests with the profile's manifests.
-Among the forms it does not catch: an image named with no tag, a `tag:`
-before its `repository:`, and the flow form
-(`{repository: …, tag: …}`). The workflow
+uses, not a YAML parser. It reads an image reference on one line
+(`image:`, `--image=`, `FROM`, `docker run`, `docker pull`). In the YAML
+files under `deploy/` it also reads a `repository:` key with a `tag:` or
+`version:` key in the same mapping, in either order, in block form or in
+the flow form on one line (`{repository: …, tag: …}`), and it fails on
+an `image:` key that names an image with no tag, unless a `repository:`
+key in the same mapping makes it part of a split name. Skipped: comment
+lines, and an image this repository builds, told by the reference
+itself and not by the rest of the line: `ghcr.io/kubeneuron/…`, or a
+local name (`kubeneuron-…`, `dcgm-fixture`) with no registry or path in
+front of it. In the `repository:` forms only `ghcr.io/kubeneuron/…` is
+taken as such an image, and a value that holds `://` is skipped as a
+chart source. The images under `nvcr.io/nvidia/` are skipped in the
+`repository:` forms and in the no-tag check, not on one line. The
+dependency profile's lock file is not read in the `repository:` forms
+or in the no-tag check; a unit test compares its digests with the
+profile's manifests. Among the forms it does not catch: an empty
+`tag:`, an image named with no tag outside those YAML files (BusyBox
+apart), and a reference in JSON (`"image":`). The workflow
 `.github/workflows/image-freshness.yaml` runs `make check-image-freshness`
 every Monday and when started by hand; it reports a newer tag or a failed
 lookup in its log and job summary, changes nothing, and does not fail on

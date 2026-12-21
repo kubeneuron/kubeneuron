@@ -45,26 +45,38 @@ done < <(git ls-files -- deploy)
 # Images: image: / --image= / FROM / docker run|pull <ref> with a tag and no digest.
 # The name holds a letter, so a port mapping (-p 5000:5000) is not taken for one.
 ref='[a-z0-9._/-]*[a-z][a-z0-9._/-]*:[A-Za-z0-9._-]+'
-# A comment line and a line that names an image this repository builds are
-# skipped; the line is read without the path, so a file's name skips nothing.
-own='(kubeneuron-[a-z]+|ghcr\.io/kubeneuron/|dcgm-fixture|kindest/node:[^@]*\$)'
+inline="(image:[[:space:]]*[\"']?|--image[= ]|^FROM[[:space:]]+(--platform=[^[:space:]]+[[:space:]]+)?|docker (run|pull)([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+)${ref}([[:space:]\"']|\$)"
+# Comment lines are skipped. An image this repository builds is skipped by
+# the reference itself, not by the rest of the line: one released under
+# ghcr.io/kubeneuron/, or a local name (kubeneuron-*, dcgm-fixture) with no
+# registry or path in front of it.
+own='^(ghcr\.io/kubeneuron/|(kubeneuron-[a-z][a-z0-9-]*|dcgm-fixture):)'
+at_end="(${ref})[[:space:]\"']?\$"
 while IFS= read -r hit; do
 	line=${hit#*:*:}
 	[[ $line =~ ^[[:space:]]*# ]] && continue
-	[[ $line =~ $own ]] && continue
-	bad "image without a digest (pin name:tag@sha256:...): $hit"
-done < <(grep -HnIE "(image:[[:space:]]*[\"']?|--image[= ]|^FROM[[:space:]]+(--platform=[^[:space:]]+[[:space:]]+)?|docker (run|pull)([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+)${ref}([[:space:]\"']|$)" \
-	"${workflows[@]}" build/Dockerfile hack/*.sh ${deploy[@]+"${deploy[@]}"} |
-	grep -vE "${ref}@sha256:[0-9a-f]{64}" || true)
+	while IFS= read -r m; do
+		[[ $m =~ $at_end ]] || continue
+		[[ ${BASH_REMATCH[1]} =~ $own ]] && continue
+		bad "image without a digest (pin name:tag@sha256:...): $hit"
+		break
+	done < <(grep -oE "$inline" <<<"$line" || true)
+done < <(grep -HnIE "$inline" "${workflows[@]}" build/Dockerfile hack/*.sh ${deploy[@]+"${deploy[@]}"} || true)
 
 # Images in deploy/ as Helm values and custom resources name them: a
-# repository: key with a tag: (or version:) key beside it, which must carry
-# the digest (tag: vX.Y.Z@sha256:...). Not checked: the NVIDIA images, which
-# stay tag only for now; this repository's own images; and the lock, which
-# keeps the digest in a key of its own and which
-# internal/depprofile/pins_test.go ties to the manifests.
-while IFS= read -r hit; do
-	bad "image without a digest (pin tag: <tag>@sha256:...): $hit"
+# repository: key and a tag: (or version:) key in the same mapping, in either
+# order, in block or flow form ({repository: ..., tag: ...}); the tag must
+# carry the digest (tag: vX.Y.Z@sha256:...). An image: key that names an
+# image with no tag at all fails too, unless a repository: key beside it makes
+# it part of a split name. Not checked: the NVIDIA images, which stay tag only
+# for now; this repository's own images; and the lock, which keeps the digest
+# in a key of its own and which internal/depprofile/pins_test.go ties to the
+# manifests.
+while IFS=$'\t' read -r kind hit; do
+	case $kind in
+	tag) bad "image without a digest (pin tag: <tag>@sha256:...): $hit" ;;
+	*) bad "image without a tag and digest (pin name:tag@sha256:...): $hit" ;;
+	esac
 done < <(for f in ${deploy[@]+"${deploy[@]}"}; do
 	case $f in
 	*.yaml | *.yml) ;;
@@ -72,20 +84,86 @@ done < <(for f in ${deploy[@]+"${deploy[@]}"}; do
 	esac
 	[[ $f == deploy/kubernetes/dependencies/versions.lock.yaml ]] && continue
 	awk -v f="$f" '
-		/^[[:space:]]*(#|$)/ { next }
-		{ match($0, /^[[:space:]]*(- )?/); indent = RLENGTH }
-		repo != "" && indent < at { repo = "" }
-		match($0, /^[[:space:]]*(- )?repository:[[:space:]]*/) {
-			repo = substr($0, RLENGTH + 1); sub(/[[:space:]]+#.*/, "", repo); gsub(/["\047]/, "", repo); at = indent
-			next
+		function clean(v) {
+			sub(/[[:space:]]+#.*/, "", v); gsub(/["\047]/, "", v); sub(/[[:space:]]+$/, "", v)
+			return v
 		}
-		repo != "" && indent == at && match($0, /^[[:space:]]*(- )?(tag|version):[[:space:]]*/) {
-			v = substr($0, RLENGTH + 1); sub(/[[:space:]]+#.*/, "", v); gsub(/["\047]/, "", v)
+		# A Helm chart source (https://, oci://) is not an image.
+		function exempt(r) {
+			return r ~ /^nvcr\.io\/nvidia(\/|$)/ || r ~ /^ghcr\.io\/kubeneuron\// || r ~ /:\/\//
+		}
+		function check(r, v, n,   pinned) {
 			# The length is tested apart: older mawk has no {n} intervals.
 			pinned = v ~ /@sha256:[0-9a-f]+$/ && length(v) - index(v, "@sha256:") - 7 == 64
-			if (!pinned && repo !~ /^nvcr\.io\/nvidia(\/|$)/ && repo !~ /^ghcr\.io\/kubeneuron\//)
-				print f ":" NR ": " repo " " v
-		}' "$f"
+			if (!pinned && !exempt(r))
+				print "tag\t" f ":" n ": " r " " v
+		}
+		# Leaving the mapping at indent i: an image named without a tag and
+		# with no repository key beside it is reported.
+		function leave(i) {
+			if (I[i] != "")
+				print "untagged\t" f ":" IN[i] ": " I[i]
+			R[i] = ""; T[i] = ""; I[i] = ""
+		}
+		function leave_above(d,   i) {
+			for (i = d + 1; i <= top; i++)
+				leave(i)
+			if (top > d)
+				top = d
+		}
+		/^[[:space:]]*(#|$)/ { next }
+		{
+			match($0, /^[[:space:]]*(-[[:space:]]+)?/); d = RLENGTH; kv = substr($0, d + 1)
+			leave_above(d)
+			# A list item starts a new mapping at its own indent.
+			if ($0 ~ /^[[:space:]]*-[[:space:]]/)
+				leave(d)
+			if (d > top)
+				top = d
+			# Flow form: {repository: ..., tag: ...} anywhere on the line.
+			s = $0; sub(/[[:space:]]+#.*/, "", s)
+			while (match(s, /\{[^{}]*\}/)) {
+				n = split(substr(s, RSTART + 1, RLENGTH - 2), e, ","); s = substr(s, RSTART + RLENGTH)
+				r = ""; v = ""
+				for (k = 1; k <= n; k++) {
+					sub(/^[[:space:]]+/, "", e[k])
+					if (e[k] ~ /^["\047]?repository["\047]?[[:space:]]*:/) {
+						sub(/^[^:]*:[[:space:]]*/, "", e[k]); r = clean(e[k])
+					} else if (e[k] ~ /^["\047]?(tag|version)["\047]?[[:space:]]*:/) {
+						sub(/^[^:]*:[[:space:]]*/, "", e[k]); v = clean(e[k])
+					}
+				}
+				if (r != "" && v != "")
+					check(r, v, NR)
+			}
+			if (match(kv, /^repository:[[:space:]]*/)) {
+				r = clean(substr(kv, RLENGTH + 1))
+				if (r == "" || r ~ /^[{[]/)
+					next
+				R[d] = r; I[d] = ""
+				if (T[d] != "")
+					check(r, T[d], TN[d])
+				T[d] = ""
+			} else if (match(kv, /^(tag|version):[[:space:]]*/)) {
+				v = clean(substr(kv, RLENGTH + 1))
+				if (v == "" || v ~ /^[{[]/)
+					next
+				if (R[d] != "")
+					check(R[d], v, NR)
+				else {
+					T[d] = v; TN[d] = NR
+				}
+			} else if (match(kv, /^image:[[:space:]]*/)) {
+				v = clean(substr(kv, RLENGTH + 1))
+				# A bare name only: no tag, digest, template or variable.
+				if (v !~ /^[a-z0-9][a-z0-9._\/-]*$/ || v ~ /^(null|true|false)$/ || R[d] != "")
+					next
+				if (v ~ /^ghcr\.io\/kubeneuron\// || v ~ /^(kubeneuron-[a-z][a-z0-9-]*|dcgm-fixture)$/ || v ~ /^nvcr\.io\/nvidia\//)
+					next
+				I[d] = v; IN[d] = NR
+			}
+		}
+		END { leave_above(-1) }' "$f"
 done)
 
 # BusyBox: only the Docker Hub official image, by version tag and digest,
