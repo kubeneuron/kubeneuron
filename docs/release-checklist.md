@@ -158,24 +158,38 @@ in every tracked file: only the Docker Hub image, as
 In every tracked file under `deploy/` it also fails on an image named by
 tag without a digest. This is a pattern check on the forms this tree
 uses, not a YAML parser. It reads an image reference on one line
-(`image:`, `--image=`, `FROM`, `docker run`, `docker pull`). In the YAML
-files under `deploy/` it also reads a `repository:` key with a `tag:` or
-`version:` key in the same mapping, in either order, in block form or in
-the flow form on one line (`{repository: …, tag: …}`), and it fails on
-an `image:` key that names an image with no tag, unless a `repository:`
-key in the same mapping makes it part of a split name. Skipped: comment
-lines, and an image this repository builds, told by the reference
-itself and not by the rest of the line: `ghcr.io/kubeneuron/…`, or a
-local name (`kubeneuron-…`, `dcgm-fixture`) with no registry or path in
-front of it. In the `repository:` forms only `ghcr.io/kubeneuron/…` is
-taken as such an image, and a value that holds `://` is skipped as a
-chart source. The images under `nvcr.io/nvidia/` are skipped in the
-`repository:` forms and in the no-tag check, not on one line. The
-dependency profile's lock file is not read in the `repository:` forms
-or in the no-tag check; a unit test compares its digests with the
-profile's manifests. Among the forms it does not catch: an empty
-`tag:`, an image named with no tag outside those YAML files (BusyBox
-apart), and a reference in JSON (`"image":`). The workflow
+(`image:`, `--image=`, `FROM`, `docker run`, `docker pull`); where such
+a reference has an `@`, a full `sha256:` digest or a shell variable
+(`$name`, `${name}`) must follow it, for this repository's own images
+too. In the YAML files under `deploy/` it also reads a `repository:`
+key with the `tag:` or `version:` key of the same mapping, in either
+order, in block form or in the flow form on one line
+(`{repository: …, tag: …}`). The tag must carry the digest
+(`tag: <tag>@sha256:…`), unless a `digest:` key in the same mapping
+holds a full `sha256:` digest. With no `repository:` key in the
+mapping, an `image:` key that names an image with no tag is read the
+same way. A `registry:` key in the mapping is read as the first part
+of the name. An empty tag (`tag: ""`) is judged as a tag without a
+digest. A name with no `tag:` or `version:` key in its mapping, or
+with one that has no value, fails as an image with no tag, unless a
+`digest:` key holds a full digest. Skipped: comment lines, and an
+image this repository builds, told by the reference itself and not by
+the rest of the line: `ghcr.io/kubeneuron/…`, or a local name
+(`kubeneuron-…`, `dcgm-fixture`) with no registry or path in front of
+it. In a `repository:` key only `ghcr.io/kubeneuron/…` is taken as
+such an image, and a value that holds `://` or starts with `@` or
+`alias:` is skipped as a chart source. The images under
+`nvcr.io/nvidia/` are skipped in a `repository:` key and where an
+`image:` key names them with no tag, not on one line. The dependency
+profile's lock file is not read in these YAML forms; a unit test
+compares its digests with the profile's manifests. Among the forms it
+does not catch: an image named with no tag outside those YAML files
+(BusyBox apart), and a reference in JSON (`"image":`). It can also
+fail where no image is named by tag alone: a `repository:` key that
+does not name an image, such as a chart source written with no
+scheme, is judged as one, with or without a `tag:` or `version:` key
+beside it, and a YAML alias in `tag:` (`tag: *name`) is judged as the
+tag itself. The workflow
 `.github/workflows/image-freshness.yaml` runs `make check-image-freshness`
 every Monday and when started by hand; it reports a newer tag or a failed
 lookup in its log and job summary, changes nothing, and does not fail on
