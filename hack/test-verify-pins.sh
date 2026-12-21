@@ -236,4 +236,96 @@ reset_tree
 printf 'spec:\n  image: postgres\n  repository: docker.io/library\n  tag: "16@%s"\n' "$digest" >"$work/deploy/x.yaml"
 check >/dev/null 2>&1 || fail "a split image name with a repository key is rejected"
 
+reset_tree
+printf 'a:\n  image: postgres\n  repository: docker.io/library\nb:\n  repository: docker.io/library\n  image: postgres\n' >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "an image: key beside a repository: key is taken for an image with no tag"
+
+# An option value shaped like name:tag in front of the image is not the
+# image: the image after it is judged, by digest or by tag.
+# The commands are put together here, so this file names no image itself.
+run='docker run --rm'
+pull='docker pull'
+for opt in '--add-host host.docker.internal:host-gateway' '--security-opt label:disable'; do
+	reset_tree
+	printf '%s %s alpine:3.24@%s true\n' "$run" "$opt" "$digest" >"$work/hack/x.sh"
+	check >/dev/null 2>&1 || fail "a pinned image after the option $opt is rejected"
+	reset_tree
+	printf '%s %s alpine:3.24 true\n' "$run" "$opt" >"$work/hack/x.sh"
+	expect_fail "an image by tag after the option $opt" hack/x.sh:1
+done
+
+reset_tree
+# shellcheck disable=SC2016 # the variable reference is written as is
+printf '%s alpine@%s\n%s alpine:3.24@${ALPINE_DIGEST} true\n' "$pull" "$digest" "$run" >"$work/hack/x.sh"
+check >/dev/null 2>&1 || fail "an image by digest alone or by a digest in a variable is rejected"
+
+reset_tree
+printf '%s --add-host h:host-gateway alpine:3.24@sha256:0123 true\n' "$run" >"$work/hack/x.sh"
+expect_fail "an image with a short digest after an option" hack/x.sh:1
+
+# An image: key with a tag: or digest: key beside it and no repository: key
+# is a split name: the tag must carry the digest, or the digest: key hold it.
+reset_tree
+printf 'grafana:\n  image: grafana/grafana\n  tag: 11.0.0@%s\n' "$digest" >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "an image: key with a pinned tag: key is rejected"
+
+reset_tree
+printf 'grafana:\n  image: grafana/grafana\n  digest: %s\n' "$digest" >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "an image: key with a digest: key is rejected"
+
+reset_tree
+printf 'grafana:\n  tag: 11.0.0\n  digest: %s\n  image: grafana/grafana\n' "$digest" >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "an image: key with a tag: and a digest: key is rejected"
+
+reset_tree
+printf 'grafana:\n  repository: grafana/grafana\n  tag: 11.0.0\n  digest: %s\n' "$digest" >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "a repository: key with a tag: and a digest: key is rejected"
+
+reset_tree
+printf 'grafana:\n  image: grafana/grafana\n  tag: 11.0.0\n' >"$work/deploy/x.yaml"
+expect_fail "an image: key with a tag: key without a digest" "deploy/x.yaml:3: grafana/grafana 11.0.0"
+
+reset_tree
+printf 'grafana:\n  image: grafana/grafana\n  digest: sha256:0123\n' >"$work/deploy/x.yaml"
+expect_fail "an image: key with a short digest: key" "deploy/x.yaml:2: grafana/grafana"
+
+reset_tree
+printf 'grafana:\n  repository: grafana/grafana\n  tag: 11.0.0\n  digest: latest\n' >"$work/deploy/x.yaml"
+expect_fail "a repository: key with a digest: key that holds no digest" "deploy/x.yaml:3: grafana/grafana 11.0.0"
+
+reset_tree
+printf 'grafana: {image: grafana/grafana, tag: 11.0.0}\n' >"$work/deploy/x.yaml"
+expect_fail "an image: key with a tag: key in the flow form" "deploy/x.yaml:1: grafana/grafana 11.0.0"
+
+reset_tree
+printf 'grafana: {image: grafana/grafana, tag: 11.0.0, digest: %s}\n' "$digest" >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "the flow form with a digest: key is rejected"
+
+# A chart dependency from a repository alias is not an image.
+reset_tree
+printf 'dependencies:\n  - name: a\n    version: 1.2.3\n    repository: "@stable"\n  - name: b\n    repository: alias:stable\n    version: 1.2.3\n' >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "a chart dependency from a repository alias is taken for an image"
+
+# A new YAML document starts over: keys of the one before are not paired.
+reset_tree
+printf 'repository: docker.io/library/postgres\n---\ntag: v1\n...\nimage: postgres\n---\ndigest: %s\n' "$digest" >"$work/deploy/x.yaml"
+expect_fail "an image with no tag before a new document" "deploy/x.yaml:5: postgres"
+
+reset_tree
+printf 'repository: docker.io/library/postgres\n---\ntag: v1\n' >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "a tag: key is paired with a repository: key of the document before"
+
+# A registry: key is part of the name; an empty tag is a tag without a digest.
+reset_tree
+printf 'gpu:\n  registry: nvcr.io\n  repository: nvidia/gpu-operator\n  tag: v26.3.3\n' >"$work/deploy/x.yaml"
+check >/dev/null 2>&1 || fail "an NVIDIA image named with a registry: key is rejected"
+
+reset_tree
+printf 'db:\n  registry: docker.io\n  repository: library/postgres\n  tag: "16"\n' >"$work/deploy/x.yaml"
+expect_fail "an image by tag named with a registry: key" "deploy/x.yaml:4: docker.io/library/postgres 16"
+
+reset_tree
+printf 'db:\n  repository: docker.io/library/postgres\n  tag: "" # the chart version\n' >"$work/deploy/x.yaml"
+expect_fail "an image with an empty tag" "deploy/x.yaml:3: docker.io/library/postgres \"\""
+
 echo "verify-pins: OK (pinned tree passes; unpinned actions and images fail in workflows, composite actions and deploy/)"

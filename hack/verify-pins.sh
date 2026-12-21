@@ -44,8 +44,11 @@ done < <(git ls-files -- deploy)
 
 # Images: image: / --image= / FROM / docker run|pull <ref> with a tag and no digest.
 # The name holds a letter, so a port mapping (-p 5000:5000) is not taken for one.
+# A reference with a digest ends a match too, at its @: otherwise an option
+# value shaped like name:tag in front of it (--add-host h:host-gateway) would
+# be the longest match and taken for the image.
 ref='[a-z0-9._/-]*[a-z][a-z0-9._/-]*:[A-Za-z0-9._-]+'
-inline="(image:[[:space:]]*[\"']?|--image[= ]|^FROM[[:space:]]+(--platform=[^[:space:]]+[[:space:]]+)?|docker (run|pull)([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+)${ref}([[:space:]\"']|\$)"
+inline="(image:[[:space:]]*[\"']?|--image[= ]|^FROM[[:space:]]+(--platform=[^[:space:]]+[[:space:]]+)?|docker (run|pull)([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+)(${ref}([[:space:]\"']|\$)|[a-z0-9._/:-]*[a-z][a-z0-9._/:-]*@)"
 # Comment lines are skipped. An image this repository builds is skipped by
 # the reference itself, not by the rest of the line: one released under
 # ghcr.io/kubeneuron/, or a local name (kubeneuron-*, dcgm-fixture) with no
@@ -56,6 +59,12 @@ while IFS= read -r hit; do
 	line=${hit#*:*:}
 	[[ $line =~ ^[[:space:]]*# ]] && continue
 	while IFS= read -r m; do
+		# By digest: a full one, or one a shell variable holds.
+		if [[ $m == *@ ]]; then
+			[[ ${line#*"$m"} =~ ^(sha256:[0-9a-f]{64}([^0-9a-f]|$)|\$) ]] && continue
+			bad "image without a digest (pin name:tag@sha256:...): $hit"
+			break
+		fi
 		[[ $m =~ $at_end ]] || continue
 		[[ ${BASH_REMATCH[1]} =~ $own ]] && continue
 		bad "image without a digest (pin name:tag@sha256:...): $hit"
@@ -66,9 +75,15 @@ done < <(grep -HnIE "$inline" "${workflows[@]}" build/Dockerfile hack/*.sh ${dep
 # Images in deploy/ as Helm values and custom resources name them: a
 # repository: key and a tag: (or version:) key in the same mapping, in either
 # order, in block or flow form ({repository: ..., tag: ...}); the tag must
-# carry the digest (tag: vX.Y.Z@sha256:...). An image: key that names an
-# image with no tag at all fails too, unless a repository: key beside it makes
-# it part of a split name. Not checked: the NVIDIA images, which stay tag only
+# carry the digest (tag: vX.Y.Z@sha256:...), unless a digest: key in the
+# mapping holds a full one (digest: sha256:...). An image: key that names an
+# image with no tag (image: name) is a split name the same way when there is no
+# repository: key: its tag: or version: key must carry the digest, or a
+# digest: key hold it; with neither, it fails as an image with no tag at all.
+# Beside a repository: key, the image: key is part of the name, and so is a
+# registry: key (registry: nvcr.io, repository: nvidia/...). An empty tag
+# (tag: "") fails: Helm puts the chart version in its place. A new YAML
+# document (---) starts over. Not checked: the NVIDIA images, which stay tag only
 # for now; this repository's own images; and the lock, which keeps the digest
 # in a key of its own and which internal/depprofile/pins_test.go ties to the
 # manifests.
@@ -88,22 +103,35 @@ done < <(for f in ${deploy[@]+"${deploy[@]}"}; do
 			sub(/[[:space:]]+#.*/, "", v); gsub(/["\047]/, "", v); sub(/[[:space:]]+$/, "", v)
 			return v
 		}
-		# A Helm chart source (https://, oci://) is not an image.
+		# A Helm chart source (https://, oci://, a repository alias @name or
+		# alias:name) is not an image.
 		function exempt(r) {
-			return r ~ /^nvcr\.io\/nvidia(\/|$)/ || r ~ /^ghcr\.io\/kubeneuron\// || r ~ /:\/\//
+			return r ~ /^nvcr\.io\/nvidia(\/|$)/ || r ~ /^ghcr\.io\/kubeneuron\// || r ~ /:\/\// || r ~ /^(@|alias:)/
 		}
-		function check(r, v, n,   pinned) {
-			# The length is tested apart: older mawk has no {n} intervals.
-			pinned = v ~ /@sha256:[0-9a-f]+$/ && length(v) - index(v, "@sha256:") - 7 == 64
-			if (!pinned && !exempt(r))
+		# The length is tested apart: older mawk has no {n} intervals.
+		function pinned(v) {
+			return v ~ /@sha256:[0-9a-f]+$/ && length(v) - index(v, "@sha256:") - 7 == 64
+		}
+		function digest(v) {
+			return v ~ /^sha256:[0-9a-f]+$/ && length(v) == 71
+		}
+		function check(r, v, dg, n) {
+			if (!pinned(v) && !digest(dg) && !exempt(r))
 				print "tag\t" f ":" n ": " r " " v
 		}
-		# Leaving the mapping at indent i: an image named without a tag and
-		# with no repository key beside it is reported.
+		# Leaving the mapping at indent i: its name (repository: or a bare
+		# image:) with its tag and digest keys is checked, and an image named
+		# with no tag and no digest is reported.
 		function leave(i) {
-			if (I[i] != "")
+			if (G[i] != "" && R[i] != "")
+				R[i] = G[i] "/" R[i]
+			if (R[i] != "" && T[i] != "")
+				check(R[i], T[i], D[i], TN[i])
+			else if (I[i] != "" && T[i] != "")
+				check(I[i], T[i], D[i], TN[i])
+			else if (I[i] != "" && !digest(D[i]))
 				print "untagged\t" f ":" IN[i] ": " I[i]
-			R[i] = ""; T[i] = ""; I[i] = ""
+			G[i] = ""; R[i] = ""; T[i] = ""; I[i] = ""; D[i] = ""
 		}
 		function leave_above(d,   i) {
 			for (i = d + 1; i <= top; i++)
@@ -112,6 +140,7 @@ done < <(for f in ${deploy[@]+"${deploy[@]}"}; do
 				top = d
 		}
 		/^[[:space:]]*(#|$)/ { next }
+		/^(---|\.\.\.)([[:space:]]|$)/ { leave_above(-1); next }
 		{
 			match($0, /^[[:space:]]*(-[[:space:]]+)?/); d = RLENGTH; kv = substr($0, d + 1)
 			leave_above(d)
@@ -124,35 +153,47 @@ done < <(for f in ${deploy[@]+"${deploy[@]}"}; do
 			s = $0; sub(/[[:space:]]+#.*/, "", s)
 			while (match(s, /\{[^{}]*\}/)) {
 				n = split(substr(s, RSTART + 1, RLENGTH - 2), e, ","); s = substr(s, RSTART + RLENGTH)
-				r = ""; v = ""
+				g = ""; r = ""; im = ""; v = ""; dg = ""
 				for (k = 1; k <= n; k++) {
 					sub(/^[[:space:]]+/, "", e[k])
 					if (e[k] ~ /^["\047]?repository["\047]?[[:space:]]*:/) {
 						sub(/^[^:]*:[[:space:]]*/, "", e[k]); r = clean(e[k])
+					} else if (e[k] ~ /^["\047]?image["\047]?[[:space:]]*:/) {
+						sub(/^[^:]*:[[:space:]]*/, "", e[k]); im = clean(e[k])
 					} else if (e[k] ~ /^["\047]?(tag|version)["\047]?[[:space:]]*:/) {
 						sub(/^[^:]*:[[:space:]]*/, "", e[k]); v = clean(e[k])
+					} else if (e[k] ~ /^["\047]?registry["\047]?[[:space:]]*:/) {
+						sub(/^[^:]*:[[:space:]]*/, "", e[k]); g = clean(e[k])
+					} else if (e[k] ~ /^["\047]?digest["\047]?[[:space:]]*:/) {
+						sub(/^[^:]*:[[:space:]]*/, "", e[k]); dg = clean(e[k])
 					}
 				}
+				if (r == "" && im ~ /^[a-z0-9][a-z0-9._\/-]*$/)
+					r = im
+				else if (r != "" && g != "")
+					r = g "/" r
 				if (r != "" && v != "")
-					check(r, v, NR)
+					check(r, v, dg, NR)
 			}
 			if (match(kv, /^repository:[[:space:]]*/)) {
 				r = clean(substr(kv, RLENGTH + 1))
 				if (r == "" || r ~ /^[{[]/)
 					next
 				R[d] = r; I[d] = ""
-				if (T[d] != "")
-					check(r, T[d], TN[d])
-				T[d] = ""
 			} else if (match(kv, /^(tag|version):[[:space:]]*/)) {
-				v = clean(substr(kv, RLENGTH + 1))
+				v = substr(kv, RLENGTH + 1); sub(/[[:space:]]+#.*/, "", v)
+				# An empty tag ("") is a tag too: Helm puts the chart version in.
+				if (v ~ /^(""|\047\047)[[:space:]]*$/)
+					v = "\"\""
+				else
+					v = clean(v)
 				if (v == "" || v ~ /^[{[]/)
 					next
-				if (R[d] != "")
-					check(R[d], v, NR)
-				else {
-					T[d] = v; TN[d] = NR
-				}
+				T[d] = v; TN[d] = NR
+			} else if (match(kv, /^registry:[[:space:]]*/)) {
+				G[d] = clean(substr(kv, RLENGTH + 1))
+			} else if (match(kv, /^digest:[[:space:]]*/)) {
+				D[d] = clean(substr(kv, RLENGTH + 1))
 			} else if (match(kv, /^image:[[:space:]]*/)) {
 				v = clean(substr(kv, RLENGTH + 1))
 				# A bare name only: no tag, digest, template or variable.
