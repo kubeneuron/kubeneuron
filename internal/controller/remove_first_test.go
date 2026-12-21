@@ -1180,15 +1180,11 @@ func TestRefusedDeleteSettlesOnlyWithOriginalTarget(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.platform = p
-			cause := removefirst.ErrRefused
-			if state == removefirst.Listed {
-				cause = &removefirst.RefusedAfterGrow{Cause: cause, GrownSize: 2, CurrentSize: 2}
-			}
-			if err := c.settleRefusedDelete(ctx, inc, cause); err != nil {
+			if err := c.settleRefusedDelete(ctx, inc, removefirst.ErrRefused); err != nil {
 				t.Fatal(err)
 			}
 			rec := mustIncident(t, st, id).RemoveFirst
-			if state == removefirst.Listed && rec.Reason != "The cloud provider refused to remove machine old from pool gpu. The machine is still in the pool. Pool gpu was resized to 2 before the removal and now has one node more than planned." {
+			if state == removefirst.Listed && rec.Reason != "The cloud provider refused to remove machine old from pool gpu. The machine is still in the pool." {
 				t.Fatal(rec.Reason)
 			}
 			wantOpen := state == removefirst.Unknown

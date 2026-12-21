@@ -431,7 +431,7 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 		rec.DeleteTarget != nil && inc.CloudIdentity != nil && *rec.DeleteTarget == *inc.CloudIdentity {
 		// The sweep owns the pinned delete, including retries. Starting the
 		// ordinary replacement step here would race that same operation.
-		if rec.Open() && rec.Phase == cloud.RemoveFirstDeleting {
+		if rec.Open() && (rec.Phase == cloud.RemoveFirstDeleting || rec.Phase == types.RemoveFirstGrowthHeld) {
 			return nil
 		}
 		if rec.Outcome == types.RemoveFirstDeleteConfirmed {

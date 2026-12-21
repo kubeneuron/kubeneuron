@@ -4,6 +4,10 @@ package types
 
 import "fmt"
 
+// RemoveFirstGrowthHeld follows a refused targeted delete after a grow.
+// Only observations can settle this phase. Never retry the delete.
+const RemoveFirstGrowthHeld = "delete-refused"
+
 // State keys of an open remove-first record whose size is not set back yet
 // because the resize is held: what it waits for, and the pool's node count
 // now and at the plan, as last read from the cloud.
@@ -21,6 +25,9 @@ const (
 // it; "" otherwise.
 func RemoveFirstHeldNote(inc *Incident) string {
 	r := inc.RemoveFirst
+	if r.Open() && r.Phase == RemoveFirstGrowthHeld {
+		return r.Reason
+	}
 	if r != nil && r.Outcome == RemoveFirstNeedsOperator && inc.State == StateNeedsHuman && r.State[RemoveFirstHeldFor] == RemoveFirstHeldForOperator {
 		return fmt.Sprintf("%s of %s nodes — replacement of %s needs the operator (incident %s)",
 			r.State[RemoveFirstHeldCurrent], r.State[RemoveFirstHeldPlanned], inc.Target.Node, inc.ID)

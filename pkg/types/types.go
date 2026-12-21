@@ -469,7 +469,7 @@ type RemoveFirstRecord struct {
 	// EndedAt is when the plan closed with Outcome.
 	EndedAt *time.Time `json:"ended_at,omitempty"`
 	Outcome string     `json:"outcome,omitempty"`
-	// Reason is why it ended that way.
+	// Reason explains an open growth hold or the final outcome.
 	Reason string `json:"reason,omitempty"`
 }
 

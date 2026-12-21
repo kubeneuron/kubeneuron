@@ -352,6 +352,7 @@ func (c *Controller) saveRemoveFirst(ctx context.Context, inc *types.Incident, r
 func (c *Controller) saveRemoveFirstDetail(ctx context.Context, inc *types.Incident, rec *types.RemoveFirstRecord, action, result string, detail *string) error {
 	now := time.Now()
 	var saved *types.Incident
+	var notice *storedNotice
 	err := c.store.WithTx(ctx, func(tx store.Tx) error {
 		fresh, err := tx.GetIncident(ctx, inc.ID)
 		if err != nil {
@@ -375,6 +376,12 @@ func (c *Controller) saveRemoveFirstDetail(ctx context.Context, inc *types.Incid
 		if fresh.RemoveFirst.Open() && fresh.RemoveFirst.Operation != rec.Operation {
 			return store.ErrConflict
 		}
+		// A stale pass cannot reopen the delete, erase a new hold or repeat it.
+		if fresh.RemoveFirst.Open() && fresh.RemoveFirst.Phase == types.RemoveFirstGrowthHeld &&
+			(inc.RemoveFirst.Phase != types.RemoveFirstGrowthHeld || rec.Open() ||
+				fresh.RemoveFirst.State[stateHeldDeletion] != inc.RemoveFirst.State[stateHeldDeletion]) {
+			return store.ErrConflict
+		}
 		if rec.Open() && !fresh.RemoveFirst.Open() {
 			if err := poolPlanOpen(ctx, tx, fresh, rec); err != nil {
 				return err
@@ -384,6 +391,12 @@ func (c *Controller) saveRemoveFirstDetail(ctx context.Context, inc *types.Incid
 		fresh.UpdatedAt = now
 		if err := tx.UpdateIncident(ctx, fresh); err != nil {
 			return err
+		}
+		if action == growthHoldAction {
+			notice, err = c.queueGrowthNotice(ctx, tx, fresh)
+			if err != nil {
+				return err
+			}
 		}
 		saved = fresh
 		params := map[string]string{"operation": rec.Operation, "pool": rec.Pool, "phase": string(rec.Phase), "outcome": rec.Outcome}
@@ -402,6 +415,9 @@ func (c *Controller) saveRemoveFirstDetail(ctx context.Context, inc *types.Incid
 	inc.RemoveFirst = saved.RemoveFirst.Clone()
 	inc.Version = saved.Version
 	inc.UpdatedAt = saved.UpdatedAt
+	if notice != nil {
+		return c.sendNotice(ctx, notice)
+	}
 	return nil
 }
 
@@ -562,28 +578,37 @@ func (c *Controller) awaitDeletedTarget(ctx context.Context, inc *types.Incident
 }
 
 func (c *Controller) settleRefusedDelete(ctx context.Context, inc *types.Incident, cause error) error {
+	var grow *removefirst.RefusedAfterGrow
+	if errors.As(cause, &grow) {
+		return c.holdRefusedGrowth(ctx, inc, grow.GrownSize, grow.CurrentSize)
+	}
 	state, err := c.observeDeleteTarget(ctx, inc.RemoveFirst)
 	if err != nil || (state != removefirst.SameMachine && state != removefirst.Listed) {
 		return nil
 	}
 	rec := inc.RemoveFirst
 	reason := fmt.Sprintf("The cloud provider refused to remove machine %s from pool %s. The machine is still in the pool.", rec.MachineName, rec.Pool)
-	var grow *removefirst.RefusedAfterGrow
-	if errors.As(cause, &grow) {
-		if grow.CurrentSize == grow.GrownSize && grow.CurrentSize > 0 {
-			reason += fmt.Sprintf(" Pool %s was resized to %d before the removal and now has one node more than planned.", rec.Pool, grow.CurrentSize)
-		} else {
-			reason += fmt.Sprintf(" Pool %s was resized to %d before the removal. Check its current size.", rec.Pool, grow.GrownSize)
-		}
-	}
 	return c.endRemoveFirst(ctx, inc, types.RemoveFirstNotStarted, reason)
 }
 
 func (c *Controller) sweepTargetedDelete(ctx context.Context, inc *types.Incident) error {
 	rec := inc.RemoveFirst
+	if rec.Phase == types.RemoveFirstGrowthHeld && rec.State[stateHeldDeletion] == "true" {
+		return c.settleDeletedTarget(ctx, inc)
+	}
 	state, err := c.observeDeleteTarget(ctx, rec)
 	listed := err == nil && (state == removefirst.SameMachine || state == removefirst.Listed)
 	key := "remove-first/" + inc.ID + "/" + rec.Operation
+	if rec.Phase == types.RemoveFirstGrowthHeld {
+		c.untouched.Delete(key)
+		if err == nil && state == removefirst.Deleted {
+			if err := c.confirmHeldDeletion(ctx, inc); err != nil {
+				return err
+			}
+			return c.settleDeletedTarget(ctx, inc)
+		}
+		return c.checkRefusedPool(ctx, inc)
+	}
 	read, _ := c.untouched.Load(key)
 	seen, _ := read.(untouchedDelete)
 	if !listed {
@@ -658,17 +683,31 @@ func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Inciden
 	if !ok {
 		return false, nil
 	}
+	next := rec.Clone()
+	g, ready, err := c.retryGrowth(ctx, next, state)
+	if err != nil || !ready {
+		return false, err
+	}
 	callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
 	// Only a delete that goes out is recorded: a provider with no way to
 	// repeat it sends nothing. A repeat that could not be recorded is tried
 	// again on the next pass.
 	var recordErr error
-	err := target.RetryPinnedDelete(callCtx, *rec.DeleteTarget, rec.Pool, rec.MachineName, state, func() error {
-		recordErr = c.saveRemoveFirst(ctx, inc, rec.Clone(), deleteRepeatAction,
+	sent := false
+	err = target.RetryPinnedDelete(callCtx, *rec.DeleteTarget, rec.Pool, rec.MachineName, state, func() error {
+		recordErr = c.saveRemoveFirst(ctx, inc, next, deleteRepeatAction,
 			fmt.Sprintf("the cloud still listed machine %s; sending its delete again", rec.MachineName))
+		sent = recordErr == nil
 		return recordErr
 	})
+	if sent && errors.Is(err, removefirst.ErrRefused) && g.Target > 1 {
+		var current int32
+		if obs, readErr := c.observeGrow(ctx, g); readErr == nil && obs.State == removefirst.GrowApplied {
+			current = obs.Size
+		}
+		return true, c.holdRefusedGrowth(ctx, inc, g.Target, current)
+	}
 	return recordErr == nil, err
 }
 

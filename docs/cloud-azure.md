@@ -52,9 +52,47 @@ AKS:
       machine, the step fails as "replacement capacity unavailable" and
       nothing is deleted. Capacity is added
       before the old instance is deleted, but after the drain: workloads are
-      already evicted while the new node comes up. If Azure refuses the removal after the pool was
-      grown, KubeNeuron does not shrink the pool back; the added node keeps
-      running and is billed until you remove it or the pool is resized.
+      already evicted while the new node comes up.
+
+      If Azure refuses the removal after the pool was grown, KubeNeuron does
+      not shrink the pool back, because a smaller size can remove a different
+      machine; the added node may still be running and billed until you remove
+      it or the pool is resized. After KubeNeuron records a definite refusal,
+      it holds the pool: it sends no further delete or resize for this
+      replacement and starts no new remove-first replacement in the pool.
+
+      `kubeneuronctl status` shows a line that begins `pool <pool>: Pool
+      <pool> grew by one node. For incident <id>, the cloud provider then
+      refused to delete the old machine.`, `kubeneuronctl pools` adds the same
+      text, without `pool <pool>: `, to the REPLACEMENT column of the pool's
+      row, and one `needs_human` notification with the text KubeNeuron saved
+      for that hold is queued for each held replacement; delivery can be
+      retried, so it can arrive more than once. When the incident goes on to
+      another playbook that replaces the node, the pool can be grown again; if
+      that removal is refused too, it is a new hold with a notification of its
+      own, and its text can name a different added node.
+
+      The text says what KubeNeuron read right after the refusal and is not
+      updated later. When KubeNeuron could not confirm the pool size, the text
+      says so and names no node. Otherwise it names the added node when
+      KubeNeuron could identify it, and says that it could not when it could
+      not. Do not take that name as the machine to delete: list the pool's
+      machines with `az aks machine list` first.
+
+      The hold ends when a later pass confirms that the old machine is gone
+      and finishes the replacement on the pool; an extra node in the pool, a
+      pool busy with another operation or a failed clean-up can keep the hold.
+      If KubeNeuron cannot confirm the deletion, the hold also ends when a
+      later read shows the pool at its node count from before the growth; that
+      does not show which machine was removed. Neither of the two resolves the
+      incident.
+
+      After you have checked the pool, you can end the hold with
+      `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what
+      you found>"`: this records your conclusion, does not check or change the
+      pool, and can resolve the incident. Checked in unit tests with a
+      simulated provider; it has not run on AKS.
+
       If the pool has up to 100 machines and exactly one machine is new
       after the growth, the resolution names it (`replacement_correlation:
       resize-diff`). The machine list from before the growth is kept in

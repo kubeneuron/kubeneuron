@@ -37,6 +37,15 @@ func FromPlan(plan cloud.RemoveFirstPlan) string {
 	return plan.State[stateKey]
 }
 
+// PendingInstance reports the candidate for a targeted delete. Its identity
+// must be checked against a live Node before naming it to an operator.
+func PendingInstance(plan cloud.RemoveFirstPlan) string {
+	if plan.Phase != cloud.RemoveFirstDeleting {
+		return ""
+	}
+	return plan.State[stateKey]
+}
+
 // WithInstance returns state with providerID recorded as the new instance.
 func WithInstance(state map[string]string, providerID string) map[string]string {
 	out := make(map[string]string, len(state)+1)

@@ -72,6 +72,21 @@ func (p *Provider) ObserveRemoveFirstGrow(ctx context.Context, g removefirst.Gro
 	}
 	tag, tagged := pl.Tags[replacingTag]
 	obs := removefirst.GrowObservation{Size: pl.Count}
+	if g.Marker == "" && g.Before == 0 && g.Target == 0 {
+		// A resumed delete can lack a grow intent. Only an untagged
+		// autoscaled pool can retry without evidence of a fixed-pool grow.
+		if pl.Autoscaling && !tagged {
+			obs.State = removefirst.GrowNotApplied
+			return obs, nil
+		}
+		machine, before, err := parseMarker(pl.Tags)
+		if err != nil || before < 1 || !strings.EqualFold(machine, g.Machine) {
+			obs.State = removefirst.GrowChanged
+			return obs, nil
+		}
+		g.Before, g.Target, g.Marker = before, before+1, tag
+		obs.Marker = tag
+	}
 	switch {
 	case pl.Autoscaling:
 		obs.State, obs.Detail = removefirst.GrowChanged, "it is now autoscaled"

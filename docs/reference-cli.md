@@ -109,6 +109,10 @@ with `--state/-s` and shows detail via `incidents show <id>`; `remediate` target
   resize waits for; no line is printed while a failed reload of the
   configuration files is not confirmed yet (see
   [Remove-first on a fixed-size pool](cloud-gcp.md#remove-first-on-a-fixed-size-pool)).
+- A line for a fixed-size AKS pool that is held because the cloud provider
+  refused the deletion of the old machine after the pool had grown:
+  `pool <pool>: ` and what KubeNeuron read right after the refusal (see
+  [What KubeNeuron does on AKS](cloud-azure.md#what-kubeneuron-does-on-aks)).
 - A line per kind of hold that keeps incidents waiting because the cloud
   provider does not let KubeNeuron take the node out of service: how many, why
   and what to do.

@@ -464,3 +464,41 @@ func TestFailedDeleteIntentLeavesGrownPoolAndTargetIntact(t *testing.T) {
 		}
 	})
 }
+
+func TestRefusalAfterGrowthEvidence(t *testing.T) {
+	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
+		for _, tc := range []struct {
+			name      string
+			autoscale bool
+			cause     error
+			wantHold  bool
+		}{
+			{"fixed", false, refused(armAnswer(http.StatusForbidden, "AuthorizationFailed")), true},
+			{"autoscaled", true, refused(armAnswer(http.StatusForbidden, "AuthorizationFailed")), false},
+			{"uncertain", false, context.DeadlineExceeded, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFake(2)
+				f.autoscaling, f.deleteErr = tc.autoscale, tc.cause
+				var candidate string
+				_, err := testProvider(f).ReplaceWithIntents(t.Context(), testInstance(0), removefirst.Intents{
+					Delete: func(_, _, added string) error { candidate = added; return nil },
+				})
+				var growth *removefirst.RefusedAfterGrow
+				if !errors.Is(err, tc.cause) || errors.As(err, &growth) != tc.wantHold {
+					t.Fatalf("error %v, hold %v", err, tc.wantHold)
+				}
+				if tc.wantHold && (growth.GrownSize != 3 || growth.CurrentSize != 3 || candidate != testMachine(2).providerID()) {
+					t.Fatalf("evidence %#v, candidate %q", growth, candidate)
+				}
+				want := []string{"delete " + testMachine(0).Name}
+				if !tc.autoscale {
+					want = append([]string{`write count=3 tag="` + testMachine(0).Name + `:2"`}, want...)
+				}
+				if !slices.Equal(f.calls, want) {
+					t.Fatalf("calls %v", f.calls)
+				}
+			})
+		}
+	})
+}

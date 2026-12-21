@@ -142,3 +142,35 @@ func TestRefusedKeepsCapacityCodes(t *testing.T) {
 		t.Fatal("a lost answer was read as a refusal")
 	}
 }
+
+func TestRecoverRemoveFirstGrowFromTag(t *testing.T) {
+	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
+		old := testMachine(0).Name
+		g := removefirst.Grow{Pool: testPool, Machine: old}
+		for _, tc := range []struct {
+			name  string
+			setup func(*fakeAKS)
+			want  removefirst.GrowState
+		}{
+			{"resumed", func(f *fakeAKS) { grow(f, marker(old, 2)) }, removefirst.GrowApplied},
+			{"other machine", func(f *fakeAKS) { grow(f, marker(testMachine(1).Name, 2)) }, removefirst.GrowChanged},
+			{"wrong count", func(f *fakeAKS) { grow(f, marker(old, 1)) }, removefirst.GrowChanged},
+			{"missing tag", func(*fakeAKS) {}, removefirst.GrowChanged},
+			{"busy", func(f *fakeAKS) { grow(f, marker(old, 2)); f.state = "Scaling" }, removefirst.GrowUnknown},
+			{"autoscaled", func(f *fakeAKS) { f.autoscaling = true }, removefirst.GrowNotApplied},
+			{"now autoscaled", func(f *fakeAKS) { grow(f, marker(old, 2)); f.autoscaling = true }, removefirst.GrowChanged},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFake(2)
+				tc.setup(f)
+				obs, err := testProvider(f).ObserveRemoveFirstGrow(t.Context(), g)
+				if err != nil || obs.State != tc.want || len(f.calls) != 0 {
+					t.Fatalf("obs=%+v err=%v writes=%v", obs, err, f.calls)
+				}
+				if obs.State == removefirst.GrowApplied && (obs.Marker != marker(old, 2) || obs.Size != 3) {
+					t.Fatalf("missing evidence: %+v", obs)
+				}
+			})
+		}
+	})
+}

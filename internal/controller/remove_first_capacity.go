@@ -73,16 +73,50 @@ func growOf(rec *types.RemoveFirstRecord) (removefirst.Grow, error) {
 	return removefirst.Grow{Pool: rec.Pool, Machine: rec.MachineName, Before: int32(before), Target: int32(target), Marker: rec.State[stateMarker]}, nil
 }
 
+type pinnedGrowObserver interface {
+	ObservePinnedGrow(context.Context, removefirst.Grow) (removefirst.GrowObservation, error)
+}
+
 func (c *Controller) observeGrow(ctx context.Context, g removefirst.Grow) (removefirst.GrowObservation, error) {
-	observer, ok := c.platform.(interface {
-		ObservePinnedGrow(context.Context, removefirst.Grow) (removefirst.GrowObservation, error)
-	})
+	observer, ok := c.platform.(pinnedGrowObserver)
 	if !ok {
 		return removefirst.GrowObservation{}, nil
 	}
 	readCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
 	return observer.ObservePinnedGrow(readCtx, g)
+}
+
+// retryGrowth recovers a fixed pool's grow when the original step resumed
+// from its tag and recorded only a delete intent. Save the evidence with
+// the repeat before sending it, even if the subsequent pool read fails.
+func (c *Controller) retryGrowth(ctx context.Context, next *types.RemoveFirstRecord, state removefirst.Observation) (removefirst.Grow, bool, error) {
+	g, err := growOf(next)
+	if err == nil || state != removefirst.Listed {
+		return g, true, nil
+	}
+	if _, ok := c.platform.(pinnedGrowObserver); !ok {
+		return g, true, nil
+	}
+	g.Pool, g.Machine = next.Pool, next.MachineName
+	obs, err := c.observeGrow(ctx, g)
+	if err != nil {
+		return g, false, err
+	}
+	if obs.State == removefirst.GrowNotApplied {
+		return g, true, nil
+	}
+	if obs.State != removefirst.GrowApplied || obs.Size <= 1 {
+		return g, false, nil
+	}
+	g.Before, g.Target, g.Marker = obs.Size-1, obs.Size, obs.Marker
+	if next.State == nil {
+		next.State = make(map[string]string)
+	}
+	next.State[stateCountBefore] = strconv.Itoa(int(g.Before))
+	next.State[stateCountTarget] = strconv.Itoa(int(g.Target))
+	next.State[stateMarker] = g.Marker
+	return g, true, nil
 }
 
 // settleRefusedGrow closes a grow the cloud refused outright, once a read
@@ -207,6 +241,12 @@ func (c *Controller) settleDeletedTarget(ctx context.Context, inc *types.Inciden
 		callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 		res, err := settler.SettlePinnedPool(callCtx, rec.Pool, rec.MachineName)
 		cancel()
+		// A refused grow-then-delete already has a visible cost warning.
+		// Keep following the pool while the tag and excess size remain,
+		// or a transient read failure would end that observation forever.
+		if err != nil && rec.Phase == types.RemoveFirstGrowthHeld {
+			return err
+		}
 		if errors.Is(err, cloud.ErrNeedsOperator) {
 			reason := fmt.Sprintf("Machine %s was removed from pool %s.", rec.MachineName, rec.Pool)
 			if res.Extra {
@@ -230,6 +270,8 @@ func (c *Controller) settleDeletedTarget(ctx context.Context, inc *types.Inciden
 			}
 			return err
 		}
+	} else if rec.Phase == types.RemoveFirstGrowthHeld {
+		return cloud.ErrRemoveFirstUnplanned
 	}
 	return c.endRemoveFirst(ctx, inc, types.RemoveFirstDeleteConfirmed, untaggedReason)
 }

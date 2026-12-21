@@ -72,6 +72,7 @@ type Grow struct {
 	Before  int32
 	Target  int32
 	// Marker is the pool tag value the grow writes with the new size.
+	// A read with only Pool and Machine asks to recover a grow from the tag.
 	Marker string
 }
 
@@ -110,6 +111,8 @@ const (
 // GrowObservation is a read of a recorded grow. Size is the pool's node count
 // when it was read from a settled pool, zero otherwise.
 type GrowObservation struct {
+	// Marker is the matching tag recovered on a read without a grow intent.
+	Marker string
 	State  GrowState
 	Size   int32
 	Detail string
