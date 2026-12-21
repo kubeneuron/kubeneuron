@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 var errEntryBudget = fmt.Errorf("journal entry exceeds read budget: %w", errTickBudget)
@@ -110,15 +111,44 @@ func (r directoryReader) Next(ctx context.Context, after Cursor) (Batch, error) 
 type scanCursor struct {
 	FileList  string `json:",omitempty"`
 	Positions map[string]filePosition
-	Resume    string
-	Overflow  string `json:",omitempty"`
-	Starting  bool
+	// Resume is the pathID of the file the next read continues in. Older
+	// builds stored the path itself, which holds the machine ID.
+	Resume   string
+	Overflow string `json:",omitempty"`
+	Starting bool
 	// Boot and Since are set by CatchUpCursor until the first read is done:
 	// the boot (32 hex digits) whose entries are read from the start of each
 	// file, and the microseconds after that boot began before which they are
 	// skipped.
 	Boot  string `json:",omitempty"`
 	Since uint64 `json:",omitempty"`
+}
+
+// pathID names a journal file in a cursor without its path.
+func pathID(path string) string {
+	digest := sha256.Sum256([]byte(path))
+	return hex.EncodeToString(digest[:])
+}
+
+// resumesAt says whether resume, a saved Resume of this build or an older
+// one, names path.
+func resumesAt(resume, path string) bool {
+	return resume == pathID(path) || resume == path
+}
+
+// WithoutPath returns c with a file path saved by an older build replaced by
+// its pathID. The cursor resumes at the same place.
+func (c Cursor) WithoutPath() Cursor {
+	var state scanCursor
+	if err := json.Unmarshal([]byte(c), &state); err != nil || !strings.ContainsRune(state.Resume, filepath.Separator) {
+		return c
+	}
+	state.Resume = pathID(state.Resume)
+	data, err := json.Marshal(state)
+	if err != nil {
+		return c
+	}
+	return Cursor(data)
 }
 
 // catchUp is the boot filter of a catch-up start.
@@ -220,7 +250,7 @@ func (r directoryReader) next(ctx context.Context, after Cursor, readBytes int) 
 	if state.Resume != "" {
 		found := false
 		for i, path := range files {
-			if path == state.Resume {
+			if resumesAt(state.Resume, path) {
 				found = true
 				if state.FileList == listID {
 					files = files[i:]
@@ -256,7 +286,7 @@ func (r directoryReader) next(ctx context.Context, after Cursor, readBytes int) 
 		}
 		f, h, err := openHeader(path, &readBytes)
 		if errors.Is(err, errTickBudget) {
-			state.Resume = path
+			state.Resume = pathID(path)
 			batch.More = true
 			break
 		}
@@ -297,7 +327,7 @@ func (r directoryReader) next(ctx context.Context, after Cursor, readBytes int) 
 		if errors.Is(err, errTickBudget) {
 			// The saved entry was the first work on a fresh tick and still
 			// exhausted its budget. Advance past it so the next entry can run.
-			if retryPath == path && p == before && errors.Is(err, errEntryBudget) {
+			if resumesAt(retryPath, path) && p == before && errors.Is(err, errEntryBudget) {
 				if p.Consumed > 0 {
 					p.Slot++
 				}
@@ -305,7 +335,7 @@ func (r directoryReader) next(ctx context.Context, after Cursor, readBytes int) 
 				batch.UnreadableEntries++
 			}
 			state.Positions[key] = p
-			state.Resume = path
+			state.Resume = pathID(path)
 			batch.More = true
 			break
 		}

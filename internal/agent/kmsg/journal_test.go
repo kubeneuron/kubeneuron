@@ -5,6 +5,7 @@ package kmsg
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -451,5 +452,41 @@ func TestJournalSourceStopsWithAReaderThatIgnoresContext(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("watch did not stop after cancel")
+	}
+}
+
+// A cursor file of an older build names a journal file by its path, which
+// holds the machine ID. The next save leaves no path in the file: the cursor
+// of another directory keeps its place, one of an earlier boot is dropped.
+func TestSaveCursorLeavesNoFilePath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal-cursor.json")
+	const old = `{"FileList":"","Positions":{},"Resume":"/run/log/journal/0123456789abcdef0123456789abcdef/system.journal","Starting":false}`
+	data, err := json.Marshal(journalCursorFile{Version: journalCursorVersion, Cursors: map[string]journalCursorEntry{
+		"/run/log/journal": {Cursor: old, BootID: "boot-1"},
+		"/elsewhere":       {Cursor: old, BootID: "boot-0"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &JournalSource{Dir: "/var/log/journal", CursorPath: path, BootID: "boot-1"}
+	if err := s.saveCursor("new"); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(written), "0123456789abcdef") {
+		t.Fatalf("the cursor file still holds the path: %s", written)
+	}
+	file, err := s.readCursors()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(file.Cursors) != 2 || file.Cursors["/var/log/journal"].Cursor != "new" || file.Cursors["/run/log/journal"].Cursor != journal.Cursor(old).WithoutPath() {
+		t.Fatalf("cursors = %+v", file.Cursors)
 	}
 }

@@ -257,6 +257,54 @@ func testFollowFromTail(t *testing.T, headerFlag uint32, dataFlag byte, encode f
 }
 
 func TestResumeLargeUncompressedBacklog(t *testing.T) {
+	t.Run("cursor of this build", func(t *testing.T) {
+		testResumeLargeBacklog(t, func(_ *testing.T, _ string, c Cursor) Cursor { return c })
+	})
+	t.Run("cursor of an older build", func(t *testing.T) { testResumeLargeBacklog(t, withPath) })
+	t.Run("cursor of an older build rewritten", func(t *testing.T) {
+		testResumeLargeBacklog(t, func(t *testing.T, dir string, c Cursor) Cursor {
+			old := withPath(t, dir, c)
+			if got := old.WithoutPath(); got != c {
+				t.Fatalf("WithoutPath = %s, want %s", got, c)
+			}
+			return c
+		})
+	})
+}
+
+// withPath returns c as a build before pathID saved it: with the path of the
+// file to continue in. It fails when c itself holds a path under dir.
+func withPath(t *testing.T, dir string, c Cursor) Cursor {
+	t.Helper()
+	if strings.Contains(string(c), dir) || strings.Contains(string(c), ".journal") {
+		t.Fatalf("the cursor holds a file path: %s", c)
+	}
+	var state scanCursor
+	if err := json.Unmarshal([]byte(c), &state); err != nil {
+		t.Fatal(err)
+	}
+	if state.Resume == "" {
+		return c
+	}
+	files, _, err := selectedFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range files {
+		if pathID(path) == state.Resume {
+			state.Resume = path
+			data, err := json.Marshal(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return Cursor(data)
+		}
+	}
+	t.Fatalf("no file of %s is the one the cursor continues in", dir)
+	return ""
+}
+
+func testResumeLargeBacklog(t *testing.T, saved func(*testing.T, string, Cursor) Cursor) {
 	dir := t.TempDir()
 	if _, err := Open(dir); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
@@ -328,9 +376,12 @@ func TestResumeLargeUncompressedBacklog(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, err = r.Next(context.Background(), b.Cursor)
+		b, err = r.Next(context.Background(), saved(t, dir, b.Cursor))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if b.UnreadableEntries != 0 {
+			t.Fatalf("tick %d counted %d unreadable entries", tick, b.UnreadableEntries)
 		}
 		bytes := 0
 		for _, record := range b.Records {
@@ -402,7 +453,7 @@ func testHeaderBudget(t *testing.T, names []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err = r.(directoryReader).next(context.Background(), b.Cursor, 2*208)
+	b, err = r.(directoryReader).next(context.Background(), withPath(t, dir, b.Cursor), 2*208)
 	if err != nil || b.More || len(b.Records) != 0 {
 		t.Fatalf("second tick: %+v %v", b, err)
 	}

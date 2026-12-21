@@ -343,6 +343,15 @@ func (s *JournalSource) saveCursor(cursor journal.Cursor) error {
 	if file.Cursors == nil {
 		file.Cursors = map[string]journalCursorEntry{}
 	}
+	for dir, entry := range file.Cursors {
+		if s.BootID != "" && entry.BootID != s.BootID {
+			// loadCursor never uses a cursor of an earlier boot again.
+			delete(file.Cursors, dir)
+			continue
+		}
+		entry.Cursor = entry.Cursor.WithoutPath()
+		file.Cursors[dir] = entry
+	}
 	file.Cursors[s.Dir] = journalCursorEntry{Cursor: cursor, BootID: s.BootID}
 	data, err := json.Marshal(file)
 	if err != nil {
