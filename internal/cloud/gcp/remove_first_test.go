@@ -368,7 +368,7 @@ func TestRemoveFirstMalformedPlanOrPool(t *testing.T) {
 	}
 	empty := &fakeGKE{labels: f.labels}
 	p := testProvider(empty)
-	if err := p.unequalZones(t.Context(), nodePool{Name: testPool}); !errors.Is(err, cloud.ErrRemoveFirstUnavailable) {
+	if err := p.fixedPoolSize(t.Context(), nodePool{Name: testPool}); !errors.Is(err, cloud.ErrRemoveFirstUnavailable) {
 		t.Fatalf("no groups: %v", err)
 	}
 	if _, err := p.ContinueRemoveFirst(t.Context(), plan); err == nil {
@@ -489,4 +489,121 @@ func TestRemoveFirstMissingPoolAfterDelete(t *testing.T) {
 	if !errors.Is(err, removefirst.ErrPoolGone) || !errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 {
 		t.Fatalf("missing pool: err=%v calls=%v", err, f.calls)
 	}
+}
+
+// short is a fixed pool of n nodes a zone, one of them deleted from every
+// zone's group: GKE still has n on record.
+func short(n int, zones ...string) *fakeGKE {
+	f := newFakeGKE(n-1, zones...)
+	f.recorded = int32(n)
+	return f
+}
+
+// refusedPool wants err to be a restriction of the pool that names each want,
+// and nothing sent to the cloud.
+func refusedPool(t *testing.T, f *fakeGKE, err error, want ...string) {
+	t.Helper()
+	var restriction *removefirst.PoolRestriction
+	if !errors.As(err, &restriction) {
+		t.Fatalf("error %v, want a restriction of the pool", err)
+	}
+	for _, w := range want {
+		if !strings.Contains(restriction.Reason, w) {
+			t.Errorf("reason %q does not name %q", restriction.Reason, w)
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("calls %q", f.calls)
+	}
+}
+
+// A pool already smaller than GKE's record is refused before the cordon and
+// at the plan, with a command for each of the two sizes: set back to the size
+// it has now, it would stay short. After the larger size is set, the
+// replacement ends at that size.
+func TestRemoveFirstRefusesAPoolBelowItsRecord(t *testing.T) {
+	for name, zones := range map[string][]string{"one zone": {testZone}, "two zones": {testZone, "us-central1-b"}} {
+		t.Run(name, func(t *testing.T) {
+			f := short(3, zones...)
+			want := []string{"has 2 nodes per zone, fewer than the 3 GKE has on record", "--num-nodes 2 ", "--num-nodes 3 ", "adds nodes that your cloud bills"}
+			refusedPool(t, f, testProvider(f).CheckRemoveFirst(t.Context(), testInstance(1)), want...)
+			_, err := testProvider(f).PlanRemoveFirst(t.Context(), testInstance(1), removeFirstOp)
+			refusedPool(t, f, err, want...)
+
+			if _, err := f.SetPoolSize(t.Context(), testPool, 3); err != nil {
+				t.Fatal(err)
+			}
+			f.calls = nil
+			if plan := runRemoveFirst(t, f, nil); plan.State[stateSize] != "3" {
+				t.Fatalf("planned size %q", plan.State[stateSize])
+			}
+			for _, n := range sizes(f) {
+				if n != 3 {
+					t.Fatalf("sizes %v, want 3 in every zone", sizes(f))
+				}
+			}
+		})
+	}
+}
+
+// A pool GKE gives no node count for has no size to compare with.
+func TestRemoveFirstRefusesAPoolWithoutARecord(t *testing.T) {
+	f := newFakeGKE(3)
+	f.recorded = 0
+	want := []string{"no node count on record", "cannot tell its planned size", "--num-nodes 3 "}
+	refusedPool(t, f, testProvider(f).CheckRemoveFirst(t.Context(), testInstance(1)), want...)
+	_, err := testProvider(f).PlanRemoveFirst(t.Context(), testInstance(1), removeFirstOp)
+	refusedPool(t, f, err, want...)
+}
+
+// A pool larger than its record was grown on the group: its size now is the
+// one set back.
+func TestRemoveFirstRestoresAPoolAboveItsRecord(t *testing.T) {
+	f := newFakeGKE(3)
+	f.recorded = 2
+	runRemoveFirst(t, f, nil)
+	if f.groups[0].target != 3 || f.recorded != 3 {
+		t.Fatalf("target %d, record %d, want 3 and 3", f.groups[0].target, f.recorded)
+	}
+}
+
+// A plan recorded while the pool was short, as by a controller without the
+// check, is refused before its delete.
+func TestRemoveFirstRefusesAPlanOfAShortPool(t *testing.T) {
+	f := newFakeGKE(2)
+	plan := planRemoveFirst(t, f)
+	f.recorded = 3
+	next, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan)
+	refusedPool(t, f, err, "--num-nodes 2 ", "--num-nodes 3 ")
+	if next.Phase != cloud.RemoveFirstPlanned {
+		t.Fatalf("phase %q", next.Phase)
+	}
+}
+
+// The autoscaler sizes the pool without GKE's record of it: the record is not
+// compared while it is on. Turning it off leaves the record as it was, so a
+// pool the autoscaler shrank is refused, and one it grew keeps its size.
+func TestRemoveFirstComparesTheRecordOnlyWithoutTheAutoscaler(t *testing.T) {
+	f := short(3)
+	f.autoscaling = true
+	if err := testProvider(f).CheckRemoveFirst(t.Context(), testInstance(1)); err != nil {
+		t.Fatalf("autoscaled pool: %v", err)
+	}
+	f.autoscaling = false
+	refusedPool(t, f, testProvider(f).CheckRemoveFirst(t.Context(), testInstance(1)), "--num-nodes 2 ", "--num-nodes 3 ")
+	f.recorded = 1
+	if plan := planRemoveFirst(t, f); plan.State[stateSize] != "2" {
+		t.Fatalf("planned size %q", plan.State[stateSize])
+	}
+}
+
+// Adding first serves a one-zone pool below its record, so the permission
+// check leaves it open; neither path serves a short pool across zones.
+func TestCheckReplacePermissionOfAShortPool(t *testing.T) {
+	f := short(3)
+	if err := testProvider(f).CheckReplacePermission(t.Context(), testInstance(1)); err != nil {
+		t.Fatalf("one zone: %v", err)
+	}
+	f = short(3, testZone, "us-central1-b")
+	refusedPool(t, f, testProvider(f).CheckReplacePermission(t.Context(), testInstance(1)), "--num-nodes 2 ", "--num-nodes 3 ")
 }

@@ -52,11 +52,7 @@ func (p *Provider) zoneSizes(ctx context.Context, pl nodePool) ([]int32, bool, e
 
 // unequalZones refuses a fixed-size pool whose zones differ in size: GKE sets
 // one node count for every zone, so restoring one zone would change another.
-func (p *Provider) unequalZones(ctx context.Context, pl nodePool) error {
-	sizes, _, err := p.zoneSizes(ctx, pl)
-	if err != nil {
-		return err
-	}
+func unequalZones(pl nodePool, sizes []int32) error {
 	if len(sizes) == 0 {
 		return &removefirst.PoolRestriction{Reason: fmt.Sprintf("node pool %s lists no instance groups", pl.Name)}
 	}
@@ -64,6 +60,28 @@ func (p *Provider) unequalZones(ctx context.Context, pl nodePool) error {
 		if n != sizes[0] {
 			return &removefirst.PoolRestriction{Reason: fmt.Sprintf("node pool %s has zones of different sizes (%s); GKE sets one node count for every zone, so its size could not be set back", pl.Name, joinSizes(sizes))}
 		}
+	}
+	return nil
+}
+
+// fixedPoolSize refuses the fixed-size pools whose size a plan could not set
+// back: zones of different sizes, or smaller than GKE's record of them.
+func (p *Provider) fixedPoolSize(ctx context.Context, pl nodePool) error {
+	sizes, _, err := p.zoneSizes(ctx, pl)
+	if err != nil {
+		return err
+	}
+	if err := unequalZones(pl, sizes); err != nil {
+		return err
+	}
+	return p.belowRecorded(pl, sizes[0])
+}
+
+// closedPool refuses the fixed-size pools that neither path can serve.
+// Adding first still serves a pool in one zone that is below its record.
+func (p *Provider) closedPool(ctx context.Context, pl nodePool) error {
+	if len(pl.Groups) != 1 {
+		return p.fixedPoolSize(ctx, pl)
 	}
 	return nil
 }
@@ -76,6 +94,38 @@ func joinSizes(sizes []int32) string {
 	return strings.Join(out, ", ")
 }
 
+// belowRecorded refuses a fixed-size pool, its zones at size nodes each, that
+// is not at the size it is planned to have as far as GKE's record tells: a
+// zone smaller than the record is short, by a delete or a resize made on its
+// instance group, and set back to size after a replacement it would stay so.
+// A zone larger than the record was grown on the group, and its size now is
+// taken.
+func (p *Provider) belowRecorded(pl nodePool, size int32) error {
+	switch recorded := pl.InitialNodeCount; {
+	case recorded <= 0:
+		return &removefirst.PoolRestriction{Reason: fmt.Sprintf("GKE has no node count on record for node pool %s, so KubeNeuron cannot tell its planned size. Run %s to record the size it has now",
+			pl.Name, p.restoreCommand(pl.Name, size))}
+	case size < recorded:
+		return &removefirst.PoolRestriction{Reason: fmt.Sprintf("node pool %s has %s, fewer than the %d GKE has on record, so KubeNeuron cannot tell its planned size. Set the size first: run %s",
+			pl.Name, perZone(size), recorded, p.sizeCommands(pl.Name, size, recorded))}
+	}
+	return nil
+}
+
+// sizeCommands are the two ways to bring a pool and GKE's record of its size
+// together: at the size it has now, or at the larger one on record.
+func (p *Provider) sizeCommands(pool string, size, recorded int32) string {
+	return fmt.Sprintf("%s to keep %d per zone, or %s to go back to %d per zone, which adds nodes that your cloud bills",
+		p.restoreCommand(pool, size), size, p.restoreCommand(pool, recorded), recorded)
+}
+
+func perZone(n int32) string {
+	if n == 1 {
+		return "1 node per zone"
+	}
+	return fmt.Sprintf("%d nodes per zone", n)
+}
+
 // restoreCommand is how a person sets the pool back to its size before.
 func (p *Provider) restoreCommand(pool string, size int32) string {
 	return fmt.Sprintf("gcloud container clusters resize %s --node-pool %s --num-nodes %d --location %s --project %s",
@@ -83,7 +133,8 @@ func (p *Provider) restoreCommand(pool string, size int32) string {
 }
 
 // PlanRemoveFirst records the size of every zone of a fixed-size pool before
-// one of its instances is deleted; see cloud.PlannedRemoveFirstProvider. An
+// one of its instances is deleted; see cloud.PlannedRemoveFirstProvider. A
+// pool smaller than GKE's record of it is refused (belowRecorded). An
 // autoscaled pool needs no plan: Replace only deletes, and the autoscaler
 // owns the size.
 func (p *Provider) PlanRemoveFirst(ctx context.Context, instanceID, operation string) (cloud.RemoveFirstPlan, error) {
@@ -108,18 +159,18 @@ func (p *Provider) PlanRemoveFirst(ctx context.Context, instanceID, operation st
 	if op, ok := p.running(ops, t.pool.Name); ok {
 		return plan, fmt.Errorf("gcp: node pool %s has GKE operation %s running (%s); waiting", t.pool.Name, op.Name, op.Type)
 	}
-	if err := p.unequalZones(ctx, t.pool); err != nil {
-		return plan, err
-	}
 	sizes, stable, err := p.zoneSizes(ctx, t.pool)
 	if err != nil {
+		return plan, err
+	}
+	if err := unequalZones(t.pool, sizes); err != nil {
 		return plan, err
 	}
 	if !stable {
 		return plan, fmt.Errorf("gcp: node pool %s is still changing; waiting", t.pool.Name)
 	}
-	if len(sizes) == 0 {
-		return plan, &removefirst.PoolRestriction{Reason: fmt.Sprintf("node pool %s lists no instance groups", t.pool.Name)}
+	if err := p.belowRecorded(t.pool, sizes[0]); err != nil {
+		return plan, err
 	}
 	groups := make([]string, 0, len(t.pool.Groups))
 	for _, g := range t.pool.Groups {
@@ -234,6 +285,9 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 			if n != int32(before) {
 				return plan, refuse("node pool %s changed since the plan (zones at %s, planned %d each)", pl.Name, joinSizes(sizes), before)
 			}
+		}
+		if err := p.belowRecorded(pl, int32(before)); err != nil {
+			return plan, err
 		}
 		// The group before the delete, the first change: the one member it
 		// lacks once the size is back is the instance that replaced this one.

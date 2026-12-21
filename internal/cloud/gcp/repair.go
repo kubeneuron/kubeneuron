@@ -184,10 +184,10 @@ func (p *Provider) CheckReplacePermission(ctx context.Context, instanceID string
 	want := fixedPoolPermissions
 	if t.pool.Autoscaling {
 		want = basePermissions
-	} else if err := p.unequalZones(ctx, t.pool); err != nil {
+	} else if err := p.closedPool(ctx, t.pool); err != nil {
 		// No path is open, so say so before the node is cordoned: adding
 		// first grows every zone at once, and a planned remove-first could
-		// not set the size of one zone back.
+		// not set the size of one zone, or the planned size, back.
 		return err
 	}
 	held, err := p.api.Permissions(ctx, want)

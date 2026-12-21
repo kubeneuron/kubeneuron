@@ -51,7 +51,11 @@ type nodePool struct {
 	Name        string
 	Autoscaling bool
 	AutoRepair  bool
-	Groups      []groupRef
+	// InitialNodeCount is the node count per zone GKE has on record: the
+	// count the pool was created with or last resized to through GKE. A
+	// delete from the pool's instance group leaves it as it was.
+	InitialNodeCount int32
+	Groups           []groupRef
 }
 
 // groupRef names a zonal managed instance group.
@@ -188,9 +192,10 @@ func (a *sdkAPI) Cluster(ctx context.Context) (cluster, error) {
 	c := cluster{Autopilot: out.GetAutopilot().GetEnabled()}
 	for _, np := range out.GetNodePools() {
 		pl := nodePool{
-			Name:        np.GetName(),
-			Autoscaling: np.GetAutoscaling().GetEnabled(),
-			AutoRepair:  np.GetManagement().GetAutoRepair(),
+			Name:             np.GetName(),
+			Autoscaling:      np.GetAutoscaling().GetEnabled(),
+			AutoRepair:       np.GetManagement().GetAutoRepair(),
+			InitialNodeCount: np.GetInitialNodeCount(),
 		}
 		for _, url := range np.GetInstanceGroupUrls() {
 			g, err := parseGroup(url)

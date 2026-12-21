@@ -84,7 +84,6 @@ type fakeGKE struct {
 	// recorded is the node count of the pool's own GKE record. Only a resize
 	// through GKE sets it: a delete from the group leaves it as it was, as
 	// the live pool's record kept the requested size after a refused grow.
-	// The provider never reads it.
 	recorded int32
 	deleted  []string
 	// statuses are the states of instances that are not RUNNING.
@@ -103,7 +102,7 @@ func newFakeGKE(n int, zones ...string) *fakeGKE {
 	if len(zones) == 0 {
 		zones = []string{testZone}
 	}
-	f := &fakeGKE{now: fakeStartTime, autoRepair: true, labels: map[string]string{labelCluster: testCluster, labelNodePool: testPool}, permissions: fixedPoolPermissions}
+	f := &fakeGKE{recorded: int32(n), now: fakeStartTime, autoRepair: true, labels: map[string]string{labelCluster: testCluster, labelNodePool: testPool}, permissions: fixedPoolPermissions}
 	for _, z := range zones {
 		g := &fakeGroup{ref: groupRef{project: testProject, zone: z, name: "gke-training-gpu-" + z[len(z)-1:] + "-grp"}, target: int32(n), stable: true}
 		g.grow(int32(n), nil)
@@ -125,7 +124,7 @@ func (f *fakeGKE) Cluster(context.Context) (cluster, error) {
 	if f.clusterErr != nil {
 		return cluster{}, f.clusterErr
 	}
-	pl := nodePool{Name: testPool, Autoscaling: f.autoscaling, AutoRepair: f.autoRepair}
+	pl := nodePool{Name: testPool, Autoscaling: f.autoscaling, AutoRepair: f.autoRepair, InitialNodeCount: f.recorded}
 	for _, g := range f.groups {
 		pl.Groups = append(pl.Groups, g.ref)
 	}

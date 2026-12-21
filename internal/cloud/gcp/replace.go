@@ -42,9 +42,9 @@ var _ interface {
 
 // CheckRemoveFirst refuses, before the node is cordoned, the pools no
 // remove-first replacement can serve: Autopilot, and a fixed-size pool whose
-// zones differ in size. A fixed-size pool is served by PlanRemoveFirst, an
-// autoscaled one by Replace. A node already gone is no refusal: Replace finds
-// the replacement finished.
+// zones differ in size or are smaller than GKE's record. A fixed-size pool is
+// served by PlanRemoveFirst, an autoscaled one by Replace. A node already gone
+// is no refusal: Replace finds the replacement finished.
 func (p *Provider) CheckRemoveFirst(ctx context.Context, instanceID string) error {
 	t, c, err := p.resolve(ctx, instanceID)
 	if errors.Is(err, errGone) {
@@ -57,7 +57,7 @@ func (p *Provider) CheckRemoveFirst(ctx context.Context, instanceID string) erro
 		return &removefirst.PoolRestriction{Reason: "GKE Autopilot manages its nodes; KubeNeuron only observes them"}
 	}
 	if !t.pool.Autoscaling {
-		return p.unequalZones(ctx, t.pool)
+		return p.fixedPoolSize(ctx, t.pool)
 	}
 	return nil
 }
