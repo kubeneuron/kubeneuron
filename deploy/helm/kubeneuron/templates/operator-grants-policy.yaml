@@ -1,0 +1,68 @@
+{{- /* SPDX-License-Identifier: Apache-2.0 */}}
+{{- if semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version }}
+# Mirrors config/admission/operator_grants_policy.yaml — keep the two in
+# lockstep. What the operator's ServiceAccount may bind: the comment there says
+# what the API server refuses and what the policy does not cover. Kubernetes
+# 1.29 does not serve this kind.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kubeneuron-operator-grants
+  labels:
+    {{- include "kubeneuron.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["clusterrolebindings", "rolebindings"]
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets"]
+  matchConditions:
+    - name: operator
+      expression: request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ .Values.serviceAccount.name }}"
+  variables:
+    # The one subject of a binding, when it is a controller ServiceAccount in
+    # an installation namespace.
+    - name: controllerSubject
+      expression: >-
+        has(object.subjects) && size(object.subjects) == 1 &&
+        object.subjects[0].kind == "ServiceAccount" &&
+        object.subjects[0].name.endsWith("-controller") &&
+        authorizer.group("").resource("serviceaccounts").namespace(object.subjects[0].namespace).check("create").allowed()
+  validations:
+    - expression: request.resource.resource != "secrets" || object.type != "kubernetes.io/service-account-token"
+      message: the KubeNeuron operator does not make ServiceAccount token Secrets
+    - expression: >-
+        request.resource.resource != "clusterrolebindings" ||
+        object.roleRef.name.startsWith("kubeneuron-controller-")
+      message: the KubeNeuron operator binds no ClusterRole other than kubeneuron-controller-<role>
+    - expression: >-
+        request.resource.resource != "clusterrolebindings" ||
+        !has(object.subjects) || size(object.subjects) == 0 ||
+        (variables.controllerSubject &&
+        object.metadata.name == object.subjects[0].name + object.roleRef.name.replace("kubeneuron-controller", "", 1))
+      message: >-
+        the KubeNeuron operator binds a controller ClusterRole only to the ServiceAccount <name>-controller
+        in an installation namespace, in the ClusterRoleBinding <name>-controller-<role>
+    - expression: >-
+        request.resource.resource != "rolebindings" ||
+        (object.roleRef.kind == "Role" && variables.controllerSubject)
+      message: >-
+        the KubeNeuron operator binds a Role only to the ServiceAccount <name>-controller
+        in an installation namespace, and no ClusterRole in a RoleBinding
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kubeneuron-operator-grants
+  labels:
+    {{- include "kubeneuron.labels" . | nindent 4 }}
+spec:
+  policyName: kubeneuron-operator-grants
+  validationActions: ["Deny"]
+{{- end }}

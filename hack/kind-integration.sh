@@ -901,6 +901,91 @@ assert_operator_rbac() {
 	note "operator Lease, Event, namespace, Secret, and child-status RBAC is minimal and correctly scoped"
 }
 
+# grants_as_operator sends one object as the operator, as a server-side dry
+# run: nothing is made or changed.
+grants_as_operator() { # object, verb (create)
+	"$KUBECTL_BIN" "${2:-create}" --dry-run=server -f - \
+		--as="system:serviceaccount:${OPERATOR_NAMESPACE}:kubeneuron-operator" <<<"$1" 2>&1
+}
+
+# grants_binding prints a ClusterRoleBinding (empty namespace) or RoleBinding.
+grants_binding() { # namespace, name, role, subjects as JSON, separated by commas, kind of role (ClusterRole)
+	"$JQ_BIN" -nc --arg namespace "$1" --arg name "$2" --arg role "$3" --argjson subjects "[$4]" --arg kind "${5:-ClusterRole}" '
+		{apiVersion: "rbac.authorization.k8s.io/v1",
+		 kind: (if $namespace == "" then "ClusterRoleBinding" else "RoleBinding" end),
+		 metadata: ({name: $name} + (if $namespace == "" then {} else {namespace: $namespace} end)),
+		 roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: $kind, name: $role}, subjects: $subjects}'
+}
+
+# assert_grants_refused wants the policy's refusal: RBAC refuses with a text
+# of its own, and that does not count.
+assert_grants_refused() { # what, start of the policy's message, object, verb (create)
+	local answer
+	if answer=$(grants_as_operator "$3" "${4:-create}"); then
+		die "the API server lets the operator make $1"
+	fi
+	[[ $answer == *"ValidatingAdmissionPolicy 'kubeneuron-operator-grants'"*"denied request: $2"* ]] || \
+		die "$1 was refused, but not by the policy: $answer"
+}
+
+# exercise_operator_grants_policy sends, as the operator, what RBAC lets it
+# make and the policy of config/admission does not.
+exercise_operator_grants_policy() {
+	local deadline=$((SECONDS + TIMEOUT_SECONDS))
+	local controller operator elsewhere group user to_itself answer
+	local controller_text='the KubeNeuron operator binds a controller ClusterRole only to the ServiceAccount <name>-controller'
+	local role_text='the KubeNeuron operator binds a Role only to the ServiceAccount <name>-controller'
+	if ((server_minor < 30)); then
+		note "Kubernetes $server_version has no ValidatingAdmissionPolicy: the API server does not check the operator's bindings"
+		return 0
+	fi
+	controller="{\"kind\":\"ServiceAccount\",\"name\":\"${ROOT_NAME}-controller\",\"namespace\":\"$TARGET_NAMESPACE\"}"
+	operator="{\"kind\":\"ServiceAccount\",\"name\":\"kubeneuron-operator\",\"namespace\":\"$OPERATOR_NAMESPACE\"}"
+	elsewhere="{\"kind\":\"ServiceAccount\",\"name\":\"${ROOT_NAME}-controller\",\"namespace\":\"kube-system\"}"
+	group='{"kind":"Group","apiGroup":"rbac.authorization.k8s.io","name":"system:authenticated"}'
+	user="{\"kind\":\"User\",\"apiGroup\":\"rbac.authorization.k8s.io\",\"name\":\"${ROOT_NAME}-controller\"}"
+	note "sending bindings that the operator does not make, as the operator"
+	# The API server takes a new policy into use a moment after it is made.
+	to_itself=$(grants_binding '' kubeneuron-operator-base kubeneuron-controller-base "$operator")
+	while grants_as_operator "$to_itself" >/dev/null; do
+		((SECONDS < deadline)) || die "the API server lets the operator bind a controller ClusterRole to itself"
+		sleep 1
+	done
+	assert_grants_refused "a binding of a controller ClusterRole to itself" "$controller_text" "$to_itself"
+	assert_grants_refused "a binding of a controller ClusterRole to a group" "$controller_text" \
+		"$(grants_binding '' "${ROOT_NAME}-controller-base" kubeneuron-controller-base "$group")"
+	assert_grants_refused "a binding of a controller ClusterRole outside its namespaces" "$controller_text" \
+		"$(grants_binding '' "${ROOT_NAME}-controller-base" kubeneuron-controller-base "$elsewhere")"
+	assert_grants_refused "a binding of a controller ClusterRole to a user" "$controller_text" \
+		"$(grants_binding '' "${ROOT_NAME}-controller-base" kubeneuron-controller-base "$user")"
+	assert_grants_refused "a binding of a controller ClusterRole to two subjects" "$controller_text" \
+		"$(grants_binding '' "${ROOT_NAME}-controller-base" kubeneuron-controller-base "$controller,$user")"
+	assert_grants_refused "a binding with another installation's name" "$controller_text" \
+		"$(grants_binding '' other-controller-base kubeneuron-controller-base "$controller")"
+	assert_grants_refused "a binding of its own ClusterRole" \
+		'the KubeNeuron operator binds no ClusterRole other than kubeneuron-controller-<role>' \
+		"$(grants_binding '' "${ROOT_NAME}-controller-own" kubeneuron-operator "$controller")"
+	assert_grants_refused "a RoleBinding of a ClusterRole" "$role_text" \
+		"$(grants_binding "$TARGET_NAMESPACE" "${ROOT_NAME}-controller-own" kubeneuron-operator-namespace "$controller")"
+	assert_grants_refused "a RoleBinding of a Role to itself" "$role_text" \
+		"$(grants_binding default "${ROOT_NAME}-controller" kubeneuron-operator-node-events "$operator" Role)"
+	assert_grants_refused "a ServiceAccount token Secret" 'the KubeNeuron operator does not make ServiceAccount token Secrets' \
+		"$("$JQ_BIN" -nc --arg namespace "$TARGET_NAMESPACE" '{apiVersion: "v1", kind: "Secret", type: "kubernetes.io/service-account-token",
+			metadata: {name: "integration-token", namespace: $namespace, annotations: {"kubernetes.io/service-account.name": "default"}}}')"
+	answer=$(grants_as_operator "$(grants_binding '' "${ROOT_NAME}-controller-base" kubeneuron-controller-base "$controller")") || \
+		die "the API server refuses a binding that the operator makes for an installation: $answer"
+	# A binding that is there: the operator takes its subject away when a
+	# feature is turned off, and may not give it another one.
+	"$KUBECTL_BIN" create -f - >/dev/null \
+		<<<"$(grants_binding '' "${ROOT_NAME}-controller-dra" kubeneuron-controller-dra "$controller")"
+	assert_grants_refused "an update that binds a controller ClusterRole to a group" "$controller_text" \
+		"$(grants_binding '' "${ROOT_NAME}-controller-dra" kubeneuron-controller-dra "$group")" replace
+	answer=$(grants_as_operator "$(grants_binding '' "${ROOT_NAME}-controller-dra" kubeneuron-controller-dra '')" replace) || \
+		die "the API server refuses the update with which the operator takes the subject of a binding away: $answer"
+	"$KUBECTL_BIN" delete clusterrolebinding "${ROOT_NAME}-controller-dra" >/dev/null
+	note "the API server refuses ten bindings and a Secret that the operator does not make, each with the policy's message, and accepts two that it makes"
+}
+
 # exercise_namespace_not_permitted makes an installation in a namespace that
 # is not in the operator's --installation-namespaces: the operator says so in
 # Ready, with the command that adds it, and makes nothing there.
@@ -5010,6 +5095,8 @@ done
 server_version=$("$KUBECTL_BIN" version -o json | "$JQ_BIN" -r '.serverVersion.gitVersion')
 [[ $server_version == "$EXPECTED_SERVER_VERSION" ]] || \
 	die "server is $server_version, want $EXPECTED_SERVER_VERSION"
+server_minor=${server_version#v1.}
+server_minor=${server_minor%%.*}
 "$KUBECTL_BIN" wait --for=condition=Ready nodes --all --timeout="${TIMEOUT_SECONDS}s" >/dev/null
 "$KUBECTL_BIN" -n local-path-storage rollout status \
 	deployment/local-path-provisioner --timeout="${TIMEOUT_SECONDS}s" >/dev/null
@@ -5114,6 +5201,10 @@ grep -Fq -- "--installation-namespaces=kube-neuron,$TARGET_NAMESPACE" "$operator
 note "installing operator namespace, RBAC, and local Deployment"
 "$KUBECTL_BIN" apply -f "$REPO_ROOT/config/default/namespace.yaml" >/dev/null
 "$KUBECTL_BIN" apply -k "$REPO_ROOT/config/rbac" >/dev/null
+# What the operator may bind; Kubernetes 1.29 does not serve the kind.
+if ((server_minor >= 30)); then
+	"$KUBECTL_BIN" apply -k "$REPO_ROOT/config/admission" >/dev/null
+fi
 # The operator checks its namespaces when it starts: the binding is there first.
 "$KUBECTL_BIN" create namespace "$TARGET_NAMESPACE" --dry-run=client -o yaml | "$KUBECTL_BIN" apply -f - >/dev/null
 "$KUBECTL_BIN" -n "$TARGET_NAMESPACE" create rolebinding kubeneuron-operator-namespace \
@@ -5130,6 +5221,7 @@ actual_operator_image=$("$KUBECTL_BIN" -n "$OPERATOR_NAMESPACE" get \
 [[ $actual_operator_image == "$OPERATOR_IMAGE" ]] || \
 	die "operator Deployment uses $actual_operator_image, want $OPERATOR_IMAGE"
 assert_operator_rbac
+exercise_operator_grants_policy
 exercise_namespace_not_permitted
 
 # The installer suite: its lifecycle, the Managed metrics path it writes,

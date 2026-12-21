@@ -1,0 +1,84 @@
+# What the operator's ServiceAccount may bind. RBAC lets the operator bind the
+# controller's ClusterRoles, but says nothing about the subject. With this
+# policy the API server refuses a binding made by the operator unless it is
+# one the operator makes for an installation:
+#   - a ClusterRoleBinding <name>-controller-<role> of the ClusterRole
+#     kubeneuron-controller-<role> to the ServiceAccount <name>-controller, or
+#     without a subject, as the operator leaves it when a feature is off;
+#   - a RoleBinding of a Role to one ServiceAccount <name>-controller.
+# The ServiceAccount must be in a namespace where the operator may create
+# ServiceAccounts: it holds that right only through the RoleBinding
+# kubeneuron-operator-namespace, so the list of installation namespaces is not
+# repeated here. The operator also makes no long-lived ServiceAccount token
+# Secrets. The policy looks only at requests of the operator's ServiceAccount.
+#
+# It does not check that an installation <name> exists or that the feature of
+# a role is on, and it does not cover what the operator may do in an
+# installation namespace without a binding, such as running a Pod with a
+# ServiceAccount there.
+#
+# deploy/install.sh carries a copy, and the chart a template: keep the three
+# in lockstep.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kubeneuron-operator-grants
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: operator
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["clusterrolebindings", "rolebindings"]
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets"]
+  matchConditions:
+    - name: operator
+      expression: request.userInfo.username == "system:serviceaccount:kube-neuron:kubeneuron-operator"
+  variables:
+    # The one subject of a binding, when it is a controller ServiceAccount in
+    # an installation namespace.
+    - name: controllerSubject
+      expression: >-
+        has(object.subjects) && size(object.subjects) == 1 &&
+        object.subjects[0].kind == "ServiceAccount" &&
+        object.subjects[0].name.endsWith("-controller") &&
+        authorizer.group("").resource("serviceaccounts").namespace(object.subjects[0].namespace).check("create").allowed()
+  validations:
+    - expression: request.resource.resource != "secrets" || object.type != "kubernetes.io/service-account-token"
+      message: the KubeNeuron operator does not make ServiceAccount token Secrets
+    - expression: >-
+        request.resource.resource != "clusterrolebindings" ||
+        object.roleRef.name.startsWith("kubeneuron-controller-")
+      message: the KubeNeuron operator binds no ClusterRole other than kubeneuron-controller-<role>
+    - expression: >-
+        request.resource.resource != "clusterrolebindings" ||
+        !has(object.subjects) || size(object.subjects) == 0 ||
+        (variables.controllerSubject &&
+        object.metadata.name == object.subjects[0].name + object.roleRef.name.replace("kubeneuron-controller", "", 1))
+      message: >-
+        the KubeNeuron operator binds a controller ClusterRole only to the ServiceAccount <name>-controller
+        in an installation namespace, in the ClusterRoleBinding <name>-controller-<role>
+    - expression: >-
+        request.resource.resource != "rolebindings" ||
+        (object.roleRef.kind == "Role" && variables.controllerSubject)
+      message: >-
+        the KubeNeuron operator binds a Role only to the ServiceAccount <name>-controller
+        in an installation namespace, and no ClusterRole in a RoleBinding
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kubeneuron-operator-grants
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: operator
+spec:
+  policyName: kubeneuron-operator-grants
+  validationActions: ["Deny"]

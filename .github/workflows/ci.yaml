@@ -959,6 +959,8 @@ jobs:
           helm lint deploy/helm/kubeneuron
           helm template kubeneuron deploy/helm/kubeneuron \
             --namespace kube-neuron > /tmp/helm-out.yaml
+          helm template kubeneuron deploy/helm/kubeneuron \
+            --namespace kube-neuron --kube-version 1.29.0 > /tmp/helm-129.yaml
 
       - name: Chart must match the kustomize manifests
         shell: python
@@ -988,6 +990,13 @@ jobs:
           assert extra == [('RoleBinding', 'gpu-operator', 'kubeneuron-operator-dcgm-exporter')], extra
           for key, bind in kust_binds.items():
               assert helm_binds.get(key) == bind, f'{key} binding diverges'
+          # The policy on what the operator may bind, a client-side render
+          # included; Kubernetes 1.29 does not serve the kind.
+          policy = lambda docs: [(d['kind'], d['metadata']['name'], d['spec']) for d in docs
+                                 if d and d['kind'].startswith('ValidatingAdmissionPolicy')]
+          want = policy(yaml.safe_load_all(open('config/admission/operator_grants_policy.yaml')))
+          assert len(want) == 2 and policy(helm_docs) == want, 'operator grants policy diverges'
+          assert not policy(yaml.safe_load_all(open('/tmp/helm-129.yaml'))), 'the chart renders the policy for Kubernetes 1.29'
           # The rest of the Pod is the same too: probes, ports, resources,
           # environment, ServiceAccount, grace period. The chart adds only its
           # Helm labels and an explicit pull policy, the default for a tag.

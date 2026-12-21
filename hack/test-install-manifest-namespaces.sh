@@ -54,6 +54,12 @@ cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/bin/sh
 case " $* " in
 *" get deployments --all-namespaces "*) echo "${OPERATOR_NS-kube-neuron}" ;;
+" get validatingadmissionpolicy kubeneuron-operator-grants "*)
+	case $GRANTS_POLICY in
+	present) echo validatingadmissionpolicy.admissionregistration.k8s.io/kubeneuron-operator-grants ;;
+	unserved) echo "error: the server doesn't have a resource type \"validatingadmissionpolicy\"" >&2; exit 1 ;;
+	refused) echo "Error from server (Forbidden): validatingadmissionpolicies" >&2; exit 1 ;;
+	esac ;;
 *" get pvc kubeneuron-metrics-store "*) [ -z "$METRICS_STORE" ] || echo "uid-1/1/kubeneuron/metrics-store/kubeneuron-operator" ;;
 esac
 MOCK
@@ -78,6 +84,17 @@ awk '/^kubectl / {
 	for (++i; i < NF; i++) print ns "\t" $i
 }' "$tmp/uninstall.log" | LC_ALL=C sort >"$tmp/hinted-objects"
 diff -u "$tmp/operator-objects" "$tmp/hinted-objects"
+
+# The policy on what the operator binds is not in the manifest: its command is
+# printed where the policy is, or where that could not be read.
+policy_command='kubectl delete validatingadmissionpolicybinding/kubeneuron-operator-grants validatingadmissionpolicy/kubeneuron-operator-grants --ignore-not-found'
+for state in absent unserved present refused; do
+	GRANTS_POLICY=$state PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check >"$tmp/policy-$state" 2>"$tmp/policy-$state.err"
+	want=0
+	case $state in present|refused) want=1 ;; esac
+	[[ $(grep -Fxc -- "$policy_command" "$tmp/policy-$state") == "$want" ]] ||
+		{ echo "uninstall with the operator grants policy $state: want its command $want time(s)" >&2; exit 1; }
+done
 
 PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check --namespace training >"$tmp/custom-namespace.log"
 grep -Fq "The volume claims retained by this uninstall are in namespace 'training', which the install manifest does not delete." "$tmp/custom-namespace.log"
@@ -411,7 +428,7 @@ refused() {
 }
 case " $* " in
 " version ") ;;
-" get --raw=/version ") echo '{"gitVersion":"v1.33.0"}' ;;
+" get --raw=/version ") printf '{"gitVersion":"%s"}\n' "${SERVER_VERSION:-v1.33.0}" ;;
 *" get crd kubeneurons.kubeneuron.io "*) echo kubeneurons.kubeneuron.io/v1 ;;
 *" get storageclass -o json "*) echo '{"metadata": {"annotations": {"storageclass.kubernetes.io/is-default-class": "true"}}}' ;;
 *"{.spec.controller.allowGPUNodes}"*) ;;
@@ -419,7 +436,14 @@ case " $* " in
 *" get deployment kubeneuron-operator "*"range .args"*)
 	if [[ -e $s/applied ]]; then cat "$s/manifest-args"; else cat "$s/previous-args"; fi ;;
 *" get deployment kubeneuron-operator "*'range $i,$c'*) echo 0 ;;
-*" apply -f - "*) cat >>"$s/rolebindings" ;;
+*" apply -f - "*)
+	object=$(cat)
+	if [[ $object == *"kind: ValidatingAdmissionPolicy"* ]]; then
+		refused policy
+		printf '%s\n' "$object" >"$s/policy"
+	else
+		printf '%s\n' "$object" >>"$s/rolebindings"
+	fi ;;
 *" apply -f "*) touch "$s/applied" ;;
 " get namespace "*) grep -Fxq -- "$3" "$s/namespaces" ;;
 " create namespace "*) echo "$3" >>"$s/namespaces" ;;
@@ -447,7 +471,7 @@ manifest_args=$'--health-probe-bind-address=:8081\n--installation-namespaces=kub
 install_with() {
 	local previous=$1
 	shift
-	rm -f "$NS_STATE/applied" "$NS_STATE/patches" "$NS_STATE/rolebindings"
+	rm -f "$NS_STATE/applied" "$NS_STATE/patches" "$NS_STATE/rolebindings" "$NS_STATE/policy"
 	printf '%s\n' "$previous" >"$NS_STATE/previous-args"
 	if PATH="$tmp/bin:$PATH" bash deploy/install.sh --manifest "$tmp/manifest.yaml" "$@" >"$tmp/install.out" 2>"$tmp/install.err"; then
 		echo "the installer went on past the secrets the mock refuses" >&2
@@ -483,6 +507,16 @@ grep -Fq 'it looks for dcgm-exporter in: gpu-operator, monitoring, not-yet' "$tm
 merged_args=$'--health-probe-bind-address=:8081\n--installation-namespaces=kube-neuron,research,training\n--dcgm-exporter-namespaces=gpu-operator,monitoring,not-yet'
 diff -u <(printf '%s\n%s\n' "$merged" "$bindings") <(install_with "$merged_args" --namespace training)
 
+# The policy on what the operator binds is applied as config/admission has it,
+# except on Kubernetes 1.29, which does not serve the kind.
+diff -u <(sed -n '/^apiVersion:/,$p' config/admission/operator_grants_policy.yaml) "$NS_STATE/policy"
+grep -Fq 'ValidatingAdmissionPolicy kubeneuron-operator-grants' "$tmp/install.out"
+SERVER_VERSION=v1.30.0-gke.100 install_with "$merged_args" >/dev/null
+[[ -s $NS_STATE/policy ]] || { echo "no operator grants policy on Kubernetes 1.30" >&2; exit 1; }
+diff -u <(printf '%s\n%s\n' "$merged" "$bindings") <(SERVER_VERSION=v1.29.9 install_with "$merged_args" --namespace training)
+[[ ! -e $NS_STATE/policy ]] || { echo "the operator grants policy was applied on Kubernetes 1.29" >&2; exit 1; }
+grep -Fq 'Kubernetes v1.29.9 has no ValidatingAdmissionPolicy' "$tmp/install.out"
+
 # research was deleted with its installation: it is left out.
 printf '%s\n' default gpu-operator kube-neuron kube-system monitoring training >"$NS_STATE/namespaces"
 echo kube-neuron >"$NS_STATE/cr-namespaces"
@@ -508,9 +542,19 @@ refuse_and_expect cr-dcgm-namespaces "$services_line"
 refuse_and_expect services-custom-dcgm "$services_line"
 refuse_and_expect services-nvidia-dcgm-exporter "$services_line"
 
+# Without the policy on what the operator binds, the installer stops before it
+# gives the operator its namespaces; the RoleBindings are made by then.
+touch "$NS_STATE/refuse-policy"
+got=$(install_with "$merged_args" --namespace training)
+rm "$NS_STATE/refuse-policy"
+[[ $got != *'"op"'* ]] || { echo "the operator was patched after its grants policy was refused: $got" >&2; exit 1; }
+grep -Fq 'could not apply the ValidatingAdmissionPolicy kubeneuron-operator-grants. This step needs a kubectl account that may get, create and patch validatingadmissionpolicies' "$tmp/install.err" ||
+	{ echo "a refused operator grants policy is not named" >&2; cat "$tmp/install.err" >&2; exit 1; }
+
 # The manifest of an earlier release has neither flag: the arguments and the
 # bindings are left as they are.
 printf '%s\n' "$rc2_args" >"$NS_STATE/manifest-args"
 got=$(install_with "$merged_args" --namespace training)
 [[ -z $got ]] || { echo "an operator of an earlier release was changed: $got" >&2; exit 1; }
+[[ ! -e $NS_STATE/policy ]] || { echo "an operator of an earlier release got the grants policy" >&2; exit 1; }
 echo "install.sh operator namespaces: OK"

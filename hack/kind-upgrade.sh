@@ -409,6 +409,7 @@ done
 note "upgrade step 1/2: HEAD CRDs, RBAC, and operator (docs/upgrade.md order)"
 "$KUBECTL_BIN" apply -k "$REPO_ROOT/config/crd" >/dev/null
 "$KUBECTL_BIN" apply -k "$REPO_ROOT/config/rbac" >/dev/null
+"$KUBECTL_BIN" apply -k "$REPO_ROOT/config/admission" >/dev/null
 operator_manifest="$work_dir/operator-head.yaml"
 sed -E "s|image: ghcr\.io/kubeneuron/kubeneuron/operator[:@][A-Za-z0-9._:-]+|image: kubeneuron-operator:$head_tag|" \
 	"$REPO_ROOT/config/default/operator_deployment.yaml" >"$operator_manifest"

@@ -922,6 +922,13 @@ kubectl -n default delete role/kubeneuron-operator-root-events rolebinding/kuben
 kubectl -n kube-system delete role/kubeneuron-operator-autoscaler-status rolebinding/kubeneuron-operator-autoscaler-status --ignore-not-found
 kubectl delete clusterrole/kubeneuron-operator clusterrole/kubeneuron-operator-namespace clusterrole/kubeneuron-operator-dcgm-exporter clusterrole/kubeneuron-controller-base clusterrole/kubeneuron-controller-checkpoint clusterrole/kubeneuron-controller-dra clusterrole/kubeneuron-controller-context-batch clusterrole/kubeneuron-controller-context-kueue clusterrole/kubeneuron-controller-context-ray clusterrole/kubeneuron-role-diagnostics-extended clusterrole/kubeneuron-role-disruption-budget-approver clusterrolebinding/kubeneuron-operator --ignore-not-found
 COMMANDS
+	# Kubernetes 1.29 does not serve the kind, and the manifest alone does not
+	# make the policy. A read that failed for another reason prints the command.
+	policy=$(kubectl get validatingadmissionpolicy kubeneuron-operator-grants --ignore-not-found -o name 2>&1) || :
+	case $policy in
+	''|*"doesn't have a resource type"*) ;;
+	*) echo "kubectl delete validatingadmissionpolicybinding/kubeneuron-operator-grants validatingadmissionpolicy/kubeneuron-operator-grants --ignore-not-found" ;;
+	esac
 	# The bindings install.sh made in the other installation namespaces and
 	# where dcgm-exporter runs.
 	kubectl get rolebindings --all-namespaces -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator \
@@ -1092,6 +1099,81 @@ apply_operator_manifest() { # $1 = file
 		{ print }
 	' "$1" | kubectl apply -f - >/dev/null
 }
+
+# What the operator's ServiceAccount may bind, on Kubernetes 1.30 or later. It
+# is a COPY of config/admission/operator_grants_policy.yaml, whose comment says
+# what the API server refuses with it and what it does not cover: the release
+# installer has no checkout to read it from, and the release manifest leaves
+# it out, because Kubernetes 1.29 does not serve the kind.
+# internal/operator/grants_policy_test.go pins the two together.
+operator_grants_policy() {
+	cat <<'POLICY'
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kubeneuron-operator-grants
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: operator
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["clusterrolebindings", "rolebindings"]
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets"]
+  matchConditions:
+    - name: operator
+      expression: request.userInfo.username == "system:serviceaccount:kube-neuron:kubeneuron-operator"
+  variables:
+    # The one subject of a binding, when it is a controller ServiceAccount in
+    # an installation namespace.
+    - name: controllerSubject
+      expression: >-
+        has(object.subjects) && size(object.subjects) == 1 &&
+        object.subjects[0].kind == "ServiceAccount" &&
+        object.subjects[0].name.endsWith("-controller") &&
+        authorizer.group("").resource("serviceaccounts").namespace(object.subjects[0].namespace).check("create").allowed()
+  validations:
+    - expression: request.resource.resource != "secrets" || object.type != "kubernetes.io/service-account-token"
+      message: the KubeNeuron operator does not make ServiceAccount token Secrets
+    - expression: >-
+        request.resource.resource != "clusterrolebindings" ||
+        object.roleRef.name.startsWith("kubeneuron-controller-")
+      message: the KubeNeuron operator binds no ClusterRole other than kubeneuron-controller-<role>
+    - expression: >-
+        request.resource.resource != "clusterrolebindings" ||
+        !has(object.subjects) || size(object.subjects) == 0 ||
+        (variables.controllerSubject &&
+        object.metadata.name == object.subjects[0].name + object.roleRef.name.replace("kubeneuron-controller", "", 1))
+      message: >-
+        the KubeNeuron operator binds a controller ClusterRole only to the ServiceAccount <name>-controller
+        in an installation namespace, in the ClusterRoleBinding <name>-controller-<role>
+    - expression: >-
+        request.resource.resource != "rolebindings" ||
+        (object.roleRef.kind == "Role" && variables.controllerSubject)
+      message: >-
+        the KubeNeuron operator binds a Role only to the ServiceAccount <name>-controller
+        in an installation namespace, and no ClusterRole in a RoleBinding
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kubeneuron-operator-grants
+  labels:
+    app.kubernetes.io/name: kube-neuron
+    app.kubernetes.io/component: operator
+spec:
+  policyName: kubeneuron-operator-grants
+  validationActions: ["Deny"]
+POLICY
+}
+
 say "installing CRDs and the operator"
 if [[ -n $MANIFEST ]]; then
 	apply_operator_manifest "$MANIFEST"
@@ -1224,6 +1306,15 @@ if grep -q -- '^--installation-namespaces=' <<<"$current_args"; then
      operator_rolebinding kubeneuron-operator-dcgm-exporter "$namespace"
    fi
  done
+ # Only for an operator with these flags: one of an earlier release makes a
+ # ClusterRole for each installation and binds that, which the policy refuses.
+ if ((server_major > 1 || server_minor >= 30)); then
+   operator_grants_policy | kubectl apply -f - >/dev/null ||
+     die "could not apply the ValidatingAdmissionPolicy kubeneuron-operator-grants. This step needs a kubectl account that may get, create and patch validatingadmissionpolicies and validatingadmissionpolicybindings"
+   say "the API server checks what the operator binds: ValidatingAdmissionPolicy kubeneuron-operator-grants"
+ else
+   say "Kubernetes $server_version has no ValidatingAdmissionPolicy, so the API server does not check to whom the operator binds the controller's roles; run install.sh again after an upgrade to 1.30 or later"
+ fi
  patch+=$(replace_flag --installation-namespaces "$installation_namespaces")
  patch+=$(replace_flag --dcgm-exporter-namespaces "$dcgm_namespaces")
  dcgm_shown=${dcgm_namespaces//,/, }

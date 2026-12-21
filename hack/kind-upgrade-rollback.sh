@@ -1102,6 +1102,7 @@ upgrade_to_head() {
 	note "$label step 1/2: HEAD CRDs, RBAC, and operator (docs/upgrade.md order)"
 	"$KUBECTL_BIN" apply -k "$REPO_ROOT/config/crd" >/dev/null
 	"$KUBECTL_BIN" apply -k "$REPO_ROOT/config/rbac" >/dev/null
+	"$KUBECTL_BIN" apply -k "$REPO_ROOT/config/admission" >/dev/null
 	rewrite_operator_image "$REPO_ROOT/config/default/operator_deployment.yaml" \
 		"kubeneuron-operator:$head_tag" "$work_dir/operator-head.yaml"
 	# The operator manages installations only in the namespaces of
@@ -1167,6 +1168,11 @@ rollback_operator_to_baseline() {
 		note "[$store] before the $BASELINE manifest, the root object serves HEAD fields $fields"
 	done
 	note "rollback step 1/2: $BASELINE install manifest (CRDs and operator) before any image moves"
+	# HEAD's policy refuses the ClusterRole <name>-controller that the
+	# BASELINE operator binds for each installation: docs/upgrade.md has it
+	# deleted first.
+	"$KUBECTL_BIN" delete validatingadmissionpolicybinding/kubeneuron-operator-grants \
+		validatingadmissionpolicy/kubeneuron-operator-grants >/dev/null
 	"$KUBECTL_BIN" apply -f "$baseline_manifest" >/dev/null
 	pin_operator_pull_policy
 	for store in $STORES; do
