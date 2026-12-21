@@ -787,6 +787,26 @@ jobs:
       - name: Image check's native-component gate on Docker export fixtures (stub docker)
         run: python3 -I hack/test_verify_image.py
 
+      # PyYAML for the fixture check below, pinned by version and hash in
+      # hack/ci-requirements.txt, in its own venv: update-environment off keeps
+      # the python3 every other step of this job runs.
+      - id: ci-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          update-environment: false
+
+      - name: Install the pinned CI Python modules (hashes required)
+        env:
+          CI_PYTHON: ${{ steps.ci-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          "$CI_PYTHON" -m venv "$RUNNER_TEMP/ci-venv"
+          "$RUNNER_TEMP/ci-venv/bin/python" -m pip install --require-hashes -r hack/ci-requirements.txt
+
+      - name: GPU observability fixture offline checks (no cluster)
+        run: PYTHON_BIN="$RUNNER_TEMP/ci-venv/bin/python" make verify-gpu-observability-fixture
+
       - name: Compare installer cloud pack with the shipped manifests
         run: make test-cloud-pack-render
 

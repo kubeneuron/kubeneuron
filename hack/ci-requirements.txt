@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Python modules CI jobs install for checks under hack/, pinned by version and
+# hash, read from PyPI on 2026-12-21 (the source archive and the CPython 3.12
+# manylinux wheels for x86_64 and aarch64). Install only with hashes required:
+#   pip install --require-hashes -r hack/ci-requirements.txt
+# PyYAML: hack/kind-gpu-observability.sh reads the version lock and the
+# checked-in manifests with it.
+PyYAML==6.0.5 \
+    --hash=sha256:0a4ff1cc504d5eb9d6b29df2b701379809d9a98a6d30c09a0ae135feb9b3b5f4 \
+    --hash=sha256:16aa9de7f6e3f71936a4bd131b00fe968a35c5964ae7a2af6395c69686860426 \
+    --hash=sha256:aabd838ca752102019b47c6306198daae637831f1baa181ffbeb6d4f14ac612d
