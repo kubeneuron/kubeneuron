@@ -312,10 +312,13 @@ outcome is recorded. When the node group comes to wait for an operator only
 after a replacement has cordoned or drained its node, that replacement's
 `ReplaceNode` step is refused instead: the incident goes to a person and the
 node stays cordoned. KubeNeuron takes the node group's name from the node's
-`eks.amazonaws.com/nodegroup` label. A node without that label, such as a node
-of a self-managed Auto Scaling group, gives a record with no pool name, and such
-a record holds and refuses nothing: a later replacement in its Auto Scaling
-group goes on.
+`eks.amazonaws.com/nodegroup` label. A node without that label is not
+replaced (see [Operations](operations.md)). When KubeNeuron cannot
+identify the node group at the moment it is about to delete the old
+machine, it sends no delete and the `ReplaceNode` step fails with `the node
+pool could not be identified, so KubeNeuron did not send the delete. Check
+the node's pool membership and pool label before trying another
+replacement`.
 
 For the deployed replacement path and its IAM permissions, see
 [Operations](operations.md).

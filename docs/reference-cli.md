@@ -103,6 +103,7 @@ with `--state/-s` and shows detail via `incidents show <id>`; `remediate` target
 - When the controller has not loaded a configuration published more than five
   minutes ago, a line that says so, for example
   `configuration published 12m0s ago is not loaded by the controller`.
+- For an incident that waits in `EVALUATING`, or in `AWAITING_APPROVAL` with a round that was approved or withdrawn, and whose audit trail has a current `recovery-held` entry: `incident <id> waits: ` and that entry's text, the one `kubeneuronctl incidents show <id>` prints in its `waits:` line. `status` makes one more request for each incident in `EVALUATING` or in `AWAITING_APPROVAL` with an approval round, in the order of the list. An incident whose round has no decision yet, one that has no such entry and one that changed between the two requests get no line. When the detail of an incident could not be read, it gets no line either, and one line after these says how many there are, for example `wait reasons of 3 incidents could not be read; run kubeneuronctl incidents show <id> for one of them`; the exit status of `status` stays 0. A controller of v1.0.0-rc.2 writes such entries for fewer holds, so fewer lines appear with it; read from its code, not run against it.
 - A line for a remove-first replacement whose resize is held while its pool,
   as last read, is below its planned size, or while the pool's size could not
   be read, with the node count, when the size could be read, and what the

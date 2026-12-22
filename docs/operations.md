@@ -501,8 +501,10 @@ Three independent mechanisms, all fail toward not acting:
 
 A step held by one of these, by a cooldown or by a concurrency limit gets a
 `recovery-held` entry in the incident's audit trail that names the hold;
-`kubeneuronctl incidents show` prints the latest one as a `waits:` line and the
-panel's incident drawer shows it in a Waits row.
+`kubeneuronctl incidents show` prints the latest one as a `waits:` line, the
+panel's incident drawer shows it in a Waits row, and `kubeneuronctl status`
+prints it as `incident <id> waits: …` (see
+[Status output](reference-cli.md#status-output)).
 
 When the controller restarts or another controller takes over while a step runs
 through a node's agent, the step continues under the approval already given and

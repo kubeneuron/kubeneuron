@@ -265,8 +265,8 @@ show <id>` to see its audit.
 | Route | Purpose |
 |---|---|
 | `GET /api/v1/incidents` | list; filters `?state=OPEN,EXECUTING&node=<node>&limit=<n>`. A state matches in any letter case and with spaces around it; a value that is not one of the ten incident states is refused with `400`, which lists them. `limit` has no upper bound, and `0` or none lists every match. Or `?kept_machines=true` alone for the [machines kept for an operator](operations.md#kept-machines) (with any other filter `400`; a value that is not a boolean `400`). An incident whose remove-first replacement waits carries `remove_first_held`, the line `kubeneuronctl status` prints for it. An `ecc-dbe-history` incident in `OBSERVING` carries `observed_lifetime_count: true`: `kubeneuronctl status` and the panel's Overview do not count it with the other incidents |
-| `GET /api/v1/incidents/{id}` | detail including the audit trail, the latest observed Kubernetes node conditions and the [incident evidence](#incident-evidence). Both provide context only and cannot trigger or authorize recovery. The audit trail leaves out the details kept with its records (see [Details in the audit trail](#details-in-the-audit-trail)) |
-| `GET /api/v1/incidents/{id}/diagnostics` | the same detail with what that route leaves out. Needs the operator API token, or a Kubernetes token whose RBAC grants `get` on the subresource `kubeneurons/diagnostics` of this installation; `get` on the object alone is refused with `403` naming that rule. A panel session gets `403` |
+| `GET /api/v1/incidents/{id}` | detail including the audit trail, the latest observed Kubernetes node conditions and the [incident evidence](#incident-evidence). Both provide context only and cannot trigger or authorize recovery. The audit trail leaves out the details kept with its records (see [Details in the audit trail](#details-in-the-audit-trail)). While the incident waits in `AWAITING_APPROVAL` with an approval round, the route reads that round's decision. When the decision cannot be read, the answer is `503` with the body `could not read the decision for this approval round` and no detail; a round that has no decision yet is not such a failure. The incident list does not read decisions and still lists the incident |
+| `GET /api/v1/incidents/{id}/diagnostics` | the same detail with what that route leaves out. Needs the operator API token, or a Kubernetes token whose RBAC grants `get` on the subresource `kubeneurons/diagnostics` of this installation; `get` on the object alone is refused with `403` naming that rule. A panel session gets `403`. It answers the same `503` when the round's decision cannot be read |
 | `POST /api/v1/incidents` | manual remediation trigger; body `{"node","class","actor?","gpu_uuid?","gpu_index?"}` — `node` and `class` are required; a `node` that cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is refused with `400`, and so is a `class` with a character other than the letters a–z and A–Z, digits, `-`, `_` and `.`, one that does not start with a letter or a digit, or one longer than 63 characters; `actor` only with the static token; `gpu_uuid` names one GPU, at the index its node's agent last reported; `gpu_index` may be left out and, when sent, must be that index. `gpu_index` without `gpu_uuid`, a UUID that is not among the GPUs the agent reported, and a `gpu_uuid` on a node whose agent has not registered are refused with `400`; with neither, the incident is for the whole node. The UUID of a MIG instance and the ID of an AWS Neuron device are refused: use the UUID of the GPU, or leave `gpu_uuid` out for the whole node. A `node` that is not a node of the cluster, or one that is gone from it, is refused with `400`. |
 | `POST /api/v1/incidents/{id}/approve` | approve the pending step; body `{"actor","reason?","park_epoch?","impact_digest?"}` |
 | `POST /api/v1/incidents/{id}/reject` | reject the pending step; body `{"actor","reason?","park_epoch?","impact_digest?"}` |
@@ -305,6 +305,7 @@ The v1.0.0-rc.3 controller adds `remove_first_held` and
 `cloud_settlement` and `replacement` to incident detail when their conditions
 apply. The v1.0.0-rc.2 response types omit all five fields.
 Read from the controller code for both versions.
+On `GET /api/v1/incidents/{id}` a v1.0.0-rc.2 controller answers `200` and leaves `decision` out when it cannot read the decision of the round; read from its code.
 
 A refused decision answers `409`
 with the header `X-Approval-Conflict`: `request-changed` when the round or its
@@ -315,6 +316,7 @@ headers added next to it, `X-Approval-Actor` (the operator identifier recorded
 in the incident's audit trail), `X-Approval-Channel` (both percent-encoded)
 and, when recorded, `X-Approval-Decided-At` (RFC 3339, UTC). Only an
 authenticated caller receives them.
+Before a decision is recorded, the decision the round already has is read. When that read fails, the answer is `409` with the body `the decision was not recorded; the controller log has the error` and without `X-Approval-Conflict`; no decision and no audit record is written, and the same request can be sent again.
 A decision on an incident that is not awaiting approval also answers `409`,
 with the incident's state in the body and, for a closed incident, the header
 `X-Incident-Terminal-State`.
