@@ -596,6 +596,109 @@ func TestRemoveFirstWaitEndsWhenTheDeleteIsSent(t *testing.T) {
 	}
 }
 
+// expiringDelete holds the call until its context ends: before the delete is
+// sent, or after it.
+type expiringDelete struct {
+	*plannedPlatform
+	before bool
+}
+
+func (p *expiringDelete) ContinueRemoveFirst(ctx context.Context, pin cloud.NodeIdentity, plan cloud.RemoveFirstPlan) (cloud.RemoveFirstPlan, error) {
+	if p.before {
+		<-ctx.Done()
+		return plan, ctx.Err()
+	}
+	next, err := p.plannedPlatform.ContinueRemoveFirst(ctx, pin, plan)
+	if errors.Is(err, removefirst.ErrDeleteSent) {
+		<-ctx.Done()
+		return next, errors.Join(removefirst.ErrDeleteSent, ctx.Err())
+	}
+	return next, err
+}
+
+// A delete whose answer takes the rest of the pass's time is recorded as sent
+// in the same pass, so the incident no longer says that nothing is sent. When
+// the time runs out before the delete, the wait stays.
+func TestRemoveFirstWaitEndsWhenTheSentDeleteTimesOut(t *testing.T) {
+	for name, before := range map[string]bool{"after the delete": false, "before the delete": true} {
+		t.Run(name, func(t *testing.T) {
+			p, c, st, id := waitingForPool(t)
+			p.set(func(p *plannedPlatform) { p.unsettled, p.loseDelete = false, true })
+			slow := &expiringDelete{plannedPlatform: p, before: before}
+			r := restartWith(t, c, st, slow)
+			inc := mustIncident(t, st, id)
+			op, wantDeletes := inc.RemoveFirst.Operation, 1
+			if before {
+				wantDeletes = 0
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			if err := r.continueRemoveFirst(ctx, inc, slow, *inc.CloudIdentity); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("%v, want the deadline", err)
+			}
+			inc = mustIncident(t, st, id)
+			if deletes, resizes := p.calls(op); deletes != wantDeletes || resizes != 0 || !inc.RemoveFirst.Open() || (types.RemoveFirstHeld(inc) != "") != before {
+				t.Fatalf("deletes %d, resizes %d, record %+v", deletes, resizes, inc.RemoveFirst)
+			}
+			if before {
+				return
+			}
+			r = restartWith(t, r, st, p)
+			for range 3 {
+				r.sweepRemoveFirst(t.Context())
+			}
+			inc = mustIncident(t, st, id)
+			if deletes, resizes := p.calls(op); deletes != 1 || resizes != 1 || inc.RemoveFirst.Outcome != types.RemoveFirstRestored {
+				t.Fatalf("deletes %d, resizes %d, record %+v", deletes, resizes, inc.RemoveFirst)
+			}
+		})
+	}
+}
+
+// deadlineStore keeps the deadline of the last transaction.
+type deadlineStore struct {
+	store.Store
+	last time.Time
+}
+
+func (s *deadlineStore) WithTx(ctx context.Context, fn func(store.Tx) error) error {
+	s.last, _ = ctx.Deadline()
+	return s.Store.WithTx(ctx, fn)
+}
+
+// The save after a sent delete has a time limit of its own, and a controller
+// that is stopping does not make it.
+func TestRemoveFirstSentDeleteSaveIsBounded(t *testing.T) {
+	for _, stopping := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopping %t", stopping), func(t *testing.T) {
+			p, c, st, id := waitingForPool(t)
+			p.set(func(p *plannedPlatform) { p.unsettled, p.loseDelete = false, true })
+			slow := &expiringDelete{plannedPlatform: p}
+			timed := &deadlineStore{Store: st}
+			r := restartWith(t, c, st, slow)
+			r.store = timed
+			inc := mustIncident(t, st, id)
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			want := context.DeadlineExceeded
+			if stopping {
+				ctx, cancel = context.WithCancel(t.Context())
+				time.AfterFunc(200*time.Millisecond, cancel)
+				want = context.Canceled
+			}
+			defer cancel()
+			if err := r.continueRemoveFirst(ctx, inc, slow, *inc.CloudIdentity); !errors.Is(err, want) {
+				t.Fatalf("%v, want %v", err, want)
+			}
+			if held := types.RemoveFirstHeld(mustIncident(t, st, id)) != ""; held != stopping {
+				t.Fatalf("wait shown %t", held)
+			}
+			if left := time.Until(timed.last); !stopping && (left <= 0 || left > sentDeleteSaveTimeout) {
+				t.Fatalf("the save had %s", left)
+			}
+		})
+	}
+}
+
 func poolWaitRows(trail []*types.AuditEntry) (rows []string) {
 	for _, e := range trail {
 		if e.Action == "remove-first-held" {

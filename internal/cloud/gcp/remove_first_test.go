@@ -563,6 +563,49 @@ func TestRemoveFirstSendsNoDeleteWhenThePlannedNamesDoNotFit(t *testing.T) {
 	}
 }
 
+// Of a zone over the name limit the plan knows only the count. When the zone
+// listed another number of machines than its size, a later list of the planned
+// number does not tell that they are the planned ones: no delete is sent.
+func TestRemoveFirstOverTheNameLimit(t *testing.T) {
+	for _, tc := range []struct {
+		size, listed, zone int
+		substituted, sent  bool
+	}{
+		{100, 100, 1, false, true},
+		{100, 100, 1, true, false},
+		{100, 99, 1, true, false},
+		{101, 100, 1, true, false},
+		{101, 101, 1, true, true}, // the count is all there is to compare
+		{101, 101, 0, true, true},
+		{100, 101, 1, false, false},
+		{100, 101, 1, true, false},
+		{100, 101, 0, true, false},
+		{101, 102, 1, true, false},
+	} {
+		t.Run(fmt.Sprintf("size %d, listed %d, zone %d, substituted %t", tc.size, tc.listed, tc.zone, tc.substituted), func(t *testing.T) {
+			f := newFakeGKE(tc.size, testZone, "us-central1-b")
+			plan := planRemoveFirst(t, f)
+			g := f.groups[tc.zone]
+			planned := slices.Clone(g.members)
+			g.grow(int32(tc.listed), nil)
+			g.members = g.members[:tc.listed]
+			plan = step(t, f, plan, cloud.RemoveFirstDeleting)
+			g.members = planned
+			if tc.substituted {
+				g.members[len(g.members)-1].Name = "gke-training-gpu-other"
+			}
+			if !tc.sent {
+				waits(t, f, plan)
+				return
+			}
+			step(t, f, plan, cloud.RemoveFirstDeleting)
+			if len(f.calls) != 1 {
+				t.Fatalf("calls %q, want the delete", f.calls)
+			}
+		})
+	}
+}
+
 // The error of a delete that was sent says so; one of a read does not, so the
 // caller can tell a plan that still waits from one that may have deleted.
 func TestRemoveFirstErrorTellsWhetherTheDeleteWasSent(t *testing.T) {

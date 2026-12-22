@@ -19,13 +19,12 @@ import (
 // State keys of a remove-first plan, besides stateGroup, stateSize and
 // stateOperation: every zonal group of the pool at the plan. stateSize is the
 // node count each zone had, the same in all of them. stateMembers is the
-// instance's group before the delete, when it has at most
-// resizediff.MaxMembers members; stateElsewhere are those of the other groups,
-// in the order of stateGroups, with noMembers for a group that listed none.
+// instance's group before the delete, and stateElsewhere are the other groups,
+// in the order of stateGroups; see savedMembers.
 const (
 	stateGroups    = "groups"
 	stateElsewhere = "members_elsewhere"
-	noMembers      = "-" // no instance has this name
+	noMembers      = "-" // no instance has this name, so no group matches it
 )
 
 // State keys written while the size is set back, besides the shared
@@ -297,8 +296,8 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 		}
 		// The group before the delete, the first change: the one member it
 		// lacks once the size is back is the instance that replaced this one.
-		if len(members) <= resizediff.MaxMembers {
-			plan.State = withState(plan.State, stateMembers, strings.Join(memberNames(members), ","))
+		if names := savedMembers(members, before); names != "" {
+			plan.State = withState(plan.State, stateMembers, names)
 		}
 		if len(pl.Groups) > 1 {
 			elsewhere := make([]string, len(pl.Groups))
@@ -310,12 +309,7 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 				if err != nil {
 					return plan, fmt.Errorf("gcp: listing instance group %s: %w", gr.name, err)
 				}
-				switch {
-				case len(listed) == 0:
-					elsewhere[i] = noMembers
-				case len(listed) <= resizediff.MaxMembers:
-					elsewhere[i] = strings.Join(memberNames(listed), ",")
-				}
+				elsewhere[i] = savedMembers(listed, before)
 			}
 			plan.State = withState(plan.State, stateElsewhere, strings.Join(elsewhere, ";"))
 		}
@@ -444,6 +438,21 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 	plan.State = withState(plan.State, stateOperation, name)
 	plan.State = withState(plan.State, stateOperationLocation, p.location)
 	return plan, nil
+}
+
+// savedMembers is what a plan keeps of a group that lists these members and is
+// set to size: their names, or "" of a group over resizediff.MaxMembers, of
+// which only the count is known. A group that lists none, or that is over the
+// limit with another count than its size, is noMembers: no later list can be
+// told to be the planned one.
+func savedMembers(listed []member, size int64) string {
+	switch {
+	case len(listed) == 0 || len(listed) > resizediff.MaxMembers && int64(len(listed)) != size:
+		return noMembers
+	case len(listed) > resizediff.MaxMembers:
+		return ""
+	}
+	return strings.Join(memberNames(listed), ",")
 }
 
 // asPlanned reports whether the pool's group at index i lists the members it

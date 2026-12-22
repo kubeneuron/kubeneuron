@@ -288,6 +288,10 @@ func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Inciden
 	return nil
 }
 
+// sentDeleteSaveTimeout bounds the save of a delete whose answer took the rest
+// of the pass's time.
+const sentDeleteSaveTimeout = 10 * time.Second
+
 // continueRemoveFirst moves the incident's open plan on by one step and
 // records what came of it. A pool that refuses the plan before the delete
 // ends it with nothing changed; one that cannot be set back safely, or a plan
@@ -314,7 +318,15 @@ func (c *Controller) continueRemoveFirst(ctx context.Context, inc *types.Inciden
 					"It checks again until one hour after the replacement was planned, then hands the replacement to an operator.", rec.Pool, inc.Target.Node)
 		}
 		rec.RemoveFirstPlan = next
-		if serr := c.saveRemoveFirst(ctx, inc, rec, action, result); serr != nil {
+		save := ctx
+		if errors.Is(err, removefirst.ErrDeleteSent) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// The request used up the pass's time. That it was sent is recorded
+			// all the same, or the wait would still be shown as going on.
+			var cancel context.CancelFunc
+			save, cancel = context.WithTimeout(context.WithoutCancel(ctx), sentDeleteSaveTimeout)
+			defer cancel()
+		}
+		if serr := c.saveRemoveFirst(save, inc, rec, action, result); serr != nil {
 			return errors.Join(err, serr)
 		}
 	}
