@@ -146,14 +146,15 @@ func StepEndRecord(from, to IncidentState, actor string) bool {
 
 // WithholdRecordDetails is inc as an ordinary reader gets it: a successor
 // or remove-first reason that kept an error's text is replaced by
-// AuditDetailsWithheld. Pool membership lists are withheld.
+// AuditDetailsWithheld. Pool membership lists and the name of a
+// departing successor are withheld.
 // inc itself is not changed.
 func WithholdRecordDetails(inc *Incident) *Incident {
 	return withholdRecordDetails(inc, false)
 }
 
-// DiagnosticRecord keeps the diagnostic reason and the original member
-// names but omits the AKS snapshot with resource IDs even for diagnostics.
+// DiagnosticRecord keeps the diagnostic reason and member names
+// but omits the AKS snapshot with resource IDs even for diagnostics.
 func DiagnosticRecord(inc *Incident) *Incident {
 	return withholdRecordDetails(inc, true)
 }
@@ -164,9 +165,9 @@ func withholdRecordDetails(inc *Incident, diagnostics bool) *Incident {
 	}
 	keys := []string{"aks_members"}
 	if !diagnostics {
-		keys = append(keys, "members", "members_elsewhere")
+		keys = append(keys, "members", "members_elsewhere", "leaving")
 	}
-	hasMembers := func(state map[string]string) bool {
+	hasPrivateState := func(state map[string]string) bool {
 		for _, key := range keys {
 			if _, ok := state[key]; ok {
 				return true
@@ -177,7 +178,7 @@ func withholdRecordDetails(inc *Incident, diagnostics bool) *Incident {
 	out := inc
 	if s := inc.Successor; s != nil {
 		hideReason := !diagnostics && strings.HasPrefix(s.Reason, SuccessorRetryReasonPrefix)
-		if hideReason || hasMembers(s.State) {
+		if hideReason || hasPrivateState(s.State) {
 			out = inc.Clone()
 			if hideReason {
 				out.Successor.Reason = AuditDetailsWithheld
@@ -189,7 +190,7 @@ func withholdRecordDetails(inc *Incident, diagnostics bool) *Incident {
 	}
 	if r := inc.RemoveFirst; r != nil {
 		hideReason := !diagnostics && strings.HasPrefix(r.Reason, RemoveFirstUnavailableNoted)
-		if hideReason || hasMembers(r.State) {
+		if hideReason || hasPrivateState(r.State) {
 			if out == inc {
 				out = inc.Clone()
 			}

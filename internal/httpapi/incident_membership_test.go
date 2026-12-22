@@ -20,6 +20,7 @@ func TestIncidentMembershipResponses(t *testing.T) {
 				"before":            "public-count",
 			}
 			if order == "add" {
+				state["leaving"] = "departing-machine"
 				inc.Successor = &types.SuccessorRecord{Reason: types.SuccessorRetryReasonPrefix + "private-cause"}
 				inc.Successor.State = state
 			} else {
@@ -41,11 +42,15 @@ func TestIncidentMembershipResponses(t *testing.T) {
 					"aks_members": false, "private-subscription": false,
 					`"members"`: diag, "original-list": diag,
 					"members_elsewhere": diag, "other-zone-b": diag, "other-zone-c": diag,
+					`"leaving"`: diag && order == "add", "departing-machine": diag && order == "add",
 					"private-cause": diag, "public-count": true,
 				} {
 					if strings.Contains(data, marker) != want {
 						t.Errorf("%s: presence of %q, want %t", route, marker, want)
 					}
+				}
+				if order == "add" && state["leaving"] != "departing-machine" {
+					t.Fatal("response changed the recorded machine")
 				}
 				if state["members"] != "original-list" ||
 					state["members_elsewhere"] != ";other-zone-b;other-zone-c" ||

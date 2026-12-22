@@ -18,6 +18,7 @@ func TestWebhookWithholdsReplacementMembership(t *testing.T) {
 	for key, list := range map[string]string{
 		"aks_members":       `{"Original":[{"Name":"private-machine","ResourceID":"/subscriptions/private-sub/resourceGroups/group/providers/Microsoft.Compute/virtualMachineScaleSets/pool/virtualMachines/2"}]}`,
 		"members":           "private-machine,another-machine",
+		"leaving":           "private-machine",
 		"members_elsewhere": ";private-machine,another-machine;third-machine",
 	} {
 		for _, order := range []string{"add", "remove"} {
