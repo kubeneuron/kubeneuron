@@ -407,13 +407,21 @@ automatically.
 `successor-kept/<incident>/<operation>`: KubeNeuron kept a replacement
 machine that an incident which has ended or gone on to another attempt no
 longer uses (see [When two incidents need to repair the same node](#when-two-incidents-need-to-repair-the-same-node)).
-It is not resolved automatically. A `dedup_key` longer than 255 characters,
-the most PagerDuty takes, is sent as `sha256:` and the key's SHA-256 digest
-in hex. With the longest built-in fault class, a node name of 105 characters
-or more can make the `node_kept` key that long, one of 221 or more the
-incident's own key, and one of 84 or more the `successor_kept` key; a longer
-fault class name lowers all three numbers. The same key always gives the same
-digest, so the events of one alert still share it.
+It is not resolved automatically. `pool_size_not_recorded` triggers at
+`warning` with `dedup_key` `pool-size-not-recorded/<incident>/<operation>`: on
+GKE, a node of a fixed-size pool was replaced, or its replacement was
+withdrawn, and the pool's size was not recorded with GKE or could not be
+confirmed with GKE, or the pool or GKE's count on record was not at the size
+KubeNeuron sent after the write, or the pool was under the cluster autoscaler
+after the write (see
+[The node count GKE has on record](cloud-gcp.md#the-node-count-gke-has-on-record)).
+It is not resolved automatically. A `dedup_key` longer than 255 characters, the
+most PagerDuty takes, is sent as `sha256:` and the key's SHA-256 digest in hex.
+With the longest built-in fault class, a node name of 105 characters or more
+can make the `node_kept` key that long, one of 221 or more the incident's own
+key, and one of 84 or more the `successor_kept` key; a longer fault class name
+lowers all three numbers. The same key always gives the same digest, so the
+events of one alert still share it.
 
 The generic webhook receives `POST` JSON
 `{"version":1,"kind":"<event|approval_required>","step?","message?","incident":{...}}`.
@@ -852,6 +860,28 @@ Without a notification channel, only the audit trail and
 is still open, the command settles a replacement from an earlier attempt, and
 the incident goes on. For a replacement from the current attempt, or one
 without an operation ID, it also resolves the incident.
+
+A `pool_size_not_recorded` notice is sent again in the same way until a
+notification channel has accepted it, also while automation is paused. When the
+same incident starts another replacement before that, the notice stays queued
+with its own words and commands and gets one more sentence in front, which says
+that another replacement started and that you should check the pool's size
+before you act on it. It is sent when the later replacement has ended and its
+pool size is settled. The later replacement sends its own notice separately,
+and one that a channel refuses does not hold up the other. When the later
+replacement recorded the size of the same pool, every earlier notice of the
+incident about that pool is dropped, and the audit trail has a
+`successor-notice-dropped` entry for each. A notice that waits in the send
+queue is checked for this again right before each attempt, for each channel on
+its own; when the check cannot be read, the attempt counts as failed and is
+repeated. A send that is already under way when the notice is dropped can still
+arrive, and so can a copy that was queued before the later replacement began,
+while that replacement has not recorded the size yet; that copy has its command
+and not the added sentence. When the later replacement found the count on
+record already right and sent nothing, the earlier notice is still sent. A size
+that another incident recorded for the same pool does not stop this incident's
+notice, which can then ask for a resize that is no longer needed: read the pool
+before you run the command.
 
 ### Kept machines
 

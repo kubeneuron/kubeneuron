@@ -1173,6 +1173,20 @@ operator took over; with the chart, `kubectl apply` of the CRDs printed a
 warning about a missing `last-applied-configuration` annotation for each CRD
 and then configured it. Both installations reached Ready.
 
+On GKE, a fixed-size pool in one zone where v1.0.0-rc.2 replaced a node by
+adding the new one first can have a node count on record with GKE that is one
+higher than the pool. The first remove-first replacement in such a pool after
+the upgrade is then refused before the node is cordoned; the reason names both
+numbers and prints two commands, one that keeps the pool's size and one that
+goes back to the count on record, and the next attempt can go on after you ran
+the one you chose. An add-first replacement that v1.0.0-rc.2 planned and that
+ends after the upgrade has no count in its plan: when the count on record does
+not fit at its end, you get a `pool_size_not_recorded` notice that says the
+count before the replacement is not known. See
+[The node count GKE has on record](cloud-gcp.md#the-node-count-gke-has-on-record).
+Read from the code and checked in unit tests with a simulated GKE; not run on
+GKE.
+
 ## Upgrading from v1.0.0-rc.1
 
 With managed observability and no dcgm-exporter namespace in the KubeNeuron
