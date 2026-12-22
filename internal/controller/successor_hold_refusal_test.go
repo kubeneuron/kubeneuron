@@ -78,8 +78,6 @@ func successorRefusals() []successorRefusal {
 		{name: "cordon refused", cordon: true, message: successorCordonKeptMessage("n9", "train", "inc-7")},
 		{name: "release refused, workload on the node", busy: true,
 			message: successorReleaseKeptMessage("n9", "train", "inc-7")},
-		{name: "release refused, a person must finish", releaseErr: fmt.Errorf("the pool is suspended: %w", cloud.ErrNeedsOperator),
-			message: successorReleaseKeptMessage("n9", "train", "inc-7")},
 	}
 }
 
@@ -273,5 +271,36 @@ func TestAnUnsentSuccessorKeptNoticeIsSentOnTheNextSweep(t *testing.T) {
 	}
 	if kept := nodeKept(&notifier.recordingNotifier); len(kept) != 1 {
 		t.Fatalf("notices %+v, want the refused one sent once on a later sweep", kept)
+	}
+}
+
+func TestCleanupHandoverSurvivesCordonRefusal(t *testing.T) {
+	for _, refusals := range []int{1, 3} {
+		t.Run(fmt.Sprint(refusals), func(t *testing.T) {
+			c, p, n, _ := refusedSuccessorFixture(t, successorRefusal{releaseErr: errors.Join(cloud.ErrNeedsOperator, errors.New("unconfirmed removal"))}, func(i int) error {
+				if i <= refusals {
+					return errRefusedNodeChange
+				}
+				return nil
+			})
+			st := c.store.(*sqlite.Store)
+			ctx := t.Context()
+			c.sweepSuccessors(ctx)
+			first := mustIncident(t, st, "inc-7").Successor.Outcome
+			p.releaseErr = nil
+			c = restartWith(t, c, st, p)
+			for range 4 {
+				c.sweepSuccessors(ctx)
+				c.sweepSuccessorNotices(ctx)
+				if p.cordonedNode("n9") {
+					c.reconcileSuccessorRelease(ctx, nil, platform.CordonedNode{Name: "n9"}, successorReleaseOwner("inc-7"), "inc-7")
+				}
+			}
+			notices := len(successorKept(n, "inc-7")) + len(successorKept(c.notifier.(*recordingNotifier), "inc-7"))
+			last := mustIncident(t, st, "inc-7").Successor.Outcome
+			if first != types.SuccessorHandedOver || last != first || notices != 1 || len(p.released) != 0 || p.releases != refusals+1 || p.cordonedNode("n9") {
+				t.Fatalf("outcome %q -> %q, notices=%d removals=%d uncordon attempts=%d", first, last, notices, len(p.released), p.releases)
+			}
+		})
 	}
 }

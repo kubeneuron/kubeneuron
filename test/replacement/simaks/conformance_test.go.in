@@ -136,10 +136,10 @@ func TestKindSimulatorRestartAfterGrow(t *testing.T) {
 	if obs, err := p.ObserveRemoveFirstGrow(t.Context(), grow); err != nil || obs.State != removefirst.GrowApplied {
 		t.Fatalf("observed %+v, %v", obs, err)
 	}
-	if err := p.DeleteListedMachine(t.Context(), testInstance(1), testPool, grow.Machine); err != nil {
+	if err := p.DeleteListedMachine(t.Context(), testInstance(1), testPool, grow.Machine, grow.Marker); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.SettleGrownPool(t.Context(), testPool, grow.Machine); err != nil {
+	if _, err := p.SettleGrownPool(t.Context(), testPool, grow.Machine, testInstance(1), grow.Marker); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := restartsim.Load(os.Getenv("REHEARSAL_DELETE_SNAPSHOT"), &restored.snapshot); err != nil {

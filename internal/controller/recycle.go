@@ -94,12 +94,14 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 			SupportsDeleteIntent() bool
 			ReplacePinnedNodeWithIntent(context.Context, cloud.NodeIdentity, func(string, string, string) error) (string, error)
 		}); ok && target.SupportsDeleteIntent() {
+			var resumed removefirst.Grow
 			replace := func(record func(string, string, string) error) (string, error) {
 				if grows, ok := guard.(interface {
 					ReplacePinnedNodeWithIntents(context.Context, cloud.NodeIdentity, removefirst.Intents) (string, error)
 				}); ok {
 					return grows.ReplacePinnedNodeWithIntents(ctx, pin, removefirst.Intents{
 						Grow:   func(g removefirst.Grow) error { return c.claimGrowIntent(ctx, inc, pin, g) },
+						Resume: func(g removefirst.Grow) { resumed = g },
 						Delete: record,
 						Gone:   func() { gone = true },
 						Ending: func() { ending = true },
@@ -120,9 +122,14 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 						}
 					}
 				}
-				return c.claimDeleteIntent(ctx, inc, pin, pool, machine, successor)
+				if resumed.Marker == "" {
+					return c.claimDeleteIntent(ctx, inc, pin, pool, machine, successor)
+				}
+				return c.recordDeleteIntent(ctx, inc, pin, pool, machine, successor, resumed)
 			})
-			if errors.Is(err, removefirst.ErrRefused) && inc.RemoveFirst.Open() && inc.RemoveFirst.Phase == removefirst.PhaseGrowing {
+			if errors.Is(err, removefirst.ErrTargetChanged) && inc.RemoveFirst.Open() {
+				err = errors.Join(err, c.parkRemoveFirst(ctx, inc, aksTargetChanged))
+			} else if errors.Is(err, removefirst.ErrRefused) && inc.RemoveFirst.Open() && inc.RemoveFirst.Phase == removefirst.PhaseGrowing {
 				err = errors.Join(err, c.settleRefusedGrow(ctx, inc))
 			} else if errors.Is(err, cloud.ErrReplacementCapacity) && inc.RemoveFirst.Open() && inc.RemoveFirst.Phase == removefirst.PhaseGrowing {
 				err = errors.Join(err, c.settleCapacityGrow(ctx, inc, err))

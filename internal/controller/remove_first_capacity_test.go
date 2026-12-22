@@ -43,7 +43,7 @@ func (p *growPlatform) ObservePinnedDelete(context.Context, cloud.NodeIdentity, 
 	return p.deleteState, nil
 }
 
-func (p *growPlatform) SettlePinnedPool(context.Context, string, string) (removefirst.SettleResult, error) {
+func (p *growPlatform) SettlePinnedPool(context.Context, string, string, string, string) (removefirst.SettleResult, error) {
 	p.settles++
 	return p.settle, p.settleErr
 }
@@ -348,7 +348,7 @@ func (p *lostGrowPlatform) ObservePinnedDelete(context.Context, cloud.NodeIdenti
 	return p.deleteState, p.deleteErr
 }
 
-func (p *lostGrowPlatform) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _ string, _ removefirst.Observation, record func() error) error {
+func (p *lostGrowPlatform) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _, _ string, _ removefirst.Observation, record func() error) error {
 	if err := record(); err != nil {
 		return err
 	}

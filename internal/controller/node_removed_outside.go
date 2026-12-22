@@ -387,6 +387,10 @@ func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Inciden
 			c.warnSuccessor(ctx, inc, "closing an add-first replacement whose original machine is gone failed", err)
 			err = c.handOverSuccessorCleanup(ctx, inc, keptSuccessorNotClosedHandover(inc))
 		}
+	case err == nil && observed == addfirst.ListedDeallocate:
+		err = c.handOverSuccessorCleanup(ctx, inc, aksRemovalHandover(inc, aksStillListed))
+	case overdue && providerOf(inc) == "azure" && observed != addfirst.Untouched:
+		err = c.handOverSuccessorCleanup(ctx, inc, aksRemovalHandover(inc, aksUnconfirmed))
 	case err == nil && observed == addfirst.Untouched:
 		err = c.handOverSuccessorCleanup(ctx, inc, machineStillInPoolHandover(inc))
 	case overdue:

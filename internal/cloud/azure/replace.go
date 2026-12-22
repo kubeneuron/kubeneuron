@@ -104,6 +104,9 @@ func (p *Provider) ReplaceWithIntents(ctx context.Context, instanceID string, in
 		return "", err
 	}
 	before, grows := r.machines, !r.started && !r.state.Autoscaling
+	if r.started && intents.Resume != nil {
+		intents.Resume(removefirst.Grow{Pool: r.pool, Machine: r.machine, Before: r.before, Target: r.before + 1, Marker: r.state.Tags[replacingTag]})
+	}
 	if grows && intents.Grow != nil {
 		count := r.state.Count
 		if err := intents.Grow(removefirst.Grow{Pool: r.pool, Machine: r.machine, Before: count, Target: count + 1,
@@ -111,8 +114,12 @@ func (p *Provider) ReplaceWithIntents(ctx context.Context, instanceID string, in
 			return "", err
 		}
 	}
-	if err := p.ensureSuccessor(ctx, r); err != nil {
-		return "", err
+	// A tagged pool may already have stopped the target. Record the
+	// operation so the controller can hand it over without another delete.
+	if !r.started || !r.state.deallocates() {
+		if err := p.ensureSuccessor(ctx, r); err != nil {
+			return "", err
+		}
 	}
 	var named string
 	if grows && len(before) <= resizediff.MaxMembers {
@@ -147,9 +154,8 @@ func names(machines []machine) []string {
 // grown for it: a finished replacement in which nothing was deleted.
 var errAlreadyGone = errors.New("azure: the machine is already gone")
 
-// replacement reads the target, its pool and any replacement under way. A nil
-// replacement with no error is a machine already replaced after the pool was
-// grown for it; errAlreadyGone one gone without that.
+// replacement reads the target, its pool and any replacement under way.
+// A missing target in an unmarked pool returns errAlreadyGone.
 func (p *Provider) replacement(ctx context.Context, instanceID string) (*replacement, error) {
 	t, machines, err := p.resolve(ctx, instanceID)
 	if err != nil {
@@ -171,17 +177,23 @@ func (p *Provider) replacement(ctx context.Context, instanceID string) (*replace
 		return nil, fmt.Errorf("azure: agent pool %s is busy (state %q); retry", t.pool, pl.ProvisioningState)
 	}
 	if t.machine == "" {
-		// Gone: finished, unless this provider grew the pool for it and the
-		// pool is not back to its size.
-		if marked == "" || slices.ContainsFunc(machines, func(m machine) bool { return strings.EqualFold(m.Name, marked) }) {
-			return nil, errAlreadyGone
+		// A pool marker names a machine, not an ARM path. Only the
+		// saved intent can connect the two once the machine has gone.
+		if marked != "" {
+			return nil, cloud.ErrNeedsOperator
 		}
-		return nil, p.finish(ctx, t.pool, pl, marked, before)
+		return nil, errAlreadyGone
+	}
+	if machineObservation(machines, t.machine, instanceID) != removefirst.Listed {
+		return nil, cloud.ErrNeedsOperator
 	}
 	if refusal := markedPool(t.pool, pl.Tags, t.machine); refusal != nil {
 		return nil, refusal
 	}
 	r.started, r.before = marked != "", before
+	if !r.started && pl.deallocates() {
+		return nil, &removefirst.PoolRestriction{Reason: deallocateRefusal}
+	}
 	if pl.Autoscaling && r.started {
 		return nil, fmt.Errorf("azure: agent pool %s was grown for a replacement and is now autoscaled; it needs an operator", t.pool)
 	}
@@ -290,6 +302,15 @@ func (p *Provider) machineListEvery() time.Duration {
 // deleteMachine deletes the machine and, on a grown pool, checks the pool is
 // back to its size before dropping the tag.
 func (p *Provider) deleteMachine(ctx context.Context, r *replacement) error {
+	// Growth can take minutes. Bind the saved name to the pinned ARM
+	// path again on the list that confirmed capacity.
+	if machineObservation(r.machines, r.machine, r.id) != removefirst.Listed || r.state.Tags[successorTag] != "" ||
+		(r.started && (r.state.Autoscaling || r.state.Tags[replacingTag] != marker(r.machine, r.before))) {
+		return errors.Join(cloud.ErrNeedsOperator, removefirst.ErrTargetChanged)
+	}
+	if r.state.deallocates() {
+		return errors.New(strings.TrimSuffix(deallocateRefusal, "."))
+	}
 	if err := p.api.DeleteMachines(ctx, r.pool, []string{r.machine}); err != nil {
 		if errors.Is(err, removefirst.ErrRefused) && r.started && !r.state.Autoscaling {
 			detail := &removefirst.RefusedAfterGrow{Cause: err, GrownSize: r.state.Count}
@@ -302,26 +323,32 @@ func (p *Provider) deleteMachine(ctx context.Context, r *replacement) error {
 		return &mutation.Failure{Reason: fmt.Sprintf("azure: deleting machine %s from agent pool %s failed", r.machine, r.pool), Cause: err}
 	}
 	if r.state.Autoscaling {
-		return nil
+		return p.checkGone(ctx, r.pool, machine{Name: r.machine, ResourceID: r.id}, 0)
 	}
 	pl, err := p.api.Pool(ctx, r.pool)
 	if err != nil {
 		return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s failed", r.pool), Cause: err}
 	}
-	return p.finish(ctx, r.pool, pl, r.machine, r.before)
+	return p.finish(ctx, r.pool, pl, r.machine, r.id, r.before)
 }
 
 // finish drops the replacement tag once the pool is back to its size. A pool
 // still a node larger is never shrunk here: that would delete a machine AKS
 // chooses, so it is left for an operator.
-func (p *Provider) finish(ctx context.Context, pool string, pl pool, machine string, before int32) error {
+func (p *Provider) finish(ctx context.Context, pool string, pl pool, machineName, instanceID string, before int32) error {
+	if pl.Autoscaling || instanceID == "" || pl.Tags[successorTag] != "" || pl.Tags[replacingTag] != marker(machineName, before) {
+		return cloud.ErrNeedsOperator
+	}
 	if pl.Count != before {
-		return fmt.Errorf("azure: machine %s is deleted but agent pool %s has %d nodes, not %d; it was not shrunk and needs an operator", machine, pool, pl.Count, before)
+		return fmt.Errorf("azure: machine %s is deleted but agent pool %s has %d nodes, not %d; it was not shrunk and needs an operator", machineName, pool, pl.Count, before)
+	}
+	if err := p.checkGone(ctx, pool, machine{Name: machineName, ResourceID: instanceID}, before); err != nil {
+		return err
 	}
 	tags := maps.Clone(pl.Tags)
 	delete(tags, replacingTag)
 	if err := p.api.WritePool(ctx, pool, pl, pl.Count, tags); err != nil {
-		return &mutation.Failure{Reason: fmt.Sprintf("azure: machine %s is replaced; clearing the replacement tag of agent pool %s failed", machine, pool), Cause: err}
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: machine %s is replaced; clearing the replacement tag of agent pool %s failed", machineName, pool), Cause: err}
 	}
 	return nil
 }

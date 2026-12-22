@@ -50,7 +50,7 @@ func (p *refusedPool) ReplacePinnedNodeWithIntents(_ context.Context, _ cloud.No
 	p.deletes++
 	return "", &removefirst.RefusedAfterGrow{Cause: removefirst.ErrRefused, GrownSize: 3, CurrentSize: p.current}
 }
-func (p *refusedPool) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _ string, _ removefirst.Observation, record func() error) error {
+func (p *refusedPool) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _, _ string, _ removefirst.Observation, record func() error) error {
 	if err := record(); err != nil {
 		return err
 	}
@@ -325,14 +325,12 @@ func TestGrowthHoldAfterTagOnlyRestart(t *testing.T) {
 	c = restartWith(t, c, st, p)
 	sink := &recordingNotifier{}
 	c.notifier = sink
-	// Neither a busy pool nor a mismatched tag proves growth.
-	for _, state := range []removefirst.GrowState{removefirst.GrowUnknown, removefirst.GrowChanged} {
-		p.reads[0] = removefirst.GrowObservation{State: state}
-		repeatDue(t, c, st, id)
-		c.sweepRemoveFirst(ctx)
-		if p.deletes != 0 || len(sink.events) != 0 {
-			t.Fatalf("retried without a matching tag: %q", state)
-		}
+	// Older delete intents lack the saved marker. Wait while the pool is busy.
+	p.reads[0] = removefirst.GrowObservation{State: removefirst.GrowUnknown}
+	repeatDue(t, c, st, id)
+	c.sweepRemoveFirst(ctx)
+	if p.deletes != 0 || len(sink.events) != 0 {
+		t.Fatal("retried while busy")
 	}
 	p.reads = []removefirst.GrowObservation{
 		{State: removefirst.GrowApplied, Size: 3, Marker: testGrow.Marker},
@@ -365,5 +363,50 @@ func TestGrowthHoldAutoscaledRetryHasNoGrowth(t *testing.T) {
 	got := mustIncident(t, st, id)
 	if p.deletes != 1 || len(sink.events) != 0 || types.RemoveFirstHeld(got) != "" || got.RemoveFirst.State[stateCountBefore] != "" {
 		t.Fatalf("autoscaled retry: deletes=%d notices=%d rec=%+v", p.deletes, len(sink.events), got.RemoveFirst)
+	}
+}
+
+type changedRetryPool struct{ *refusedPool }
+
+func (p *changedRetryPool) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _, _ string, _ removefirst.Observation, record func() error) error {
+	if err := record(); err != nil {
+		return err
+	}
+	p.deletes++
+	return errors.Join(cloud.ErrNeedsOperator, removefirst.ErrTargetChanged)
+}
+
+func TestAKSTargetChangedOnRepeat(t *testing.T) {
+	ctx := t.Context()
+	p := &changedRetryPool{newRefusedPool()}
+	c, st := plannedFixture(t, p.plannedPlatform)
+	c.platform = p
+	id := openOn(t, c, "n1")
+	inc := mustIncident(t, st, id)
+	inc.State, inc.StepIndex, inc.Playbook = types.StateExecuting, 2, "cloud-replace"
+	if err := st.UpdateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	inc = mustIncident(t, st, id)
+	pin := *inc.CloudIdentity
+	if err := st.WithTx(ctx, func(tx store.Tx) error {
+		_, e := tx.ClaimNodeRemediation(ctx, pin.Node, pin.NodeUID, id, time.Now())
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// azure.ReplaceWithIntents calls Delete but not Grow when resuming from the provider tag.
+	if err := c.claimDeleteIntent(ctx, inc, pin, testGrow.Pool, testGrow.Machine, ""); err != nil {
+		t.Fatal(err)
+	}
+	c = restartWith(t, c, st, p)
+	p.reads[0] = removefirst.GrowObservation{State: removefirst.GrowApplied, Size: 3, Marker: testGrow.Marker}
+	repeatDue(t, c, st, id)
+	c.sweepRemoveFirst(ctx)
+	c = restartWith(t, c, st, p)
+	c.sweepRemoveFirst(ctx)
+	got := mustIncident(t, st, id)
+	if p.deletes != 1 || got.State != types.StateNeedsHuman || got.RemoveFirst.Open() || !strings.Contains(got.RemoveFirst.Reason, aksTargetChanged) {
+		t.Fatalf("attempts=%d state=%s record=%+v", p.deletes, got.State, got.RemoveFirst)
 	}
 }

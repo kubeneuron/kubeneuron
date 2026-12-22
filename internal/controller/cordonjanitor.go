@@ -860,6 +860,12 @@ func (c *Controller) abandonedReleaseFailed(ctx context.Context, node, owner str
 		c.log.Warn("releasing an abandoned remediation's hold on a node failed, will retry",
 			"node", node, "incident", inc.ID, "err", err)
 	}
+	if owner == successorReleaseOwner(inc.ID) && inc.Successor != nil && inc.Successor.Outcome == types.SuccessorHandedOver {
+		if errors.Is(err, platform.ErrNodeChangeRefused) && c.failedReleases.add(node, owner) >= abandonedReleaseNoticeAfter {
+			c.reportSuccessorKept(ctx, inc, successorHoldRefused{node: node, err: err}, err)
+		}
+		return
+	}
 	if inc.State != types.StateResolved || !errors.Is(err, platform.ErrNodeChangeRefused) ||
 		c.failedReleases.add(node, owner) < abandonedReleaseNoticeAfter {
 		return

@@ -165,6 +165,10 @@ const deleteRepeatAction = "remove-first-delete-repeated"
 // claimDeleteIntent commits the target, optional resize diff and audit before
 // the provider may issue its first delete. A retry must reconcile this record.
 func (c *Controller) claimDeleteIntent(ctx context.Context, inc *types.Incident, pin cloud.NodeIdentity, pool, machine, successor string) error {
+	return c.recordDeleteIntent(ctx, inc, pin, pool, machine, successor, removefirst.Grow{})
+}
+
+func (c *Controller) recordDeleteIntent(ctx context.Context, inc *types.Incident, pin cloud.NodeIdentity, pool, machine, successor string, resumed removefirst.Grow) error {
 	if err := pin.Validate(); err != nil {
 		return err
 	}
@@ -188,6 +192,12 @@ func (c *Controller) claimDeleteIntent(ctx context.Context, inc *types.Incident,
 		}
 		rec = grown.Clone()
 		rec.Phase = cloud.RemoveFirstDeleting
+	}
+	if resumed.Marker != "" {
+		if pool != resumed.Pool || !strings.EqualFold(machine, resumed.Machine) || (rec.State[stateMarker] != "" && rec.State[stateMarker] != resumed.Marker) {
+			return removefirst.ErrTargetChanged
+		}
+		saveGrowth(rec, resumed)
 	}
 	if successor != "" {
 		rec.State = resizediff.WithInstance(rec.State, successor)
@@ -584,6 +594,9 @@ func (c *Controller) awaitDeletedTarget(ctx context.Context, inc *types.Incident
 		if err == nil && state == removefirst.Deleted {
 			return c.endRemoveFirst(ctx, inc, types.RemoveFirstDeleteConfirmed, "")
 		}
+		if err == nil && state == removefirst.ListedDeallocate {
+			return errors.New(strings.TrimSuffix(aksStillListed, "."))
+		}
 		if !c.pause(ctx) {
 			if errors.Is(ctx.Err(), context.Canceled) {
 				return fmt.Errorf("platform.replace_node: waiting for the cloud to report machine %s deleted: %w", rec.MachineName, ctx.Err())
@@ -655,8 +668,12 @@ func (c *Controller) sweepTargetedDelete(ctx context.Context, inc *types.Inciden
 
 	var reason string
 	switch {
+	case err == nil && state == removefirst.ListedDeallocate:
+		reason = aksStillListed
 	case err == nil && state == removefirst.IdentityChanged && rec.Provider == "azure":
 		reason = fmt.Sprintf("The removal of machine %s from pool %s was started, but its outcome was not recorded. A machine with this name is listed now, and KubeNeuron cannot confirm that it is the original one, so the removal was not repeated.", rec.MachineName, rec.Pool)
+	case rec.Provider == "azure" && time.Since(rec.PlannedAt) > removeFirstDeadline:
+		reason = aksUnconfirmed
 	case time.Since(rec.PlannedAt) > removeFirstDeadline:
 		c.logRemoveFirstHandover(ctx, inc, err)
 		reason = fmt.Sprintf("The removal of machine %s from pool %s was started more than an hour ago, and KubeNeuron could not confirm that it completed.", rec.MachineName, rec.Pool)
@@ -706,13 +723,16 @@ func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Inciden
 		return false, err
 	}
 	target, ok := c.platform.(interface {
-		RetryPinnedDelete(context.Context, cloud.NodeIdentity, string, string, removefirst.Observation, func() error) error
+		RetryPinnedDelete(context.Context, cloud.NodeIdentity, string, string, string, removefirst.Observation, func() error) error
 	})
 	if !ok {
 		return false, nil
 	}
 	next := rec.Clone()
 	g, ready, err := c.retryGrowth(ctx, next, state)
+	if errors.Is(err, removefirst.ErrTargetChanged) {
+		return true, c.parkRemoveFirst(ctx, inc, aksTargetChanged)
+	}
 	if err != nil || !ready {
 		return false, err
 	}
@@ -723,12 +743,15 @@ func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Inciden
 	// again on the next pass.
 	var recordErr error
 	sent := false
-	err = target.RetryPinnedDelete(callCtx, *rec.DeleteTarget, rec.Pool, rec.MachineName, state, func() error {
+	err = target.RetryPinnedDelete(callCtx, *rec.DeleteTarget, rec.Pool, rec.MachineName, g.Marker, state, func() error {
 		recordErr = c.saveRemoveFirst(ctx, inc, next, deleteRepeatAction,
 			fmt.Sprintf("the cloud still listed machine %s; sending its delete again", rec.MachineName))
 		sent = recordErr == nil
 		return recordErr
 	})
+	if sent && errors.Is(err, removefirst.ErrTargetChanged) {
+		return true, c.parkRemoveFirst(ctx, inc, aksTargetChanged)
+	}
 	if sent && errors.Is(err, removefirst.ErrRefused) && g.Target > 1 {
 		var current int32
 		if obs, readErr := c.observeGrow(ctx, g); readErr == nil && obs.State == removefirst.GrowApplied {
@@ -756,3 +779,5 @@ func restoreHandover(err error, pool, planned, id string) handover {
 	}
 	return h
 }
+
+const aksTargetChanged = "KubeNeuron could not confirm the machine or the replacement marker in the AKS pool. It did not send this removal request. The pool may have an extra node that can be billed."

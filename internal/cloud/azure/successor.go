@@ -30,9 +30,10 @@ const successorTag = "kubeneuron-successor"
 
 // State keys of an Azure successor operation, recorded at the plan.
 const (
-	stateMachine = "machine"
-	stateCount   = "count"
-	stateMembers = "members"
+	stateMachine          = "machine"
+	stateSuccessorMachine = "successor_machine"
+	stateCount            = "count"
+	stateMembers          = "members"
 )
 
 var (
@@ -56,13 +57,16 @@ func (p *Provider) CheckAddFirstInZone(ctx context.Context, instanceID string, z
 		*zones = slices.Clone(pl.Zones)
 		slices.Sort(*zones)
 	}
-	if t.machine == "" {
+	if t.machine == "" && !pl.deallocates() {
 		return &cloud.PoolRefusal{Code: cloud.PoolInstanceMissing, Reason: fmt.Sprintf("instance %s is not a machine of agent pool %s", instanceID, t.pool)}
 	}
 	return addFirstRefusal(t.pool, pl, zone)
 }
 
 func addFirstRefusal(name string, pl pool, zone recoverymode.SuccessorZone) error {
+	if pl.deallocates() {
+		return &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: deallocateRefusal}
+	}
 	if pl.Autoscaling {
 		return &cloud.PoolRefusal{Code: cloud.PoolAutoscaled, Reason: fmt.Sprintf("agent pool %s is under the cluster autoscaler, which owns its size", name)}
 	}
@@ -149,6 +153,12 @@ func (p *Provider) planSuccessor(s cloud.Successor, t target, machines []machine
 // requestSuccessor grows the pool by one, with the operation's tag, if it is
 // still as planned. One replacement runs per pool at a time.
 func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor, t target, machines []machine, pl pool) (cloud.Successor, error) {
+	if t.machine == "" || successorTargetChanged(s, t, machines) {
+		return s, cloud.ErrNeedsOperator
+	}
+	if _, _, err := parseMarker(pl.Tags); err != nil {
+		return s, cloud.ErrNeedsOperator
+	}
 	if refusal := markedPool(t.pool, pl.Tags, ""); refusal != nil {
 		return s, refusal
 	}
@@ -204,8 +214,39 @@ func settleSuccessor(s cloud.Successor, t target, machines []machine, pl pool, b
 		return s, fmt.Errorf("azure: agent pool %s settled at size %d with %d new machines for operation %s, not one at %d: %w",
 			t.pool, pl.Count, len(added), s.Operation, before+1, cloud.ErrNeedsOperator)
 	}
+	if !matchesGrowth(s, pl, machines, added, before) || successorTargetChanged(s, t, machines) || t.machine == "" || pl.Tags[replacingTag] != "" {
+		return s, cloud.ErrNeedsOperator
+	}
 	s.Phase, s.ProviderID = cloud.SuccessorCreated, added[0].providerID()
+	s.State = maps.Clone(s.State)
+	s.State[stateSuccessorMachine] = added[0].Name
 	return s, nil
+}
+
+// Do not grow, delete or settle if either pinned identity now refers to
+// a different machine. A successor cannot be one of the planned members.
+func successorTargetChanged(s cloud.Successor, t target, machines []machine) bool {
+	if !strings.EqualFold(t.pool, s.Pool) || machineObservation(machines, s.State[stateMachine], s.Instance) == removefirst.IdentityChanged {
+		return true
+	}
+	if s.Phase == cloud.SuccessorCreated {
+		name := s.State[stateSuccessorMachine]
+		if name == "" || s.ProviderID == "" || machineObservation(machines, name, strings.TrimPrefix(s.ProviderID, "azure://")) == removefirst.IdentityChanged {
+			return true
+		}
+		if m, ok := machineByProviderID(machines, s.ProviderID); ok {
+			return slices.Contains(strings.Split(s.State[stateMembers], ","), strings.ToLower(m.Name)) || machineObservation(machines, m.Name, m.ResourceID) != removefirst.Listed
+		}
+	}
+	return false
+}
+
+func matchesGrowth(s cloud.Successor, pl pool, machines, added []machine, before int32) bool {
+	count, originals, err := plannedPool(s)
+	if err != nil || count != before || int32(len(originals)) != before || pl.Autoscaling || (pl.Count != before+1 && (len(added) != 0 || pl.Count != before)) {
+		return false
+	}
+	return sameMembers(machineNames(machines), append(originals, machineNames(added)...))
 }
 
 // ReleaseSuccessor undoes an abandoned operation; see cloud.SuccessorProvider.
@@ -216,6 +257,9 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	t, machines, pl, err := p.successorPool(ctx, s.Instance)
 	if err != nil {
 		return err
+	}
+	if successorTargetChanged(s, t, machines) {
+		return cloud.ErrNeedsOperator
 	}
 	op, before, err := parseSuccessorTag(pl.Tags)
 	if err != nil {
@@ -233,7 +277,13 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 			return fmt.Errorf("azure: agent pool %s may be deleting machine %s of operation %s (state %q, %d nodes), so successor %s stays: %w", t.pool, s.State[stateMachine], s.Operation, pl.ProvisioningState, pl.Count, s.ProviderID, cloud.ErrNeedsOperator)
 		}
 	}
+	if op == poolmarker.SuccessorToken(s.Operation) && (strconv.Itoa(int(before)) != s.State[stateCount] || pl.Tags[replacingTag] != "" || t.machine == "") {
+		return cloud.ErrNeedsOperator
+	}
 	if op != poolmarker.SuccessorToken(s.Operation) {
+		if op != "" || pl.Tags[replacingTag] != "" {
+			return cloud.ErrNeedsOperator
+		}
 		if s.Phase == cloud.SuccessorPlanned {
 			return nil // the tag goes with the new size: nothing reached AKS
 		}
@@ -249,20 +299,28 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	if err != nil {
 		return err
 	}
+	// Cancellation may undo only this growth. A missing original cannot
+	// be offset by a newly listed replacement or by the desired count.
+	if !matchesGrowth(s, pl, machines, added, before) {
+		return cloud.ErrNeedsOperator
+	}
 	if len(added) == 0 && pl.Count == before && strings.EqualFold(pl.ProvisioningState, "Succeeded") {
 		// The successor is gone and the pool is at its size: only the tag of
 		// an earlier release is left.
-		return p.closeSuccessor(ctx, t.pool, s.Operation, before)
+		return p.closeSuccessor(ctx, s, before, machine{ResourceID: strings.TrimPrefix(s.ProviderID, "azure://")}, true)
 	}
 	if s.Phase == cloud.SuccessorCreated {
 		successor, ok := machineByProviderID(machines, s.ProviderID)
 		if !ok || len(added) != 1 || added[0].Name != successor.Name {
 			return fmt.Errorf("azure: agent pool %s does not hold just the successor %s of operation %s: %w", t.pool, s.ProviderID, s.Operation, cloud.ErrNeedsOperator)
 		}
+		if pl.deallocates() {
+			return fmt.Errorf("%w: %s", cloud.ErrNeedsOperator, deallocateRefusal)
+		}
 		if err := p.api.DeleteMachines(ctx, t.pool, []string{successor.Name}); err != nil {
 			return &mutation.Failure{Reason: fmt.Sprintf("azure: deleting successor %s from agent pool %s: the result is unknown", successor.Name, t.pool), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 		}
-		return p.closeSuccessor(ctx, t.pool, s.Operation, before)
+		return p.closeSuccessor(ctx, s, before, successor, true)
 	}
 	if len(added) != 0 {
 		return fmt.Errorf("azure: agent pool %s has %d machines that were not there at the plan of operation %s: %w", t.pool, len(added), s.Operation, cloud.ErrNeedsOperator)
@@ -294,20 +352,33 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 	if err != nil {
 		return err
 	}
+	if successorTargetChanged(s, t, machines) {
+		return cloud.ErrNeedsOperator
+	}
 	op, before, err := parseSuccessorTag(pl.Tags)
 	if err != nil {
 		return fmt.Errorf("azure: agent pool %s: %w: %w", t.pool, cloud.ErrNeedsOperator, err)
 	}
 	if op != poolmarker.SuccessorToken(s.Operation) {
-		if t.machine == "" {
+		if op == "" && pl.Tags[replacingTag] == "" && t.machine == "" {
 			return nil // replaced and closed on an earlier call
 		}
 		return fmt.Errorf("azure: agent pool %s no longer carries the %s tag of operation %s: %w", t.pool, successorTag, s.Operation, cloud.ErrNeedsOperator)
+	}
+	if strconv.Itoa(int(before)) != s.State[stateCount] || pl.Tags[replacingTag] != "" {
+		return cloud.ErrNeedsOperator
 	}
 	if _, ok := machineByProviderID(machines, s.ProviderID); !ok {
 		return fmt.Errorf("azure: successor %s of operation %s is not in agent pool %s: %w", s.ProviderID, s.Operation, t.pool, cloud.ErrNeedsOperator)
 	}
 	if t.machine != "" {
+		added, err := addedMachines(s, machines)
+		if err != nil || len(added) != 1 || !matchesGrowth(s, pl, machines, added, before) {
+			return cloud.ErrNeedsOperator
+		}
+		if pl.deallocates() {
+			return errors.New(strings.TrimSuffix(deallocateRefusal, "."))
+		}
 		if t.machine != s.State[stateMachine] {
 			return fmt.Errorf("azure: instance %s is machine %s, not the planned %s: %w", s.Instance, t.machine, s.State[stateMachine], cloud.ErrNeedsOperator)
 		}
@@ -319,9 +390,9 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 			}
 			return &mutation.Failure{Reason: fmt.Sprintf("azure: deleting machine %s from agent pool %s: the result is unknown", t.machine, t.pool), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 		}
-		return p.closeSuccessor(ctx, t.pool, s.Operation, before)
+		return p.closeSuccessor(ctx, s, before, machine{Name: t.machine, ResourceID: s.Instance}, false)
 	}
-	if err := p.closeSuccessor(ctx, t.pool, s.Operation, before); err != nil {
+	if err := p.closeSuccessor(ctx, s, before, machine{Name: s.State[stateMachine], ResourceID: s.Instance}, false); err != nil {
 		return err
 	}
 	if intents.Found != nil {
@@ -333,13 +404,36 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 // closeSuccessor drops the operation's tag once the pool is back to its size.
 // A pool still a node larger is never shrunk here: AKS would choose which
 // machine goes.
-func (p *Provider) closeSuccessor(ctx context.Context, name, operation string, before int32) error {
+func (p *Provider) closeSuccessor(ctx context.Context, s cloud.Successor, before int32, removed machine, releasing bool) error {
+	name, operation := s.Pool, s.Operation
 	pl, err := p.api.Pool(ctx, name)
 	if err != nil {
+		err = errors.Join(cloud.ErrNeedsOperator, err)
 		return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s failed", name), Cause: err}
+	}
+	if pl.Autoscaling {
+		return cloud.ErrNeedsOperator
 	}
 	if pl.Count != before {
 		return fmt.Errorf("azure: agent pool %s has %d nodes after operation %s, not %d; it was not shrunk: %w", name, pl.Count, operation, before, cloud.ErrNeedsOperator)
+	}
+	op, count, err := parseSuccessorTag(pl.Tags)
+	if err != nil || op != poolmarker.SuccessorToken(operation) || count != before || pl.Tags[replacingTag] != "" {
+		return cloud.ErrNeedsOperator
+	}
+	members, err := p.api.Machines(ctx, name)
+	if err != nil {
+		return errors.Join(cloud.ErrNeedsOperator, err)
+	}
+	if successorTargetChanged(s, target{pool: name}, members) || machineObservation(members, removed.Name, removed.ResourceID) != removefirst.Deleted {
+		return cloud.ErrNeedsOperator
+	}
+	if releasing {
+		if planned, err := asPlanned(s, members, pl); err != nil || !planned || machineObservation(members, s.State[stateMachine], s.Instance) != removefirst.Listed {
+			return cloud.ErrNeedsOperator
+		}
+	} else if _, ok := machineByProviderID(members, s.ProviderID); !ok || int32(len(members)) != before {
+		return cloud.ErrNeedsOperator
 	}
 	tags := maps.Clone(pl.Tags)
 	delete(tags, successorTag)

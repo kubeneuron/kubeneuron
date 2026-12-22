@@ -379,8 +379,8 @@ func TestReplaceReportsAMachineAlreadyGone(t *testing.T) {
 		}
 		f.finishDeletes()
 		f.calls = nil
-		if gone := replace(t, f, testInstance(0)); gone != 0 || len(f.calls) == 0 {
-			t.Fatalf("set back after its grow: gone %d, calls %q", gone, f.calls)
+		if err := testProvider(f).Replace(t.Context(), testInstance(0)); !errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 || f.tags[replacingTag] == "" {
+			t.Fatalf("cleared tag without a pinned name: %v, calls %q", err, f.calls)
 		}
 	})
 }

@@ -92,7 +92,8 @@ func (c *Controller) observeGrow(ctx context.Context, g removefirst.Grow) (remov
 // the repeat before sending it, even if the subsequent pool read fails.
 func (c *Controller) retryGrowth(ctx context.Context, next *types.RemoveFirstRecord, state removefirst.Observation) (removefirst.Grow, bool, error) {
 	g, err := growOf(next)
-	if err == nil || state != removefirst.Listed {
+	saved := err == nil
+	if state != removefirst.Listed {
 		return g, true, nil
 	}
 	if _, ok := c.platform.(pinnedGrowObserver); !ok {
@@ -103,20 +104,33 @@ func (c *Controller) retryGrowth(ctx context.Context, next *types.RemoveFirstRec
 	if err != nil {
 		return g, false, err
 	}
+	if obs.State == removefirst.GrowChanged || (saved && obs.State == removefirst.GrowNotApplied) || (obs.State == removefirst.GrowUnknown && obs.Size > 0) {
+		return g, false, removefirst.ErrTargetChanged
+	}
 	if obs.State == removefirst.GrowNotApplied {
 		return g, true, nil
 	}
 	if obs.State != removefirst.GrowApplied || obs.Size <= 1 {
 		return g, false, nil
 	}
+	if saved {
+		if obs.Size != g.Target {
+			return g, false, removefirst.ErrTargetChanged
+		}
+		return g, true, nil
+	}
 	g.Before, g.Target, g.Marker = obs.Size-1, obs.Size, obs.Marker
+	saveGrowth(next, g)
+	return g, true, nil
+}
+
+func saveGrowth(next *types.RemoveFirstRecord, g removefirst.Grow) {
 	if next.State == nil {
 		next.State = make(map[string]string)
 	}
 	next.State[stateCountBefore] = strconv.Itoa(int(g.Before))
 	next.State[stateCountTarget] = strconv.Itoa(int(g.Target))
 	next.State[stateMarker] = g.Marker
-	return g, true, nil
 }
 
 // settleRefusedGrow closes a grow the cloud refused outright, once a read
@@ -238,11 +252,14 @@ func (c *Controller) settleDeletedTarget(ctx context.Context, inc *types.Inciden
 	rec := inc.RemoveFirst
 	untaggedReason := ""
 	if settler, ok := c.platform.(interface {
-		SettlePinnedPool(context.Context, string, string) (removefirst.SettleResult, error)
+		SettlePinnedPool(context.Context, string, string, string, string) (removefirst.SettleResult, error)
 	}); ok {
 		callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
-		res, err := settler.SettlePinnedPool(callCtx, rec.Pool, rec.MachineName)
+		res, err := settler.SettlePinnedPool(callCtx, rec.Pool, rec.MachineName, rec.Instance, rec.State[stateMarker])
 		cancel()
+		if errors.Is(err, removefirst.ErrTargetChanged) {
+			return c.parkRemoveFirst(ctx, inc, "KubeNeuron could not confirm the replacement marker after removal. Check the AKS pool size and tags.")
+		}
 		// A refused grow-then-delete already has a visible cost warning.
 		// Keep following the pool while the tag and excess size remain,
 		// or a transient read failure would end that observation forever.

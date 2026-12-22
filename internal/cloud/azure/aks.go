@@ -148,8 +148,11 @@ func (a *sdkAPI) Machines(ctx context.Context, poolName string) ([]machine, erro
 		if err != nil {
 			return nil, err
 		}
+		if page.Value == nil {
+			return nil, fmt.Errorf("agent pool %q returned no machine list", poolName)
+		}
 		for _, m := range page.Value {
-			if m == nil || m.Name == nil || m.Properties == nil || m.Properties.ResourceID == nil {
+			if m == nil || m.Name == nil || m.Properties == nil || m.Properties.ResourceID == nil || strings.TrimSpace(*m.Name) == "" || strings.TrimSpace(*m.Properties.ResourceID) == "" {
 				return nil, fmt.Errorf("agent pool %q lists a machine without a name or instance", poolName)
 			}
 			all = append(all, machine{Name: *m.Name, ResourceID: *m.Properties.ResourceID})

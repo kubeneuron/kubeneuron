@@ -242,8 +242,13 @@ func (c *Controller) followSuccessorDelete(ctx context.Context, inc *types.Incid
 		}
 		c.warnSuccessor(ctx, inc, "closing an add-first replacement whose original machine is gone failed", ferr)
 		return c.handOverSuccessorCleanup(ctx, inc, oldMachineGoneHandover(inc))
+	case err == nil && observed == addfirst.ListedDeallocate:
+		return c.handOverSuccessorCleanup(ctx, inc, aksRemovalHandover(inc, aksStillListed))
 	case overdue:
 		c.warnSuccessor(ctx, inc, "checking a recorded add-first delete failed", err)
+		if providerOf(inc) == "azure" {
+			return c.handOverSuccessorCleanup(ctx, inc, aksRemovalHandover(inc, aksUnconfirmed))
+		}
 		return c.handOverSuccessorCleanup(ctx, inc, unconfirmedDeleteHandover(inc))
 	case err != nil:
 		return err
@@ -309,6 +314,15 @@ func (c *Controller) repeatSuccessorDelete(ctx context.Context, inc *types.Incid
 		return true, err
 	}
 	return true, c.endSuccessor(ctx, inc, types.SuccessorReplaced, "")
+}
+
+const (
+	aksStillListed = "AKS still lists the old machine in a pool with scale-down mode Deallocate. The machine may still exist and be billed. A later scale-up can start it again."
+	aksUnconfirmed = "After one hour KubeNeuron could not confirm that the old machine left the AKS pool. The machine may still exist and be billed."
+)
+
+func aksRemovalHandover(inc *types.Incident, reason string) handover {
+	return handover{What: reason + " KubeNeuron did not remove the new node.", Check: "Check the machine and the size of the pool, then run", Command: settlementCommand(inc.ID)}
 }
 
 // unconfirmedDeleteHandover is a recorded delete the pool did not show done

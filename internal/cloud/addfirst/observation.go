@@ -26,6 +26,9 @@ const (
 	// Unknown: the pool cannot be read, or is in a state the operation does
 	// not explain.
 	Unknown Observation = ""
+	// ListedDeallocate: AKS still lists the target and another delete
+	// can stop it without removing it. Do not retry.
+	ListedDeallocate Observation = "listed-deallocate"
 	// Untouched: the pinned instance and its successor both serve in the
 	// pool, a node larger than before the request, and nothing is deleting
 	// the pinned instance.

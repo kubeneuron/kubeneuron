@@ -156,8 +156,7 @@ func (c *Controller) addFirstHold(ctx context.Context, inc *types.Incident, step
 		var refusal *cloud.PoolRefusal
 		switch {
 		case errors.As(err, &refusal):
-			hold := "recovery unavailable: " + refusal.Reason + notDisrupted
-			return hold, holdNotificationMessage(hold, poolRefusalAction(refusal))
+			return poolRefusalHold(refusal, notDisrupted)
 		case errors.Is(err, cloud.ErrAddFirstUnavailable):
 			said := "recovery unavailable: " + errorKind(err) + notDisrupted
 			return poolHoldMessage(c.addFirstReason(inc.ID, err), notDisrupted),
@@ -166,6 +165,14 @@ func (c *Controller) addFirstHold(ctx context.Context, inc *types.Incident, step
 		return poolHoldMessage(c.addFirstReason(inc.ID, err), notDisrupted), ""
 	}
 	return "", ""
+}
+
+func poolRefusalHold(refusal *cloud.PoolRefusal, suffix string) (string, string) {
+	hold := "recovery unavailable: " + refusal.Reason + suffix
+	if strings.HasSuffix(refusal.Reason, ".") {
+		hold = holdNotificationMessage("recovery unavailable: "+refusal.Reason, strings.TrimPrefix(suffix, "; "))
+	}
+	return hold, holdNotificationMessage(hold, poolRefusalAction(refusal))
 }
 
 func poolHoldMessage(reason, consequence string) string {
@@ -324,6 +331,10 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 	if err == nil {
 		return "", ""
 	}
+	var restriction *removefirst.PoolRestriction
+	if errors.As(err, &restriction) && restriction.Notify {
+		return poolRefusalHold(&cloud.PoolRefusal{Reason: restriction.Reason}, suffix)
+	}
 	if errors.Is(err, cloud.ErrRemoveFirstUnavailable) {
 		return poolHoldMessage(c.ownReason(inc.ID, err), suffix), ""
 	}
@@ -480,6 +491,12 @@ func (c *Controller) saveSuccessor(ctx context.Context, inc *types.Incident, rec
 // the text behind its result in types.AuditDetailParam: detail, when not
 // nil, is that text, "" when there is none.
 func (c *Controller) saveSuccessorDetail(ctx context.Context, inc *types.Incident, rec *types.SuccessorRecord, action, result string, detail *string) error {
+	return c.saveSuccessorWithFallback(ctx, inc, rec, action, result, detail, nil)
+}
+
+// A cleanup can outlive the incident or its current step. Choose the
+// separate notice from the same read that commits the outcome.
+func (c *Controller) saveSuccessorWithFallback(ctx context.Context, inc *types.Incident, rec *types.SuccessorRecord, action, result string, detail *string, fallback *handover) error {
 	now := time.Now()
 	var saved *types.Incident
 	err := c.store.WithTx(ctx, func(tx store.Tx) error {
@@ -500,6 +517,9 @@ func (c *Controller) saveSuccessorDetail(ctx context.Context, inc *types.Inciden
 			return store.ErrConflict
 		}
 		fresh.Successor = rec.Clone()
+		if fallback != nil && (fresh.State.Halted() || rec.Operation != successorOperation(fresh)) {
+			fresh.Successor.Notice, fresh.Successor.NoticeState = keptSuccessorNotice(fresh, *fallback), types.SuccessorNoticePending
+		}
 		fresh.UpdatedAt = now
 		if err := tx.UpdateIncident(ctx, fresh); err != nil {
 			return err
@@ -830,6 +850,10 @@ func (c *Controller) endSuccessorFor(ctx context.Context, inc *types.Incident, o
 // endSuccessorNoticed ends the operation as endSuccessorFor does and, unless
 // notice is "", records with it the notice that sweepSuccessorNotices sends.
 func (c *Controller) endSuccessorNoticed(ctx context.Context, inc *types.Incident, outcome string, reason failure, notice string) error {
+	return c.endSuccessorWithFallback(ctx, inc, outcome, reason, notice, nil)
+}
+
+func (c *Controller) endSuccessorWithFallback(ctx context.Context, inc *types.Incident, outcome string, reason failure, notice string, fallback *handover) error {
 	rec := inc.Successor.Clone()
 	if rec == nil || !rec.Open() {
 		return nil
@@ -844,7 +868,7 @@ func (c *Controller) endSuccessorNoticed(ctx context.Context, inc *types.Inciden
 		result += ": " + reason.said
 	}
 	detail := reason.auditDetail
-	if err := c.saveSuccessorDetail(ctx, inc, rec, "successor-"+outcome, result, &detail); err != nil {
+	if err := c.saveSuccessorWithFallback(ctx, inc, rec, "successor-"+outcome, result, &detail, fallback); err != nil {
 		return err
 	}
 	c.poolReplacementEnded(rec.Pool)
@@ -940,15 +964,19 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 	err := plat.ReleaseSuccessor(ctx, rec.Successor)
 	if errors.Is(err, cloud.ErrNeedsOperator) {
 		c.warnSuccessor(ctx, inc, "removing a successor needs an operator", err)
-		if cordoned != "" {
-			if _, _, rerr := c.platform.ReleaseCordonOwners(ctx, cordoned, []string{owner}); rerr != nil {
-				return successorHoldFailed(cordoned, false, rerr)
-			}
-		}
+		// Persist the handover before touching the cordon. After a restart
+		// the janitor can retry the uncordon without repeating cloud cleanup.
+		h := unconfirmedSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID)
 		if errors.Is(err, addfirst.ErrOldInstanceGone) {
-			return c.handOverSuccessorCleanup(ctx, inc, oldMachineGoneHandover(inc))
+			h = oldMachineGoneHandover(inc)
 		}
-		return c.handOverSuccessorCleanup(ctx, inc, unconfirmedSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID))
+		if err := c.handOverSuccessorCleanup(ctx, inc, h); err != nil {
+			return err
+		}
+		if cordoned != "" {
+			c.uncordonAbandoned(ctx, platform.CordonedNode{Name: cordoned}, owner, inc, "the replacement was handed to an operator")
+		}
+		return nil
 	}
 	if err != nil {
 		return err
@@ -968,18 +996,18 @@ func unidentifiedSuccessorHandover(node, pool, id string) handover {
 }
 
 func unconfirmedSuccessorHandover(node, pool, id string) handover {
-	return handover{What: fmt.Sprintf("KubeNeuron could not confirm that the replacement node for %s was removed from pool %s. The pool may not have the planned number of nodes; a node more than planned is billed.", node, pool), Check: fmt.Sprintf("Check which machines remain in pool %s and its size, then run", pool), Command: settlementCommand(id)}
+	return handover{What: fmt.Sprintf("KubeNeuron could not confirm that the replacement node for %s was removed from pool %s. The pool may not have the planned number of nodes; a node more than planned can be billed.", node, pool), Check: fmt.Sprintf("Check which machines remain in pool %s and its size, then run", pool), Command: settlementCommand(id)}
 }
 
 // handOverSuccessorCleanup ends the operation for an operator. The incident
 // goes to them with h while it waits for this operation; otherwise the
 // operation ends with a notice of h.
 func (c *Controller) handOverSuccessorCleanup(ctx context.Context, inc *types.Incident, h handover) error {
-	if inc.Successor.Operation != successorOperation(inc) || inc.State.Halted() {
-		return c.endSuccessorNoticed(ctx, inc, types.SuccessorHandedOver, ownFailure(h.message()), keptSuccessorNotice(inc, h))
-	}
-	if err := c.endSuccessor(ctx, inc, types.SuccessorHandedOver, h.message()); err != nil {
+	if err := c.endSuccessorWithFallback(ctx, inc, types.SuccessorHandedOver, ownFailure(h.message()), "", &h); err != nil {
 		return err
+	}
+	if inc.Successor.NoticeState == types.SuccessorNoticePending {
+		return nil
 	}
 	return c.quarantineAfterStep(ctx, inc, h, false)
 }

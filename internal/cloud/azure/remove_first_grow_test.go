@@ -73,7 +73,7 @@ func TestObserveRemoveFirstGrow(t *testing.T) {
 	}{
 		{"not sent", func(*fakeAKS) {}, removefirst.GrowNotApplied, 2},
 		{"applied", func(f *fakeAKS) { grow(f, g.Marker) }, removefirst.GrowApplied, 3},
-		{"applied, machine not listed yet", func(f *fakeAKS) { grow(f, g.Marker); f.machines = f.machines[:2] }, removefirst.GrowUnknown, 0},
+		{"applied, machine not listed yet", func(f *fakeAKS) { grow(f, g.Marker); f.machines = f.machines[:2] }, removefirst.GrowUnknown, 3},
 		{"busy", func(f *fakeAKS) { f.state = "Scaling" }, removefirst.GrowUnknown, 0},
 		{"failed", func(f *fakeAKS) { grow(f, g.Marker); f.state = "Failed" }, removefirst.GrowChanged, 0},
 		{"another tag", func(f *fakeAKS) { grow(f, testMachine(1).Name+":2") }, removefirst.GrowChanged, 3},
@@ -107,7 +107,7 @@ func TestSettleGrownPool(t *testing.T) {
 			f := newFake(2)
 			grow(f, old.Name+":2")
 			f.machines, f.count = f.machines[1:], 2
-			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name)
+			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, marker(old.Name, 2))
 			if _, tagged := f.tags[replacingTag]; err != nil || tagged || res.Extra || !res.Untagged || f.tags["team"] != "ml" {
 				t.Fatalf("res=%+v err=%v tags=%v", res, err, f.tags)
 			}
@@ -116,7 +116,7 @@ func TestSettleGrownPool(t *testing.T) {
 			f := newFake(2)
 			grow(f, old.Name+":2")
 			f.machines = f.machines[1:]
-			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name)
+			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, marker(old.Name, 2))
 			if !errors.Is(err, cloud.ErrNeedsOperator) || !res.Extra || res.Size != 3 || len(f.calls) != 0 {
 				t.Fatalf("res=%+v err=%v calls=%v", res, err, f.calls)
 			}
@@ -124,8 +124,8 @@ func TestSettleGrownPool(t *testing.T) {
 		t.Run("another machine's tag", func(t *testing.T) {
 			f := newFake(2)
 			grow(f, testMachine(1).Name+":2")
-			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name)
-			if err != nil || res != (removefirst.SettleResult{}) || len(f.calls) != 0 {
+			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, marker(old.Name, 2))
+			if !errors.Is(err, cloud.ErrNeedsOperator) || res != (removefirst.SettleResult{}) || len(f.calls) != 0 {
 				t.Fatalf("res=%+v err=%v calls=%v", res, err, f.calls)
 			}
 		})

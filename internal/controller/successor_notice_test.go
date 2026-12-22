@@ -101,7 +101,7 @@ func TestKeptSuccessorIsToldOnceWhenNoHandoverTellsOfIt(t *testing.T) {
 			name:  "removal not confirmed",
 			inc:   keptIncident(types.StateResolved, cloud.SuccessorCreated, "aws:///zone/i-n9", "n9"),
 			setup: func(p *successorPlatform) { p.releaseErr = needsOperator },
-			want:  "Incident inc-7 ended as RESOLVED. KubeNeuron could not confirm that the replacement node for n1 was removed from pool train. The pool may not have the planned number of nodes; a node more than planned is billed. Check which machines remain in pool train and its size, then run kubeneuronctl resolve inc-7 --cloud-operation-settled --reason \"<what you found>\"",
+			want:  "Incident inc-7 ended as RESOLVED. KubeNeuron could not confirm that the replacement node for n1 was removed from pool train. The pool may not have the planned number of nodes; a node more than planned can be billed. Check which machines remain in pool train and its size, then run kubeneuronctl resolve inc-7 --cloud-operation-settled --reason \"<what you found>\"",
 		},
 		{
 			name:  "successor not identified",

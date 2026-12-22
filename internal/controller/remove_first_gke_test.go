@@ -243,7 +243,7 @@ func (g *gkePool) ObservePinnedDelete(ctx context.Context, pin cloud.NodeIdentit
 	return removefirst.Listed, nil
 }
 
-func (g *gkePool) RetryPinnedDelete(ctx context.Context, pin cloud.NodeIdentity, _, _ string, state removefirst.Observation, _ func() error) error {
+func (g *gkePool) RetryPinnedDelete(ctx context.Context, pin cloud.NodeIdentity, _, _, _ string, state removefirst.Observation, _ func() error) error {
 	g.set(func(g *gkePool) { g.retries++ })
 	v, err := g.RecoveryEligibility(ctx, pin)
 	if err != nil {

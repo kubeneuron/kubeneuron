@@ -13,7 +13,11 @@ import (
 
 // PoolRestriction describes a restriction established by the adapter.
 // Reason is operator-facing and must not contain a provider diagnostic.
-type PoolRestriction struct{ Reason string }
+type PoolRestriction struct {
+	Reason string
+	// Notify asks for a hold notice before the node is disrupted.
+	Notify bool
+}
 
 func (r *PoolRestriction) Error() string {
 	return cloud.ErrRemoveFirstUnavailable.Error() + ": " + r.Reason
@@ -23,6 +27,10 @@ func (r *PoolRestriction) Unwrap() error { return cloud.ErrRemoveFirstUnavailabl
 // KubeNeuronText marks the restriction's text as KubeNeuron's own
 // (owntext.Own).
 func (r *PoolRestriction) KubeNeuronText() {}
+
+// ErrTargetChanged means the provider could not verify the target or
+// its pool marker immediately before a name-based removal. Do not resend.
+var ErrTargetChanged = errors.New("replacement target or pool marker changed")
 
 // ErrRefused denotes an explicit rejection of the initial delete request.
 var ErrRefused = errors.New("delete request refused")
@@ -41,6 +49,9 @@ type Observation string
 const (
 	Unknown     Observation = ""
 	SameMachine Observation = "same-machine"
+	// ListedDeallocate: AKS still lists the target and another delete
+	// can stop it without removing it. Do not retry.
+	ListedDeallocate Observation = "listed-deallocate"
 	// Listed requires a matching live Kubernetes identity before retry.
 	Listed          Observation = "listed"
 	IdentityChanged Observation = "identity-changed"
@@ -81,6 +92,9 @@ type Grow struct {
 type Intents struct {
 	// Grow runs before a fixed-size pool is grown; nil grows without it.
 	Grow func(Grow) error
+	// Resume passes a growth marker found on a previous attempt to the
+	// caller for recording with the delete, without requesting a new grow.
+	Resume func(Grow)
 	// Delete runs before the machine's delete is sent.
 	Delete func(pool, machine, successor string) error
 	// Gone runs when the machine is found already gone and the replacement

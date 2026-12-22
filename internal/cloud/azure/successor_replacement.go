@@ -33,6 +33,12 @@ func (p *Provider) ObserveSuccessorReplacement(ctx context.Context, s cloud.Succ
 // clears it. While AKS works on the tagged pool, or once it is back at that
 // size with the pinned machine still listed, the delete is under way.
 func replacementObservation(s cloud.Successor, t target, machines []machine, pl pool) addfirst.Observation {
+	if successorTargetChanged(s, t, machines) {
+		return addfirst.Unknown
+	}
+	if t.machine != "" && pl.deallocates() {
+		return addfirst.ListedDeallocate
+	}
 	before, members, err := plannedPool(s)
 	if err != nil {
 		return addfirst.Unknown
