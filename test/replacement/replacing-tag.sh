@@ -112,7 +112,7 @@ wait_until audit_matches 'any(.audit[]; .action=="cordon")'
 join_created "$final"
 delete_gone "$grown" "$grown_id" "$replace_answered"
 wait_until diagnostics_matches "$replace_answered"
-test "$(jq -er --arg old "$grown" '.audit[] | select(.action=="replacement-instance" and .params.node==$old) | .params.provider_id' "$audit")" = "${INITIAL_ID%/*}/2"
+wait_for_aks_instance "$grown"
 # The pools table no longer shows the tag the person removed.
 tag_gone() {
   api pools >"$EVIDENCE_DIR/tag-pools-after.json" &&

@@ -44,7 +44,7 @@ audit_matches() {
   if jq -e '.incident.state=="NEEDS_HUMAN" or .incident.state=="AWAITING_APPROVAL"' "$audit" >/dev/null; then
     echo "Unexpected hold for $id; see $audit" >&2; exit 1
   fi
-  jq -e "$1" "$audit" >/dev/null
+  jq -e "$@" "$audit" >/dev/null
 }
 # The replace step terminated the instance behind the node. What a step
 # answered stays in its record's detail, which only the diagnostics route
@@ -56,6 +56,15 @@ diagnostics_matches() {
   audit_matches true || return 1
   api "incidents/$id/diagnostics" >"${audit%.json}-diagnostics.json" || return 1
   jq -e "$1" "${audit%.json}-diagnostics.json" >/dev/null
+}
+# The ordinary incident read precedes the diagnostics read. The delete can
+# finish between them, so wait for the instance on the route we read it from.
+wait_for_aks_instance() {
+  # shellcheck disable=SC2016 # $old is a jq variable
+  local instance='.audit[] | select(.action=="replacement-instance" and .params.node==$old) | .params.provider_id'
+  wait_until audit_matches --arg old "$1" "$instance"
+  final_id=$(jq -er --arg old "$1" "$instance" "$audit")
+  test "$final_id" = "${INITIAL_ID%/*}/2"
 }
 inject() {
   wait_until report_ready "$1"
@@ -407,8 +416,7 @@ if [[ ${REPLACEMENT_PROVIDER:-aws} == gke ]]; then
 else
   wait_until diagnostics_matches "$replace_answered"
   if [[ ${REPLACEMENT_PROVIDER:-aws} == aks ]]; then
-    final_id=$(jq -er --arg old "$successor" '.audit[] | select(.action=="replacement-instance" and .params.node==$old) | .params.provider_id' "$audit")
-    test "$final_id" = "${INITIAL_ID%/*}/2"
+    wait_for_aks_instance "$successor"
     final=aks-gpu-12345678-vmss000002
     correlation=resize-diff
   else
