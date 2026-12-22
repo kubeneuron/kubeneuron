@@ -285,14 +285,17 @@ it, an operator recorded the outcome of that replacement or a later attempt of
 the incident has recorded a remove-first replacement of its own, with the log
 line
 `dropped a waiting hand-over notice: the incident no longer records that replacement as left for an operator`;
-KubeNeuron reads the incident before each send from the store, and while it
-cannot read it, the notice and the later notices of that incident wait.
-Approval
+KubeNeuron reads the incident before each send of a `remove_first_handover`
+notice from the store. While it cannot read that incident, or cannot record
+that this notice was dropped, the notice and the later notices of its incident
+wait for a later pass. The later notices also wait while KubeNeuron cannot
+delete an older notice of any kind that it dropped or that a channel accepted.
+Such a failure does not hold back the notices of other incidents. Approval
 requests and kept-successor notices have their own resend, described below.
 `node_kept` notices (a node kept cordoned or tainted, including after a cloud
-interruption), the `needs_human` notices about a stalled GPU stack, a node
-left cordoned and a replacement's Node still present after its machine was
-removed, `config_not_loaded`, `store_older` and `store_other` are not stored.
+interruption), the `needs_human` notices about a stalled GPU stack, a node left
+cordoned and a replacement's Node still present after its machine was removed,
+`config_not_loaded`, `store_older` and `store_other` are not stored.
 
 `kubeneuronctl status` and the Overview of the control panel list the
 notifications the controller lost since the controller started, when it lost
