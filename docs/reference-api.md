@@ -392,6 +392,22 @@ replacement up, when a read shows that machine being deleted or
 abandoned in its instance group.
 
 
+The reason saved with an add-first or remove-first replacement
+(`successor.reason`, `remove_first.reason`) is replaced with
+`details withheld: …` in `GET /api/v1/incidents`, `GET
+/api/v1/incidents/{id}` and the generic webhook when the replacement has
+ended and its record does not carry `own_reason: true`. KubeNeuron saves
+that field beside a reason that it writes when a replacement ends; these
+reads return it and the webhook's body carries it, and it is absent when
+it is not set. The field says that KubeNeuron wrote the sentence, which
+can name the node, the pool and the machine. A replacement that an
+earlier release ended has no such field, so its reason is withheld also
+when it was KubeNeuron's own sentence. The reason of a replacement with
+the outcome `settled-by-operator` is what the operator typed, and this
+rule does not withhold it. There is no `details_withheld` mark for a
+withheld reason. `GET /api/v1/incidents/{id}/diagnostics` returns the
+saved reason.
+
 ### Incident evidence
 
 When an incident opens, KubeNeuron reads the node and the pods on it from the

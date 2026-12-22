@@ -645,6 +645,29 @@ Before you upgrade:
   `kubeneurons/diagnostics`; `get` on the object does not cover it, and a
   panel session is refused. Give that rule to the people who need the text,
   as described under [Tokens](operations.md#tokens). Read from the code.
+- **The reason of a replacement that ended before the upgrade.** For an
+  add-first or remove-first replacement that ended under the earlier
+  release, `GET /api/v1/incidents`, `GET /api/v1/incidents/{id}` and the
+  body of the generic webhook now carry `details withheld: …` in place
+  of the saved reason (`successor.reason`, `remove_first.reason`), also
+  when the reason was KubeNeuron's own sentence; `kubeneuronctl incidents
+  show` prints that sentence in place of the reason of an add-first
+  replacement. A reason that an operator typed when settling the
+  replacement is not withheld by this rule. The audit entry
+  `remove-first-needs-operator` that the earlier release wrote has its
+  `result` withheld in the same way in `GET /api/v1/incidents/{id}`, the
+  panel and `kubeneuronctl incidents show`. With the access described in
+  the item above, `kubeneuronctl incidents show <id> --details` prints
+  the saved reason of an add-first replacement and, for a remove-first
+  replacement, the audit entry of the plan's end, whose `result`
+  contains the same text. A script that reads these fields can need a
+  change. When the earlier release saved the hand-over
+  of an add-first replacement to an operator and the notification for it
+  is sent after the upgrade, the notification says that the replacement
+  was handed to an operator before this version was installed and does
+  not carry the saved reason. An incident that the earlier release left
+  with a person while its replacement was still open gets one more
+  notification, once. Read from the code.
 - **The cause of a failed step.** For a step that fails, a recovery that is
   held and a handover, records written after the upgrade hold KubeNeuron's
   own explanation in their detail, and the error from the cloud provider,

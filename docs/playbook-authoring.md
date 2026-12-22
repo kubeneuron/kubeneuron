@@ -865,12 +865,15 @@ A node with no accelerators on record is held as unavailable before anything
 is requested.
 
 **No capacity.** If the pool has no capacity or quota for one more node,
-KubeNeuron withdraws its request, the operation ends as `capacity-denied`,
-and the old node is not cordoned or drained. The incident's reason says what
+KubeNeuron withdraws its request, and the old node is not cordoned or
+drained. When KubeNeuron can confirm that what it requested was removed,
+the operation ends as `capacity-denied`. The incident's reason says what
 the cloud refused; on GKE it names the quota and region that Compute Engine
 named. The ladder then goes on as after any failed step. Where it ends, if
 no step of the incident had acted on the node, the handover says that
-nothing was changed and what the cloud refused.
+nothing was changed and what the cloud refused. When KubeNeuron cannot
+confirm that what it requested was removed, the replacement needs an
+operator, as described next.
 
 **Needs an operator** (`successor-needs-operator`). KubeNeuron stops changing
 the pool and records why when:
@@ -880,6 +883,19 @@ the pool and records why when:
 - the replacement runs work and was kept after a timeout;
 - the pool's members changed before the replacement existed, so restoring
   its size could remove a node KubeNeuron did not create.
+
+Once the hand-over is saved in the replacement's record, the incident waits
+for a person (`NEEDS_HUMAN`) in the playbook that ran the replacement:
+KubeNeuron starts no next playbook for it, also when
+`on_failure.escalate_to` names one. While the workflow store refuses that
+save, the step stays held and KubeNeuron tries the save again on each
+pass. When the refusal meets the step's own run, the step is held with
+`the hand-over of the replacement to an operator is not saved yet`;
+otherwise it keeps the held text it had. The hand-over that waits for the
+save is kept in the controller's memory only: a controller that starts
+before the save succeeds finds the replacement still open, follows it from
+the cloud provider again, which can include new requests to the cloud
+provider, and starts no next playbook from it.
 
 Check the pool's size and members against the incident's record, remove what
 is not needed, and resolve the incident.
