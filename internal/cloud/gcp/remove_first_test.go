@@ -500,8 +500,8 @@ func TestRemoveFirstWaitsForAnotherOperationBeforeTheDelete(t *testing.T) {
 	}
 }
 
-// A plan saved without its machines' names, or while a group listed more than
-// its size, has only the count to go by.
+// Of a group whose machines' names the plan did not save, only the count is
+// known.
 func TestRemoveFirstWithoutPlannedNamesGoesByTheCount(t *testing.T) {
 	for name, change := range map[string]func(cloud.RemoveFirstPlan){
 		"no names": func(plan cloud.RemoveFirstPlan) {
@@ -511,10 +511,6 @@ func TestRemoveFirstWithoutPlannedNamesGoesByTheCount(t *testing.T) {
 		"no names of the other zone": func(plan cloud.RemoveFirstPlan) {
 			plan.State[stateMembers] = strings.Replace(plan.State[stateMembers], testName(testZone, 2), "gke-training-gpu-other", 1)
 			delete(plan.State, stateElsewhere)
-		},
-		"one more at the plan": func(plan cloud.RemoveFirstPlan) {
-			plan.State[stateMembers] += ",gke-training-gpu-extra"
-			plan.State[stateElsewhere] += ",gke-training-gpu-extra"
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -530,6 +526,61 @@ func TestRemoveFirstWithoutPlannedNamesGoesByTheCount(t *testing.T) {
 			step(t, f, plan, cloud.RemoveFirstDeleting)
 			if len(f.calls) != 1 {
 				t.Fatalf("calls %q, want the delete", f.calls)
+			}
+		})
+	}
+}
+
+// Names saved while a zone listed more or fewer machines than its size, or
+// none, do not tell which machines belong there: no delete is sent, also when
+// the zone lists the planned number later.
+func TestRemoveFirstSendsNoDeleteWhenThePlannedNamesDoNotFit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		zone   int
+		listed func([]member) []member
+	}{
+		"one more, own zone":     {0, func(m []member) []member { return append(m, member{Name: "gke-training-gpu-extra"}) }},
+		"one more, other zone":   {1, func(m []member) []member { return append(m, member{Name: "gke-training-gpu-extra"}) }},
+		"one fewer, own zone":    {0, func(m []member) []member { return m[:2] }},
+		"one fewer, other zone":  {1, func(m []member) []member { return m[:2] }},
+		"none listed, elsewhere": {1, func([]member) []member { return nil }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3, testZone, "us-central1-b")
+			plan := planRemoveFirst(t, f)
+			g := f.groups[tc.zone]
+			members := slices.Clone(g.members)
+			g.members = tc.listed(slices.Clone(members))
+			plan = step(t, f, plan, cloud.RemoveFirstDeleting)
+			g.members = members
+			for range 3 {
+				plan = waits(t, f, plan)
+			}
+			if len(f.calls) != 0 {
+				t.Fatalf("calls %q, want none", f.calls)
+			}
+		})
+	}
+}
+
+// The error of a delete that was sent says so; one of a read does not, so the
+// caller can tell a plan that still waits from one that may have deleted.
+func TestRemoveFirstErrorTellsWhetherTheDeleteWasSent(t *testing.T) {
+	lost := errors.New("context deadline exceeded")
+	for name, tc := range map[string]struct {
+		fail func(*fakeGKE)
+		sent bool
+	}{
+		"the delete": {func(f *fakeGKE) { f.deleteErr = lost }, true},
+		"a list":     {func(f *fakeGKE) { f.membersErrIn = "us-central1-b" }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3, testZone, "us-central1-b")
+			plan := step(t, f, planRemoveFirst(t, f), cloud.RemoveFirstDeleting)
+			tc.fail(f)
+			_, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan)
+			if err == nil || errors.Is(err, removefirst.ErrDeleteSent) != tc.sent || errors.Is(err, lost) != tc.sent || strings.Contains(err.Error(), lost.Error()) {
+				t.Fatalf("%v, want an error with ErrDeleteSent %v", err, tc.sent)
 			}
 		})
 	}

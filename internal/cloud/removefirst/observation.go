@@ -48,6 +48,11 @@ var ErrRefused = errors.New("delete request refused")
 // ErrPoolGone means a successful cluster read no longer lists the planned pool.
 var ErrPoolGone = errors.New("node pool no longer exists")
 
+// ErrDeleteSent is wrapped by the error of a delete request that was sent and
+// not answered with a success: the cloud may have accepted it. An error
+// without it, of a plan whose delete was not sent before, is a failed read.
+var ErrDeleteSent = errors.New("the delete request was sent")
+
 var (
 	ErrAutoscaled   = errors.New("pool is autoscaled")
 	ErrUnequalZones = errors.New("zones have different sizes")

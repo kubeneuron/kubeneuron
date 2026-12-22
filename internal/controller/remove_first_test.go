@@ -116,7 +116,7 @@ func (p *plannedPlatform) ContinueRemoveFirst(_ context.Context, _ cloud.NodeIde
 		p.size--
 		if p.loseDelete {
 			p.loseDelete = false
-			return plan, errors.New("context deadline exceeded")
+			return plan, errors.Join(removefirst.ErrDeleteSent, errors.New("context deadline exceeded"))
 		}
 		return plan, nil
 	}
@@ -556,6 +556,44 @@ func waitingForPool(t *testing.T) (*plannedPlatform, *Controller, *sqlite.Store,
 	id := openOn(t, c, "n1")
 	crashWhen(t, c, st, id, func(inc *types.Incident) bool { return types.RemoveFirstHeld(inc) != "" })
 	return p, c, st, id
+}
+
+// The wait ends when the delete is sent, also when its reply is lost: the
+// machine may be on its way out, so the incident no longer says that nothing
+// is sent. The delete is not repeated.
+func TestRemoveFirstWaitEndsWhenTheDeleteIsSent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		age     time.Duration
+		resizes int
+		outcome string
+	}{
+		"inside the hour": {0, 1, types.RemoveFirstRestored},
+		"past the hour":   {61 * time.Minute, 0, types.RemoveFirstNeedsOperator},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, c, st, id := waitingForPool(t)
+			r := restartWith(t, c, st, p)
+			p.set(func(p *plannedPlatform) { p.unsettled, p.loseDelete = false, true })
+			r.sweepRemoveFirst(t.Context())
+			inc := mustIncident(t, st, id)
+			op := inc.RemoveFirst.Operation
+			if deletes, _ := p.calls(op); deletes != 1 || !inc.RemoveFirst.Open() || types.RemoveFirstHeld(inc) != "" {
+				t.Fatalf("deletes %d, record %+v, want one delete and no wait", deletes, inc.RemoveFirst)
+			}
+			inc.RemoveFirst.PlannedAt = inc.RemoveFirst.PlannedAt.Add(-tc.age)
+			if err := st.UpdateIncident(t.Context(), inc); err != nil {
+				t.Fatal(err)
+			}
+			r = restartWith(t, r, st, p)
+			for range 3 {
+				r.sweepRemoveFirst(t.Context())
+			}
+			inc = mustIncident(t, st, id)
+			if deletes, resizes := p.calls(op); deletes != 1 || resizes != tc.resizes || inc.RemoveFirst.Outcome != tc.outcome {
+				t.Fatalf("deletes %d, resizes %d, record %+v", deletes, resizes, inc.RemoveFirst)
+			}
+		})
+	}
 }
 
 func poolWaitRows(trail []*types.AuditEntry) (rows []string) {

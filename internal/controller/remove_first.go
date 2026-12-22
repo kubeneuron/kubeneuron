@@ -303,7 +303,7 @@ func (c *Controller) continueRemoveFirst(ctx context.Context, inc *types.Inciden
 		delete(plan.State, types.RemoveFirstDeleteWaitsFor)
 	}
 	next, err := plat.ContinueRemoveFirst(ctx, pin, plan)
-	if err != nil && waited != "" {
+	if err != nil && waited != "" && !errors.Is(err, removefirst.ErrDeleteSent) {
 		next.State = rec.State // a failed read does not end the wait
 	}
 	if next.Phase != rec.Phase || !maps.Equal(next.State, rec.State) {

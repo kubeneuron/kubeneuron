@@ -21,10 +21,11 @@ import (
 // node count each zone had, the same in all of them. stateMembers is the
 // instance's group before the delete, when it has at most
 // resizediff.MaxMembers members; stateElsewhere are those of the other groups,
-// in the order of stateGroups.
+// in the order of stateGroups, with noMembers for a group that listed none.
 const (
 	stateGroups    = "groups"
 	stateElsewhere = "members_elsewhere"
+	noMembers      = "-" // no instance has this name
 )
 
 // State keys written while the size is set back, besides the shared
@@ -309,7 +310,10 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 				if err != nil {
 					return plan, fmt.Errorf("gcp: listing instance group %s: %w", gr.name, err)
 				}
-				if len(listed) <= resizediff.MaxMembers {
+				switch {
+				case len(listed) == 0:
+					elsewhere[i] = noMembers
+				case len(listed) <= resizediff.MaxMembers:
 					elsewhere[i] = strings.Join(memberNames(listed), ",")
 				}
 			}
@@ -368,7 +372,7 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 		// A delete resent after a lost answer has the same request ID, so
 		// Compute Engine runs it once.
 		if err := p.api.DeleteInstances(ctx, g, []string{old.name}, requestID("remove-first", plan.Operation, old.name)); err != nil {
-			return plan, &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting instance %s from node pool %s failed", old.name, pl.Name), Cause: err}
+			return plan, &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting instance %s from node pool %s failed", old.name, pl.Name), Cause: errors.Join(removefirst.ErrDeleteSent, err)}
 		}
 		return plan, nil
 	}
@@ -443,9 +447,10 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 }
 
 // asPlanned reports whether the pool's group at index i lists the members it
-// had at the plan; zone is the index of the instance's own group. A plan that
-// did not record them, or recorded a group that was changing, tells nothing:
-// then only the count is known.
+// had at the plan; zone is the index of the instance's own group. Names saved
+// while the group was changing, more or fewer than its size, never match a
+// group at its size: nothing tells which members it should have. Of a group
+// without saved names only the count is known.
 func asPlanned(plan cloud.RemoveFirstPlan, i, zone int, listed []member) bool {
 	names := plan.State[stateMembers]
 	if i != zone {
@@ -454,8 +459,7 @@ func asPlanned(plan cloud.RemoveFirstPlan, i, zone int, listed []member) bool {
 			names = elsewhere[i]
 		}
 	}
-	planned := strings.Split(names, ",")
-	return names == "" || strconv.Itoa(len(planned)) != plan.State[stateSize] || slices.Equal(planned, memberNames(listed))
+	return names == "" || slices.Equal(strings.Split(names, ","), memberNames(listed))
 }
 
 // ObserveRemoveFirstSize reads the node count of a plan's pool, for a resize
