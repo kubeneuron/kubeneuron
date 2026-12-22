@@ -27,7 +27,7 @@ GENERATED_PATHS := api/v1alpha1/zz_generated.deepcopy.go config/crd/bases deploy
 # The lock verify-generate serialises on. In .gitignore; created on first use.
 GENERATE_LOCK := .make-generate.lock
 
-.PHONY: all build test test-integration-kind test-journal-kind test-dcgm-wiring-kind test-agent-without-gpu-kind test-dependencies-profile-kind test-dependencies-upgrade-kind test-upgrade-rollback-kind kind-clean lint clean tidy generate verify-generate verify-generate-locked generate-gpucatalog verify-gpucatalog proto web docs docs-serve docker gates gates-full verify-docs verify-image verify-hw-e2e-sweep verify-hw-e2e-observability verify-tls-scripts mirror test-gpu-observability-kind verify-gpu-observability-fixture kind-gpu-observability-clean test-workload-safe-kind verify-workload-safe-examples test-alert-rules check-rules
+.PHONY: all build test test-integration-kind test-journal-kind test-dcgm-wiring-kind test-agent-without-gpu-kind test-dependencies-profile-kind test-dependencies-upgrade-kind test-upgrade-rollback-kind kind-clean lint clean tidy generate verify-generate verify-generate-locked generate-gpucatalog verify-gpucatalog proto web docs docs-serve docker gates gates-full verify-docs verify-image verify-hw-e2e-sweep verify-hw-e2e-observability verify-tls-scripts mirror test-gpu-observability-kind verify-gpu-observability-fixture kind-gpu-observability-clean test-workload-safe-kind test-pair-failover-kind verify-workload-safe-examples test-alert-rules check-rules
 
 all: build
 
@@ -468,6 +468,11 @@ verify-gpu-observability-fixture:
 
 kind-gpu-observability-clean:
 	$(KIND) delete cluster --name kubeneuron-gpu-observability
+
+# Measure controller failover through the Service on a dedicated kind cluster
+# with a disposable PostgreSQL instance.
+test-pair-failover-kind:
+	KIND_BIN="$(KIND)" KUBECTL_BIN="$(KUBECTL)" ./hack/kind-pair-failover.sh
 
 # Workload-safe examples fixture: examples/checkpoint/{plain-job,kueue-job,
 # kuberay-ray-train} driven through a REAL KubeNeuron installation on an

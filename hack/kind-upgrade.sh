@@ -11,7 +11,7 @@ set -euo pipefail
 #   - the root object converges back to Ready/RuntimeAvailable,
 #   - the pre-upgrade incident and its audit trail survive the SQLite
 #     schema migration,
-#   - the upgraded CRD actually serves new-schema fields (hostTooling),
+#   - the upgraded CRD actually serves spec.workflowStore.retention.incidents,
 #   - operator logs stay free of RBAC/concurrency/fatal errors.
 #
 # Requirements: docker (logged in to ghcr.io or `gh auth` available), kind,
@@ -446,10 +446,14 @@ note "upgrade step 2/2: controller/agent images on the root object"
 wait_ready "post-upgrade"
 wait_controller
 
-note "asserting the upgraded CRD serves new-schema fields"
+# Both rc.1 and rc.2 already included agent.hostTooling. Neither served
+# incident retention. Check the version used by this fixture explicitly.
+note "asserting the upgraded CRD serves spec.workflowStore.retention.incidents"
 "$KUBECTL_BIN" get crd kubeneurons.kubeneuron.io -o json | "$JQ_BIN" -e '
-	.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.agent.properties.hostTooling != null
-' >/dev/null || die "upgraded CRD lacks spec.agent.hostTooling"
+	any(.spec.versions[];
+		.name == "v1alpha1" and .served == true and
+		.schema.openAPIV3Schema.properties.spec.properties.workflowStore.properties.retention.properties.incidents.type == "string")
+' >/dev/null || die "upgraded CRD does not serve spec.workflowStore.retention.incidents in v1alpha1"
 
 note "asserting the seeded incident survived the store migration"
 start_port_forward

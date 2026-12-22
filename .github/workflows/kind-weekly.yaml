@@ -3,9 +3,9 @@ name: Weekly kind checks
 # Checks that no pull request or push job runs, once a week and by hand:
 # the documented upgrade with the state between its steps (the operator
 # upgraded, the controller still on the baseline), the DRA device-taint read
-# on Kubernetes 1.36, the GPU observability fixture, and an agent and a
-# controller of different releases. None of them is a required check; a
-# failure here reports, it does not block a merge. A schedule runs only on
+# on Kubernetes 1.36, GPU observability, the workload-safe examples,
+# PostgreSQL controller failover and agent/controller version skew.
+# A failure reports without blocking a merge. A schedule runs only on
 # the default branch; workflow_dispatch starts a run on any branch.
 on:
   schedule:
@@ -127,6 +127,19 @@ jobs:
             pyyaml: true
             kubectl_version: v1.33.12
             kubectl_sha256: fe80ae4133b44fa2077db4af144e80765eb1b3b2eede55fbff6933c4374d8c6e
+          # The examples need the controller and credentials from the TLS
+          # fixture below. PyYAML reads the lock file. The script applies
+          # the Kueue manifest and installs KubeRay with the runner’s Helm.
+          - name: kind-workload-safe
+            target: test-workload-safe-kind
+            pyyaml: true
+            kubectl_version: v1.33.12
+            kubectl_sha256: fe80ae4133b44fa2077db4af144e80765eb1b3b2eede55fbff6933c4374d8c6e
+          # Builds its own images and runs PostgreSQL on its own cluster.
+          - name: kind-pair-failover
+            target: test-pair-failover-kind
+            kubectl_version: v1.33.12
+            kubectl_sha256: fe80ae4133b44fa2077db4af144e80765eb1b3b2eede55fbff6933c4374d8c6e
     env:
       # Kept for the log export below; the runner ends with the job.
       KEEP_CLUSTER: "1"
@@ -184,6 +197,13 @@ jobs:
         run: |
           sudo sysctl fs.inotify.max_user_instances=512 \
             fs.inotify.max_user_watches=524288
+
+      - name: Prepare the workload-safe cluster and leave its controller running
+        if: matrix.target == 'test-workload-safe-kind'
+        env:
+          INTEGRATION_SUITE: tls
+          KEEP_RESOURCES: "1"
+        run: make test-integration-kind
 
       - name: Run ${{ matrix.target }}
         env:
