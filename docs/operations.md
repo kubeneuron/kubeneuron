@@ -340,11 +340,25 @@ it is sent once per controller start or change of leader, after the API
 server has refused the change on three passes in a row, and again in the
 same run after a removal went through and three more passes were refused. It
 is also sent, with the incident, after the API server has refused on three
-passes in a row the cordon of an abandoned add-first replacement, the release
-of that cordon, or the release of the cordon of a cloud interruption that has
-ended; each of these is sent once per controller start or change of leader. A
-pass that fails with any other error, such as a timeout or an HTTP 5xx
-answer, neither counts nor breaks the row. The same holds for the degraded
+passes in a row the cordon of an abandoned add-first replacement, the
+release of that cordon while the replacement is still open, or the release
+of the cordon of a cloud interruption that has ended. After an add-first
+replacement was handed to an operator, every try to release KubeNeuron's
+cordon on the replacement's node that does not succeed counts: a read of the
+node that fails, a change that the API server refuses, and a change that
+gets no answer or an HTTP 5xx answer. The notice is sent after three such
+tries in one controller run with no successful one between them; the try
+that follows a saved hand-over can be the first of the three. The count is
+kept for one hold, and it starts again when a pass does not find that hold
+in its list of nodes. When the try that triggers the notice was not a
+refusal, the notice says that KubeNeuron could not confirm the release of
+its hold on the node, that the node can still be cordoned, and that you
+should check the controller log and which holds remain before you uncordon
+it. Each of these is sent once per controller start or change of leader; for
+the release of one replacement's cordon that is once, before or after the
+hand-over. Except for the release after a hand-over, a pass that fails with
+any other error, such as a timeout or an HTTP 5xx answer, neither counts nor
+breaks the row. The same holds for the degraded
 taint: for a kept taint whose mark the API server refused on the node, the
 notice is sent once per controller start or change of leader, and when the
 mark is written later, the notice for the kept taint is sent as well, once.
@@ -937,18 +951,28 @@ its `kubeneuron.io/cordon-*` annotations. It also removes
 `karpenter.sh/do-not-disrupt` unless the node had that annotation before
 KubeNeuron cordoned it.
 
-If the API server does not take that change, for example because an
-admission policy denies it, the node stays cordoned and the cordon janitor tries
-again on each of its passes, every 10 seconds. After the API server has not
-taken it on three passes in a row, KubeNeuron records `uncordon-failed` in the
-incident's audit trail and sends a `node_kept` notice. A pass that fails before
-the API server answers the change, such as a failed read or a timeout, neither
-counts nor breaks the row. The controller log has the API server's answer in
-the `err` field of the line `node left cordoned by a resolved incident`,
-written when the notice is sent. The line `releasing an abandoned
-remediation's hold on a node failed, will retry`, written once per controller
-start when the release first fails, may carry an earlier, different error. The
-notice is sent again after a controller restart or a change of leader. If the
+If KubeNeuron cannot make that change, for example because an admission policy
+denies it, the node can stay cordoned and the cordon janitor tries again on
+each of its passes, every 10 seconds. Every try that does not succeed counts:
+a read of the node that fails, a change that the API server refuses, and a
+change that gets no answer or an HTTP 5xx answer. The count starts again when
+a pass does not find the hold in its list of nodes. After three such tries in
+one controller run with no successful one between them, KubeNeuron sends a
+`node_kept` notice and, if the incident's audit trail has none for the node
+yet, records `uncordon-failed` there. When the try that triggers the notice
+was a refusal, the notice says that the node could not be uncordoned and stays
+cordoned, and the controller log has the API server's answer in the `err`
+field of the line `node left cordoned by a resolved incident`. Otherwise the
+notice says that KubeNeuron could not confirm the release of its hold on the
+node and that the node can still be cordoned, and the controller log has the
+error of that try in the `err` field of the line `could not confirm the
+release of a hold on a node`. Either line is written when the notice is sent.
+The audit entry has the text for the kind of failure that was recorded first,
+so a later notice can differ from it. The line `releasing an abandoned
+remediation's hold on a node failed, will retry`, written when a release first
+fails and not on every pass, may carry an earlier, different error. After a
+controller restart or a change of leader the count starts again, and the
+notice can be sent again. If the
 incident's records are deleted by retention before that, KubeNeuron keeps the
 node cordoned and no longer tries to uncordon it; then run
 `kubectl uncordon <node>` when the node can return to service.

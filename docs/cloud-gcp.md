@@ -216,8 +216,8 @@ run, and only when GKE returned the ID of that resize in its answer to
 KubeNeuron's request and KubeNeuron has not already recorded that machine as
 created or as leaving. When the successor has a Node, KubeNeuron
 first cordons it and reads its pods; when a pod other than a DaemonSet pod, a
-static (mirror) pod or a finished pod is on it, KubeNeuron sends no delete,
-releases its own cordon and hands the replacement to an operator. A successor
+static (mirror) pod or a finished pod is on it, KubeNeuron sends no delete, tries to
+release its own cordon and hands the replacement to an operator. A successor
 that is still being created is deleted without this look. When a read shows the
 pool otherwise than planned, for example a planned machine missing or leaving,
 another size, or a new machine other than the recorded one, KubeNeuron deletes
@@ -237,9 +237,26 @@ limit of one hour: the hour starts at the first such pass that KubeNeuron
 saved (a read that failed, such an operation found, or the successor found
 leaving), a pass that succeeds in between does not start it again, and the
 first such pass an hour or more after it hands the replacement to an operator;
-a pass that succeeds after the hour can still finish the clean-up. A cordon
-that KubeNeuron cannot set on the successor's Node, or
-cannot release, is tried again and does not count towards the hour. When the
+a pass that succeeds after the hour can still finish the clean-up. A read of
+the original Node or of the successor's Node that fails before KubeNeuron sets
+its cordon, or before it releases it, counts towards the hour like the other
+reads. A change of the cordon that the API server refuses or does not answer
+is tried again and does not count towards the hour. When the read before the
+release of the cordon fails an hour or more after the first saved failure, and
+before a hand-over is saved, KubeNeuron hands the replacement over without
+that release, and the hand-over also says that KubeNeuron could not read the
+replacement Node to release its hold, that the Node can still be cordoned, and
+that you should check which holds remain before you uncordon it. When the
+cloud provider's answer calls for an operator at once, KubeNeuron saves the
+hand-over first. If KubeNeuron took a hold on the successor's Node on that
+pass and the first save succeeds, it then tries to release that hold. A
+failure there does not change the saved hand-over; KubeNeuron logs the first
+such failure. If the workflow store refuses that save, the same controller
+tries the release before each new try of the save until the release succeeds.
+When the release before the save that succeeds fails, the hand-over saved then
+also says that KubeNeuron could not confirm that it released its hold on the
+replacement node, that the node can still be cordoned, and that you should
+check which holds remain before you uncordon it. When the
 successor has left its group, KubeNeuron reads the machine in Compute Engine:
 when it is not found, the clean-up is done; when it is stopping, or the read
 fails, KubeNeuron reads again within the same hour; in any other state the

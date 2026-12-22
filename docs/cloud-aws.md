@@ -348,6 +348,23 @@ group and is not in it, terminate it if nothing needs it, and then run the
 command the hand-over prints. The same hand-over can come when no instance
 was launched, for example after a lack of capacity.
 
+When KubeNeuron retries a failed read during the clean-up, for example of the
+node group, of its update history, of the successor's Node or of its pods, it
+saves the time of the first such failure. It retries in the same way while the
+node group is `UPDATING` or an update of it is in progress. Another such
+failure an hour or more after the first saved one hands the replacement to an
+operator; a retry that succeeds after the hour can still finish the clean-up.
+That hand-over says that KubeNeuron could not confirm that the replacement
+node was removed and that a node more than planned can be billed. When the
+successor's Node runs work, KubeNeuron tries to release its hold first; the
+hand-over then says what is running and that KubeNeuron did not remove the
+Node. A change of the cordon on the successor's Node that the API server
+refuses or does not answer is tried again and does not count towards the hour.
+When the read before the release of that cordon fails an hour or more after
+the first saved failure, and before a hand-over is saved, the hand-over also
+says that KubeNeuron could not read the replacement Node to release its hold
+and that the Node can still be cordoned.
+
 When cleanup requests operator attention, inspect the saved group identities,
 the EKS update and the Auto Scaling activity history. Compare current membership
 and desired capacity with the saved plan. Check workloads on any candidate node

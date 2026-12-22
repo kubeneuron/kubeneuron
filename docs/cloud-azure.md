@@ -313,8 +313,19 @@ pool's machine list no longer has it. When AKS accepted its removal and
 the list still has it or cannot be read, and when the pool's mode is
 `Deallocate` by then, so that KubeNeuron sends no delete for it, the
 replacement is left to an operator at once with the same hand-over, and
-KubeNeuron does not remove its tag. The one-hour limit for the old
-machine does not apply to the successor.
+KubeNeuron does not remove its tag. The one-hour limit for the old machine
+does not apply to the successor. The clean-up has a limit of its own. When
+KubeNeuron retries a failed read during the clean-up, for example of the
+successor's Node or of its pods, it saves the time of the first such failure,
+and another such failure an hour or more after it leaves the replacement to an
+operator. A retry that succeeds after the hour can still finish the clean-up.
+The reads before KubeNeuron clears its tag on the pool can call for an
+operator at once. A change of the cordon on the successor's Node that the API
+server refuses or does not answer is tried again and does not count towards
+the hour. When the read before the release of that cordon fails an hour or
+more after the first saved failure, and before a hand-over is saved, the
+hand-over also says that KubeNeuron could not read the replacement Node to
+release its hold and that the Node can still be cordoned.
 
 Add-first and remove-first replacements never run in the same pool at the
 same time.
