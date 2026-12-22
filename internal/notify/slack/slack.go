@@ -49,6 +49,7 @@ var eventEmoji = map[notify.EventKind]string{
 	notify.EventExpired:             ":hourglass:",
 	notify.EventNodeKept:            ":no_entry:",
 	notify.EventSuccessorKept:       ":no_entry:",
+	notify.EventRemoveFirstHandover: ":no_entry:",
 	notify.EventPoolSizeNotRecorded: ":warning:",
 	notify.EventStoreOlder:          ":no_entry:",
 	notify.EventStoreOther:          ":no_entry:",

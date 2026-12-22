@@ -43,7 +43,7 @@ func TestRecordedReasonIsOurOwn(t *testing.T) {
 	if r.checked < 25 {
 		t.Fatalf("checked only %d reasons; the test no longer finds them", r.checked)
 	}
-	if want := []string{"endRemoveFirst", "endSuccessorWithFallback"}; !slices.Equal(r.markers(), want) {
+	if want := []string{"endRemoveFirstNoticed", "endSuccessorWithFallback"}; !slices.Equal(r.markers(), want) {
 		t.Fatalf("%v mark a reason as KubeNeuron's own, want only %v, whose callers this test reads", r.markers(), want)
 	}
 }
@@ -54,7 +54,8 @@ func TestReasonReaderFindsErrorText(t *testing.T) {
 	const ends = `package p
 func (c *C) endSuccessorWithFallback(ctx X, inc *I, outcome string, reason failure) error { return nil }
 func (c *C) endSuccessor(ctx X, inc *I, outcome, reason string) error { return c.endSuccessorWithFallback(ctx, inc, outcome, ownFailure(reason)) }
-func (c *C) endRemoveFirst(ctx X, inc *I, outcome, reason string) error { return nil }
+func (c *C) endRemoveFirstNoticed(ctx X, inc *I, outcome, reason string, notice *N) error { return nil }
+func (c *C) endRemoveFirst(ctx X, inc *I, outcome, reason string) error { return c.endRemoveFirstNoticed(ctx, inc, outcome, reason, nil) }
 func (h handover) message() string { return h.What + h.Check }
 func ownFailure(text string) failure { return failure{said: text} }
 func errorFailure(what string, err error) failure { f := failure{said: what, auditDetail: err.Error()}; return f }
@@ -79,6 +80,7 @@ func leak(err error) string { return "it failed: " + err.Error() }
 		"a context's error":           {`func (c *C) f() { c.endSuccessor(ctx, inc, o, "x: "+fmt.Sprint(ctx.Err())) }`, true},
 		"in a method's receiver":      {`func (c *C) f(err error) { h := handover{What: "w"}; h.What += " " + err.Error(); c.endSuccessorWithFallback(ctx, inc, o, ownFailure(h.message())) }`, true},
 		"own text in a receiver":      {`func (c *C) f(err error) { h := handover{What: "w"}; h.What += " looked"; c.endSuccessorWithFallback(ctx, inc, o, ownFailure(h.message())) }`, false},
+		"with a notice":               {`func (c *C) f(err error) { c.endRemoveFirstNoticed(ctx, inc, o, err.Error(), n) }`, true},
 		"the audit detail":            {`func (c *C) f(err error) { r := errorFailure("w", err); c.endRemoveFirst(ctx, inc, o, r.auditDetail) }`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -148,7 +150,7 @@ func (r *reasonReader) problems() []string {
 		arg  int
 	}
 	var out []string
-	queue := []sink{{"endSuccessorWithFallback", 3}, {"endRemoveFirst", 3}}
+	queue := []sink{{"endSuccessorWithFallback", 3}, {"endRemoveFirstNoticed", 3}}
 	for i := 0; i < len(queue); i++ {
 		for _, fns := range r.funcs {
 			for _, fn := range fns {

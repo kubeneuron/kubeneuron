@@ -49,6 +49,14 @@ func TestIncidentDetailCarriesSuccessorAndSettlement(t *testing.T) {
 		}
 		return body
 	}
+	if raw, ok := read(parked.ID)["remove_first_notice"]; ok {
+		t.Fatalf("remove_first_notice without a remove-first hand-over: %s", raw)
+	}
+	parked.RemoveFirst = &types.RemoveFirstRecord{Outcome: types.RemoveFirstNeedsOperator, NoticeState: types.SuccessorNoticePending}
+	if got := string(read(parked.ID)["remove_first_notice"]); got != `"remove-first hand-over, pending"` {
+		t.Fatalf("remove_first_notice = %s", got)
+	}
+	parked.RemoveFirst = nil
 	body := read(parked.ID)
 	var settlement types.CloudSettlement
 	if err := json.Unmarshal(body["cloud_settlement"], &settlement); err != nil {

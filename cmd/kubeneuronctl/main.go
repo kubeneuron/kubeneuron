@@ -833,6 +833,9 @@ func cmdIncidents() *cobra.Command {
 		for _, line := range successorLines(inc.Successor, time.Now(), settlement) {
 			_, _ = fmt.Fprintln(out, line)
 		}
+		if notice := types.RemoveFirstNotice(inc); notice != "" {
+			_, _ = fmt.Fprintf(out, "notice:    %s\n", notice)
+		}
 		if line := replacementLine(detail.Audit); line != "" {
 			_, _ = fmt.Fprintln(out, line)
 		}

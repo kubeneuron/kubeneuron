@@ -1713,6 +1713,9 @@ function successorRows(d){
 function replacementRows(d){
   return d.replacement ? [["Replaced", esc(d.replacement)]] : [];
 }
+function removeFirstNoticeRows(d){
+  return d.remove_first_notice ? [["Notice", esc(d.remove_first_notice)]] : [];
+}
 function cloudSettlementRows(d){
   const c = d.cloud_settlement;
   if(!c) return [];
@@ -1812,7 +1815,7 @@ async function renderDrawer(){
   ].concat(evidenceRows(d), trainingJobRows(d), targetRows(inc)).concat([
     ["Playbook", playbookCell(inc, true)],
     ["Mode", inc.dry_run ? "dry-run (no real side effects)" : "live"],
-  ]).concat(successorRows(d), cloudSettlementRows(d), replacementRows(d)).concat(d.observe_only ? [["Observe only", esc(d.observe_only)]] : []).concat([
+  ]).concat(successorRows(d), removeFirstNoticeRows(d), cloudSettlementRows(d), replacementRows(d)).concat(d.observe_only ? [["Observe only", esc(d.observe_only)]] : []).concat([
     ["Recovery eligibility", d.recovery_availability
       ? `${esc(d.recovery_availability.status)} [${esc(d.recovery_availability.source || "unknown")}] <span class="dimmer">(last assessed ${esc(d.recovery_availability.observed_at ? utcTime(d.recovery_availability.observed_at) : "unknown")})</span><br>${esc(d.recovery_availability.reason || "")}<br><span class="dimmer">Assessment only; execution checks still apply.</span>`
       : '<span class="dimmer">unknown — no recorded assessment</span>'],

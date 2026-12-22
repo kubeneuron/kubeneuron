@@ -394,7 +394,10 @@ the hand-over says so. While the incident waits for this plan, the incident
 goes to an operator, and `kubeneuronctl incidents show`, the panel and,
 where a channel is set up, the notification carry the hand-over. When the
 incident has already ended, the incident does not change: the record of the
-plan gets the outcome, and the audit trail holds the text. KubeNeuron does
+plan gets the outcome, the audit trail holds the text, and KubeNeuron sends the
+text as a `remove_first_handover` notification of its own (see
+[When two incidents need to repair the same node](operations.md#when-two-incidents-need-to-repair-the-same-node)).
+KubeNeuron does
 not delete the old instance on this path. Find it in Compute Engine, delete
 it if nothing needs it, check the size of the pool, and then run the command
 the hand-over prints. The read is by the instance's name: a different

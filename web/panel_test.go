@@ -46,7 +46,7 @@ func TestPanelShowsSuccessorAndSettlement(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(raw)
-	if !regexp.MustCompile(`\.concat\(successorRows\(d\), cloudSettlementRows\(d\), replacementRows\(d\)\)`).MatchString(page) {
+	if !regexp.MustCompile(`\.concat\(successorRows\(d\), removeFirstNoticeRows\(d\), cloudSettlementRows\(d\), replacementRows\(d\)\)`).MatchString(page) {
 		t.Fatal("renderDrawer does not add the successor and settlement rows")
 	}
 	node := lookNode(t, "the rows are not rendered")
@@ -267,10 +267,12 @@ func TestPanelShowsTheReplacementAndAMissingNode(t *testing.T) {
 	page := string(raw)
 	node := lookNode(t, "the rows are not rendered")
 	escLine := regexp.MustCompile(`(?m)^const esc = .*$`).FindString(page)
-	script := escLine + "\n" + panelFunction(t, page, "replacementRows") + "\n" + panelFunction(t, page, "nodeConditionsSummary") + `
+	script := escLine + "\n" + panelFunction(t, page, "replacementRows") + "\n" + panelFunction(t, page, "removeFirstNoticeRows") + "\n" + panelFunction(t, page, "nodeConditionsSummary") + `
 process.stdout.write(JSON.stringify({
   replaced: replacementRows({replacement: "node <b>n9 (uid uid-n9), named by the cloud operation"}),
   none: replacementRows({}),
+  notice: removeFirstNoticeRows({remove_first_notice: "remove-first hand-over, <b>pending"}),
+  noNotice: removeFirstNoticeRows({}),
   missing: nodeConditionsSummary({node_conditions_unavailable: "NodeNotFound"}),
 }));
 `
@@ -279,8 +281,8 @@ process.stdout.write(JSON.stringify({
 		t.Fatalf("node: %v", err)
 	}
 	var got struct {
-		Replaced, None [][2]string
-		Missing        string
+		Replaced, None, Notice, NoNotice [][2]string
+		Missing                          string
 	}
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("%v: %s", err, out)
@@ -290,6 +292,9 @@ process.stdout.write(JSON.stringify({
 	}
 	if len(got.None) != 0 {
 		t.Fatalf("rows without a replacement: %v", got.None)
+	}
+	if len(got.Notice) != 1 || got.Notice[0] != [2]string{"Notice", "remove-first hand-over, &lt;b&gt;pending"} || len(got.NoNotice) != 0 {
+		t.Fatalf("notice rows: %v, without one: %v", got.Notice, got.NoNotice)
 	}
 	if got.Missing != "node not found in the cluster" {
 		t.Fatalf("missing node: %q", got.Missing)

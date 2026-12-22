@@ -426,16 +426,24 @@ func (c *Controller) removeFirstOverdue(ctx context.Context, inc *types.Incident
 // saveRemoveFirst persists rec on the incident with one audit row, and keeps
 // inc in step with what was written.
 func (c *Controller) saveRemoveFirst(ctx context.Context, inc *types.Incident, rec *types.RemoveFirstRecord, action, result string) error {
-	return c.saveRemoveFirstDetail(ctx, inc, rec, action, result, nil)
+	return c.saveRemoveFirstDetail(ctx, inc, rec, action, result, nil, nil)
 }
 
 // saveRemoveFirstDetail is saveRemoveFirst for a record of a kind that keeps
 // the text behind its result in types.AuditDetailParam: detail, when not
-// nil, is that text, "" when there is none.
-func (c *Controller) saveRemoveFirstDetail(ctx context.Context, inc *types.Incident, rec *types.RemoveFirstRecord, action, result string, detail *string) error {
+// nil, is that text, "" when there is none. notice, when not nil, is stored
+// in the same transaction, for the caller to send once it commits.
+func (c *Controller) saveRemoveFirstDetail(ctx context.Context, inc *types.Incident, rec *types.RemoveFirstRecord, action, result string, detail *string, notice *storedNotice) error {
 	now := time.Now()
 	var saved *types.Incident
-	var notice *storedNotice
+	var growth *storedNotice
+	var noticeID int64
+	if notice != nil {
+		if _, ok := c.store.(store.PendingNoticeStore); ok {
+			rec = rec.Clone()
+			rec.NoticeState = types.SuccessorNoticePending
+		}
+	}
 	err := c.store.WithTx(ctx, func(tx store.Tx) error {
 		fresh, err := tx.GetIncident(ctx, inc.ID)
 		if err != nil {
@@ -465,6 +473,10 @@ func (c *Controller) saveRemoveFirstDetail(ctx context.Context, inc *types.Incid
 				fresh.RemoveFirst.State[stateHeldDeletion] != inc.RemoveFirst.State[stateHeldDeletion]) {
 			return store.ErrConflict
 		}
+		if notice != nil && fresh.State != notice.to {
+			// The notice says which state the incident is in.
+			return store.ErrConflict
+		}
 		if rec.Open() && !fresh.RemoveFirst.Open() {
 			if err := poolPlanOpen(ctx, tx, fresh, rec); err != nil {
 				return err
@@ -476,7 +488,7 @@ func (c *Controller) saveRemoveFirstDetail(ctx context.Context, inc *types.Incid
 			return err
 		}
 		if action == growthHoldAction {
-			notice, err = c.queueGrowthNotice(ctx, tx, fresh)
+			growth, err = c.queueGrowthNotice(ctx, tx, fresh)
 			if err != nil {
 				return err
 			}
@@ -486,26 +498,39 @@ func (c *Controller) saveRemoveFirstDetail(ctx context.Context, inc *types.Incid
 		if detail != nil {
 			params[types.AuditDetailParam] = *detail
 		}
-		return tx.AppendAudit(ctx, &types.AuditEntry{
+		if err := tx.AppendAudit(ctx, &types.AuditEntry{
 			IncidentID: inc.ID, Time: now, FromState: fresh.State, ToState: fresh.State,
 			Actor: "system", Action: action, Result: result, DryRun: fresh.DryRun,
 			Params: params,
-		})
+		}); err != nil || notice == nil {
+			return err
+		}
+		noticeID, err = c.addNotice(ctx, tx, removeFirstNoticeRow(fresh, notice.ev.Message))
+		return err
 	})
 	if err != nil {
 		return err
 	}
+	if notice != nil {
+		notice.id, notice.key = noticeID, removeFirstNoticeKey(saved)
+	}
 	inc.RemoveFirst = saved.RemoveFirst.Clone()
 	inc.Version = saved.Version
 	inc.UpdatedAt = saved.UpdatedAt
-	if notice != nil {
-		return c.sendNotice(ctx, notice)
+	if growth != nil {
+		return c.sendNotice(ctx, growth)
 	}
 	return nil
 }
 
 // endRemoveFirst closes the plan with an outcome.
 func (c *Controller) endRemoveFirst(ctx context.Context, inc *types.Incident, outcome, reason string) error {
+	return c.endRemoveFirstNoticed(ctx, inc, outcome, reason, nil)
+}
+
+// endRemoveFirstNoticed is endRemoveFirst that also stores notice, when not
+// nil, with the end of the plan.
+func (c *Controller) endRemoveFirstNoticed(ctx context.Context, inc *types.Incident, outcome, reason string, notice *storedNotice) error {
 	rec := inc.RemoveFirst.Clone()
 	if !rec.Open() {
 		return nil
@@ -530,7 +555,7 @@ func (c *Controller) endRemoveFirst(ctx context.Context, inc *types.Incident, ou
 		// An empty marker distinguishes an authored result from legacy text.
 		kept = new(string)
 	}
-	if err := c.saveRemoveFirstDetail(ctx, inc, rec, "remove-first-"+outcome, result, kept); err != nil {
+	if err := c.saveRemoveFirstDetail(ctx, inc, rec, "remove-first-"+outcome, result, kept, notice); err != nil {
 		return err
 	}
 	c.poolReplacementEnded(rec.Pool)

@@ -898,6 +898,16 @@ Before you upgrade:
   files since <time>`. A webhook receiver gets the new `kind` value
   `config_not_loaded`; in PagerDuty the alert is closed by a person. Read from
   the code.
+- **Hand-over of a remove-first replacement after its incident ended.** When a
+  replacement that removes the node first is handed to an operator after its
+  incident has ended, or while the incident already waits for an operator for
+  another reason, KubeNeuron now sends a notification of its own (see Fixed in
+  the changelog). A webhook receiver gets the new `kind` value
+  `remove_first_handover`. In PagerDuty it is a new alert at `critical` with
+  its own `dedup_key`, apart from the incident's alert, and it is closed by a
+  person. Hand-overs made before the upgrade are not told afterwards:
+  `kubeneuronctl incidents show <id>` and the audit trail have them. Read from
+  the code.
 - **Cordon janitor log lines.** After a refusal by the API server (HTTP 403,
   or a conflict or an invalid object that remains after four attempts), the
   WARN lines `recording a held cordon failed, will retry` and

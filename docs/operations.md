@@ -246,7 +246,10 @@ accepts it: the `opened`, `action_taken`, `expired` and `resolved` notices of
 an incident (a superseded incident is sent as `resolved` with the state
 `SUPERSEDED`; the note of a playbook `notify` step and the withdrawal of an
 unconfirmed round are sent as `action_taken`), and the `needs_human` notices
-of an incident, of a provider hold and of a recovery hold. The controller
+of an incident, of a provider hold and of a recovery hold, and the
+`remove_first_handover` notice described under
+[When two incidents need to repair the same node](#when-two-incidents-need-to-repair-the-same-node).
+The controller
 sends the notice at once. While no channel has accepted it, the leader sends
 it again at growing pauses, and on the first pass of a restarted controller or
 a new leader; the first time it logs
@@ -276,7 +279,15 @@ not set), with the log line
 `dropped an incident notice that no notification channel accepted within the events retention window`,
 or when retention deletes its incident; only a controller started by hand with
 `--store-retention=0` has no such period, and there the notice waits, and is
-sent again, until a channel accepts it or its incident is deleted. Approval
+sent again, until a channel accepts it or its incident is deleted. A stored
+`remove_first_handover` notice is also dropped when, before a channel accepted
+it, an operator recorded the outcome of that replacement or a later attempt of
+the incident has recorded a remove-first replacement of its own, with the log
+line
+`dropped a waiting hand-over notice: the incident no longer records that replacement as left for an operator`;
+KubeNeuron reads the incident before each send from the store, and while it
+cannot read it, the notice and the later notices of that incident wait.
+Approval
 requests and kept-successor notices have their own resend, described below.
 `node_kept` notices (a node kept cordoned or tainted, including after a cloud
 interruption), the `needs_human` notices about a stalled GPU stack, a node
@@ -415,13 +426,21 @@ confirmed with GKE, or the pool or GKE's count on record was not at the size
 KubeNeuron sent after the write, or the pool was under the cluster autoscaler
 after the write (see
 [The node count GKE has on record](cloud-gcp.md#the-node-count-gke-has-on-record)).
-It is not resolved automatically. A `dedup_key` longer than 255 characters, the
-most PagerDuty takes, is sent as `sha256:` and the key's SHA-256 digest in hex.
-With the longest built-in fault class, a node name of 105 characters or more
-can make the `node_kept` key that long, one of 221 or more the incident's own
-key, and one of 84 or more the `successor_kept` key; a longer fault class name
-lowers all three numbers. The same key always gives the same digest, so the
-events of one alert still share it.
+It is not resolved automatically. `remove_first_handover` triggers at
+`critical` with `dedup_key` `remove-first-handover/<incident>/<operation>`: a
+replacement that removed the node first was handed to an operator after its
+incident had ended, or while the incident already waited for an operator for
+another reason, and the pool can be one node short until a person acts (see
+[When two incidents need to repair the same node](#when-two-incidents-need-to-repair-the-same-node)).
+It is an alert of its own and does not open the incident's alert again. It is
+not resolved automatically. A `dedup_key` longer than 255 characters, the most
+PagerDuty takes, is sent as `sha256:` and the key's SHA-256 digest in hex. With
+the longest built-in fault class, a node name of 105 characters or more can
+make the `node_kept` key that long, one of 221 or more the incident's own key,
+one of 84 or more the `successor_kept` key, and one of 80 or more the
+`remove_first_handover` key; a longer fault class name lowers all four numbers.
+The same key always gives the same digest, so the events of one alert still
+share it.
 
 The generic webhook receives `POST` JSON
 `{"version":1,"kind":"<event|approval_required>","step?","message?","incident":{...}}`.
@@ -882,6 +901,49 @@ record already right and sent nothing, the earlier notice is still sent. A size
 that another incident recorded for the same pool does not stop this incident's
 notice, which can then ask for a resize that is no longer needed: read the pool
 before you run the command.
+
+A replacement that removes the node first can still be open when its incident
+has ended (resolved, expired or superseded) or already waits for an operator
+for another reason. When KubeNeuron then hands that replacement to an operator,
+the incident does not change: the record of the replacement gets the outcome
+`needs-operator`, the audit trail holds the hand-over text, and KubeNeuron
+sends one notification of the kind `remove_first_handover` to every
+notification channel that is set up. This holds on AWS, Azure and Google Cloud.
+The notification's text begins `Incident <id> ended as <STATE>.` or
+`Incident <id> waits for an operator.` and goes on with the hand-over text:
+what happened, what to check, and the settlement command above for that
+incident. It can name the node, the pool, node counts, the policy, the classes
+of the signals recorded while the machine was being removed, and the machine:
+the EC2 instance ID on AWS, the machine's name on Azure and on a GKE autoscaled
+pool. For an incident that has not ended, also one that has gone on to another
+attempt, the hand-over is told as before: the incident goes to NEEDS_HUMAN and
+its own `needs_human` notice carries the text; no `remove_first_handover`
+notice is sent then. The notice is stored with the end of the replacement's
+record; when it cannot be stored, the record stays open, nothing is sent, and
+the next pass tries again. While no channel has accepted it, KubeNeuron sends
+it again like the other stored incident notices (see
+[Notification delivery](#notification-delivery)), also after a controller
+restart and while automation is paused. A channel can get it more than once,
+for the reasons given there, and a send that is already under way or waits in a
+channel's queue when an operator records the outcome can still go out. For such
+a hand-over `kubeneuronctl incidents show <id>` has a `notice:` line, and the
+panel a row "Notice": `remove-first hand-over, pending`,
+`remove-first hand-over, sent <time>`,
+`remove-first hand-over, not sent (no notification channel)`,
+`remove-first hand-over, not sent (the operation was settled first)` or
+`remove-first hand-over, not sent (no notification channel accepted it in time)`.
+`sent` means that one channel accepted the notice, not that every channel has
+it or that a person read it. The audit trail gets `remove-first-notice-sent`
+with the channel, `remove-first-notice-skipped`, `remove-first-notice-dropped`
+or `remove-first-notice-expired`; a notice dropped because a later attempt of
+the incident recorded a remove-first replacement of its own gets no audit
+entry, only the controller's log line, and the `notice:` line is then that of
+the later replacement, if it has one. An incident with a kept add-first machine
+can have both `notice:` lines. Without a notification channel, the hand-over is
+in the audit trail, `kubeneuronctl incidents show` and the controller's log. A
+hand-over made by an earlier version is not told afterwards and has no such
+line. Checked in local unit tests with a simulated provider; this has not run
+on a cluster or with a cloud provider.
 
 ### Kept machines
 

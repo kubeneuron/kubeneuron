@@ -291,7 +291,10 @@ cloud operation has no recorded outcome it carries `cloud_settlement`, with
 `blocked` (why the node's repair is held), `check` (what to check in the cloud
 provider) and `command` (how to record the outcome once verified). Use
 `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you verified>"`.
-The response omits each field when its condition does not apply. For
+For a remove-first replacement whose hand-over was told by a
+`remove_first_handover` notification it carries `remove_first_notice`, the text
+of the `notice:` line of `kubeneuronctl incidents show` for it. The response
+omits each field when its condition does not apply. For
 an incident that ended in a verified replacement it carries `replacement`,
 the text of the `replaced:` line of `kubeneuronctl incidents show`: the new
 node, its UID and how it was tied to the replacement.
@@ -302,8 +305,9 @@ object is omitted. The `affected_jobs` array can be `null`.
 
 The v1.0.0-rc.3 controller adds `remove_first_held` and
 `observed_lifetime_count` to list entries and `successor_facts`,
-`cloud_settlement` and `replacement` to incident detail when their conditions
-apply. The v1.0.0-rc.2 response types omit all five fields.
+`cloud_settlement`, `replacement` and `remove_first_notice` to incident detail
+when their conditions apply. The v1.0.0-rc.2 response types omit all six
+fields.
 Read from the controller code for both versions.
 On `GET /api/v1/incidents/{id}` a v1.0.0-rc.2 controller answers `200` and leaves `decision` out when it cannot read the decision of the round; read from its code.
 

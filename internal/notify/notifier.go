@@ -37,6 +37,9 @@ const (
 	// size its pool has was not recorded with the cloud, which stops a later
 	// remove-first replacement in that pool.
 	EventPoolSizeNotRecorded EventKind = "pool_size_not_recorded"
+	// EventRemoveFirstHandover says an incident that has ended left a
+	// remove-first replacement to an operator, with what to check.
+	EventRemoveFirstHandover EventKind = "remove_first_handover"
 	// EventStoreOlder says the controller paused automation because the
 	// workflow store is older than the one it last used. It carries only
 	// Message.

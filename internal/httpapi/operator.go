@@ -1054,6 +1054,10 @@ type IncidentDetail struct {
 	// line of kubeneuronctl incidents show does. Absent without a verified
 	// replacement.
 	Replacement string `json:"replacement,omitempty"`
+	// RemoveFirstNotice says whether the notice of a remove-first hand-over
+	// was sent when the incident had already ended, as the notice line of
+	// kubeneuronctl incidents show does. Absent without such a notice.
+	RemoveFirstNotice string `json:"remove_first_notice,omitempty"`
 }
 
 // Audit entries arrive in insertion order. An unsuccessful read supersedes
@@ -1128,6 +1132,7 @@ func (s *Server) serveIncidentDetail(w http.ResponseWriter, r *http.Request, wit
 	detail.CloudSettlement = inc.PendingCloudSettlement()
 	detail.SuccessorFacts = inc.Successor.Facts(time.Now(), detail.CloudSettlement)
 	detail.Replacement = types.Replacement(shown)
+	detail.RemoveFirstNotice = types.RemoveFirstNotice(inc)
 	detail.NodeConditions, detail.NodeConditionsUnavailable = latestNodeConditions(shown)
 	detail.Evidence = evidence.Latest(shown)
 	if reason, ok := detect.ObserveOnly(inc.Class); ok {

@@ -109,6 +109,26 @@ func TestSuccessorLinesShowTheOverlap(t *testing.T) {
 	}
 }
 
+// incidents show says whether the notice of a hand-over whose incident had
+// ended was sent, and prints no such line for an incident without one.
+func TestIncidentShowPrintsTheRemoveFirstNotice(t *testing.T) {
+	record := &types.RemoveFirstRecord{Outcome: types.RemoveFirstNeedsOperator, NoticeState: types.SuccessorNoticePending}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"incident": types.Incident{ID: "inc", State: types.StateExpired, RemoveFirst: record}})
+	}))
+	defer server.Close()
+	for state, want := range map[string]int{types.SuccessorNoticePending: 1, "": 0} {
+		record.NoticeState = state
+		out, err := runCommand(t, server.URL, "incidents", "show", "inc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(out, "\nnotice:    remove-first hand-over, pending\n") != want || strings.Count(out, "notice:") != want {
+			t.Fatalf("notice state %q:\n%s", state, out)
+		}
+	}
+}
+
 // A notification points to incidents show --details for what it leaves out:
 // the plain show prints the record's own sentences and says that text was
 // left out and how to read it; --details reads the diagnostics route and

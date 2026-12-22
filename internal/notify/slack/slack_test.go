@@ -138,6 +138,18 @@ func TestConfigNotLoadedNoticeIsTheMessage(t *testing.T) {
 	}
 }
 
+func TestRemoveFirstHandoverNoticeShowsTheIncidentAndMessage(t *testing.T) {
+	n, texts := capture(t, http.StatusOK)
+	inc := &types.Incident{ID: "inc-1", Class: "gpu-lost", State: types.StateExpired, Target: types.Target{Node: "n1"}}
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventRemoveFirstHandover, Incident: inc, Message: "Incident inc-1 ended as EXPIRED."}); err != nil {
+		t.Fatal(err)
+	}
+	want := ":no_entry: KubeNeuron remove_first_handover: `inc-1`\n*node:* n1   *class:* gpu-lost   *state:* EXPIRED\nIncident inc-1 ended as EXPIRED."
+	if got := (*texts)[0]; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+}
+
 // WebhookURLSource is read for each delivery, and the URL it gives is the one
 // kept out of a delivery error.
 func TestWebhookURLSourceIsReadForEachDelivery(t *testing.T) {

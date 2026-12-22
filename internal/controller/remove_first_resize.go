@@ -261,11 +261,9 @@ func (c *Controller) parkUnapprovableResize(ctx context.Context, inc *types.Inci
 		Check:   fmt.Sprintf("Set the size of pool %s back to %s, then run", rec.Pool, planned),
 		Command: settlementCommand(inc.ID),
 	}
-	reason = h.message()
-	if inc.State != types.StateNeedsHuman {
-		if err := c.quarantineAfterStep(ctx, inc, h, false); err != nil {
-			return err
-		}
+	notice, err := c.tellRemoveFirstHandover(ctx, inc, h)
+	if err != nil {
+		return err
 	}
 	if read {
 		// status and pools show the pool's size with the operator's part.
@@ -275,7 +273,7 @@ func (c *Controller) parkUnapprovableResize(ctx context.Context, inc *types.Inci
 		next.State[types.RemoveFirstHeldPlanned] = strconv.Itoa(int(size.Planned))
 		inc.RemoveFirst = next
 	}
-	return c.endRemoveFirst(ctx, inc, types.RemoveFirstNeedsOperator, reason)
+	return c.endRemoveFirstHandedOver(ctx, inc, h.message(), notice)
 }
 
 // heldResizeNotes are the notes of held resizes by pool, as the last sweep

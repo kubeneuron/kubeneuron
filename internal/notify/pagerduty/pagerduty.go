@@ -72,6 +72,7 @@ var eventSeverity = map[notify.EventKind]string{
 	notify.EventExpired:             "critical",
 	notify.EventNodeKept:            "critical",
 	notify.EventSuccessorKept:       "warning",
+	notify.EventRemoveFirstHandover: "critical",
 	notify.EventPoolSizeNotRecorded: "warning",
 	notify.EventStoreOlder:          "critical",
 	notify.EventStoreOther:          "critical",
@@ -111,6 +112,21 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 	}
 	if ev.Incident == nil {
 		return fmt.Errorf("pagerduty: notify event %q carries no incident", ev.Kind)
+	}
+	if ev.Kind == notify.EventRemoveFirstHandover {
+		// Its own alert, as below: the incident has ended.
+		operation := ""
+		if ev.Incident.RemoveFirst != nil {
+			operation = ev.Incident.RemoveFirst.Operation
+		}
+		return n.post(ctx, event{
+			RoutingKey: n.RoutingKey, EventAction: "trigger", DedupKey: "remove-first-handover/" + ev.Incident.ID + "/" + operation,
+			Payload: &payload{
+				Summary: summaryText(fmt.Sprintf("KubeNeuron: a node replacement of incident %s needs an operator: %s", ev.Incident.ID, ev.Message)),
+				Source:  detail(ev.Incident.Target.Node), Severity: eventSeverity[ev.Kind],
+				CustomDetails: map[string]any{"incident_id": detail(ev.Incident.ID)},
+			},
+		})
 	}
 	if ev.Kind == notify.EventSuccessorKept || ev.Kind == notify.EventPoolSizeNotRecorded {
 		// Its own alert: the incident's may be resolved already, and a

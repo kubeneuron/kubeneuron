@@ -478,6 +478,12 @@ type RemoveFirstRecord struct {
 	// OwnReason says that Reason of an ended plan is KubeNeuron's own text,
 	// as SuccessorRecord.OwnReason does.
 	OwnReason bool `json:"own_reason,omitempty"`
+	// NoticeState is where the notice of a hand-over whose incident had
+	// already ended stands: pending until a notification channel accepts it,
+	// then sent at NoticeAt, or another state of SuccessorRecord.Notice.
+	// Empty when the incident's own move to NEEDS_HUMAN told the operator.
+	NoticeState string     `json:"notice_state,omitempty"`
+	NoticeAt    *time.Time `json:"notice_at,omitempty"`
 }
 
 // Open reports whether the plan has not ended yet.
@@ -508,6 +514,10 @@ func (r *RemoveFirstRecord) Clone() *RemoveFirstRecord {
 	if r.EndedAt != nil {
 		t := *r.EndedAt
 		c.EndedAt = &t
+	}
+	if r.NoticeAt != nil {
+		t := *r.NoticeAt
+		c.NoticeAt = &t
 	}
 	return &c
 }
@@ -665,6 +675,9 @@ const (
 	SuccessorNoticeSent    = "sent"
 	SuccessorNoticeSkipped = "skipped"
 	SuccessorNoticeDropped = "dropped"
+	// RemoveFirstNoticeExpired is a remove-first hand-over's notice that no
+	// channel accepted within the events retention window.
+	RemoveFirstNoticeExpired = "expired"
 )
 
 // Open reports whether the operation has not ended yet.

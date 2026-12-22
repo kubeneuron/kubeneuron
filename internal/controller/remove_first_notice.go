@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// removeFirstOperationParam names, on the audit entry that moves an incident
+// to NEEDS_HUMAN, the remove-first operation the move hands over.
+const removeFirstOperationParam = "operation"
+
+// tellRemoveFirstHandover tells an operator about h, the hand-over of inc's
+// open remove-first replacement. An incident that has not ended moves to
+// NEEDS_HUMAN, and that move's notice says it. One that has ended, as one
+// superseded or expired while its removal was open, keeps its state: the
+// returned notice is then to be stored with the end of the record, by
+// endRemoveFirstHandedOver. The notice is nil when the operator was told.
+func (c *Controller) tellRemoveFirstHandover(ctx context.Context, inc *types.Incident, h handover) (*storedNotice, error) {
+	operation := inc.RemoveFirst.Operation
+	if !inc.State.Halted() {
+		h.auditParams = map[string]string{removeFirstOperationParam: operation}
+		return nil, c.quarantineAfterStep(ctx, inc, h, false)
+	}
+	// A controller that stopped between the move to NEEDS_HUMAN and the end
+	// of the record, or a channel that refused the notice, leaves the record
+	// open for the next pass, which must not tell the operator again.
+	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		return nil, fmt.Errorf("reading whether the hand-over was sent: %w", err)
+	}
+	for _, e := range trail {
+		if e.ToState == types.StateNeedsHuman && e.FromState != types.StateNeedsHuman && e.Params[removeFirstOperationParam] == operation {
+			return nil, nil
+		}
+	}
+	h = c.withRemovingSignals(ctx, inc, h)
+	return &storedNotice{
+		ev:         notify.NotifyEvent{Kind: notify.EventRemoveFirstHandover, Incident: inc, Message: endedHandoverNotice(inc, h)},
+		incidentID: inc.ID, to: inc.State,
+	}, nil
+}
+
+// endRemoveFirstHandedOver ends inc's record for an operator with reason,
+// stores notice, when there is one, with it, and sends the notice.
+func (c *Controller) endRemoveFirstHandedOver(ctx context.Context, inc *types.Incident, reason string, notice *storedNotice) error {
+	wasOpen := inc.RemoveFirst.Open()
+	if err := c.endRemoveFirstNoticed(ctx, inc, types.RemoveFirstNeedsOperator, reason, notice); err != nil {
+		return err
+	}
+	if notice == nil || !wasOpen {
+		return nil
+	}
+	if err := c.sendNotice(ctx, notice); err != nil {
+		// The record has ended, so no pass comes back to it: a stored
+		// notice is sent again by its own sweep.
+		c.log.Warn("sending the hand-over notice of an ended incident failed", "incident", inc.ID, "stored", notice.id != 0, "err", err)
+	}
+	return nil
+}
+
+// endedHandoverNotice is the text of h for an incident that has ended. It
+// says the incident's state first: h is about its replacement.
+func endedHandoverNotice(inc *types.Incident, h handover) string {
+	state := fmt.Sprintf("Incident %s ended as %s.", inc.ID, inc.State)
+	if inc.State == types.StateNeedsHuman {
+		state = fmt.Sprintf("Incident %s waits for an operator.", inc.ID)
+	}
+	return state + " " + h.message()
+}
+
+// removeFirstNoticeRow is the stored hand-over notice of inc's current
+// remove-first record. Its key names the operation, so a later attempt's
+// hand-over has its own.
+func removeFirstNoticeRow(inc *types.Incident, message string) *store.PendingNotice {
+	return &store.PendingNotice{
+		Kind: string(notify.EventRemoveFirstHandover), IncidentID: inc.ID, Node: inc.Target.Node, State: inc.State,
+		DedupKey: removeFirstNoticeKey(inc), Message: message,
+	}
+}
+
+func removeFirstNoticeKey(inc *types.Incident) string {
+	return fmt.Sprintf("%s/%s/%s", inc.ID, notify.EventRemoveFirstHandover, inc.RemoveFirst.Operation)
+}
+
+// removeFirstHandoverWaits reports whether the replacement that the stored
+// hand-over notice p is about still waits for an operator.
+func (c *Controller) removeFirstHandoverWaits(ctx context.Context, p *store.PendingNotice) (bool, error) {
+	inc, err := c.store.GetIncident(ctx, p.IncidentID)
+	if err != nil {
+		return false, err
+	}
+	r := inc.RemoveFirst
+	return r != nil && r.Outcome == types.RemoveFirstNeedsOperator && removeFirstNoticeKey(inc) == p.DedupKey, nil
+}
+
+// endRemoveFirstNotice records on incident id's remove-first record, with an
+// audit row, that its notice with key no longer waits. A record that another
+// attempt has replaced, or whose notice has ended, is left as it is.
+func (c *Controller) endRemoveFirstNotice(ctx context.Context, id, key, state, result string) error {
+	return c.store.WithTx(ctx, func(tx store.Tx) error {
+		inc, err := tx.GetIncident(ctx, id)
+		if err != nil {
+			return err
+		}
+		r := inc.RemoveFirst
+		if r == nil || r.NoticeState != types.SuccessorNoticePending || removeFirstNoticeKey(inc) != key {
+			return nil
+		}
+		now := time.Now().UTC()
+		r.NoticeState, r.NoticeAt = state, &now
+		inc.UpdatedAt = now
+		if err := tx.UpdateIncident(ctx, inc); err != nil {
+			return err
+		}
+		return tx.AppendAudit(ctx, &types.AuditEntry{
+			IncidentID: id, Time: now, FromState: inc.State, ToState: inc.State, Actor: "system",
+			Action: "remove-first-notice-" + state, Result: result, DryRun: inc.DryRun,
+			Params: map[string]string{removeFirstOperationParam: r.Operation},
+		})
+	})
+}

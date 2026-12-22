@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -37,6 +38,9 @@ type storedNotice struct {
 	// id is the stored row, set once the transition commits; 0 when the
 	// store keeps no notices.
 	id int64
+	// key is the stored row's key, for a notice of a remove-first
+	// hand-over, whose record says where the notice stands.
+	key string
 }
 
 // withNotice returns ctx carrying ev, to be stored by the transition of
@@ -116,7 +120,7 @@ func (c *Controller) sendNotice(ctx context.Context, n *storedNotice) error {
 	if older {
 		return nil
 	}
-	return c.deliverNotice(ctx, ps, n.id, n.incidentID, func() notify.NotifyEvent { return n.ev })
+	return c.deliverNotice(ctx, ps, n.id, n.key, n.incidentID, func() notify.NotifyEvent { return n.ev })
 }
 
 // pendingNoticeSchedule is when each waiting notice is to be sent next, by
@@ -167,11 +171,11 @@ func (r *pendingNoticeSchedule) keep(waiting map[int64]bool) {
 // it. With no channel but the log, the row is deleted once the log has it.
 // event builds the notice only when it is sent, so a pass with nothing due
 // reads no incident.
-func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeStore, id int64, incident string, event func() notify.NotifyEvent) error {
+func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeStore, id int64, key, incident string, event func() notify.NotifyEvent) error {
 	if len(notify.Channels(c.notifier)) == 0 {
 		ev := event()
 		err := c.notify(ctx, ev)
-		c.dropNotice(ps, id, incident, ev.Kind, "")
+		c.dropNotice(ps, id, key, incident, ev.Kind, "")
 		return err
 	}
 	due, before := c.pendingNotices.due(id, time.Now())
@@ -196,7 +200,7 @@ func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeSt
 	)
 	ev.Delivered = func(channel string) {
 		once.Do(func() {
-			c.dropNotice(ps, id, incident, ev.Kind, channel)
+			c.dropNotice(ps, id, key, incident, ev.Kind, channel)
 			mu.Lock()
 			if !returned {
 				next = true
@@ -220,11 +224,22 @@ func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeSt
 	return err
 }
 
-// dropNotice deletes row id. When the delete fails the notice is sent again:
-// a duplicate is the cost, not a lost notice.
-func (c *Controller) dropNotice(ps store.PendingNoticeStore, id int64, incident string, kind notify.EventKind, channel string) {
+// dropNotice deletes row id, once the record of a remove-first hand-over
+// says how its notice went. When either fails the notice is sent again: a
+// duplicate is the cost, not a lost notice.
+func (c *Controller) dropNotice(ps store.PendingNoticeStore, id int64, key, incident string, kind notify.EventKind, channel string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if kind == notify.EventRemoveFirstHandover {
+		state, result := types.SuccessorNoticeSent, channel
+		if channel == "" {
+			state, result = types.SuccessorNoticeSkipped, "no notification channel"
+		}
+		if err := c.endRemoveFirstNotice(ctx, incident, key, state, result); err != nil {
+			c.log.Warn("could not record that a hand-over notice was sent", "incident", incident, "channel", channel, "err", err)
+			return
+		}
+	}
 	if err := ps.DeletePendingNotice(ctx, id); err != nil {
 		c.log.Warn("could not record that an incident notice was sent", "incident", incident, "kind", kind, "channel", channel, "err", err)
 		return
@@ -264,6 +279,12 @@ func (c *Controller) sendWaitingNotices(ctx context.Context, ps store.PendingNot
 			continue
 		}
 		if sweep && window > 0 && time.Since(p.CreatedAt) > window {
+			if p.Kind == string(notify.EventRemoveFirstHandover) {
+				if err := c.endRemoveFirstNotice(ctx, p.IncidentID, p.DedupKey, types.RemoveFirstNoticeExpired, "no notification channel accepted it in time"); err != nil && !errors.Is(err, store.ErrNotFound) {
+					c.log.Error("recording that a hand-over notice was not sent failed", "incident", p.IncidentID, "err", err)
+					continue
+				}
+			}
 			if err := ps.DeletePendingNotice(ctx, p.ID); err != nil {
 				c.log.Error("dropping an old incident notice failed", "incident", p.IncidentID, "err", err)
 				continue
@@ -276,8 +297,27 @@ func (c *Controller) sendWaitingNotices(ctx context.Context, ps store.PendingNot
 		if first[p.IncidentID] {
 			continue
 		}
+		if p.Kind == string(notify.EventRemoveFirstHandover) {
+			waits, err := c.removeFirstHandoverWaits(ctx, p)
+			if err == nil && !waits {
+				err = c.endRemoveFirstNotice(ctx, p.IncidentID, p.DedupKey, types.SuccessorNoticeDropped, "the operation was settled first")
+				if err == nil {
+					err = ps.DeletePendingNotice(ctx, p.ID)
+				}
+				if err == nil {
+					c.pendingNotices.forget(p.ID)
+					c.log.Info("dropped a waiting hand-over notice: the incident no longer records that replacement as left for an operator", "incident", p.IncidentID)
+					continue
+				}
+			}
+			if err != nil {
+				c.log.Warn("could not check whether a hand-over notice still applies; the next pass checks again", "incident", p.IncidentID, "err", err)
+				first[p.IncidentID] = true
+				continue
+			}
+		}
 		first[p.IncidentID] = true
-		if err := c.deliverNotice(ctx, ps, p.ID, p.IncidentID, func() notify.NotifyEvent { return c.waitingEvent(ctx, p) }); err != nil {
+		if err := c.deliverNotice(ctx, ps, p.ID, p.DedupKey, p.IncidentID, func() notify.NotifyEvent { return c.waitingEvent(ctx, p) }); err != nil {
 			c.log.Warn("sending a waiting incident notice failed; retrying", "incident", p.IncidentID, "kind", p.Kind, "err", err)
 		}
 	}

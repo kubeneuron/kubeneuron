@@ -349,13 +349,9 @@ func (c *Controller) parkRemoveFirst(ctx context.Context, inc *types.Incident, r
 func settlementCommand(id string) string { return types.SettlementCommand(id) }
 
 func (c *Controller) parkWithHandover(ctx context.Context, inc *types.Incident, h handover) error {
-	reason := h.message()
-	// An incident that has ended, as one superseded or expired while its
-	// removal was open, keeps its state: only the record waits for an operator.
-	if !inc.State.Halted() {
-		if err := c.quarantineAfterStep(ctx, inc, h, false); err != nil {
-			return err
-		}
+	notice, err := c.tellRemoveFirstHandover(ctx, inc, h)
+	if err != nil {
+		return err
 	}
-	return c.endRemoveFirst(ctx, inc, types.RemoveFirstNeedsOperator, reason)
+	return c.endRemoveFirstHandedOver(ctx, inc, h.message(), notice)
 }

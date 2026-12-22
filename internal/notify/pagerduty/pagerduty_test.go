@@ -256,6 +256,25 @@ func TestConfigNotLoadedNoticeIsAWarning(t *testing.T) {
 	}
 }
 
+// A hand-over of a replacement whose incident has ended is its own critical
+// alert: the incident's may be resolved already.
+func TestRemoveFirstHandoverNoticeIsItsOwnAlert(t *testing.T) {
+	n, got, done := capture(t)
+	defer done()
+	inc := &types.Incident{ID: "inc-1", Target: types.Target{Node: "n1"}, State: types.StateExpired,
+		RemoveFirst: &types.RemoveFirstRecord{RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: "inc-1-a0"}}}
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventRemoveFirstHandover, Incident: inc, Message: "Check it"}); err != nil {
+		t.Fatal(err)
+	}
+	if got.EventAction != "trigger" || got.DedupKey != "remove-first-handover/inc-1/inc-1-a0" || got.Payload == nil {
+		t.Fatalf("event = %+v", got)
+	}
+	p := got.Payload
+	if p.Summary != "KubeNeuron: a node replacement of incident inc-1 needs an operator: Check it" || p.Source != "n1" || p.Severity != "critical" {
+		t.Fatalf("payload = %+v", p)
+	}
+}
+
 // A kept successor is its own alert, at warning: the incident's alert may be
 // resolved already, and a trigger on its key would open it again.
 func TestSuccessorKeptNoticeIsItsOwnWarning(t *testing.T) {

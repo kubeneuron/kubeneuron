@@ -69,3 +69,20 @@ func RemoveFirstUnsettledLine(inc *Incident) string {
 	return fmt.Sprintf("node pool %s: waits for an operator after incident %s (operation %s); a remove-first replacement in this pool is refused until %s",
 		r.Pool, inc.ID, r.Operation, SettlementCommand(inc.ID))
 }
+
+// RemoveFirstNotice says whether the notice of a remove-first hand-over was
+// sent when the incident had already ended, or "" when there is none.
+func RemoveFirstNotice(inc *Incident) string {
+	r := inc.RemoveFirst
+	if r == nil || r.NoticeState == "" {
+		return ""
+	}
+	text := SuccessorNoticeText(r.NoticeState, r.NoticeAt)
+	if r.NoticeState == RemoveFirstNoticeExpired {
+		text = "not sent (no notification channel accepted it in time)"
+	}
+	if text == "" {
+		return ""
+	}
+	return "remove-first hand-over, " + text
+}
