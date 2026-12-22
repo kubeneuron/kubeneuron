@@ -137,3 +137,22 @@ func TestEKSSuccessorChecksUpdatesBeforeTermination(t *testing.T) {
 		}
 	}
 }
+
+// A matching EC2 answer about an original member says nothing about the
+// missing successor. Refuse the saved identity before asking EC2.
+func TestReleaseDetachedSuccessorWithOriginalID(t *testing.T) {
+	provider, sim := newSuccessorLab(t)
+	f := sim.(*successorLab)
+	p := provider.(*managedProvider)
+	s := createdOnLab(t, p)
+	s.ProviderID = "aws:///az/i-pinned"
+	g := &f.membershipFixture.group.AutoScalingGroups[0]
+	g.Instances = g.Instances[:1]
+	g.DesiredCapacity = sdk.Int32(1)
+	ec := &fakeEC2{instanceID: "i-pinned", states: []ct.InstanceStateName{ct.InstanceStateNameTerminated}}
+	p.Recycler = NewWithAPI(ec)
+	err := p.ReleaseSuccessor(t.Context(), s)
+	if !errors.Is(err, cloud.ErrNeedsOperator) || errors.Is(err, addfirst.ErrSuccessorRemains) || ec.describeCalls != 0 || ec.terminateCalls != 0 || f.calls != 0 {
+		t.Fatalf("release = %v, reads=%d EC2 writes=%d ASG writes=%d", err, ec.describeCalls, ec.terminateCalls, f.calls)
+	}
+}
