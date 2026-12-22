@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,8 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -46,6 +49,30 @@ func (p *answeringPool) ReplacePinnedNodeWithSuccessorIntents(ctx context.Contex
 	return p.err
 }
 
+// noDeleteNoteStore refuses every save of an incident that has the note of an
+// accepted delete.
+type noDeleteNoteStore struct {
+	*sqlite.Store
+	refused atomic.Int32
+}
+
+type noDeleteNoteTx struct {
+	store.Tx
+	refused *atomic.Int32
+}
+
+func (s *noDeleteNoteStore) WithTx(ctx context.Context, fn func(store.Tx) error) error {
+	return s.Store.WithTx(ctx, func(tx store.Tx) error { return fn(noDeleteNoteTx{tx, &s.refused}) })
+}
+
+func (tx noDeleteNoteTx) UpdateIncident(ctx context.Context, inc *types.Incident) error {
+	if inc.Successor != nil && inc.Successor.DeleteSentAt != nil {
+		tx.refused.Add(1)
+		return errors.New("storage unavailable")
+	}
+	return tx.Tx.UpdateIncident(ctx, inc)
+}
+
 // errSecretAnswer is a cloud answer that names a machine and its group.
 var errSecretAnswer = errors.New("group gke-secret-grp: machine i-0secret: connection reset by peer")
 
@@ -57,6 +84,7 @@ func TestAddFirstHandoverSaysWhetherTheCloudAcceptedTheDelete(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		sent, atShutdown bool
+		noteLost         bool // the store refuses the note, and the controller restarts
 		observed         addfirst.Observation
 		observeErr       error
 	}{
@@ -67,6 +95,7 @@ func TestAddFirstHandoverSaysWhetherTheCloudAcceptedTheDelete(t *testing.T) {
 		{name: "accepted, its end not read", sent: true, observed: addfirst.Deleting},
 		{name: "accepted, no read shows the pool", sent: true, observed: addfirst.Unknown, observeErr: errSecretAnswer},
 		{name: "accepted, the controller stopped", sent: true, atShutdown: true, observed: addfirst.Deleting},
+		{name: "accepted, the note of it not saved", sent: true, noteLost: true, observed: addfirst.Deleting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sp := newSuccessorPlatform()
@@ -78,6 +107,11 @@ func TestAddFirstHandoverSaysWhetherTheCloudAcceptedTheDelete(t *testing.T) {
 				p.err = fmt.Errorf("%w: %w", errSecretAnswer, cloud.ErrNeedsOperator)
 			}
 			c.platform = p
+			noNote := &noDeleteNoteStore{Store: st}
+			if tc.noteLost {
+				c.store = noNote
+			}
+			accepted := tc.sent && !tc.noteLost
 			id := openOn(t, c, "n1")
 			if tc.atShutdown {
 				crashWhen(t, c, st, id, func(*types.Incident) bool {
@@ -96,14 +130,22 @@ func TestAddFirstHandoverSaysWhetherTheCloudAcceptedTheDelete(t *testing.T) {
 				return inc.State == types.StateEvaluating && inc.Successor.Open() && inc.Successor.DeleteIntentAt != nil
 			})
 			passes(c, 3)
-			if inc := mustIncident(t, st, id); !inc.Successor.Open() || (inc.Successor.DeleteSentAt != nil) != tc.sent {
-				t.Fatalf("successor %+v, want it followed, its delete accepted %t%s", inc.Successor, tc.sent, dump(trail(t, st, id)))
+			if inc := mustIncident(t, st, id); !inc.Successor.Open() || (inc.Successor.DeleteSentAt != nil) != accepted {
+				t.Fatalf("successor %+v, want it followed, its delete noted %t%s", inc.Successor, accepted, dump(trail(t, st, id)))
+			}
+			if tc.noteLost {
+				if noNote.refused.Load() == 0 {
+					t.Fatal("the store refused no note")
+				}
+				c = restartWith(t, c, st, p)
+				notifier = &recordingNotifier{}
+				c.notifier = notifier
 			}
 			recordedBefore(t, st, id, removeFirstDeadline+time.Minute)
 			passes(c, 2)
 			inc, entries := mustIncident(t, st, id), trail(t, st, id)
 			want := unconfirmedDeleteText(id)
-			if tc.sent {
+			if accepted {
 				want = acceptedDeleteText(id)
 			}
 			if inc.State != types.StateNeedsHuman || handedOver(entries) != want || inc.Successor.Reason != want {
@@ -113,8 +155,11 @@ func TestAddFirstHandoverSaysWhetherTheCloudAcceptedTheDelete(t *testing.T) {
 				t.Fatalf("%d notifications saying %q, want one", n, want)
 			}
 			for _, e := range entries {
-				if !tc.sent && strings.Contains(e.Result, "asked the cloud to delete") {
+				if !accepted && strings.Contains(e.Result, "asked the cloud to delete") {
 					t.Fatalf("entry %s says the cloud was asked: %q", e.Action, e.Result)
+				}
+				if tc.sent && (strings.Contains(e.Result, "sent no delete") || strings.Contains(e.Result, "no delete was sent")) {
+					t.Fatalf("entry %s says no delete was sent: %q", e.Action, e.Result)
 				}
 				for _, secret := range []string{"i-0secret", "gke-secret-grp", "connection reset"} {
 					if strings.Contains(e.Result, secret) {
