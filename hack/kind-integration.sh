@@ -5141,9 +5141,10 @@ mapfile -t crd_names < <(
 	done
 )
 ((${#crd_names[@]} == 8)) || die "found ${#crd_names[@]} generated CRDs, want 8"
+# shellcheck source=hack/wait-for-crds.sh
+source "$SCRIPT_DIR/wait-for-crds.sh"
 for crd in "${crd_names[@]}"; do
-	"$KUBECTL_BIN" wait --for=condition=Established "crd/$crd" \
-		--timeout="${TIMEOUT_SECONDS}s" >/dev/null
+	wait_for_crds "$TIMEOUT_SECONDS" "$KUBECTL_BIN" "crd/$crd"
 done
 
 note "running the CEL admission matrix"

@@ -1777,9 +1777,11 @@ cmd_deploy_observability() {
 	manifest=$(fetch_vm_operator_manifest)
 	log "deploy-observability: installing the VictoriaMetrics operator ${VM_OPERATOR_VERSION} (server-side apply of the verified manifest)"
 	kubectl apply --server-side --field-manager="$VM_OPERATOR_FIELD_MANAGER" -f "$manifest" >/dev/null
+	# shellcheck source=hack/wait-for-crds.sh
+	source "$SCRIPT_DIR/wait-for-crds.sh"
 	local crd
 	for crd in vmsingles vmagents vmalertmanagers vmalerts vmrules; do
-		kubectl wait --for=condition=Established --timeout=120s "crd/${crd}.operator.victoriametrics.com" >/dev/null ||
+		wait_for_crds 120 kubectl "crd/${crd}.operator.victoriametrics.com" ||
 			die "CRD ${crd}.operator.victoriametrics.com never became Established"
 	done
 	kubectl -n "$VM_OPERATOR_NAMESPACE" rollout status deployment/vm-operator --timeout=300s ||

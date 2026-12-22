@@ -525,7 +525,7 @@ ordered cmd_deploy_observability \
 	'obs_assert_exporter_live' \
 	'manifest=$(fetch_vm_operator_manifest)' \
 	'kubectl apply --server-side --field-manager="$VM_OPERATOR_FIELD_MANAGER" -f "$manifest"' \
-	'kubectl wait --for=condition=Established --timeout=120s "crd/${crd}.operator.victoriametrics.com"' \
+	'wait_for_crds 120 kubectl "crd/${crd}.operator.victoriametrics.com"' \
 	'rollout status deployment/vm-operator --timeout=300s' \
 	'kubectl apply -f "$OBSERVABILITY_PROFILE/namespace.yaml"' \
 	'kubectl apply -f "$OBSERVABILITY_PROFILE/vmsingle.yaml"' \
@@ -753,6 +753,10 @@ state="$FAKE_KUBECTL_STATE"
 args="$*"
 case "$args" in
 *"config current-context"*) echo fake ;;
+*"get crd/vmsingles.operator.victoriametrics.com "*)
+	# The first read has no conditions. The next one is Established.
+	if [[ -f $state/crd-seen ]]; then printf 'True'; else touch "$state/crd-seen"; fi ;;
+*"get crd/"*".operator.victoriametrics.com "*) printf 'True' ;;
 *"config view"*) printf 'https://fake.eks.local' ;;
 *"get kubeneuron kubeneuron -o jsonpath={.spec.notifications.webhookToken.name}"*)
 	if [ "${FAKE_NO_KUBENEURON:-0}" = 1 ]; then exit 1; fi
@@ -998,6 +1002,8 @@ note "dynamic: the green path installs in order, copies the token byte-for-byte 
 run_obs green 0 "$script" "$okhash"
 klog="$work/obs.green.kubectl"
 state="$work/obs.green.state"
+[ "$(grep -Fc 'get crd/vmsingles.operator.victoriametrics.com --request-timeout=' "$klog")" = 2 ] ||
+	bad "green: the first VMSingle CRD read had no conditions and needed a second read"
 # Order of the mutating calls, as logged.
 expect_order() {
 	local prev=0 prev_label="(start)" line label
@@ -1018,8 +1024,8 @@ expect_order \
 	'get service nvidia-dcgm-exporter -o json' \
 	'port-forward service/nvidia-dcgm-exporter 19400:9400' \
 	"apply --server-side --field-manager=kubeneuron-dependencies -f $work/obs.green.e2e/vm-operator-${vm_version}-no-webhook.yaml" \
-	'wait --for=condition=Established --timeout=120s crd/vmsingles.operator.victoriametrics.com' \
-	'wait --for=condition=Established --timeout=120s crd/vmrules.operator.victoriametrics.com' \
+	'get crd/vmsingles.operator.victoriametrics.com' \
+	'get crd/vmrules.operator.victoriametrics.com' \
 	'-n vm rollout status deployment/vm-operator --timeout=300s' \
 	"apply -f $repo_root/$profile_dir/namespace.yaml" \
 	"apply -f $repo_root/$profile_dir/vmsingle.yaml" \
