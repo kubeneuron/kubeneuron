@@ -495,6 +495,50 @@ func TestSweptSuccessorOfAWaitingIncidentGoesToAnOperator(t *testing.T) {
 	}
 }
 
+// An incident that ends after the sweep read it, and before the sweep saves
+// the outcome, keeps its state: the operator gets the notice of an ended
+// incident, and no handover.
+func TestSweptSuccessorOfAnIncidentThatEndedMeanwhileSendsANotice(t *testing.T) {
+	for _, state := range []types.IncidentState{types.StateResolved, types.StateNeedsHuman} {
+		t.Run(string(state), func(t *testing.T) {
+			ctx := context.Background()
+			p := newSuccessorPlatform()
+			c, st, notifier := successorFixture(t, recoverymode.Approval, p, "")
+			registerOldNode(t, st, 8, types.AcceleratorVendorNVIDIA)
+			id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+			parked := parkedAt(t, c, st, id, "cordon")
+			timeout := recoverymode.EffectiveSuccessorTimeout(c.incidentPolicy(ctx, parked).SuccessorTimeout)
+			parked.Successor = &types.SuccessorRecord{Successor: cloud.Successor{Operation: successorOperation(parked), Instance: "i-n1", Pool: "train",
+				Phase: cloud.SuccessorRequested, RequestedAt: time.Now().Add(-2 * timeout)}}
+			if err := st.UpdateIncident(ctx, parked); err != nil {
+				t.Fatal(err)
+			}
+			p.removeOutside("n1", false)
+			read := mustIncident(t, st, id)
+			why := c.successorAbandoned(ctx, read)
+			if why == "" {
+				t.Fatal("the sweep does not take the successor as abandoned")
+			}
+			ended := mustIncident(t, st, id)
+			ended.State = state
+			if err := st.UpdateIncident(ctx, ended); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.keepSweptSuccessor(ctx, read, why); err != nil {
+				t.Fatalf("keeping the successor: %v; want it kept", err)
+			}
+			got, entries := mustIncident(t, st, id), trail(t, st, id)
+			if got.State != state || got.Successor.Outcome != types.SuccessorHandedOver || got.Successor.NoticeState != types.SuccessorNoticePending {
+				t.Fatalf("state %s, successor %+v; want %s with the notice waiting%s", got.State, got.Successor, state, dump(entries))
+			}
+			c.sweepSuccessorNotices(ctx)
+			if n := notifications(notifier, id, notify.EventNeedsHuman, ""); n != 0 || len(successorKept(notifier, id)) != 1 || movedToAPerson(trail(t, st, id)) != "" {
+				t.Fatalf("%d handovers, %d notices; want one notice%s", n, len(successorKept(notifier, id)), dump(trail(t, st, id)))
+			}
+		})
+	}
+}
+
 // The filter finds an ended incident whose notice waits, by the derived
 // column, until the notice is sent.
 func TestWaitingNoticeIsListed(t *testing.T) {
