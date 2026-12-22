@@ -1054,7 +1054,7 @@ func (c *Controller) successorCleanupFailed(ctx context.Context, inc *types.Inci
 		rec.State = maps.Clone(leaving.Successor.State)
 	}
 	rec.Reason = successorRetryReason
-	detail := err.Error()
+	detail := stepFailureDetail(err)
 	if serr := c.saveSuccessorDetail(ctx, inc, rec, "successor-retrying", fmt.Sprintf("operation %s: %s", rec.Operation, rec.Reason), &detail); serr != nil {
 		return serr
 	}

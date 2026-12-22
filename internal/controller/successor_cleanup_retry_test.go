@@ -115,14 +115,13 @@ func retryRecords(entries []*types.AuditEntry) int {
 	return n
 }
 
-// cloudAnswerOnlyInDetails fails when the cloud's error is in the record or
-// in a result of the trail: only a record's detail, which the API withholds
-// from ordinary readers, keeps it.
-func cloudAnswerOnlyInDetails(t *testing.T, inc *types.Incident, entries []*types.AuditEntry) {
+// cloudAnswerOnlyInTheLog fails when the cloud's error is in the record or
+// anywhere in the trail, the withheld details included.
+func cloudAnswerOnlyInTheLog(t *testing.T, inc *types.Incident, entries []*types.AuditEntry) {
 	t.Helper()
 	text := inc.Successor.Reason
 	for _, e := range entries {
-		text += "\n" + e.Result
+		text += "\n" + e.Result + " " + fmt.Sprint(e.Params)
 	}
 	if strings.Contains(text, "i-0secret") || strings.Contains(text, "UnauthorizedOperation") {
 		t.Fatalf("the cloud's answer is in the incident: %s", text)
@@ -156,7 +155,7 @@ func TestCancelledReplacementOnGKERetriesFailedReads(t *testing.T) {
 		} else if !inc.Successor.CleanupFailedAt.Equal(since) {
 			t.Fatalf("the clock moved from %s to %s", since, inc.Successor.CleanupFailedAt)
 		}
-		cloudAnswerOnlyInDetails(t, inc, trail(t, st, id))
+		cloudAnswerOnlyInTheLog(t, inc, trail(t, st, id))
 	}
 	if n := retryRecords(trail(t, st, id)); n != 1 {
 		t.Fatalf("%d records of the retry, want one%s", n, dump(trail(t, st, id)))
@@ -201,7 +200,7 @@ func TestCancelledReplacementOnGKEEndsWithAnOperatorAtTheLimit(t *testing.T) {
 			if s := inc.Successor; inc.State != types.StateNeedsHuman || s.Outcome != types.SuccessorHandedOver || s.Reason != tc.want(id) {
 				t.Fatalf("state = %s, successor %+v; want it with a person, saying %q", inc.State, s, tc.want(id))
 			}
-			cloudAnswerOnlyInDetails(t, inc, trail(t, st, id))
+			cloudAnswerOnlyInTheLog(t, inc, trail(t, st, id))
 			if len(p.released) != 0 || p.cordonedNode(successorNodeName) {
 				t.Fatalf("released %d, cordoned %t; want the new node left as it was", len(p.released), p.cordonedNode(successorNodeName))
 			}
