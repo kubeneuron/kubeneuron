@@ -236,7 +236,7 @@ func (c *Controller) removeFinishedSuccessorTag(ctx context.Context, l *leftMark
 		return false
 	}
 	rec := owner.Successor
-	if rec == nil || rec.Outcome != types.SuccessorHandedOver || rec.DeleteIntentAt == nil || poolmarker.SuccessorToken(rec.Operation) != m.Successor {
+	if owned, _ := ownsMarker(owner, m); !owned || rec.Outcome != types.SuccessorHandedOver || rec.DeleteIntentAt == nil {
 		return false
 	}
 	plat, ok := c.platform.(platform.SuccessorDeleteRecorder)
@@ -340,7 +340,9 @@ func (c *Controller) markerOwner(ctx context.Context, m poolmarker.Marker) (*typ
 func ownsMarker(inc *types.Incident, m poolmarker.Marker) (owned, open bool) {
 	if m.Successor != "" {
 		s := inc.Successor
-		return s != nil && poolmarker.SuccessorToken(s.Operation) == m.Successor, s.Open()
+		// A tag copied to another pool cannot authorise a write to the saved pool.
+		return s != nil && s.Pool != "" && strings.EqualFold(s.Pool, m.Pool) &&
+			poolmarker.SuccessorToken(s.Operation) == m.Successor, s.Open()
 	}
 	r := inc.RemoveFirst
 	return r != nil && strings.EqualFold(r.Pool, m.Pool) && strings.EqualFold(r.State[stateMarker], m.Value), r.Open()

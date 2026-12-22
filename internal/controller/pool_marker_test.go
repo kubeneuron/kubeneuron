@@ -565,3 +565,39 @@ func TestALeftTagStaysUnlessItsAddFirstFinished(t *testing.T) {
 		})
 	}
 }
+
+func TestSuccessorTagBelongsOnlyToItsPool(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		t.Run(fmt.Sprintf("running=%t", running), func(t *testing.T) {
+			p := newSuccessorPlatform()
+			c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+			original := leftTag(t, st, false, true)
+			recordDelete(t, st, func(s *types.SuccessorRecord) {
+				if running {
+					s.Outcome = ""
+				}
+			})
+			p.observe = func() (addfirst.Observation, error) { return addfirst.Settled, nil }
+			copied := original
+			copied.Pool = "infer"
+			p.markers = []poolmarker.Marker{copied}
+			before := len(trail(t, st, "old"))
+			for range 2 {
+				for _, pool := range []string{"train", "TRAIN"} {
+					original.Pool = pool
+					owner, open, err := c.markerOwner(t.Context(), original)
+					if err != nil || owner == nil || owner.ID != "old" || open != running {
+						t.Fatalf("original pool %q: owner %v, open %t, err %v", pool, owner, open, err)
+					}
+				}
+				mark, err := c.poolMarking(t.Context(), cloud.NodeIdentity{Node: "n1"})
+				if err != nil || mark.running != nil || mark.left == nil || mark.left.marker != copied || mark.left.owner != nil {
+					t.Fatalf("copied tag must stay unowned: %+v, err %v", mark, err)
+				}
+			}
+			if p.finishes() != 0 || !slices.Equal(p.poolTags(), []poolmarker.Marker{copied}) || len(trail(t, st, "old")) != before {
+				t.Fatalf("copied tag triggered cleanup: finishes %d, tags %+v%s", p.finishes(), p.poolTags(), dump(trail(t, st, "old")))
+			}
+		})
+	}
+}
