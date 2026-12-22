@@ -28,12 +28,13 @@ import (
 // answer was lost. Nothing is written into Google Cloud to mark the
 // operation.
 const (
-	stateGroup     = "group"
-	stateSize      = "size"
-	stateMembers   = "members"
-	stateSeen      = "seen"
-	stateOperation = "operation"
-	stateLeaving   = "leaving"
+	stateGroup              = "group"
+	stateSize               = "size"
+	stateMembers            = "members"
+	stateSeen               = "seen"
+	stateOperation          = "operation"
+	stateResizeAcknowledged = "resize_acknowledged"
+	stateLeaving            = "leaving"
 )
 
 var (
@@ -181,6 +182,11 @@ func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor) (clo
 		return s, err
 	}
 	s.Phase, s.State = cloud.SuccessorRequested, withState(s.State, stateOperation, name)
+	// A retry can also save an operation by matching its time. Only a
+	// direct answer identifies the running resize we can safely cancel.
+	if name != "" {
+		s.State[stateResizeAcknowledged] = "true"
+	}
 	return s, nil
 }
 
@@ -267,9 +273,9 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	}
 	recordedResize := s.State[stateOperation]
 	savedResize := recordedResize
-	// A previous observation of a departing or newly running member can
-	// have saved an inferred resize. Never exempt it on the next pass.
-	if s.State[stateLeaving] != "" || s.Phase == cloud.SuccessorCreated {
+	// A recovered name or a record from an older controller does not
+	// prove that the resize was ours.
+	if s.State[stateResizeAcknowledged] != "true" || s.State[stateLeaving] != "" || s.Phase == cloud.SuccessorCreated {
 		savedResize = ""
 	}
 	mine, err := p.ownResize(s, ops)

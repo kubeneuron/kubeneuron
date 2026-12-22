@@ -183,3 +183,22 @@ func TestAddFirstPoolOperationBeforeEitherDelete(t *testing.T) {
 		})
 	}
 }
+
+// Replaying the request can recover an operation name by time alone. That
+// is enough to avoid a second grow, but not to cancel the running one.
+func TestAddFirstRecoveredResizeDoesNotAuthorizeAStockoutDelete(t *testing.T) {
+	f := newFakeGKE(3)
+	f.createErrors = []string{"ZONE_RESOURCE_POOL_EXHAUSTED"}
+	p := testProvider(f)
+	plan := prepare(t, p, newOperation(), cloud.SuccessorPlanned)
+	if _, err := f.SetPoolSize(t.Context(), testPool, 4); err != nil {
+		t.Fatal(err)
+	}
+	f.ops[0].Status = "RUNNING"
+	f.calls = nil
+	recovered := prepare(t, testProvider(f), plan, cloud.SuccessorRequested)
+	if recovered.State[stateOperation] == "" {
+		t.Fatal("expected the resize name to be recovered")
+	}
+	checkReleaseRefusal(t, f, testProvider(f).ReleaseSuccessor(t.Context(), recovered), false)
+}
