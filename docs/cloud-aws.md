@@ -97,6 +97,24 @@ Add-first runs one more instance of the group's instance type until the old
 one is terminated. The account's EC2 quota for that instance type must cover
 it.
 
+Right before the terminate call for the old instance KubeNeuron reads the
+node group and the node group's update history again. It sends the call only
+when the node group is `ACTIVE`, when it and its Auto Scaling group are
+still the ones of the plan, and when the update history shows no update in
+progress; an update that has ended does not stop the call. When one of these
+does not hold, or when KubeNeuron cannot read or interpret one of the
+answers, it sends no terminate call on that pass, for the old instance or
+the new one. Unless an earlier pass had already recorded a delete of this
+instance, the replacement then ends with the outcome `needs-operator`: the
+incident and, where a channel is set up, its notification say that
+KubeNeuron could not confirm that the node pool was ready for the delete of
+the old machine and that it sent no delete, and the failed step's result is
+`step failed: the node pool could not be confirmed ready for the delete of
+the old machine, and no delete was sent`. The controller log says why. The
+reads and the terminate call are separate requests: an update that starts
+between them is not seen. This check was run in unit tests with a stand-in
+for AWS, not on a cluster or on AWS.
+
 When the Auto Scaling group no longer lists the old instance and KubeNeuron has sent no terminate call for it, the step result says so and says that KubeNeuron did not terminate it. When Amazon EC2 Auto Scaling denies the terminate call and the group then no longer lists the instance, the result says that. These two results are written only when the step itself ends the replacement. When the replacement ends on a later pass or is left to an operator because of the old instance, the step has no such result. It is held with `the removal of the original machine is not confirmed yet`, unless the controller stopped before it could write that. While the workflow store refuses to save a hand-over to an operator, it can be held with `the hand-over of the replacement to an operator is not saved yet` instead. Check that the controller's role allows `autoscaling:TerminateInstanceInAutoScalingGroup`. An instance that was detached from the Auto Scaling group can still run and be billed. When the group no longer lists the old instance, KubeNeuron reads the instance from EC2 before it ends the replacement. It ends the replacement as replaced without this read only right after Amazon EC2 Auto Scaling accepted KubeNeuron's terminate call for the instance. When EC2 shows the instance as shutting down or terminated, or answers that it has no instance with that ID, the replacement ends as replaced. In any other state the replacement is left to an operator with the outcome `needs-operator`. When KubeNeuron cannot read the instance from EC2, it tries again, and after it has tried for up to an hour the replacement is left to an operator the same way. The hand-over says that the old machine may still be running and billed and that the new node was kept. When a replacement is cancelled after the new node was added, the hand-over says that the old machine was deleted only after KubeNeuron has read the instance from EC2 once and EC2 showed it as shutting down or terminated, or answered that it has no instance with that ID. When that read shows any other state, or fails, the hand-over says that instead, at once and without the tries of up to an hour. `kubeneuronctl incidents show`, the panel and, where a channel is set up, the notification carry the hand-over. KubeNeuron does not terminate the old instance. Find it in EC2, terminate it if nothing needs it, and then run the command the hand-over prints. After a terminate call that ended with an error, when the group has the planned members right after the call and EC2 then shows the old instance as shutting down or terminated, or answers that it has no instance with that ID, the result says `removed the instance behind <node>` only when KubeNeuron has on record that Amazon EC2 Auto Scaling accepted a terminate call for the instance. Otherwise it says `the instance behind <node> is gone from its pool, and KubeNeuron has no confirmation that its own delete removed it`.
 
 ## Give the controller an AWS role
@@ -288,13 +306,47 @@ incident's "every minute" text, for up to ten minutes after it cleared.
 ## When cleanup needs an operator
 
 AWS bills the additional instance while it exists. If the operation is
-abandoned after the successor was created, KubeNeuron confirms the
-successor and terminates it itself. Otherwise, for example when the launch
+abandoned after the successor was created, KubeNeuron confirms the successor
+and terminates it itself. Before that terminate call it reads the node group
+and the node group's update history again. When one of these reads fails or is
+throttled, when the node group is `UPDATING`, or when an update is in
+progress, it sends no terminate call on that pass and reads again on a later
+one. When the node group is in any other status that is not `ACTIVE`, when it
+or its Auto Scaling group is no longer the one of the plan, or when KubeNeuron
+cannot interpret the update history (an update status it does not know, a list
+it cannot use, an update with no creation time or with one in the future), it
+sends no terminate call and hands the replacement to an operator at once.
+Otherwise, for example when the launch
 failed, the termination was denied or the old instance is already gone or
 terminating, the group can retain the extra capacity until an operator
 intervenes.
 A failed launch can also leave desired capacity elevated, allowing a later
 launch when capacity becomes available.
+
+An instance can leave its Auto Scaling group and keep running, for example
+when it is detached. When the group is back at its planned members and size
+and no longer lists the instance KubeNeuron added, and the ID KubeNeuron
+saved for that instance is one it can use, KubeNeuron reads the instance in
+Amazon EC2. When EC2 answers that it has no instance with that ID, or shows
+it as shutting down or terminated, the clean-up is done. When EC2 shows it
+in any other state, or the read fails, KubeNeuron terminates nothing and
+hands the replacement to an operator at once: the hand-over says that the
+new machine is leaving the pool or has left it, that KubeNeuron could not
+confirm that it is deleted, and that it may still be running and billed.
+When the saved ID is not an instance ID KubeNeuron can use, or is the ID of
+one of the planned instances, KubeNeuron reads nothing in EC2 and hands the
+replacement over with the text that says it could not confirm that the
+replacement node was removed. When KubeNeuron never identified a new
+instance, there is no instance ID to read. While the scaling update that
+KubeNeuron requested is still in progress, KubeNeuron waits and reads again.
+When that update has succeeded or failed and the group is back at its
+planned members and size, the hand-over says that KubeNeuron planned to add
+a replacement machine but could not identify one, that the pool is back at
+its planned size, and that a machine outside the pool can still be running
+and billed. Look in Amazon EC2 for an instance that was launched for this
+group and is not in it, terminate it if nothing needs it, and then run the
+command the hand-over prints. The same hand-over can come when no instance
+was launched, for example after a lack of capacity.
 
 When cleanup requests operator attention, inspect the saved group identities,
 the EKS update and the Auto Scaling activity history. Compare current membership

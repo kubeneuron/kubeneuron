@@ -141,7 +141,22 @@ The phases are those of [Add-first replacement](playbook-authoring.md#add-first-
    such record for a delete request that the cloud accepted before the upgrade.
    When an earlier pass had already recorded a delete of this machine, the
    incident does not say that the pool had changed. When the read of the group
-   before the delete fails, KubeNeuron sends no delete on that pass. The read
+   before the delete fails, KubeNeuron sends no delete on that pass. After the
+   group KubeNeuron reads the operations that GKE lists. An operation that is
+   done, or that belongs to another cluster or another node pool, does not
+   stop the delete. An unfinished operation that can change this node pool
+   does: a resize, a repair or an upgrade of the node pool, for example, or an
+   operation on the whole cluster. So does a list that KubeNeuron cannot read,
+   and an unfinished operation in it that KubeNeuron cannot interpret.
+   KubeNeuron then sends no delete on that pass, for the old machine or the
+   new one. Unless an earlier pass had already recorded a delete of this
+   machine, the replacement then ends with the outcome `needs-operator`: the
+   incident and, where a channel is set up, its notification say that
+   KubeNeuron could not confirm that the node pool was ready for the delete of
+   the old machine and that it sent no delete, and the failed step's result is
+   `step failed: the node pool could not be confirmed ready for the delete of
+   the old machine, and no delete was sent`. They do not say that the pool had
+   changed; the controller log says why. The read
    and the delete are separate requests: a change between them can still leave
    the pool a node short. This check was run in unit tests with a simulated
    Google Cloud, not on a cluster or on Google Cloud. When the instance group
@@ -177,31 +192,53 @@ The phases are those of [Add-first replacement](playbook-authoring.md#add-first-
 When the replacement is abandoned, KubeNeuron deletes only the successor (if
 nothing but DaemonSet and static (mirror) pods runs on it), by name, whether
 it runs or is still being created: a zone out of GPUs keeps retrying the new
-member until it is deleted. With no new member listed yet while the resize is still running, or
-when the pool holds members it cannot account for, it changes nothing: that
-needs an operator. A delete whose result is unknown also needs an operator,
+member until it is deleted. When the pool holds members it cannot account for,
+it changes nothing: that needs an operator. With no new member listed yet
+while the resize is still running, it changes nothing either. When it has the
+ID of that resize on record and GKE shows it as a running resize of this pool
+with a start time, it reads again on a later pass; when the read of that
+resize fails, it reads again as well. When GKE shows it as running without a
+start time, that needs an operator. When it has no ID on record and only now
+finds a running resize that did not begin more than a minute before its
+recorded request, it cannot tell whose resize that is, and that needs an
+operator. A delete whose result is unknown also needs an operator,
 and the successor is kept.
 
 Before the delete of the successor KubeNeuron reads the pool in full on each
 pass: the instance group's members, its size and the operations GKE lists. It
 sends the delete only when the group lists every machine it had at the plan,
 none of them being deleted or abandoned, and the successor as the one machine
-more, at the planned size plus one. When the successor has a Node, KubeNeuron
+more, at the planned size plus one. GKE must also list no other unfinished
+operation that can change this node pool, such as a resize, a repair or an
+upgrade. There is one exception: KubeNeuron's own resize can still be running
+while KubeNeuron deletes a successor that is still being created and has never
+run, and only when GKE returned the ID of that resize in its answer to
+KubeNeuron's request and KubeNeuron has not already recorded that machine as
+created or as leaving. When the successor has a Node, KubeNeuron
 first cordons it and reads its pods; when a pod other than a DaemonSet pod, a
 static (mirror) pod or a finished pod is on it, KubeNeuron sends no delete,
 releases its own cordon and hands the replacement to an operator. A successor
 that is still being created is deleted without this look. When a read shows the
 pool otherwise than planned, for example a planned machine missing or leaving,
-another size, a new machine other than the recorded one, or GKE's resize still
-running with no new machine listed, KubeNeuron deletes nothing and hands the
-replacement to an operator at once. When a read of the pool, of the successor's
-Node or of its pods fails, KubeNeuron deletes nothing on that pass and reads
-again on the next ones. When the group is already deleting or abandoning the
+another size, or a new machine other than the recorded one, KubeNeuron deletes
+nothing and hands the replacement to an operator at once. It does the same
+when, before the delete of the successor, GKE lists an unfinished operation
+that KubeNeuron cannot place in another cluster or node pool and that has no
+name, type, target or start time, a start time more than a minute ahead of
+KubeNeuron's clock, or a status that KubeNeuron does not know, and when the
+resize it has on record is not a resize of this node pool. When a read of the
+pool, of the successor's Node or of its pods fails, or when the pool is as the
+delete requires and GKE lists another operation that is running, pending or
+aborting and can change this node pool, KubeNeuron deletes nothing on that
+pass and reads again on the next ones. When the group is already deleting or
+abandoning the
 successor, KubeNeuron sends no delete and reads again. These repeats have a
-limit of one hour: the hour starts at the first pass that failed or that found
-the successor leaving, a pass that succeeds in between does not start it again,
-and the first pass that fails after the hour hands the replacement to an
-operator. A cordon that KubeNeuron cannot set on the successor's Node, or
+limit of one hour: the hour starts at the first such pass that KubeNeuron
+saved (a read that failed, such an operation found, or the successor found
+leaving), a pass that succeeds in between does not start it again, and the
+first such pass an hour or more after it hands the replacement to an operator;
+a pass that succeeds after the hour can still finish the clean-up. A cordon
+that KubeNeuron cannot set on the successor's Node, or
 cannot release, is tried again and does not count towards the hour. When the
 successor has left its group, KubeNeuron reads the machine in Compute Engine:
 when it is not found, the clean-up is done; when it is stopping, or the read
@@ -211,10 +248,29 @@ the hour for a successor that is still leaving its group, or that has left it
 and is stopping or could not be read, says that the new machine is leaving the
 pool or has left it, that KubeNeuron could not confirm that it is deleted, and
 that it may still be running and billed. Find it in Compute Engine, delete it
-if nothing needs it, and then run the command the hand-over prints. A new
-machine that KubeNeuron never saw in the group and that the group abandoned is
-not found when the pool is back at its planned size: there is no name to look
-for. The reads and the delete are separate requests: a change between them can
+if nothing needs it, and then run the command the hand-over prints. When
+KubeNeuron recorded a request for a new machine and has no saved name of one,
+there is no name to look for. With no resize ID on record either, it looks at
+the resizes of the pool that GKE lists and that were not there at the plan.
+When there is exactly one and it began more than a minute before the recorded
+request (the minute allows for the clocks), KubeNeuron takes that resize as
+not its own, and the clean-up ends as done; more than one needs an operator.
+When the pool is back at its planned size with exactly the planned machines,
+there are cases in which KubeNeuron cannot tell whether a machine was created
+and then abandoned by the group: the resize it has on record is done or is no
+longer listed by GKE, also while another resize runs; or it has no resize ID
+on record and finds no new resize, or the one it finds has no start time.
+KubeNeuron then sends no delete and hands the clean-up to an operator. That
+hand-over says that KubeNeuron planned to add a replacement machine but could
+not identify one, that the pool is back at its planned size, and that a
+machine outside the pool can still be running and billed. Look in Compute
+Engine for a machine that was created for this pool and is not in it, delete
+it if nothing needs it, and then run the command the hand-over prints. The
+same hand-over can come when no machine is running outside the pool: for
+example after a lack of capacity, after a request whose answer did not arrive,
+or when the controller stopped before it sent the request or right after it
+deleted a new machine that had never run. The reads and the delete are
+separate requests: a change between them can
 still leave the pool a node short. This clean-up was run in unit tests with a
 simulated Google Cloud, not on a cluster or on Google Cloud.
 
