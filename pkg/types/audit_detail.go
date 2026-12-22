@@ -152,7 +152,7 @@ func WithholdRecordDetails(inc *Incident) *Incident {
 	if inc == nil {
 		return nil
 	}
-	keys := [...]string{"aks_members"}
+	keys := [...]string{"aks_members", "members"}
 	hasMembers := func(state map[string]string) bool {
 		for _, key := range keys {
 			if _, ok := state[key]; ok {
