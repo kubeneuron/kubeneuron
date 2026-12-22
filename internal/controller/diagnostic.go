@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
+	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -18,7 +19,8 @@ import (
 // hands the incident to a person instead, whichever way it is known:
 //
 //   - before the step is sent, a fresh NVIDIA report from the node says DCGM
-//     does not answer the agent (dcgmDiagnosticUnavailable);
+//     does not answer the agent, or that the agent's DCGM client did not
+//     start (dcgmDiagnosticUnavailable);
 //   - after it was sent, the agent refused it because it has no DCGM client
 //     (diagnosticNeverStarted).
 //
@@ -38,26 +40,27 @@ func runsDCGMDiagnostic(step *playbook.Step) bool {
 
 // dcgmDiagnosticUnavailable reports whether a fresh NVIDIA report from the
 // incident's node says DCGM does not answer the agent, so a RunDiag step sent
-// there could not start. Agents of earlier releases give these reasons too,
-// so this also covers an agent that predates the refusal code.
-func (c *Controller) dcgmDiagnosticUnavailable(ctx context.Context, inc *types.Incident, step *playbook.Step) bool {
+// there could not start, and whether it says the agent's DCGM client did not
+// start. Earlier agents give only the generic reason.
+func (c *Controller) dcgmDiagnosticUnavailable(ctx context.Context, inc *types.Incident, step *playbook.Step) (unavailable, clientNotStarted bool) {
 	if !runsDCGMDiagnostic(step) || c.simulating(ctx, inc) {
-		return false
+		return false, false
 	}
 	reports, ok := c.store.(store.AcceleratorReportStore)
 	if !ok {
-		return false
+		return false, false
 	}
 	report, err := reports.GetAcceleratorReport(ctx, inc.Target.Node, types.AcceleratorVendorNVIDIA)
 	if err != nil || report == nil || time.Since(report.ObservedAt) > verifyEvidenceMaxAge {
-		return false
+		return false, false
 	}
 	for _, reason := range report.ReadinessReasons {
 		if types.DCGMNotAvailable(reason) {
-			return true
+			unavailable = true
+			clientNotStarted = clientNotStarted || types.DCGMClientNotStarted(reason)
 		}
 	}
-	return false
+	return unavailable, clientNotStarted
 }
 
 // diagnosticNeverStarted reports whether a failed RunDiag step was refused by
@@ -84,6 +87,19 @@ func dcgmDiagnosticHandover(inc *types.Incident, what, cause string) handover {
 			"and whether earlier steps of this incident left the node cordoned or drained. " +
 			"Then set spec.agent.hostTooling.dcgmiPath to that client " +
 			"(and spec.agent.hostTooling.dcgmEndpoint, if the agent reaches the engine through a Service) and run",
+		Command:     resolveCommand(inc.ID),
+		auditParams: map[string]string{"cause": cause},
+	}
+}
+
+// dcgmClientHandover hands over an incident whose DCGM diagnostic cannot
+// start because the agent's DCGM client did not start. The client's error
+// stays in the agent log.
+func dcgmClientHandover(inc *types.Incident, what, cause string) handover {
+	return handover{
+		What: what,
+		Check: decision.DCGMClientCheck + " Check also whether earlier steps of this incident left the node cordoned or drained. " +
+			"After you fix it, run",
 		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"cause": cause},
 	}

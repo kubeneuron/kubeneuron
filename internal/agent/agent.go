@@ -2153,11 +2153,15 @@ func (a *Agent) nvidiaAcceleratorReportWithProfile(ctx context.Context, profile 
 		if probeErr != nil {
 			dcgmUnavailable = true
 			reason := types.ReasonDCGMVersionProbeFailed
-			if errors.Is(probeErr, fs.ErrNotExist) || errors.Is(probeErr, exec.ErrNotFound) {
+			switch {
+			case dcgmClientStartFailed(probeErr):
+				reason = types.ReasonDCGMVersionClientNotStarted
+			case errors.Is(probeErr, fs.ErrNotExist) || errors.Is(probeErr, exec.ErrNotFound):
 				// No dcgmi in the agent's container says nothing of DCGM
 				// elsewhere on the node.
 				reason = types.ReasonDCGMNotAvailable
-			} else {
+			}
+			if reason != types.ReasonDCGMNotAvailable {
 				a.log.Warn("DCGM runtime version probe failed", "err", probeErr)
 			}
 			snapshot.Reasons = append(snapshot.Reasons, reason)
@@ -2166,7 +2170,11 @@ func (a *Agent) nvidiaAcceleratorReportWithProfile(ctx context.Context, profile 
 			if discoveryErr != nil {
 				dcgmUnavailable = true
 				a.log.Warn("DCGM discovery probe failed", "err", discoveryErr)
-				snapshot.Reasons = append(snapshot.Reasons, types.ReasonDCGMDiscoveryProbeFailed)
+				reason := types.ReasonDCGMDiscoveryProbeFailed
+				if dcgmClientStartFailed(discoveryErr) {
+					reason = types.ReasonDCGMDiscoveryClientNotStarted
+				}
+				snapshot.Reasons = append(snapshot.Reasons, reason)
 			} else if gpuCount != len(snapshot.Inventory.Devices) {
 				snapshot.Reasons = append(snapshot.Reasons,
 					fmt.Sprintf("DCGM discovery found %d GPUs, nvidia-smi inventory found %d", gpuCount, len(snapshot.Inventory.Devices)))
@@ -2252,6 +2260,26 @@ func (a *Agent) nvidiaAcceleratorReportWithProfile(ctx context.Context, profile 
 		return types.AgentAcceleratorReport{}, fmt.Errorf("invalid NVIDIA accelerator report: %w", err)
 	}
 	return report, nil
+}
+
+// dcgmClientStartFailed distinguishes exec and loader failures from a
+// failed request. Never parse the client's output to make this decision.
+func dcgmClientStartFailed(err error) bool {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode() == 126 || exit.ExitCode() == 127
+	}
+	var path *fs.PathError
+	if errors.As(err, &path) {
+		if !errors.Is(path, fs.ErrNotExist) {
+			return true
+		}
+		// A missing interpreter also makes exec return ENOENT.
+		_, statErr := os.Stat(path.Path)
+		return statErr == nil
+	}
+	var lookup *exec.Error
+	return errors.As(err, &lookup) && !errors.Is(err, exec.ErrNotFound)
 }
 
 // dcgmDiscovery runs DCGM's discovery once: through the persistence mode

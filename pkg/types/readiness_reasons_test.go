@@ -64,3 +64,12 @@ func TestNormalizeReadinessReasonsDropsTheCause(t *testing.T) {
 		t.Fatal("NoDCGMClient() = true; a probe that failed is a client DCGM does not answer")
 	}
 }
+
+func TestNormalizeClientStartupReasons(t *testing.T) {
+	reasons := []string{ReasonDCGMVersionClientNotStarted, ReasonDCGMDiscoveryClientNotStarted, ReasonDCGMVersionClientNotStarted + " serial-123", ReasonDCGMDiscoveryClientNotStarted + " serial-123"}
+	NormalizeReadinessReasons(reasons)
+	want := []string{ReasonDCGMVersionClientNotStarted, ReasonDCGMDiscoveryClientNotStarted, ReasonDCGMVersionProbeFailed, ReasonDCGMDiscoveryProbeFailed}
+	if !slices.Equal(reasons, want) {
+		t.Fatalf("normalized = %q, want %q", reasons, want)
+	}
+}

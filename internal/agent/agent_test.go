@@ -1182,9 +1182,8 @@ func TestNVIDIAAcceleratorReportRequiresRuntimeAttestation(t *testing.T) {
 		t.Fatalf("mismatched discovery report = %+v, want degraded inventory mismatch", report)
 	}
 	// No dcgmi in the agent's container is said in words, which reads as no
-	// DCGM client; it says nothing of DCGM elsewhere on the node. Any other
-	// failure reads as a client DCGM does not answer: the report says the
-	// probe failed, and the agent log has the probe's text.
+	// DCGM client; it says nothing of DCGM elsewhere on the node. A startup
+	// failure is distinct from both that and a failed request.
 	_, missing := exec.Command("/nonexistent/dcgmi", "--version").Output()
 	const marker = "dependency-marker-7f3a"
 	var logs bytes.Buffer
@@ -1195,8 +1194,13 @@ func TestNVIDIAAcceleratorReportRequiresRuntimeAttestation(t *testing.T) {
 		noClient bool
 	}{
 		{fmt.Errorf("dcgmi --version: %w", missing), "DCGM is not available to the agent; device health is not checked", true},
+		{fmt.Errorf("%w: %s", exec.Command("/bin/sh", "-c", "exit 127").Run(), marker), types.ReasonDCGMVersionClientNotStarted, false},
+		{exec.Command("/bin/sh", "-c", "exit 126").Run(), types.ReasonDCGMVersionClientNotStarted, false},
+		{exec.Command("/bin/sh", "-c", "exit 1").Run(), types.ReasonDCGMVersionProbeFailed, false},
+		{&os.PathError{Op: "fork/exec", Path: "dcgmi", Err: os.ErrPermission}, types.ReasonDCGMVersionClientNotStarted, false},
 		{errors.New("no host engine " + marker), types.ReasonDCGMVersionProbeFailed, false},
 	} {
+		logs.Reset()
 		a.nvidia.runtimeProber = staticRuntimeVersionProber{err: tc.err}
 		report, err = a.nvidiaAcceleratorReport(context.Background())
 		if err != nil {
@@ -1211,9 +1215,14 @@ func TestNVIDIAAcceleratorReportRequiresRuntimeAttestation(t *testing.T) {
 		if got := types.NoDCGMClient(report.ReadinessReasons); got != tc.noClient {
 			t.Fatalf("NoDCGMClient(%q) = %v, want %v", report.ReadinessReasons, got, tc.noClient)
 		}
+		if strings.Contains(tc.err.Error(), marker) && !strings.Contains(logs.String(), marker) {
+			t.Fatalf("agent log = %s, want the probe's text", logs.String())
+		}
 	}
-	if !strings.Contains(logs.String(), marker) {
-		t.Fatalf("agent log = %s, want the probe's text", logs.String())
+	a.nvidia.runtimeProber = failedDiscovery{staticRuntimeVersionProber{version: "gpu-operator-v24.9.2"}}
+	report, err = a.nvidiaAcceleratorReport(context.Background())
+	if err != nil || !slices.Contains(report.ReadinessReasons, types.ReasonDCGMDiscoveryClientNotStarted) {
+		t.Fatalf("discovery start failure = %v, %v", report.ReadinessReasons, err)
 	}
 	a.nvidia.runtimeProber = staticRuntimeVersionProber{version: "dcgm-9.9", gpus: 1}
 	report, err = a.nvidiaAcceleratorReport(context.Background())
@@ -2353,4 +2362,20 @@ func TestNVIDIAReportReusesThePersistenceModeReading(t *testing.T) {
 	}
 	a.nvidia.runtimeProber = prober
 	report("failed read is reused too", "", "discovery")
+}
+
+type failedDiscovery struct{ staticRuntimeVersionProber }
+
+func (failedDiscovery) GPUCount(context.Context) (int, error) {
+	return 0, &os.PathError{Op: "fork/exec", Path: "dcgmi", Err: os.ErrPermission}
+}
+
+func TestDCGMMissingInterpreter(t *testing.T) {
+	client := t.TempDir() + "/dcgmi"
+	if err := os.WriteFile(client, []byte("#!/nonexistent/loader\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command(client).Run(); !dcgmClientStartFailed(err) {
+		t.Fatalf("existing client with absent interpreter: %v", err)
+	}
 }

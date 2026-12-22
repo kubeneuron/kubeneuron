@@ -1408,9 +1408,16 @@ func runtimeExplanation(s Snapshot) string {
 	return runtimeCausesExplanation(s)
 }
 
+// DCGMClientCheck is shared by readiness and diagnostic handover.
+const DCGMClientCheck = "Check that spec.agent.hostTooling.dcgmiPath names a dcgmi client that runs on this node, " +
+	"and that every library it loads is in a directory listed in spec.agent.hostTooling.libDirs. Check the agent log for the probe error."
+
 // runtimeCausesExplanation names the causes the report gives for a runtime
 // that is not confirmed and what to check.
 func runtimeCausesExplanation(s Snapshot) string {
+	if s.Report != nil && slices.ContainsFunc(s.Report.ReadinessReasons, types.DCGMClientNotStarted) {
+		return fmt.Sprintf("the agent could not confirm the GPU runtime on this node: %s. %s", notReadyCauses(s.Report), DCGMClientCheck)
+	}
 	return fmt.Sprintf("the agent could not confirm the GPU runtime on this node: %s. "+
 		"Check that the driver and DCGM on the node are the ones the node's AcceleratorRuntimeProfile names, then run kubeneuronctl health %s",
 		notReadyCauses(s.Report), s.Node.Name)
@@ -1531,9 +1538,12 @@ func notReadyCauses(report *types.AgentAcceleratorReport) string {
 	if report.Readiness == types.AcceleratorReadinessNotReady {
 		add("the agent reports the runtime not ready")
 	}
+	startFailed := slices.ContainsFunc(report.ReadinessReasons, types.DCGMClientNotStarted)
 	noClient := types.NoDCGMClient(report.ReadinessReasons)
 	for _, reason := range report.ReadinessReasons {
 		switch {
+		case startFailed && (types.DCGMNotAvailable(reason) || reason == types.ReasonRuntimeNotAttested):
+			add("the agent's DCGM client did not start")
 		case types.DCGMNotAvailable(reason) && noClient:
 			add("the agent has no DCGM client")
 		case types.DCGMNotAvailable(reason):

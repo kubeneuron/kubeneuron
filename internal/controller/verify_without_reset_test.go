@@ -54,6 +54,9 @@ func TestVerifiedWithoutReset(t *testing.T) {
 		{"and DCGM does not answer", func(r *types.AgentAcceleratorReport) {
 			r.ReadinessReasons = append(r.ReadinessReasons, types.ReasonPrefixDCGMVersionProbe+"no host engine")
 		}, verifiedWithoutResetDCGMDepth},
+		{"and the agent's DCGM client did not start", func(r *types.AgentAcceleratorReport) {
+			r.ReadinessReasons = append(r.ReadinessReasons, types.ReasonDCGMDiscoveryClientNotStarted)
+		}, verifiedWithoutResetNotStartedDepth},
 		{"and DCGM discovery fails", func(r *types.AgentAcceleratorReport) {
 			r.ReadinessReasons = append(r.ReadinessReasons, types.ReasonPrefixDCGMDiscoveryProbe+"timed out")
 		}, verifiedWithoutResetDCGMDepth},

@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -41,7 +43,8 @@ func (r *KubeNeuronReconciler) agentsNotAvailable(ctx context.Context, agents *a
 	if err != nil {
 		return plain
 	}
-	var restarting, notReady []agentPod
+	now := time.Now()
+	var restarting, notReady, starting []agentPod
 	for i := range pods {
 		pod := &pods[i]
 		if pod.DeletionTimestamp != nil || podConditionReady(pod) {
@@ -50,6 +53,8 @@ func (r *KubeNeuronReconciler) agentsNotAvailable(ctx context.Context, agents *a
 		found := agentPod{node: agentPodNode(pod), pod: pod.Name}
 		if podRestarted(pod) {
 			restarting = append(restarting, found)
+		} else if agentPodStarting(pod, now) {
+			starting = append(starting, found)
 		} else {
 			notReady = append(notReady, found)
 		}
@@ -74,10 +79,79 @@ func (r *KubeNeuronReconciler) agentsNotAvailable(ctx context.Context, agents *a
 	case len(notReady) > 0:
 		return agentsOnNodes(notReady, "is not ready", "are not ready") +
 			". To see why: kubectl -n " + agents.Namespace + " describe pod " + notReady[0].pod
+	case len(starting) > 0:
+		byNode(starting)
+		return agentsOnNodes(starting, "is starting", "are starting") +
+			". To see progress: kubectl -n " + agents.Namespace + " get pods -l " + labels.Set(agents.Spec.Selector.MatchLabels).String() + " -o wide"
 	case updated < desired:
 		return fmt.Sprintf("the agent update is in progress: %d of %d agents run the new version", updated, desired)
 	}
 	return plain
+}
+
+// agentPodStarting only changes the explanation of Ready=False. Allow time
+// to pull the image, then six ten-second readiness probe periods on the
+// first run. Do not mask a scheduling, image or container error.
+func agentPodStarting(pod *corev1.Pod, now time.Time) bool {
+	if age := now.Sub(pod.CreationTimestamp.Time); age < 0 || age >= 10*time.Minute {
+		return false
+	}
+	pending := pod.Status.Phase == corev1.PodPending
+	if !pending && pod.Status.Phase != corev1.PodRunning {
+		return false
+	}
+	var unreadySince time.Time
+	for _, cond := range pod.Status.Conditions {
+		if cond.Type == corev1.PodScheduled && cond.Status != corev1.ConditionTrue {
+			return false
+		}
+		// Volume setup can stall before the sandbox is ready. Point to
+		// Pod events sooner than we would for a long image pull.
+		if cond.Type == corev1.PodReadyToStartContainers && cond.Status == corev1.ConditionFalse {
+			since := cond.LastTransitionTime.Time
+			if since.IsZero() {
+				since = pod.CreationTimestamp.Time
+			}
+			if now.Sub(since) >= 2*time.Minute {
+				return false
+			}
+		}
+		if cond.Type == corev1.PodReady {
+			if cond.Status != corev1.ConditionFalse {
+				return false
+			}
+			unreadySince = cond.LastTransitionTime.Time
+		}
+	}
+	for _, c := range pod.Status.InitContainerStatuses {
+		if c.RestartCount > 0 || c.LastTerminationState.Terminated != nil ||
+			(c.State.Terminated != nil && c.State.Terminated.ExitCode != 0) || startupBlocked(c.State.Waiting) {
+			return false
+		}
+	}
+	starting := pending && len(pod.Status.ContainerStatuses) == 0
+	for _, c := range pod.Status.ContainerStatuses {
+		if c.RestartCount > 0 || c.LastTerminationState.Terminated != nil || c.State.Terminated != nil || startupBlocked(c.State.Waiting) {
+			return false
+		}
+		if c.Ready {
+			continue
+		}
+		if run := c.State.Running; run != nil {
+			age := now.Sub(run.StartedAt.Time)
+			if age < 0 || age >= time.Minute || unreadySince.After(run.StartedAt.Time) {
+				return false
+			}
+		} else if c.State.Waiting == nil && !pending {
+			return false
+		}
+		starting = true
+	}
+	return starting
+}
+
+func startupBlocked(wait *corev1.ContainerStateWaiting) bool {
+	return wait != nil && wait.Reason != "ContainerCreating" && wait.Reason != "PodInitializing"
 }
 
 // agentsOnNodes names the nodes of the agents in one state: "the agent on node

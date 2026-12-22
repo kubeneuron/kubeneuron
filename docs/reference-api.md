@@ -893,7 +893,14 @@ either way.
 
 An agent with no DCGM client, which is the default, says that DCGM is not
 available to it; an agent whose DCGM does not answer says which DCGM probe
-failed, as an agent older than v1.0.0-rc.2 also does without a client. On a
+failed, as an agent older than v1.0.0-rc.2 also does without a client.
+Where starting the configured client fails with an error other than a
+missing client file, or the client exits with status 126 or 127, the agent
+says for the runtime version probe or the discovery probe that the DCGM
+client did not start, and the explanation names
+`spec.agent.hostTooling.dcgmiPath` and `spec.agent.hostTooling.libDirs`. A
+client that exits with another status gives a failed probe.
+On a
 report that is degraded only because the GPUs cannot be reset and the agent
 has no DCGM client, with `verified-unpartitioned` topology, an `observe`
 request is `ObservedOnly` with reason `ResetUnavailable` too, and the

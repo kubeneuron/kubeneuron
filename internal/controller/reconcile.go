@@ -1475,9 +1475,10 @@ func reportedAfterStep(report *types.AgentAcceleratorReport, inc *types.Incident
 
 // Depth notes of a resolution on a node whose GPUs cannot be reset.
 const (
-	verifiedWithoutResetDepth         = "driver answered after the step"
-	verifiedWithoutResetDCGMDepth     = "driver answered after the step; device health not checked (DCGM does not answer the agent)"
-	verifiedWithoutResetNoClientDepth = "driver answered after the step; device health not checked (the agent has no DCGM client)"
+	verifiedWithoutResetDepth           = "driver answered after the step"
+	verifiedWithoutResetDCGMDepth       = "driver answered after the step; device health not checked (DCGM does not answer the agent)"
+	verifiedWithoutResetNoClientDepth   = "driver answered after the step; device health not checked (the agent has no DCGM client)"
+	verifiedWithoutResetNotStartedDepth = "driver answered after the step; device health not checked (the agent's DCGM client did not start)"
 )
 
 // verifiedWithoutReset accepts a degraded NVIDIA report as evidence of
@@ -1487,19 +1488,20 @@ const (
 // unpartitioned, the target is a physical GPU in the report, and its driver
 // probe is healthy, current, and stamped after the incident entered VERIFYING
 // (verifyDriverClockMargin). It returns the depth note for the resolution,
-// which tells the two apart.
+// which tells them apart, and a client that did not start from both.
 func verifiedWithoutReset(report *types.AgentAcceleratorReport, inc *types.Incident, now time.Time) (string, bool) {
 	if report.Readiness != types.AcceleratorReadinessDegraded ||
 		report.TopologySafety != types.AcceleratorTopologyVerifiedUnpartitioned {
 		return "", false
 	}
-	reset, dcgm := false, false
+	reset, dcgm, notStarted := false, false, false
 	for _, reason := range report.ReadinessReasons {
 		switch {
 		case types.ResetUnavailable(reason):
 			reset = true
 		case types.DCGMNotAvailable(reason):
 			dcgm = true
+			notStarted = notStarted || types.DCGMClientNotStarted(reason)
 		default:
 			return "", false
 		}
@@ -1520,6 +1522,8 @@ func verifiedWithoutReset(report *types.AgentAcceleratorReport, inc *types.Incid
 		switch {
 		case types.NoDCGMClient(report.ReadinessReasons):
 			return verifiedWithoutResetNoClientDepth, true
+		case notStarted:
+			return verifiedWithoutResetNotStartedDepth, true
 		case dcgm:
 			return verifiedWithoutResetDCGMDepth, true
 		}

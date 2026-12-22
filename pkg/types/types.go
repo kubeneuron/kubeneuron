@@ -1269,8 +1269,11 @@ const (
 // The readiness reasons an NVIDIA agent gives when a DCGM probe failed. The
 // cause is the probe's own output, which the agent logs and does not report.
 const (
-	ReasonDCGMVersionProbeFailed   = ReasonPrefixDCGMVersionProbe + reasonCauseInAgentLog
-	ReasonDCGMDiscoveryProbeFailed = ReasonPrefixDCGMDiscoveryProbe + reasonCauseInAgentLog
+	ReasonDCGMVersionProbeFailed        = ReasonPrefixDCGMVersionProbe + reasonCauseInAgentLog
+	ReasonDCGMDiscoveryProbeFailed      = ReasonPrefixDCGMDiscoveryProbe + reasonCauseInAgentLog
+	ReasonDCGMVersionClientNotStarted   = ReasonPrefixDCGMVersionProbe + clientNotStarted
+	ReasonDCGMDiscoveryClientNotStarted = ReasonPrefixDCGMDiscoveryProbe + clientNotStarted
+	clientNotStarted                    = "the DCGM client did not start; check the agent log for the probe error"
 )
 
 // reasonCauseInAgentLog ends a readiness reason whose cause an adapter, a
@@ -1301,6 +1304,8 @@ var preflightReasonWithCause = regexp.MustCompile(`^((?:partition topology|drive
 func NormalizeReadinessReasons(reasons []string) {
 	for i, reason := range reasons {
 		switch {
+		case DCGMClientNotStarted(reason):
+			continue
 		case strings.HasPrefix(reason, ReasonPrefixDCGMVersionProbe):
 			reasons[i] = ReasonDCGMVersionProbeFailed
 		case strings.HasPrefix(reason, ReasonPrefixDCGMDiscoveryProbe):
@@ -1320,16 +1325,20 @@ func NormalizeReadinessReasons(reasons []string) {
 // attest the runtime.
 const ReasonRuntimeNotAttested = "NVIDIA runtime is not attested by matching local DCGM version and discovery probes"
 
-// DCGMNotAvailable reports whether a readiness reason says DCGM did not
-// answer the agent.
+// DCGMClientNotStarted recognizes only fixed reasons, never probe output.
+func DCGMClientNotStarted(reason string) bool {
+	return reason == ReasonDCGMVersionClientNotStarted || reason == ReasonDCGMDiscoveryClientNotStarted
+}
+
+// DCGMNotAvailable includes a client the agent could not start.
 func DCGMNotAvailable(reason string) bool {
 	return reason == ReasonDCGMNotAvailable || reason == ReasonDCGMAttestationUnavailable || dcgmProbeFailed(reason)
 }
 
 // NoDCGMClient reports whether readiness reasons say that the agent has no
 // DCGM client: DCGM is not available to it, which is no dcgmi in its
-// container, and no DCGM probe ran and failed. A probe that failed is a
-// client that DCGM does not answer. An agent older than v1.0.0-rc.2 says a
+// container, and no DCGM probe ran and failed. A probe can fail even with a
+// client present. An agent older than v1.0.0-rc.2 says a
 // probe failed in both cases, so it never reads as having no client.
 func NoDCGMClient(reasons []string) bool {
 	missing := false

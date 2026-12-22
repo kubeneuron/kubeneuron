@@ -283,7 +283,11 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	}
 	// Not sent at all: a diagnostic that cannot start would fail and count as
 	// a failed repair. See dcgmDiagnosticUnavailable.
-	if c.dcgmDiagnosticUnavailable(ctx, inc, step) {
+	if unavailable, clientNotStarted := c.dcgmDiagnosticUnavailable(ctx, inc, step); clientNotStarted {
+		return c.quarantine(ctx, inc, dcgmClientHandover(inc,
+			fmt.Sprintf("KubeNeuron did not run step %s on node %s: the agent there reports that its DCGM client did not start, so the DCGM diagnostic could not start.", step.Name, inc.Target.Node),
+			"a fresh NVIDIA report from the node says the agent's DCGM client did not start"))
+	} else if unavailable {
 		return c.quarantine(ctx, inc, dcgmDiagnosticHandover(inc,
 			fmt.Sprintf("KubeNeuron did not run step %s on node %s: the agent there reports that DCGM does not answer it, so the DCGM diagnostic could not start.", step.Name, inc.Target.Node),
 			"a fresh NVIDIA report from the node says DCGM does not answer the agent"))

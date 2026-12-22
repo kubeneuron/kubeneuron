@@ -2698,6 +2698,22 @@ If the agent log says `error while loading shared libraries` when starting
 `dcgmi`, include the directory containing the named library in
 `spec.agent.hostTooling.libDirs`.
 
+If starting the configured `dcgmi` client fails with an error other than a
+missing client file (a permission error or a missing interpreter, for
+example), or the client exits with status 126 or 127, the agent
+reports that the DCGM client did not start, and readiness and the health
+check say `the agent's DCGM client did not start` and name
+`spec.agent.hostTooling.dcgmiPath` and `spec.agent.hostTooling.libDirs`
+as the settings to check. The agent log has the probe error. A client
+that fails at start in another way, a client built for another C library
+than the agent image has among them, can exit with another status; the
+agent then reports a failed probe. Where the configured path names no
+file, or is a link to none, the agent reports no client when the runtime
+version probe finds that, and a failed probe when the discovery probe
+does. An agent of
+v1.0.0-rc.2 does not distinguish a client that failed to start: it can
+report a failed probe or no client.
+
 A wrong `binDir`/`libDirs` keeps the Pod in `ContainerCreating` on any node
 where the directory is missing, with or without a GPU (`HostPathDirectory`
 requires the directory to exist on the node). If `binDir` or `libDirs` exist
@@ -3416,13 +3432,21 @@ Not Ready because:
   the agent on node gpu-1 keeps restarting, so the agent update has stopped: 2 of 3 agents run the new version, and the rest still run the previous one. To see why: kubectl -n kube-neuron logs kubeneuron-agent-x7k2p --previous
 ```
 
-During an update with no agent in trouble, the condition can also say
-`the agent on node <node> is not ready` while that node's new agent Pod starts. If the message stays on the same node, run the command it gives.
-Seen on a kind cluster.
-
-The condition can also say this while the agent Pod starts on a node that has
-just joined the cluster, including a replacement node.
-If the message stays, run the command it gives.
+While a new agent Pod starts, the condition can say
+`the agent on node <node> is starting` and give a command that lists the
+agent Pods. This can happen during an update with no agent in trouble and
+on a node that has just joined the cluster, including a replacement node.
+`Ready` is `False` for that time. If the Pod is not ready and its
+container has restarted, the condition says
+`the agent on node <node> keeps restarting`. If the Pod cannot be
+scheduled, its image cannot be pulled, an init container fails, the Pod
+condition `PodReadyToStartContainers` is `False` two minutes or more
+after its last transition (after the Pod's creation where Kubernetes gives
+no transition time), or
+the Pod is still not ready when its start-up time is over, the condition
+says
+`the agent on node <node> is not ready`. Run the command that the message
+gives.
 
 Fix the setting that prevented the agent from starting, or use
 `spec.agent.nodeSelector` to exclude the affected node if it should run

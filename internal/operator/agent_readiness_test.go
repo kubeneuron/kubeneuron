@@ -5,6 +5,7 @@ package operator
 import (
 	"context"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -166,5 +167,113 @@ func TestAgentsNotAvailablePlainWithoutAnExplanation(t *testing.T) {
 	got := agentsNotAvailableFor(t, rollingAgents(2, 2), agentPodOn("kubeneuron-agent-a", "node-a", true, 0), terminating)
 	if want := "agent daemonset kubeneuron-agent is not fully available at its current generation"; got != want {
 		t.Fatalf("message:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestAgentsNotAvailableStarting(t *testing.T) {
+	pending := agentPodOn("pod-b", "b", false, 0)
+	pending.Status.Phase = corev1.PodPending
+	pending.CreationTimestamp = metav1.NewTime(time.Now().Add(-2 * time.Minute))
+	pending.Status.ContainerStatuses = nil
+	blocked := pending.DeepCopy()
+	blocked.CreationTimestamp = metav1.NewTime(time.Now().Add(-9 * time.Minute))
+	blocked.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{
+		Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"},
+	}}}
+	blocked.Status.Conditions = append(blocked.Status.Conditions, corev1.PodCondition{
+		Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionFalse, LastTransitionTime: blocked.CreationTimestamp,
+	})
+	expired := pending.DeepCopy()
+	expired.CreationTimestamp = metav1.NewTime(time.Now().Add(-11 * time.Minute))
+	running := agentPodOn("pod-a", "a", false, 0)
+	running.CreationTimestamp = pending.CreationTimestamp
+	running.Status.ContainerStatuses[0].State.Running = &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(time.Now().Add(-10 * time.Second))}
+	for _, tc := range []struct {
+		name    string
+		updated int32
+		pods    []*corev1.Pod
+		want    string
+	}{
+		{"waiting for volumes or sandbox", 2, []*corev1.Pod{blocked}, "the agent on node b is not ready. To see why: kubectl -n kube-neuron describe pod pod-b"},
+		{"expired", 2, []*corev1.Pod{expired}, "the agent on node b is not ready. To see why: kubectl -n kube-neuron describe pod pod-b"},
+		{"joining node", 2, []*corev1.Pod{pending}, "the agent on node b is starting. To see progress: kubectl -n kube-neuron get pods -l kubeneuron.io/agent=true -o wide"},
+		{"first readiness probe", 1, []*corev1.Pod{running}, "the agent on node a is starting. To see progress: kubectl -n kube-neuron get pods -l kubeneuron.io/agent=true -o wide"},
+		{"both", 1, []*corev1.Pod{pending, running}, "the agents on nodes a and b are starting. To see progress: kubectl -n kube-neuron get pods -l kubeneuron.io/agent=true -o wide"},
+		{"other agent not ready", 1, []*corev1.Pod{pending, agentPodOn("pod-c", "c", false, 0)}, "the agent on node c is not ready. To see why: kubectl -n kube-neuron describe pod pod-c"},
+		{"restart", 2, []*corev1.Pod{running, agentPodOn("pod-c", "c", false, 1)}, "the agent on node c keeps restarting. To see why: kubectl -n kube-neuron logs pod-c --previous"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := agentsNotAvailableFor(t, rollingAgents(2, tc.updated), tc.pods...); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAgentPodStarting(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	pod := agentPodOn("pod-a", "a", false, 0)
+	pod.Status.Phase = corev1.PodPending
+	pod.CreationTimestamp = metav1.NewTime(now.Add(-time.Minute))
+	pod.Status.ContainerStatuses[0].State.Waiting = &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}
+	sandbox := func(status corev1.ConditionStatus, since time.Time) func(*corev1.Pod) {
+		return func(p *corev1.Pod) {
+			p.CreationTimestamp = metav1.NewTime(now.Add(-9 * time.Minute))
+			p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{
+				Type: corev1.PodReadyToStartContainers, Status: status, LastTransitionTime: metav1.NewTime(since),
+			})
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*corev1.Pod)
+		want   bool
+	}{
+		{"sandbox just below limit", sandbox(corev1.ConditionFalse, now.Add(-2*time.Minute+time.Second)), true},
+		{"sandbox at limit", sandbox(corev1.ConditionFalse, now.Add(-2*time.Minute)), false},
+		{"sandbox without transition time", sandbox(corev1.ConditionFalse, time.Time{}), false},
+		{"new sandbox without transition time", func(p *corev1.Pod) {
+			p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionFalse})
+		}, true},
+		{"sandbox ready", sandbox(corev1.ConditionTrue, now.Add(-8*time.Minute)), true},
+		{"ready unknown", func(p *corev1.Pod) { p.Status.Conditions[0].Status = corev1.ConditionUnknown }, false},
+		{"init exited before restart", func(p *corev1.Pod) {
+			p.Status.InitContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{ExitCode: 1},
+			}}}
+		}, false},
+		{"init image error", func(p *corev1.Pod) {
+			p.Status.InitContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"},
+			}}}
+		}, false},
+		{"pulling image", func(*corev1.Pod) {}, true},
+		{"initializing", func(p *corev1.Pod) { p.Status.ContainerStatuses[0].State.Waiting.Reason = "PodInitializing" }, true},
+		{"too old", func(p *corev1.Pod) { p.CreationTimestamp = metav1.NewTime(now.Add(-10 * time.Minute)) }, false},
+		{"future", func(p *corev1.Pod) { p.CreationTimestamp = metav1.NewTime(now.Add(time.Second)) }, false},
+		{"unschedulable", func(p *corev1.Pod) {
+			p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{Type: corev1.PodScheduled, Status: corev1.ConditionFalse})
+		}, false},
+		{"unknown", func(p *corev1.Pod) { p.Status.Phase = corev1.PodUnknown }, false},
+		{"image error", func(p *corev1.Pod) { p.Status.ContainerStatuses[0].State.Waiting.Reason = "ImagePullBackOff" }, false},
+		{"init error", func(p *corev1.Pod) { p.Status.InitContainerStatuses = []corev1.ContainerStatus{{RestartCount: 1}} }, false},
+		{"terminated", func(p *corev1.Pod) {
+			p.Status.ContainerStatuses[0].LastTerminationState.Terminated = &corev1.ContainerStateTerminated{}
+		}, false},
+		{"running too long", func(p *corev1.Pod) {
+			p.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now.Add(-time.Minute))}}
+		}, false},
+		{"lost readiness", func(p *corev1.Pod) {
+			p.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now.Add(-time.Second))}}
+			p.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := pod.DeepCopy()
+			tc.change(p)
+			if got := agentPodStarting(p, now); got != tc.want {
+				t.Errorf("starting = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }

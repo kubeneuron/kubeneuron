@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -138,6 +139,53 @@ func TestRunDiagIsNotSentWhenDCGMDoesNotAnswerTheAgent(t *testing.T) {
 	}
 }
 
+// A node whose agent says its DCGM client did not start is handed over the
+// same way, but the check names the client and its libraries, not the host
+// engine, and the client's error stays in the agent log.
+func TestRunDiagIsNotSentWhenTheAgentsDCGMClientDidNotStart(t *testing.T) {
+	c, st, inc, book, calls := diagFixture(t, types.ActionResult{OK: true})
+	putNVIDIAReport(t, st, time.Now().UTC(), types.ReasonDCGMVersionClientNotStarted)
+	ctx := context.Background()
+	if err := c.startStep(ctx, inc, &book.Steps[0], "test-approver"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetIncident(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != types.StateNeedsHuman || got.Playbook != book.Name {
+		t.Fatalf("incident = %s in %s, want NEEDS_HUMAN in %s", got.State, got.Playbook, book.Name)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("actuator called %d times, want the step not sent", n)
+	}
+	message := needsHumanMessage(t, c)
+	checkOperatorText(t, message, inc.ID)
+	for _, want := range []string{"its DCGM client did not start", "spec.agent.hostTooling.libDirs", "Check the agent log for the probe error"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("handover = %q, want %q", message, want)
+		}
+	}
+	for _, leak := range []string{"does not answer", "host engine", "exit status", "libgcc_s", "/host/nvidia"} {
+		if strings.Contains(message, leak) {
+			t.Fatalf("handover %q names %q", message, leak)
+		}
+	}
+	trail, err := st.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var causes []string
+	for _, entry := range trail {
+		if cause, ok := entry.Params["cause"]; ok {
+			causes = append(causes, cause)
+		}
+	}
+	if want := "a fresh NVIDIA report from the node says the agent's DCGM client did not start"; !slices.Contains(causes, want) {
+		t.Fatalf("audit causes = %q, want %q", causes, want)
+	}
+}
+
 // Without fresh evidence that DCGM does not answer, the step is sent as
 // before; an agent that has no client then refuses it.
 func TestRunDiagIsSentWithoutEvidenceThatDCGMDoesNotAnswer(t *testing.T) {
@@ -178,7 +226,7 @@ func TestRunDiagDryRunIsNotHandedOver(t *testing.T) {
 	if err := st.UpdateIncident(ctx, inc); err != nil {
 		t.Fatal(err)
 	}
-	if c.dcgmDiagnosticUnavailable(ctx, inc, &book.Steps[0]) {
+	if unavailable, _ := c.dcgmDiagnosticUnavailable(ctx, inc, &book.Steps[0]); unavailable {
 		t.Fatal("a dry run must not be handed over for missing DCGM")
 	}
 }

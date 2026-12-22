@@ -203,6 +203,32 @@ func TestAnAgentWithoutADCGMClientIsExplained(t *testing.T) {
 	}
 }
 
+// An agent whose DCGM client did not start never asked DCGM: the decision
+// says so and points at the client and its libraries, not at the node's
+// DCGM, and leaves the client's error in the agent log. Its reason still reads
+// as a failed version probe, so nothing it gates changes.
+func TestADCGMClientThatDidNotStartIsExplained(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	const reason = types.ReasonDCGMVersionClientNotStarted
+	const want = "Blocked: RuntimeNotReady — the agent could not confirm the GPU runtime on this node: " +
+		"the GPUs cannot be reset; the agent's DCGM client did not start. " +
+		"Check that spec.agent.hostTooling.dcgmiPath names a dcgmi client that runs on this node, " +
+		"and that every library it loads is in a directory listed in spec.agent.hostTooling.libDirs. " +
+		"Check the agent log for the probe error."
+	if !types.DCGMNotAvailable(reason) || types.NoDCGMClient([]string{reason}) {
+		t.Fatalf("%q must keep the failed-probe classification", reason)
+	}
+	for _, class := range []ActionClass{ActionObserve, ActionDiagnostic} {
+		s := resetlessSnapshot(now, Request{Class: class})
+		s.Report.RuntimeVersion = ""
+		s.Report.ReadinessReasons = append(s.Report.ReadinessReasons, types.ReasonDCGMAttestationUnavailable, reason, types.ReasonRuntimeNotAttested)
+		got := Evaluate(s)
+		if got.HumanSummary != want || !reflect.DeepEqual(got.RequiredActions, []string{"check_node_runtime"}) {
+			t.Errorf("%s explains %q / %v, want %q", class, got.HumanSummary, got.RequiredActions, want)
+		}
+	}
+}
+
 // resetText is what a decision says for ResetUnavailable before it says what
 // keeps DCGM diagnostics from the node.
 const resetText = "the GPUs on this node cannot be reset: no device reset is available for them. " +
