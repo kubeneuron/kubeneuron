@@ -281,6 +281,15 @@ func (c *Controller) settleDeletedTarget(ctx context.Context, inc *types.Inciden
 		callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 		res, err := settler.SettlePinnedPool(callCtx, rec.Pool, rec.MachineName, rec.Instance, g)
 		cancel()
+		if errors.Is(err, removefirst.ErrTagClearUnconfirmed) {
+			// The membership check passed. A later read may find that the
+			// clear took effect, or authorise another attempt.
+			if !errors.Is(err, cloud.ErrNeedsOperator) && (rec.Phase == types.RemoveFirstGrowthHeld || time.Since(rec.PlannedAt) <= removeFirstDeadline) {
+				return err
+			}
+			c.logRemoveFirstHandover(ctx, inc, err)
+			return c.parkRemoveFirst(ctx, inc, "After the removal, KubeNeuron could not confirm that it cleared the kubeneuron-replacing tag of the AKS pool.")
+		}
 		if errors.Is(err, removefirst.ErrTargetChanged) || (err == nil && needsProof && !res.Confirmed) {
 			return c.parkRemoveFirst(ctx, inc, unverified)
 		}

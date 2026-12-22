@@ -128,6 +128,24 @@ func TestSettleGrownPool(t *testing.T) {
 				t.Fatalf("res=%+v err=%v tags=%v", res, err, f.tags)
 			}
 		})
+		for _, cause := range []error{errors.New("lost reply"), cloud.ErrNeedsOperator} {
+			t.Run("tag clear "+cause.Error(), func(t *testing.T) {
+				f := newFake(2)
+				grow(f, old.Name+":2")
+				f.machines, f.count = f.machines[1:], 2
+				f.closeErr = cause
+				res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, savedTwo())
+				if !errors.Is(err, removefirst.ErrTagClearUnconfirmed) || !errors.Is(err, cause) || errors.Is(err, removefirst.ErrTargetChanged) || res.Confirmed || res.Untagged || len(f.calls) != 1 || f.tags[replacingTag] != savedTwo().Marker {
+					t.Fatalf("res=%+v err=%v calls=%v tags=%v", res, err, f.calls, f.tags)
+				}
+				// A later read can prove the write succeeded despite the lost reply.
+				delete(f.tags, replacingTag)
+				res, err = testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, savedTwo())
+				if err != nil || !res.Confirmed || res.Untagged || len(f.calls) != 1 {
+					t.Fatalf("res=%+v err=%v calls=%v", res, err, f.calls)
+				}
+			})
+		}
 		t.Run("one node more", func(t *testing.T) {
 			f := newFake(2)
 			grow(f, old.Name+":2")

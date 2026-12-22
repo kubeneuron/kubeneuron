@@ -38,7 +38,8 @@ remove_worker "$worker" "$INITIAL_ID"
 gate_open "gone-$worker"
 handed_over() {
   api "incidents/$first" >"$audit" &&
-    jq -e '.incident.state=="NEEDS_HUMAN" and any(.audit[]; .action=="replace" and (.result//""|contains("clearing the replacement tag of agent pool gpu failed")))' "$audit" >/dev/null
+    jq -e '.incident.state=="NEEDS_HUMAN" and .incident.remove_first.outcome=="needs-operator" and
+      any(.audit[]; .action=="remove-first-needs-operator" and (.result//""|contains("could not confirm that it cleared the kubeneuron-replacing tag")))' "$audit" >/dev/null
 }
 wait_until handed_over
 gate_read pool.json >"$EVIDENCE_DIR/aks-pool-handed-over.json"

@@ -352,7 +352,7 @@ func (p *Provider) finish(ctx context.Context, pool string, pl pool, plan writeP
 	tags := maps.Clone(pl.Tags)
 	delete(tags, replacingTag)
 	if err := p.api.WritePool(ctx, pool, pl, pl.Count, tags); err != nil {
-		return &mutation.Failure{Reason: fmt.Sprintf("azure: machine %s is replaced; clearing the replacement tag of agent pool %s failed", plan.old.Name, pool), Cause: err}
+		return &mutation.Failure{Reason: fmt.Sprintf("azure: machine %s is replaced; clearing the replacement tag of agent pool %s failed", plan.old.Name, pool), Cause: errors.Join(removefirst.ErrTagClearUnconfirmed, err)}
 	}
 	return nil
 }

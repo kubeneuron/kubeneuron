@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
@@ -51,6 +52,7 @@ func testAKSSettlement(t *testing.T, entry string) {
 		{"clear", true, true, nil},
 		{"already cleared", true, false, nil},
 		{"no verdict", false, false, nil},
+		{"clear failed", false, false, errors.Join(removefirst.ErrTagClearUnconfirmed, cloud.ErrNeedsOperator)},
 		{"short list", false, false, cloud.ErrNeedsOperator},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -91,6 +93,9 @@ func testAKSSettlement(t *testing.T, entry string) {
 				}
 			}
 			got := mustIncident(t, st, id)
+			if tc.name == "clear failed" {
+				checkClearHandover(t, got, trail(t, st, id), id)
+			}
 			if g.settles != 1 {
 				t.Fatalf("settlements=%d, want 1", g.settles)
 			}

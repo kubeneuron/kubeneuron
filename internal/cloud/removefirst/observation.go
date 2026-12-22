@@ -28,6 +28,10 @@ func (r *PoolRestriction) Unwrap() error { return cloud.ErrRemoveFirstUnavailabl
 // (owntext.Own).
 func (r *PoolRestriction) KubeNeuronText() {}
 
+// ErrTagClearUnconfirmed follows a verified removal and a failed attempt
+// to clear the pool tag. The provider may have applied the write.
+var ErrTagClearUnconfirmed = errors.New("replacement tag clear not confirmed")
+
 // ErrTargetChanged means the provider could not verify the target or
 // its pool marker immediately before a name-based removal. Do not resend.
 var ErrTargetChanged = errors.New("replacement target or pool marker changed")

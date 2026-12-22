@@ -173,6 +173,9 @@ func (p *Provider) SettleGrownPool(ctx context.Context, poolName, machineName, i
 		return res, nil
 	}
 	if err := p.finish(ctx, poolName, pl, plan); err != nil {
+		if errors.Is(err, removefirst.ErrTagClearUnconfirmed) {
+			return res, err
+		}
 		if pl.Tags[replacingTag] != g.Marker {
 			return removefirst.SettleResult{}, targetError(err)
 		}

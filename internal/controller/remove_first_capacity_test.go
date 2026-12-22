@@ -517,3 +517,49 @@ func TestRemoveFirstOfAMachineAlreadyGone(t *testing.T) {
 		})
 	}
 }
+
+func checkClearHandover(t *testing.T, got *types.Incident, entries []*types.AuditEntry, id string) {
+	t.Helper()
+	want := "After the removal, KubeNeuron could not confirm that it cleared the kubeneuron-replacing tag of the AKS pool. Check the machine and the size of the pool, then run " + settlementCommand(id)
+	if got.State != types.StateNeedsHuman || got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator || got.RemoveFirst.Reason != want || !auditHas(entries, "remove-first-needs-operator", want) {
+		t.Fatalf("state=%s outcome=%s reason=%q", got.State, got.RemoveFirst.Outcome, got.RemoveFirst.Reason)
+	}
+}
+
+func TestUnconfirmedTagClear(t *testing.T) {
+	for _, recoverClear := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cleared=%v", recoverClear), func(t *testing.T) {
+			p := &growPlatform{plannedPlatform: newPlannedPlatform(), deleteState: removefirst.Deleted, settle: removefirst.SettleResult{Size: 2, Before: 2}, settleErr: errors.Join(removefirst.ErrTagClearUnconfirmed, errors.New("private provider response"))}
+			r, st, id := growing(t, p, 0)
+			inc := mustIncident(t, st, id)
+			if err := r.claimDeleteIntent(t.Context(), inc, *inc.CloudIdentity, "gpu", "machine-old", ""); err != nil {
+				t.Fatal(err)
+			}
+			r.sweepRemoveFirst(t.Context())
+			got := mustIncident(t, st, id)
+			if p.settles != 1 || !got.RemoveFirst.Open() {
+				t.Fatalf("settles=%d outcome=%s", p.settles, got.RemoveFirst.Outcome)
+			}
+			if recoverClear {
+				p.settle.Confirmed, p.settleErr = true, nil
+			} else {
+				got.RemoveFirst.PlannedAt = time.Now().Add(-2 * time.Hour)
+				if err := st.UpdateIncident(t.Context(), got); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restartWith(t, r, st, p).sweepRemoveFirst(t.Context())
+			got = mustIncident(t, st, id)
+			if p.settles != 2 {
+				t.Fatalf("settlements=%d", p.settles)
+			}
+			if recoverClear {
+				if got.RemoveFirst.Outcome != types.RemoveFirstDeleteConfirmed {
+					t.Fatalf("outcome=%s", got.RemoveFirst.Outcome)
+				}
+			} else {
+				checkClearHandover(t, got, trail(t, st, id), id)
+			}
+		})
+	}
+}
