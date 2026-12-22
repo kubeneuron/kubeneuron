@@ -155,32 +155,43 @@ func TestAKSRemoveFirstAfterRestart(t *testing.T) {
 
 func TestAKSDeallocatePreflightNotice(t *testing.T) {
 	const why = "This AKS pool has scale-down mode Deallocate. A removal can leave the old machine in the pool, and a later scale-up can start it again."
-	for _, order := range []recoverymode.Strategy{recoverymode.AddFirst, recoverymode.RemoveFirst} {
-		for _, mode := range []recoverymode.Mode{recoverymode.Automatic, recoverymode.Approval} {
-			t.Run(string(order)+"/"+string(mode), func(t *testing.T) {
-				p := newSuccessorPlatform()
-				p.unavailable = &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: why}
-				p.removeFirstRefusal = &removefirst.PoolRestriction{Reason: why, Notify: true}
-				c, st, n := successorFixture(t, mode, p, order)
-				id := openOn(t, c, "n1")
-				for pass := 0; pass < 2; pass++ {
-					inc := step(t, c, st, id, 12)
-					sent := needsHuman(n)
-					if inc.State != types.StateEvaluating || inc.StepIndex != 0 || p.cordonedNode("n1") || !auditHas(trail(t, st, id), "recovery-unavailable", why) {
-						t.Fatalf("pass %d: expected a hold before cordon%s", pass, dump(trail(t, st, id)))
-					}
-					if pass == 0 {
-						if len(sent) != 1 || sent[0] != "recovery unavailable: This AKS pool has scale-down mode Deallocate. A removal can leave the old machine in the pool, and a later scale-up can start it again. The node is not cordoned or drained. Check the pool configuration." {
-							t.Fatalf("missing hold notice: %q", sent)
-						}
-						c = restartWith(t, c, st, p)
-						n = c.notifier.(*recordingNotifier)
-					} else if len(sent) != 0 {
-						t.Fatalf("duplicate after restart: %q", sent)
-					}
+	const notice = "recovery unavailable: This AKS pool has scale-down mode Deallocate. A removal can leave the old machine in the pool, and a later scale-up can start it again. The node is not cordoned or drained. Check the pool configuration."
+	checkAKSPreflightNotice(t, recoverymode.AddFirst, why, notice)
+	checkAKSPreflightNotice(t, recoverymode.RemoveFirst, why, notice)
+}
+
+func TestAKSIdentityPreflightNotice(t *testing.T) {
+	const why = "KubeNeuron could not match the original machine to a single machine in the AKS pool."
+	const notice = "recovery unavailable: KubeNeuron could not match the original machine to a single machine in the AKS pool. The node is not cordoned or drained. Check the pool configuration."
+	checkAKSPreflightNotice(t, recoverymode.RemoveFirst, why, notice)
+}
+
+func checkAKSPreflightNotice(t *testing.T, order recoverymode.Strategy, why, notice string) {
+	t.Helper()
+	for _, mode := range []recoverymode.Mode{recoverymode.Automatic, recoverymode.Approval} {
+		t.Run(string(order)+"/"+string(mode), func(t *testing.T) {
+			p := newSuccessorPlatform()
+			p.unavailable = &cloud.PoolRefusal{Code: cloud.HoldUnconfirmed, Reason: why}
+			p.removeFirstRefusal = &removefirst.PoolRestriction{Reason: why, Notify: true}
+			c, st, n := successorFixture(t, mode, p, order)
+			id := openOn(t, c, "n1")
+			for pass := 0; pass < 2; pass++ {
+				inc := step(t, c, st, id, 12)
+				sent := needsHuman(n)
+				if inc.State != types.StateEvaluating || inc.StepIndex != 0 || p.cordonedNode("n1") || !auditHas(trail(t, st, id), "recovery-unavailable", why) {
+					t.Fatalf("pass %d: expected a hold before cordon%s", pass, dump(trail(t, st, id)))
 				}
-			})
-		}
+				if pass == 0 {
+					if len(sent) != 1 || sent[0] != notice {
+						t.Fatalf("missing hold notice: %q", sent)
+					}
+					c = restartWith(t, c, st, p)
+					n = c.notifier.(*recordingNotifier)
+				} else if len(sent) != 0 {
+					t.Fatalf("duplicate after restart: %q", sent)
+				}
+			}
+		})
 	}
 }
 
