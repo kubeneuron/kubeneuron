@@ -497,7 +497,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 				c.log.Error("audit append failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(auditErr))
 			}
 		}
-		var kept keptLateSuccessor
+		var kept keptSuccessorError
 		if errors.As(err, &kept) {
 			if qErr := c.quarantine(ctx, inc, kept.handover); qErr != nil {
 				c.log.Error("handing over a kept successor failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(qErr))

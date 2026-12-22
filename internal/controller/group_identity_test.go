@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+type inconsistentGroup struct {
+	*crashingCloud
+	phase string
+}
+
+func (p inconsistentGroup) ObserveSuccessorReplacement(context.Context, cloud.Successor) (addfirst.Observation, error) {
+	if p.phase == "finish" {
+		return addfirst.Settled, nil
+	}
+	if p.phase == "repeat" {
+		return addfirst.Untouched, nil
+	}
+	return addfirst.Unknown, fmt.Errorf("private-project: %w", mutation.ErrGroupIdentity)
+}
+
+func (inconsistentGroup) FinishSuccessorReplacement(context.Context, cloud.Successor) error {
+	return fmt.Errorf("private-project: %w", mutation.ErrGroupIdentity)
+}
+
+func (inconsistentGroup) ReplacePinnedNodeWithSuccessorIntent(_ context.Context, _ cloud.NodeIdentity, _ cloud.Successor, record func() error) error {
+	if err := record(); err != nil {
+		return err
+	}
+	return fmt.Errorf("private-project: %w", mutation.ErrGroupIdentity)
+}
+
+func TestAddFirstGroupIdentityHandover(t *testing.T) {
+	for _, phase := range []string{"first request", "after restart", "repeat", "finish"} {
+		t.Run(phase, func(t *testing.T) {
+			cc := newCrashingCloud(nodeLingers, afterIntent)
+			c, st := crashingFixture(t, cc)
+			plat := inconsistentGroup{cc, phase}
+			if phase == "first request" {
+				c = restartWith(t, c, st, plat)
+			}
+			id := openOn(t, c, "n1")
+			if phase != "first request" {
+				crashWhen(t, c, st, id, func(*types.Incident) bool { return cc.stopped() })
+				c = restartWith(t, c, st, plat)
+				if phase == "repeat" {
+					untouchedFor(c, mustIncident(t, st, id), 2*untouchedBeforeRepeat)
+				}
+			}
+			reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool { return inc.State == types.StateNeedsHuman })
+			passes(restartWith(t, c, st, plat), 3)
+			inc := mustIncident(t, st, id)
+			entries := trail(t, st, id)
+			if inc.State != types.StateNeedsHuman || inc.Successor.Outcome != types.SuccessorHandedOver || handedOver(entries) != groupIdentityHandover(id).message() {
+				t.Fatalf("successor %+v%s", inc.Successor, dump(entries))
+			}
+		})
+	}
+}
+
+type inconsistentPlan struct{ *plannedPlatform }
+
+func (inconsistentPlan) ContinueRemoveFirst(_ context.Context, _ cloud.NodeIdentity, plan cloud.RemoveFirstPlan) (cloud.RemoveFirstPlan, error) {
+	return plan, fmt.Errorf("private-project: %w", mutation.ErrGroupIdentity)
+}
+
+func TestRemoveFirstGroupIdentityHandover(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart %t", restart), func(t *testing.T) {
+			p := newPlannedPlatform()
+			c, st := plannedFixture(t, p)
+			if !restart {
+				c = restartWith(t, c, st, inconsistentPlan{p})
+			}
+			id := openOn(t, c, "n1")
+			if restart {
+				crashWhen(t, c, st, id, planPhase(cloud.RemoveFirstDeleting))
+				c = restartWith(t, c, st, inconsistentPlan{p})
+			}
+			reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool { return planEnded(inc) })
+			passes(restartWith(t, c, st, inconsistentPlan{p}), 3)
+			inc := mustIncident(t, st, id)
+			entries := trail(t, st, id)
+			want := groupIdentityHandover(id).message()
+			count := 0
+			for _, e := range entries {
+				if e.ToState == types.StateNeedsHuman && e.FromState != e.ToState && e.Result == want {
+					count++
+				}
+			}
+			if inc.State != types.StateNeedsHuman || inc.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator || inc.RemoveFirst.Reason != want || count != 1 {
+				t.Fatalf("removal %+v%s", inc.RemoveFirst, dump(entries))
+			}
+		})
+	}
+}

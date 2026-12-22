@@ -170,8 +170,8 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 		return plan, fmt.Errorf("gcp: remove-first operation %s has no recorded size", plan.Operation)
 	}
 	old, err := parseInstanceID(plan.Instance)
-	if err != nil {
-		return plan, err
+	if err != nil || !g.matchesOriginal(old, plan.State[stateMembers]) {
+		return plan, mutation.ErrGroupIdentity
 	}
 	c, err := p.api.Cluster(ctx)
 	if err != nil {

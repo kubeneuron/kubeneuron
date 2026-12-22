@@ -25,6 +25,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/cloudid"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 )
 
@@ -227,6 +228,7 @@ func (a *sdkAPI) Group(ctx context.Context, g groupRef) (group, error) {
 
 func (a *sdkAPI) Members(ctx context.Context, g groupRef) ([]member, error) {
 	var all []member
+	var project string
 	it := a.groups.ListManagedInstances(ctx, &computepb.ListManagedInstancesInstanceGroupManagersRequest{Project: g.project, Zone: g.zone, InstanceGroupManager: g.name})
 	for {
 		mi, err := it.Next()
@@ -236,12 +238,15 @@ func (a *sdkAPI) Members(ctx context.Context, g groupRef) ([]member, error) {
 		if err != nil {
 			return nil, err
 		}
-		name := mi.GetName()
-		if name == "" {
-			name = mi.GetInstance()[strings.LastIndex(mi.GetInstance(), "/")+1:]
+		if mi.GetInstance() != "" && project == "" {
+			project, err = a.memberProject(ctx, g)
+			if err != nil {
+				return nil, err
+			}
 		}
-		if name == "" {
-			return nil, fmt.Errorf("instance group %s lists a member without a name", g.name)
+		name, err := groupMemberName(g, project, mi.GetName(), mi.GetInstance())
+		if err != nil {
+			return nil, err
 		}
 		m := member{Name: name, Action: mi.GetCurrentAction(), Status: mi.GetInstanceStatus()}
 		for _, e := range mi.GetLastAttempt().GetErrors().GetErrors() {
@@ -250,6 +255,62 @@ func (a *sdkAPI) Members(ctx context.Context, g groupRef) ([]member, error) {
 		}
 		all = append(all, m)
 	}
+}
+
+var projectNumber = regexp.MustCompile("^[1-9][0-9]*$")
+
+// ListManagedInstances omits the group's own URL. Read it once per list
+// with URLs. Compute may use a project number in both links even when
+// asked for the group by project ID. Never change the delete target.
+func (a *sdkAPI) memberProject(ctx context.Context, g groupRef) (string, error) {
+	out, err := a.groups.Get(ctx, &computepb.GetInstanceGroupManagerRequest{
+		Project: g.project, Zone: g.zone, InstanceGroupManager: g.name,
+	})
+	if err != nil {
+		return "", err
+	}
+	link := out.GetSelfLink()
+	ref, err := parseGroup(link)
+	if err != nil || !resourcePathMatches(link, ref.url()) || ref.zone != g.zone || ref.name != g.name {
+		return "", mutation.ErrGroupIdentity
+	}
+	if ref.project != g.project && (projectNumber.MatchString(g.project) || !projectNumber.MatchString(ref.project)) {
+		return "", mutation.ErrGroupIdentity
+	}
+	return ref.project, nil
+}
+
+func resourcePathMatches(link, expected string) bool {
+	_, relative, ok := strings.Cut("/"+link, "/projects/")
+	return ok && !strings.ContainsAny(link, "?#") && "projects/"+relative == expected
+}
+
+// A name alone is valid. For URLs require the same project spelling as
+// the group's self link. A mixed ID/number pair cannot prove membership.
+func groupMemberName(g groupRef, project, name, path string) (string, error) {
+	if name == "" {
+		name = path[strings.LastIndex(path, "/")+1:]
+	}
+	if !gceInstance.MatchString(g.instance(name).id()) {
+		return "", mutation.ErrGroupIdentity
+	}
+	if path != "" {
+		g.project = project
+		if project == "" || !resourcePathMatches(path, g.instancePath(name)) {
+			return "", mutation.ErrGroupIdentity
+		}
+	}
+	return name, nil
+}
+
+// Plans for large groups may omit the original member list.
+func (g groupRef) matchesOriginal(old instance, original string) bool {
+	return old.project == g.project && old.zone == g.zone &&
+		(original == "" || slices.Contains(strings.Split(original, ","), old.name))
+}
+
+func (g groupRef) instancePath(name string) string {
+	return fmt.Sprintf("projects/%s/zones/%s/instances/%s", g.project, g.zone, name)
 }
 
 func toOperation(op *containerpb.Operation) operation {
@@ -297,7 +358,7 @@ func (a *sdkAPI) SetPoolSize(ctx context.Context, pool string, size int32) (stri
 func (a *sdkAPI) DeleteInstances(ctx context.Context, g groupRef, names []string, requestID string) error {
 	urls := make([]string, 0, len(names))
 	for _, n := range names {
-		urls = append(urls, fmt.Sprintf("projects/%s/zones/%s/instances/%s", g.project, g.zone, n))
+		urls = append(urls, g.instancePath(n))
 	}
 	op, err := a.groups.DeleteInstances(ctx, &computepb.DeleteInstancesInstanceGroupManagerRequest{
 		Project: g.project, Zone: g.zone, InstanceGroupManager: g.name, RequestId: &requestID,

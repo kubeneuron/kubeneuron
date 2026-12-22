@@ -346,6 +346,10 @@ func (p *Provider) successorPool(ctx context.Context, s cloud.Successor) (nodePo
 	if err != nil {
 		return nodePool{}, g, nil, fmt.Errorf("gcp: successor operation %s has no recorded plan: %w", s.Operation, err)
 	}
+	old, err := parseInstanceID(s.Instance)
+	if err != nil || !g.matchesOriginal(old, s.State[stateMembers]) || s.ProviderID == old.providerID() {
+		return nodePool{}, g, nil, mutation.ErrGroupIdentity
+	}
 	c, err := p.api.Cluster(ctx)
 	if err != nil {
 		return nodePool{}, g, nil, fmt.Errorf("gcp: reading GKE cluster %s: %w", p.cluster, err)

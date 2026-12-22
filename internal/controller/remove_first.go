@@ -304,6 +304,8 @@ func (c *Controller) continueRemoveFirst(ctx context.Context, inc *types.Inciden
 			return errors.Join(err, eerr)
 		}
 		return err
+	case errors.Is(err, mutation.ErrGroupIdentity):
+		return c.parkWithHandover(ctx, inc, groupIdentityHandover(inc.ID))
 	case errors.Is(err, removefirst.ErrPoolGone):
 		return c.parkWithHandover(ctx, inc, handover{What: fmt.Sprintf("Pool %s no longer exists, so its size cannot be restored. Nothing more will be changed.", rec.Pool), Check: "Check the cluster, then run", Command: settlementCommand(inc.ID)})
 	case errors.Is(err, cloud.ErrNeedsOperator):

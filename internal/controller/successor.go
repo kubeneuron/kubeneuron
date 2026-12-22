@@ -563,7 +563,7 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident, st
 			case gone && err != nil:
 				return fmt.Errorf("add-first replacement: %s and the node it was to replace is gone; recording that the successor is kept failed and is retried: %w", why, err)
 			case gone:
-				return keptLateSuccessor{handover: lateSuccessorKeptHandover(inc, timeout), err: fmt.Errorf("add-first replacement: %s", inc.Successor.Reason)}
+				return keptSuccessorError{handover: lateSuccessorKeptHandover(inc, timeout), err: fmt.Errorf("add-first replacement: %s", inc.Successor.Reason)}
 			case err == nil:
 				if err := c.releaseSuccessor(ctx, inc, why); err != nil {
 					return fmt.Errorf("add-first replacement: %s; removing the successor failed and is retried: %w", why, err)
@@ -1226,18 +1226,15 @@ func deniedSuccessorHandover(inc *types.Incident, d deniedSuccessor) handover {
 	}
 }
 
-// keptLateSuccessor fails an add-first step whose successor was not ready
-// within the timeout and was kept because the node it was to replace is
-// gone. The step goes to a person with a handover that names the successor:
-// another playbook cannot repair a node that is gone, and only a person can
-// tell whether the pool needs the machine.
-type keptLateSuccessor struct {
+// keptSuccessorError sends an add-first step to a person when the
+// successor was kept and another playbook cannot safely settle the pool.
+type keptSuccessorError struct {
 	handover
 	err error
 }
 
-func (e keptLateSuccessor) Error() string { return e.err.Error() }
-func (e keptLateSuccessor) Unwrap() error { return e.err }
+func (e keptSuccessorError) Error() string { return e.err.Error() }
+func (e keptSuccessorError) Unwrap() error { return e.err }
 
 // lateSuccessorKeptHandover names what is known of inc's kept successor: its
 // node once registered, its machine once created, or else the request. A

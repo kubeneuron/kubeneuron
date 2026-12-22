@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -79,6 +80,9 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 	} else {
 		err = plat.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, rec.Successor, record)
 	}
+	if errors.Is(err, mutation.ErrGroupIdentity) {
+		return nil, c.groupIdentityFailure(ctx, inc)
+	}
 	if err != nil && !recorded {
 		return nil, c.unsentSuccessorDelete(ctx, inc, err)
 	}
@@ -105,8 +109,13 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 	observed, oerr := c.observeSuccessorDelete(ctx, inc)
 	c.warnSuccessor(ctx, inc, "checking a recorded add-first delete failed", oerr)
 	switch {
+	case errors.Is(oerr, mutation.ErrGroupIdentity):
+		return nil, c.groupIdentityFailure(ctx, inc)
 	case oerr == nil && observed == addfirst.Settled:
 		if ferr := c.finishSuccessorDelete(ctx, inc); ferr != nil {
+			if errors.Is(ferr, mutation.ErrGroupIdentity) {
+				return nil, c.groupIdentityFailure(ctx, inc)
+			}
 			return nil, fmt.Errorf("platform.replace_node: %w: %w", errSuccessorDeletePending, errors.Join(err, ferr))
 		}
 		// The group shows the replacement done after a refused delete, and
@@ -123,6 +132,14 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 		return nil, c.unsentSuccessorDelete(ctx, inc, err)
 	}
 	return nil, fmt.Errorf("platform.replace_node: %w: %w", errSuccessorDeletePending, err)
+}
+
+func (c *Controller) groupIdentityFailure(ctx context.Context, inc *types.Incident) error {
+	h := groupIdentityHandover(inc.ID)
+	if err := c.endSuccessor(ctx, inc, types.SuccessorHandedOver, h.message()); err != nil {
+		return errors.Join(errSuccessorDeletePending, err)
+	}
+	return keptSuccessorError{handover: h, err: mutation.ErrGroupIdentity}
 }
 
 // unsentSuccessorDelete is the step's error for a replacement that ended
@@ -213,8 +230,13 @@ func (c *Controller) followSuccessorDelete(ctx context.Context, inc *types.Incid
 	c.untouched.Store(key, seen)
 	overdue := time.Since(*rec.DeleteIntentAt) > removeFirstDeadline
 	switch {
+	case errors.Is(err, mutation.ErrGroupIdentity):
+		return c.handOverSuccessorCleanup(ctx, inc, groupIdentityHandover(inc.ID))
 	case err == nil && observed == addfirst.Settled:
 		ferr := c.finishSuccessorDelete(ctx, inc)
+		if errors.Is(ferr, mutation.ErrGroupIdentity) {
+			return c.handOverSuccessorCleanup(ctx, inc, groupIdentityHandover(inc.ID))
+		}
 		if ferr == nil || !overdue {
 			return ferr
 		}
@@ -280,6 +302,9 @@ func (c *Controller) repeatSuccessorDelete(ctx context.Context, inc *types.Incid
 		return false, nil
 	}
 	if err := plat.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, rec.Successor, func() error { return c.claimSuccessorDelete(ctx, inc, pin) }); err != nil {
+		if errors.Is(err, mutation.ErrGroupIdentity) {
+			return true, c.handOverSuccessorCleanup(ctx, inc, groupIdentityHandover(inc.ID))
+		}
 		// Followed from the pool again on the next pass.
 		return true, err
 	}

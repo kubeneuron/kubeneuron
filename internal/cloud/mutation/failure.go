@@ -3,6 +3,16 @@
 // Package mutation records the safe outcome of a failed cloud action.
 package mutation
 
+import (
+	"fmt"
+
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+)
+
+// ErrGroupIdentity stops a replacement when the saved GCE instance or a
+// listed member disagrees with the group used to address the delete.
+var ErrGroupIdentity = fmt.Errorf("GKE instance group identity mismatch: %w", cloud.ErrNeedsOperator)
+
 // Failure describes the outcome of a cloud action in the adapter's own
 // words. Reason may name the machine or pool but must exclude SDK diagnostics.
 type Failure struct {

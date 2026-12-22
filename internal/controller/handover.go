@@ -21,6 +21,14 @@ type handover struct {
 	removingSignalsNamed bool
 }
 
+func groupIdentityHandover(id string) handover {
+	return handover{
+		What:    "KubeNeuron could not match the saved plan or the member list to the GKE instance group. It does not send a delete on that mismatch. An earlier request of this replacement may have reached Google Cloud.",
+		Check:   "Check the machines and the size of the node pool, then run",
+		Command: settlementCommand(id),
+	}
+}
+
 func (h handover) message() string {
 	return strings.Join([]string{h.What, h.Check, h.Command}, " ")
 }
