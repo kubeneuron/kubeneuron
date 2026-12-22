@@ -1571,7 +1571,7 @@ func statusHold(c *client, inc *types.Incident) (*types.AuditEntry, error) {
 	}
 	var d httpapi.IncidentDetail
 	path := "/api/v1/incidents/" + url.PathEscape(inc.ID)
-	if err := holdsObject(c.do("GET", path, nil, &d), "GET", path, "incident", func() bool {
+	if err := holdsObject(c.do("GET", path, nil, singleAnswer{&d}), "GET", path, "incident", func() bool {
 		return d.Incident != nil && d.Incident.ID != ""
 	}); err != nil {
 		return nil, err

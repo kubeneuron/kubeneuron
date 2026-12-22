@@ -195,8 +195,24 @@ func (emptyAnswer) Error() string { return io.EOF.Error() }
 
 func (emptyAnswer) Unwrap() error { return io.EOF }
 
+// singleAnswer requires one complete JSON value with only whitespace after it.
+type singleAnswer struct{ into any }
+
 func decodeAnswer(body io.Reader, out any) error {
-	if err := json.NewDecoder(io.LimitReader(body, 16<<20)).Decode(out); !errors.Is(err, io.EOF) {
+	const limit = 16 << 20
+	if single, ok := out.(singleAnswer); ok {
+		// Read one byte beyond the limit to distinguish a truncated body
+		// ending in whitespace from a complete answer.
+		data, err := io.ReadAll(io.LimitReader(body, limit+1))
+		if err != nil {
+			return err
+		}
+		if len(data) > limit {
+			return errors.New("answer exceeds the size limit")
+		}
+		return json.Unmarshal(data, single.into)
+	}
+	if err := json.NewDecoder(io.LimitReader(body, limit)).Decode(out); !errors.Is(err, io.EOF) {
 		return err
 	}
 	return emptyAnswer{}

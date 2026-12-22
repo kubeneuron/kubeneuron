@@ -1392,3 +1392,38 @@ func TestStatusCountsUnreadableWaitReasons(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusRequiresOneIncidentDetail(t *testing.T) {
+	const detail = `{"incident":{"id":"held","state":"EVALUATING"},"audit":[{"action":"recovery-held","result":"waiting for the pool"}]}`
+	for _, tc := range []struct {
+		name, suffix string
+		readable     bool
+	}{
+		{"whitespace", " \t\r\n", true},
+		{"trailing garbage", "garbage", false},
+		{"second object", " {}", false},
+		{"second null", "\nnull", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/incidents":
+					_, _ = w.Write([]byte(`[{"id":"held","state":"EVALUATING"}]`))
+				case "/api/v1/incidents/held":
+					_, _ = w.Write([]byte(detail + tc.suffix))
+				case "/api/v1/pause":
+					_, _ = w.Write([]byte(`{"paused":false}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			out, err := runCommand(t, server.URL, "status")
+			shown := strings.Contains(out, "incident held waits: waiting for the pool")
+			unread := strings.Contains(out, "wait reasons of 1 incident could not be read")
+			if err != nil || shown != tc.readable || unread == tc.readable {
+				t.Fatalf("status %q, error %v", out, err)
+			}
+		})
+	}
+}
