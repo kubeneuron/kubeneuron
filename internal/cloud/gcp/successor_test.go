@@ -367,6 +367,36 @@ func TestAddFirstReleaseKeepsTheSuccessorUnlessThePoolIsWhole(t *testing.T) {
 	}
 }
 
+// A release that keeps the new machine because the old one leaves the pool, or
+// has left it, says so in its error, which is what the controller log shows.
+func TestAddFirstReleaseSaysThatTheOldInstanceLeaves(t *testing.T) {
+	old := testName(testZone, 1)
+	for name, change := range map[string]func(*fakeGKE){
+		"being deleted": func(f *fakeGKE) {
+			f.groups[0].members[1].Action = "DELETING"
+			f.groups[0].target = 3
+		},
+		"being deleted, size not yet": func(f *fakeGKE) { f.groups[0].members[1].Action = "DELETING" },
+		"gone, size not yet":          func(f *fakeGKE) { f.leave(old); f.groups[0].target = 4 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3)
+			p := testProvider(f)
+			s := created(t, p)
+			if m := f.groups[0].members[1].Name; m != old {
+				t.Fatalf("member 1 is %s, want the old instance %s", m, old)
+			}
+			change(f)
+			f.calls = nil
+			err := p.ReleaseSuccessor(t.Context(), s)
+			want := "instance " + old + " of operation " + s.Operation + " is gone or being deleted from node pool " + testPool + ", so successor " + s.ProviderID + " stays"
+			if releaseAnswer(err) != "operator" || !strings.Contains(err.Error(), want) || len(f.calls) != 0 {
+				t.Fatalf("release = %v with calls %q, want %q and no call", err, f.calls, want)
+			}
+		})
+	}
+}
+
 // releaseAnswer is what a release asks of its caller.
 func releaseAnswer(err error) string {
 	var leaving *addfirst.SuccessorLeaving
