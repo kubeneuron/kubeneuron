@@ -845,7 +845,7 @@ func cmdIncidents() *cobra.Command {
 			return err
 		}
 		if withheld {
-			_, _ = fmt.Fprintf(out, "\nSome records hold text from a cloud provider or an agent that is left out here. To read it, run: %s\nIt needs the operator API token, or a Kubernetes identity allowed get on the subresource kubeneurons/diagnostics.\n",
+			_, _ = fmt.Fprintf(out, "\nSome audit details are left out here. To read them, run: %s\nIt needs the operator API token, or a Kubernetes identity allowed get on the subresource kubeneurons/diagnostics.\n",
 				printedCommand(cmd, "kubeneuronctl incidents show "+args[0]+" --details"))
 		}
 		// What to do comes last, so the command is the final line.
@@ -854,7 +854,7 @@ func cmdIncidents() *cobra.Command {
 		}
 		return err
 	}}
-	show.Flags().Bool("details", false, "also print the text from a cloud provider or an agent behind the records: errors and step output, which can name cloud accounts, roles, node addresses or GPU serials; needs the operator API token or get on the subresource kubeneurons/diagnostics")
+	show.Flags().Bool("details", false, "also print the details kept with the records: the output of a step that succeeded, KubeNeuron's explanation of a failure and, in records written by an earlier version, error text from a cloud provider, Kubernetes or an agent; step output and that error text can name cloud accounts, roles, node addresses or GPU serials; needs the operator API token or get on the subresource kubeneurons/diagnostics")
 	c.AddCommand(show)
 	c.AddCommand(cmdIncidentImpact())
 	return c
