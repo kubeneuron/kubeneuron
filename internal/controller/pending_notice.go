@@ -248,8 +248,7 @@ func (c *Controller) dropNotice(ps store.PendingNoticeStore, id int64, key, inci
 }
 
 // sweepPendingNotices sends the waiting notices that are due, each after the
-// older ones of its incident, and drops those older than the events
-// retention window. It runs while automation is paused too: it changes
+// older ones of its incident. It runs while automation is paused too: it changes
 // nothing in the cluster.
 func (c *Controller) sweepPendingNotices(ctx context.Context) {
 	ps, ok := c.store.(store.PendingNoticeStore)
@@ -259,11 +258,15 @@ func (c *Controller) sweepPendingNotices(ctx context.Context) {
 	c.sendWaitingNotices(ctx, ps, "", true)
 }
 
-// sendIncidentNotices sends the oldest waiting notice of incident, if due.
+// sendIncidentNotices sends the oldest waiting notice of incident, if due,
+// by the same rules as the sweep.
 func (c *Controller) sendIncidentNotices(ctx context.Context, ps store.PendingNoticeStore, incident string) {
 	c.sendWaitingNotices(ctx, ps, incident, false)
 }
 
+// sendWaitingNotices goes through the waiting notices, oldest first, and
+// drops those older than the events retention window. An incident's later
+// notices wait while an older one is sent, or cannot be checked or dropped.
 func (c *Controller) sendWaitingNotices(ctx context.Context, ps store.PendingNoticeStore, only string, sweep bool) {
 	waiting, err := ps.ListPendingNotices(ctx)
 	if err != nil {
@@ -278,46 +281,21 @@ func (c *Controller) sendWaitingNotices(ctx context.Context, ps store.PendingNot
 		if only != "" && p.IncidentID != only {
 			continue
 		}
-		if sweep && window > 0 && time.Since(p.CreatedAt) > window {
-			if p.Kind == string(notify.EventRemoveFirstHandover) {
-				if err := c.endRemoveFirstNotice(ctx, p.IncidentID, p.DedupKey, types.RemoveFirstNoticeExpired, "no notification channel accepted it in time"); err != nil && !errors.Is(err, store.ErrNotFound) {
-					c.log.Error("recording that a hand-over notice was not sent failed", "incident", p.IncidentID, "err", err)
-					continue
-				}
-			}
-			if err := ps.DeletePendingNotice(ctx, p.ID); err != nil {
-				c.log.Error("dropping an old incident notice failed", "incident", p.IncidentID, "err", err)
-				continue
-			}
-			c.pendingNotices.forget(p.ID)
-			c.log.Warn("dropped an incident notice that no notification channel accepted within the events retention window",
-				"incident", p.IncidentID, "kind", p.Kind, "created", p.CreatedAt.UTC().Format(time.RFC3339))
-			continue
-		}
 		if first[p.IncidentID] {
 			continue
 		}
-		if p.Kind == string(notify.EventRemoveFirstHandover) {
-			waits, err := c.removeFirstHandoverWaits(ctx, p)
-			if err == nil && !waits {
-				err = c.endRemoveFirstNotice(ctx, p.IncidentID, p.DedupKey, types.SuccessorNoticeDropped, "the operation was settled first")
-				if err == nil {
-					err = ps.DeletePendingNotice(ctx, p.ID)
-				}
-				if err == nil {
-					c.pendingNotices.forget(p.ID)
-					c.log.Info("dropped a waiting hand-over notice: the incident no longer records that replacement as left for an operator", "incident", p.IncidentID)
-					continue
-				}
-			}
-			if err != nil {
-				c.log.Warn("could not check whether a hand-over notice still applies; the next pass checks again", "incident", p.IncidentID, "err", err)
-				first[p.IncidentID] = true
-				continue
-			}
+		event, gone, err := c.waitingNotice(ctx, ps, p, window)
+		if gone {
+			c.pendingNotices.forget(p.ID)
+			continue
 		}
 		first[p.IncidentID] = true
-		if err := c.deliverNotice(ctx, ps, p.ID, p.DedupKey, p.IncidentID, func() notify.NotifyEvent { return c.waitingEvent(ctx, p) }); err != nil {
+		if err != nil {
+			c.log.Error("checking a waiting incident notice failed; it and the incident's later notices wait for the next pass",
+				"incident", p.IncidentID, "kind", p.Kind, "err", err)
+			continue
+		}
+		if err := c.deliverNotice(ctx, ps, p.ID, p.DedupKey, p.IncidentID, event); err != nil {
 			c.log.Warn("sending a waiting incident notice failed; retrying", "incident", p.IncidentID, "kind", p.Kind, "err", err)
 		}
 	}
@@ -326,13 +304,60 @@ func (c *Controller) sendWaitingNotices(ctx context.Context, ps store.PendingNot
 	}
 }
 
-// waitingEvent is the notice of row p, about its incident as it now stands
-// but in the state the notice was written in.
-func (c *Controller) waitingEvent(ctx context.Context, p *store.PendingNotice) notify.NotifyEvent {
-	inc, err := c.store.GetIncident(ctx, p.IncidentID)
-	if err != nil {
-		inc = &types.Incident{ID: p.IncidentID, Target: types.Target{Node: p.Node}}
+// waitingNotice returns what builds the notice of row p, or gone when it has
+// dropped the row: the row is older than window, or it is a hand-over that no
+// longer waits for an operator. A hand-over's notice is built from the same
+// read of its incident that showed it still waits, so its text never goes out
+// with another replacement's operation.
+func (c *Controller) waitingNotice(ctx context.Context, ps store.PendingNoticeStore, p *store.PendingNotice, window time.Duration) (event func() notify.NotifyEvent, gone bool, err error) {
+	handover := p.Kind == string(notify.EventRemoveFirstHandover)
+	expired := window > 0 && time.Since(p.CreatedAt) > window
+	event = func() notify.NotifyEvent {
+		inc, err := c.store.GetIncident(ctx, p.IncidentID)
+		if err != nil {
+			inc = &types.Incident{ID: p.IncidentID, Target: types.Target{Node: p.Node}}
+		}
+		return waitingEvent(p, inc)
 	}
+	if handover && !expired {
+		inc, err := c.store.GetIncident(ctx, p.IncidentID)
+		if err != nil {
+			return nil, false, err
+		}
+		if !removeFirstHandoverWaits(inc, p) {
+			if err := c.endRemoveFirstNotice(ctx, p.IncidentID, p.DedupKey, types.SuccessorNoticeDropped, "the operation was settled first"); err != nil {
+				return nil, false, err
+			}
+			if err := ps.DeletePendingNotice(ctx, p.ID); err != nil {
+				return nil, false, err
+			}
+			c.log.Info("dropped a waiting hand-over notice: the incident no longer records that replacement as left for an operator", "incident", p.IncidentID)
+			return nil, true, nil
+		}
+		// The record can say so while the row is still there: deleting the
+		// row failed, and the window has been made longer since.
+		expired = inc.RemoveFirst.NoticeState == types.RemoveFirstNoticeExpired
+		event = func() notify.NotifyEvent { return waitingEvent(p, inc) }
+	}
+	if !expired {
+		return event, false, nil
+	}
+	if handover {
+		if err := c.endRemoveFirstNotice(ctx, p.IncidentID, p.DedupKey, types.RemoveFirstNoticeExpired, "no notification channel accepted it in time"); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, false, err
+		}
+	}
+	if err := ps.DeletePendingNotice(ctx, p.ID); err != nil {
+		return nil, false, err
+	}
+	c.log.Warn("dropped an incident notice that no notification channel accepted within the events retention window",
+		"incident", p.IncidentID, "kind", p.Kind, "created", p.CreatedAt.UTC().Format(time.RFC3339))
+	return nil, true, nil
+}
+
+// waitingEvent is the notice of row p about inc, in the state the notice was
+// written in.
+func waitingEvent(p *store.PendingNotice, inc *types.Incident) notify.NotifyEvent {
 	if p.State != "" {
 		inc.State = p.State
 	}

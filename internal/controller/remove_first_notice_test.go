@@ -711,3 +711,261 @@ func TestRemoveFirstHandoverOfAnEndedRecordIsNotTold(t *testing.T) {
 		t.Fatalf("%d notices, want one", len(sent))
 	}
 }
+
+// readingStore runs onRead before the nth read of an incident, or fails that
+// read when onRead is nil.
+type readingStore struct {
+	*sqlite.Store
+	nth, reads int
+	onRead     func()
+}
+
+func (s *readingStore) GetIncident(ctx context.Context, id string) (*types.Incident, error) {
+	s.reads++
+	if s.reads == s.nth {
+		if s.onRead == nil {
+			return nil, errors.New("the read was interrupted")
+		}
+		s.onRead()
+	}
+	return s.Store.GetIncident(ctx, id)
+}
+
+// restoredHandover leaves the hand-over notice of an ended incident waiting
+// after a restart, of the given age, and a channel without a queue:
+// what is sent is there when the pass returns.
+func restoredHandover(t *testing.T, age time.Duration) (*Controller, *sqlite.Store, *recordingNotifier, string) {
+	t.Helper()
+	r, st, p, id := endedRemoval(t)
+	r.notifier, _ = shippedNoticeNotifier(t, &noticeChannel{refusing: true})
+	r.sweepRemoveFirst(t.Context())
+	waiting := waitingNotices(t, st)
+	if len(waiting) != 1 {
+		t.Fatalf("waiting %+v, want the hand-over", waiting)
+	}
+	if err := st.DeletePendingNotice(t.Context(), waiting[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	waiting[0].CreatedAt = time.Now().Add(-age)
+	if _, err := st.AddPendingNotice(t.Context(), waiting[0]); err != nil {
+		t.Fatal(err)
+	}
+	again := restartWith(t, r, st, p)
+	sent := &recordingNotifier{}
+	again.notifier = sent
+	return again, st, sent, id
+}
+
+// otherNotice stores a waiting notice of incident id with message as its text.
+func otherNotice(t *testing.T, st *sqlite.Store, id, message string, age time.Duration) {
+	t.Helper()
+	if _, err := st.AddPendingNotice(t.Context(), &store.PendingNotice{
+		Kind: string(notify.EventNeedsHuman), IncidentID: id, Node: "n1", State: types.StateNeedsHuman,
+		DedupKey: message, Message: message, CreatedAt: time.Now().Add(-age),
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The notice is built from the read that showed the hand-over still waits: a
+// record that changes, or cannot be read, after that never gives the old text
+// another replacement's operation or none.
+func TestWaitingRemoveFirstHandoverIsBuiltFromTheReadThatPassed(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		nth        int
+		replace    bool
+		sent, left int
+	}{
+		{name: "nothing changes", nth: 0, sent: 1},
+		{name: "the first read fails", nth: 1, left: 1},
+		{name: "a second read would fail", nth: 2, sent: 1},
+		{name: "replaced before the first read", nth: 1, replace: true},
+		{name: "replaced before a second read", nth: 2, replace: true, sent: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, st, sent, id := restoredHandover(t, 0)
+			row := waitingNotices(t, st)[0]
+			operation := mustIncident(t, st, id).RemoveFirst.Operation
+			reads := &readingStore{Store: st, nth: tc.nth}
+			if tc.replace {
+				reads.onRead = func() { laterAttempt(t, st, id) }
+			}
+			r.store = reads
+			r.sweepPendingNotices(t.Context())
+			if left := waitingNotices(t, st); len(sent.events) != tc.sent || len(left) != tc.left {
+				t.Fatalf("sent %+v with %d waiting, want %d and %d", sent.events, len(left), tc.sent, tc.left)
+			}
+			for _, ev := range sent.events {
+				if r := ev.Incident.RemoveFirst; ev.Message != row.Message || r == nil || r.Operation != operation || ev.Incident.State != types.StateExpired {
+					t.Fatalf("sent %q in state %s about %+v, want the text of operation %s", ev.Message, ev.Incident.State, r, operation)
+				}
+			}
+		})
+	}
+}
+
+// A hand-over older than the window is dropped, never sent, also by the pass
+// that follows an accepted notice.
+func TestExpiredRemoveFirstHandoverIsNotSentOnEitherPath(t *testing.T) {
+	const window = 100 * 24 * time.Hour
+	sweep := func(r *Controller, _ *sqlite.Store, _ string) { r.sweepPendingNotices(t.Context()) }
+	next := func(r *Controller, st *sqlite.Store, id string) { r.sendIncidentNotices(t.Context(), st, id) }
+	for _, tc := range []struct {
+		name string
+		run  func(*Controller, *sqlite.Store, string)
+		age  time.Duration
+		want string
+	}{
+		{"sweep, old", sweep, window + time.Hour, types.RemoveFirstNoticeExpired},
+		{"sweep, fresh", sweep, window - time.Hour, types.SuccessorNoticeSent},
+		{"next notice, old", next, window + time.Hour, types.RemoveFirstNoticeExpired},
+		{"next notice, fresh", next, window - time.Hour, types.SuccessorNoticeSent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, st, sent, id := restoredHandover(t, tc.age)
+			r.ConfigureStoreRetention(window, 0)
+			tc.run(r, st, id)
+			if want := tc.want == types.SuccessorNoticeSent; want != (len(sent.events) == 1) || len(sent.events) > 1 {
+				t.Fatalf("sent %+v", sent.events)
+			}
+			if left := waitingNotices(t, st); len(left) != 0 {
+				t.Fatalf("still waiting: %+v", left)
+			}
+			noticeIs(t, st, id, tc.want)
+		})
+	}
+}
+
+// acceptingNotifier runs onAccept each time it accepts a notice.
+type acceptingNotifier struct {
+	recordingNotifier
+	onAccept func()
+}
+
+func (n *acceptingNotifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
+	n.onAccept()
+	return n.recordingNotifier.Notify(ctx, ev)
+}
+
+// A hand-over that gets too old while the incident's earlier notice is being
+// sent does not follow it.
+func TestRemoveFirstHandoverThatExpiresWhileItWaitsItsTurnIsNotSent(t *testing.T) {
+	const age = 200 * 24 * time.Hour
+	for _, expires := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expires=%t", expires), func(t *testing.T) {
+			r, st, _, id := restoredHandover(t, age)
+			row := waitingNotices(t, st)[0]
+			if err := st.DeletePendingNotice(t.Context(), row.ID); err != nil {
+				t.Fatal(err)
+			}
+			otherNotice(t, st, id, "earlier", age)
+			if _, err := st.AddPendingNotice(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+			r.ConfigureStoreRetention(2*age, 0)
+			sent := &acceptingNotifier{onAccept: func() {
+				if expires {
+					r.ConfigureStoreRetention(age/2, 0)
+				}
+			}}
+			r.notifier = sent
+			r.sweepPendingNotices(t.Context())
+			want, state := []notify.EventKind{notify.EventNeedsHuman, notify.EventRemoveFirstHandover}, types.SuccessorNoticeSent
+			if expires {
+				want, state = want[:1], types.RemoveFirstNoticeExpired
+			}
+			if got := sent.kinds(); !slices.Equal(got, want) || len(waitingNotices(t, st)) != 0 {
+				t.Fatalf("sent %v with %d waiting, want %v", got, len(waitingNotices(t, st)), want)
+			}
+			noticeIs(t, st, id, state)
+		})
+	}
+}
+
+// While an old or settled hand-over cannot be recorded or deleted, nothing of
+// its incident is sent, on either path; the incident's next notice goes out
+// once the hand-over is gone, and other incidents do not wait.
+func TestRemoveFirstHandoverThatCannotBeDroppedKeepsLaterNoticesWaiting(t *testing.T) {
+	const window = 100 * 24 * time.Hour
+	stores := map[string]func(*sqlite.Store) store.Store{
+		"record": func(st *sqlite.Store) store.Store { return noticeStateRefusingStore{st} },
+		"delete": func(st *sqlite.Store) store.Store { return noticeKeepingStore{st} },
+	}
+	for name, failing := range stores {
+		for _, settled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, settled=%t", name, settled), func(t *testing.T) {
+				age, want := window+time.Hour, types.RemoveFirstNoticeExpired
+				if settled {
+					age, want = 0, types.SuccessorNoticeDropped
+				}
+				r, st, sent, id := restoredHandover(t, age)
+				r.ConfigureStoreRetention(window, 0)
+				if settled {
+					inc := mustIncident(t, st, id)
+					inc.RemoveFirst.Outcome = types.RemoveFirstRestored
+					if err := st.UpdateIncident(t.Context(), inc); err != nil {
+						t.Fatal(err)
+					}
+				}
+				otherNotice(t, st, id, "later", 0)
+				openedWaiting(t, st, "other")
+				r.store = failing(st)
+				ps := r.store.(store.PendingNoticeStore)
+				r.sendIncidentNotices(t.Context(), ps, id)
+				r.sweepPendingNotices(t.Context())
+				if len(sent.events) != 1 || sent.events[0].Incident.ID != "other" {
+					t.Fatalf("sent %+v, want only the other incident's notice", sent.events)
+				}
+				r.store = st
+				r.sweepPendingNotices(t.Context())
+				if len(sent.events) != 2 || sent.events[1].Message != "later" {
+					t.Fatalf("sent %+v, want then only the later notice", sent.events)
+				}
+				noticeIs(t, st, id, want)
+			})
+		}
+	}
+}
+
+// An old notice of any kind that cannot be deleted keeps the incident's later
+// notices waiting too, on either path.
+func TestOldIncidentNoticeThatCannotBeDeletedKeepsLaterNoticesWaiting(t *testing.T) {
+	const window = 100 * 24 * time.Hour
+	r, st, sent, id := restoredHandover(t, 0)
+	r.ConfigureStoreRetention(window, 0)
+	if err := st.DeletePendingNotice(t.Context(), waitingNotices(t, st)[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	otherNotice(t, st, id, "old", window+time.Hour)
+	otherNotice(t, st, id, "later", 0)
+	r.store = noticeKeepingStore{st}
+	r.sendIncidentNotices(t.Context(), noticeKeepingStore{st}, id)
+	r.sweepPendingNotices(t.Context())
+	if len(sent.events) != 0 || len(waitingNotices(t, st)) != 2 {
+		t.Fatalf("sent %+v, want both to wait", sent.events)
+	}
+	r.store = st
+	r.sweepPendingNotices(t.Context())
+	if len(sent.events) != 1 || sent.events[0].Message != "later" || len(waitingNotices(t, st)) != 0 {
+		t.Fatalf("sent %+v, want only the later notice", sent.events)
+	}
+}
+
+// A hand-over recorded as expired is not sent when its row outlived that
+// record and the window has been made longer since.
+func TestRemoveFirstHandoverRecordedAsExpiredStaysExpired(t *testing.T) {
+	const window = 100 * 24 * time.Hour
+	r, st, sent, id := restoredHandover(t, window+time.Hour)
+	r.ConfigureStoreRetention(window, 0)
+	r.store = noticeKeepingStore{st}
+	r.sweepPendingNotices(t.Context())
+	noticeIs(t, st, id, types.RemoveFirstNoticeExpired)
+	r.store = st
+	r.ConfigureStoreRetention(2*window, 0)
+	r.sweepPendingNotices(t.Context())
+	if left := waitingNotices(t, st); len(sent.events) != 0 || len(left) != 0 {
+		t.Fatalf("sent %+v with %d waiting, want it gone unsent", sent.events, len(left))
+	}
+	noticeIs(t, st, id, types.RemoveFirstNoticeExpired)
+}

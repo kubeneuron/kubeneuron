@@ -89,15 +89,11 @@ func removeFirstNoticeKey(inc *types.Incident) string {
 	return fmt.Sprintf("%s/%s/%s", inc.ID, notify.EventRemoveFirstHandover, inc.RemoveFirst.Operation)
 }
 
-// removeFirstHandoverWaits reports whether the replacement that the stored
-// hand-over notice p is about still waits for an operator.
-func (c *Controller) removeFirstHandoverWaits(ctx context.Context, p *store.PendingNotice) (bool, error) {
-	inc, err := c.store.GetIncident(ctx, p.IncidentID)
-	if err != nil {
-		return false, err
-	}
+// removeFirstHandoverWaits reports whether inc still records the replacement
+// that the stored hand-over notice p is about as left for an operator.
+func removeFirstHandoverWaits(inc *types.Incident, p *store.PendingNotice) bool {
 	r := inc.RemoveFirst
-	return r != nil && r.Outcome == types.RemoveFirstNeedsOperator && removeFirstNoticeKey(inc) == p.DedupKey, nil
+	return r != nil && r.Outcome == types.RemoveFirstNeedsOperator && removeFirstNoticeKey(inc) == p.DedupKey
 }
 
 // endRemoveFirstNotice records on incident id's remove-first record, with an
