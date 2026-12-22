@@ -959,7 +959,14 @@ func TestAddFirstReplaceSendsNoDeleteFromAChangedPool(t *testing.T) {
 		"old instance leaving, already out of the size": {func(f *fakeGKE, _ *cloud.Successor) {
 			at(f, old).Action = "DELETING"
 			f.groups[0].target--
-		}, true},
+		}, false},
+		"old instance leaving, a node added": {func(f *fakeGKE, _ *cloud.Successor) {
+			at(f, old).Action = "DELETING"
+		}, false},
+		"old instance abandoned, already out of the size": {func(f *fakeGKE, _ *cloud.Successor) {
+			at(f, old).Action = "ABANDONING"
+			f.groups[0].target--
+		}, false},
 		"another planned member left, and the size with it": {func(f *fakeGKE, _ *cloud.Successor) {
 			f.leave(other)
 			f.groups[0].target = 3
@@ -971,14 +978,19 @@ func TestAddFirstReplaceSendsNoDeleteFromAChangedPool(t *testing.T) {
 		"another planned member replaced": {func(f *fakeGKE, _ *cloud.Successor) {
 			at(f, other).Name = testName(testZone, 7)
 		}, false},
-		"another planned member being deleted":   {func(f *fakeGKE, _ *cloud.Successor) { at(f, other).Action = "DELETING" }, false},
-		"another planned member being abandoned": {func(f *fakeGKE, _ *cloud.Successor) { at(f, other).Action = "ABANDONING" }, false},
-		"size lowered, nobody marked yet":        {func(f *fakeGKE, _ *cloud.Successor) { f.groups[0].target = 3 }, false},
+		"another planned member being deleted":           {func(f *fakeGKE, _ *cloud.Successor) { at(f, other).Action = "DELETING" }, false},
+		"another planned member being abandoned":         {func(f *fakeGKE, _ *cloud.Successor) { at(f, other).Action = "ABANDONING" }, false},
+		"size lowered, nobody marked yet":                {func(f *fakeGKE, _ *cloud.Successor) { f.groups[0].target = 3 }, false},
+		"size lowered below the plan, nobody marked yet": {func(f *fakeGKE, _ *cloud.Successor) { f.groups[0].target = 2 }, false},
 		"size lowered below the plan, old instance leaving": {func(f *fakeGKE, _ *cloud.Successor) {
 			at(f, old).Action = "DELETING"
 			f.groups[0].target = 2
 		}, false},
 		"successor being deleted":        {func(f *fakeGKE, _ *cloud.Successor) { at(f, succ).Action = "DELETING" }, false},
+		"successor still being verified": {func(f *fakeGKE, _ *cloud.Successor) { at(f, succ).Action = "VERIFYING" }, true},
+		"successor being restarted":      {func(f *fakeGKE, _ *cloud.Successor) { at(f, succ).Action = "RESTARTING" }, false},
+		"successor being recreated":      {func(f *fakeGKE, _ *cloud.Successor) { at(f, succ).Action = "RECREATING" }, false},
+		"successor being stopped":        {func(f *fakeGKE, _ *cloud.Successor) { at(f, succ).Action = "STOPPING" }, false},
 		"successor stopped":              {func(f *fakeGKE, _ *cloud.Successor) { at(f, succ).Status = "STOPPED" }, false},
 		"plan one short":                 {plan(0, 1), false},
 		"plan that names the successor":  {plan(0, 1, 3), false},
@@ -990,15 +1002,17 @@ func TestAddFirstReplaceSendsNoDeleteFromAChangedPool(t *testing.T) {
 			s := created(t, p)
 			tc.change(f, &s)
 			f.calls = nil
+			before := f.groups[0].target
 			err := p.ReplaceWithSuccessor(t.Context(), s)
+			after := f.groups[0].target
 			if tc.sent {
-				if err != nil || !slices.Equal(f.calls, []string{"delete " + testZone + " " + old}) {
-					t.Fatalf("replace = %v, calls %q; want the old instance deleted", err, f.calls)
+				if err != nil || !slices.Equal(f.calls, []string{"delete " + testZone + " " + old}) || after != before-1 || after < 3 {
+					t.Fatalf("replace = %v, calls %q, size %d; want the old instance deleted and the planned size kept", err, f.calls, after)
 				}
 				return
 			}
-			if !errors.Is(err, cloud.ErrNeedsOperator) || !errors.Is(err, addfirst.ErrDeleteUnsent) || len(f.calls) != 0 {
-				t.Fatalf("replace = %v, calls %q; want needs-operator, the delete unsent and no write", err, f.calls)
+			if !errors.Is(err, cloud.ErrNeedsOperator) || !errors.Is(err, addfirst.ErrDeleteUnsent) || len(f.calls) != 0 || after != before {
+				t.Fatalf("replace = %v, calls %q, size %d; want needs-operator, the delete unsent and no write", err, f.calls, after)
 			}
 		})
 	}

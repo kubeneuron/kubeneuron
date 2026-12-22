@@ -445,29 +445,28 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 	return nil
 }
 
-// replaceable is an error unless the delete of the pinned instance leaves the
-// group with every other planned member and the running successor, at its size
-// before the request or more. The group may still act on a successor it has
-// just created. An instance that is leaving already is no longer in the target
-// size.
+// replaceable is an error unless the group has every planned member, none of
+// them leaving, and the running successor, at a size above the planned one.
+// The group may still be creating or verifying a successor that runs; any
+// other action on it can take it down. A pinned instance that is leaving
+// already is not this request's removal, and a delete could lower the size
+// once more.
 func replaceable(s cloud.Successor, gr group, members []member, old, succ string) error {
 	size, planned, err := plannedPool(s)
 	if err != nil {
 		return err
 	}
-	if m, ok := memberNamed(members, succ); !ok || m.Status != "RUNNING" || leaving(m) {
-		return fmt.Errorf("successor %s is gone, leaving or not running (%s, %s)", succ, m.Status, m.Action)
+	if m, ok := memberNamed(members, succ); !ok || !staysUp(m) {
+		return fmt.Errorf("successor %s is gone, not running or being changed (status %q, action %q)", succ, m.Status, m.Action)
 	}
 	if slices.Contains(planned, succ) {
 		return fmt.Errorf("the plan names successor %s as a member from before it", succ)
 	}
-	others := slices.DeleteFunc(slices.Clone(planned), func(n string) bool { return n == old })
-	if err := allStay(others, members); err != nil {
+	if err := plannedStay(s, members); err != nil {
 		return err
 	}
-	pinned, _ := memberNamed(members, old)
-	if left := gr.TargetSize; left < size || left == size && !leaving(pinned) {
-		return fmt.Errorf("the group is at size %d with instance %s, planned %d without it", left, old, size)
+	if gr.TargetSize <= size {
+		return fmt.Errorf("the group is at size %d with instance %s, planned %d without it", gr.TargetSize, old, size)
 	}
 	return nil
 }
@@ -589,16 +588,18 @@ func plannedStay(s cloud.Successor, members []member) error {
 	if err != nil {
 		return err
 	}
-	return allStay(planned, members)
-}
-
-func allStay(names []string, members []member) error {
-	for _, name := range names {
+	for _, name := range planned {
 		if m, ok := memberNamed(members, name); !ok || leaving(m) {
 			return fmt.Errorf("planned member %s is gone or leaving", name)
 		}
 	}
 	return nil
+}
+
+// staysUp is a running member that its group does nothing to but create or
+// verify it.
+func staysUp(m member) bool {
+	return m.Status == "RUNNING" && slices.Contains([]string{"NONE", "CREATING", "VERIFYING"}, m.Action)
 }
 
 // leaving is a member that its group is deleting or abandoning.

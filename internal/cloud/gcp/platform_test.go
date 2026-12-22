@@ -4,6 +4,7 @@ package gcp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/platform/kubernetes"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -175,6 +177,47 @@ func TestPlatformHoldsWhileThePoolOrTheGroupActs(t *testing.T) {
 			recorded := 0
 			if _, err := plat.ReplacePinnedNodeWithIntent(ctx, pin, func(string, string, string) error { recorded++; return nil }); err == nil || recorded != 0 || len(f.calls) != 0 {
 				t.Fatalf("delete with intent: %v, recorded %d, calls %q", err, recorded, f.calls)
+			}
+		})
+	}
+}
+
+// A pool that changes while the delete of the old instance is being recorded,
+// after the platform found the instance replaceable: no delete is sent.
+func TestPlatformAddFirstPoolChangesWhileTheDeleteIsRecorded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		member int
+		action string
+		target int32
+		calls  int
+	}{
+		"nothing":                  {1, "NONE", 4, 1},
+		"old instance deleted":     {1, "DELETING", 3, 0},
+		"old instance abandoned":   {1, "ABANDONING", 3, 0},
+		"other instance deleted":   {2, "DELETING", 3, 0},
+		"successor being stopped":  {3, "STOPPING", 4, 0},
+		"successor being replaced": {3, "RECREATING", 4, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3)
+			s := created(t, testProvider(f))
+			plat := kubePlatform(t, &apiServer{node: readyNode(1)})
+			plat.SetInstanceRecycler(testProvider(f))
+			ref, err := plat.CloudNode(t.Context(), testName(testZone, 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.calls = nil
+			recorded := 0
+			err = plat.ReplacePinnedNodeWithSuccessorIntents(t.Context(), ref.Identity, s, func() error {
+				recorded++
+				g := f.groups[0]
+				i := slices.IndexFunc(g.members, func(m member) bool { return m.Name == testName(testZone, tc.member) })
+				g.members[i].Action, g.target = tc.action, tc.target
+				return nil
+			}, addfirst.Intents{})
+			if recorded != 1 || len(f.calls) != tc.calls || (err == nil) != (tc.calls == 1) || errors.Is(err, addfirst.ErrDeleteUnsent) != (tc.calls == 0) {
+				t.Fatalf("%v, recorded %d, calls %q; want %d", err, recorded, f.calls, tc.calls)
 			}
 		})
 	}
