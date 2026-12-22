@@ -84,13 +84,17 @@ func TestRemoveFirstGroupIdentityHandover(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restart %t", restart), func(t *testing.T) {
 			p := newPlannedPlatform()
+			// The operation stays open, so that the crash below cannot come too late.
+			p.holdResize = restart
 			c, st := plannedFixture(t, p)
 			if !restart {
 				c = restartWith(t, c, st, inconsistentPlan{p})
 			}
 			id := openOn(t, c, "n1")
 			if restart {
-				crashWhen(t, c, st, id, planPhase(cloud.RemoveFirstDeleting))
+				crashWhen(t, c, st, id, func(inc *types.Incident) bool {
+					return inc.RemoveFirst.Open() && inc.RemoveFirst.Phase != cloud.RemoveFirstPlanned
+				})
 				c = restartWith(t, c, st, inconsistentPlan{p})
 			}
 			reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool { return planEnded(inc) })
