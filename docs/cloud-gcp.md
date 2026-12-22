@@ -114,20 +114,38 @@ The phases are those of [Add-first replacement](playbook-authoring.md#add-first-
    made larger in the meantime does not stop the delete. When one of these does
    not hold, KubeNeuron sends no delete, for the old machine or the new one,
    and does not change the size: the replacement ends with the outcome
-   `needs-operator`, and KubeNeuron does not try it again. What the incident
-   and its notification say for this case does not mention that the pool had
-   changed; the controller log names the machine or the sizes that did not fit.
-   A machine that stays in the pool can be billed. One case differs: when an
-   earlier pass had already recorded a delete of this machine, KubeNeuron can
-   keep reading the group instead of ending the replacement. It can then send
-   the delete on a later pass, when the pool is as planned. If the replacement
-   is still not confirmed an hour after that delete was first recorded,
-   KubeNeuron hands it to an operator. When the read of the group before the
-   delete fails, KubeNeuron sends no delete on that pass. The read and the
-   delete are separate requests: a change between them can still leave the pool
-   a node short. This check was run in unit tests with a simulated Google
-   Cloud, not on a cluster or on Google Cloud. When the instance group no
-   longer lists the old instance, KubeNeuron reads the instance from Compute
+   `needs-operator`, and KubeNeuron does not try it again. The same holds when
+   the instance group of the plan is no longer in the node pool. The incident
+   and, where a channel is set up, its notification say that the node pool was
+   not as KubeNeuron planned this replacement right before the delete of the
+   old machine and that KubeNeuron sent no delete, and they print the command
+   that records the outcome. They do not say which machine or size did not fit;
+   the controller log does. The failed step's result is
+   `step failed: the node pool was not as planned right before the delete of the old machine, and no delete was sent`.
+   KubeNeuron then leaves the incident to a person: no later step of the
+   playbook runs and no other playbook starts. When KubeNeuron cannot save this
+   outcome, the replacement stays open, no other playbook starts, and
+   KubeNeuron reads the group again on later passes. It can then send the
+   delete, when the pool is as planned. If the replacement is still not
+   confirmed an hour after KubeNeuron first recorded the delete, it hands the
+   replacement to an operator. A machine that stays in the pool can be billed.
+   One case differs: when an earlier pass had already recorded a delete of this
+   machine, KubeNeuron can keep reading the group instead of ending the
+   replacement. It can then send the delete on a later pass, when the pool is
+   as planned. If the replacement is still not confirmed an hour after that
+   delete was first recorded, KubeNeuron hands it to an operator. That
+   hand-over says that KubeNeuron asked the cloud to delete the old machine
+   only when KubeNeuron has on record that the cloud accepted a delete request.
+   Otherwise it says that KubeNeuron was about to ask, and that it has no
+   confirmation that the cloud accepted a delete request. KubeNeuron has no
+   such record for a delete request that the cloud accepted before the upgrade.
+   When an earlier pass had already recorded a delete of this machine, the
+   incident does not say that the pool had changed. When the read of the group
+   before the delete fails, KubeNeuron sends no delete on that pass. The read
+   and the delete are separate requests: a change between them can still leave
+   the pool a node short. This check was run in unit tests with a simulated
+   Google Cloud, not on a cluster or on Google Cloud. When the instance group
+   no longer lists the old instance, KubeNeuron reads the instance from Compute
    Engine before it ends the replacement. It ends the replacement as replaced
    without this read only right after Compute Engine accepted KubeNeuron's own
    delete of the instance. An instance that was abandoned by its group is no
