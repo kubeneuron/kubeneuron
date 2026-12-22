@@ -27,7 +27,7 @@ func TestObserveSuccessor(t *testing.T) {
 	now := time.Now()
 	s := cloud.Successor{Phase: cloud.SuccessorRequested, Instance: "i-old", Pool: "workers", RequestedAt: now, State: map[string]string{"cluster": "training", "nodegroup": "gpu", "update": "update-1", "before": "1", "members": "i-old", "zone": "az", "asg_arn": "arn", "nodegroup_arn": "ng"}}
 	update := &et.Update{Id: sdk.String("update-1"), Status: et.UpdateStatusInProgress}
-	eksReader := &scalingUpdateFixture{out: &eks.DescribeUpdateOutput{Update: update}, groupHistory: groupHistory{group: et.Nodegroup{NodegroupArn: sdk.String("ng"), Resources: &et.NodegroupResources{AutoScalingGroups: []et.AutoScalingGroup{{Name: &s.Pool}}}}}}
+	eksReader := &scalingUpdateFixture{out: &eks.DescribeUpdateOutput{Update: update}, groupHistory: groupHistory{group: et.Nodegroup{Status: et.NodegroupStatusActive, NodegroupArn: sdk.String("ng"), Resources: &et.NodegroupResources{AutoScalingGroups: []et.AutoScalingGroup{{Name: &s.Pool}}}}}}
 	p := managedProvider{repairReader: &repairReader{cluster: "training", eks: eksReader}}
 	got, err := p.PrepareSuccessor(t.Context(), s)
 	if err != nil || got.Phase != cloud.SuccessorRequested {
@@ -162,6 +162,7 @@ func TestObserveSuccessor(t *testing.T) {
 	original.Instances = g.Instances[:1]
 	p.scaling = observedASG{membershipFixture{t, &autoscaling.DescribeAutoScalingGroupsOutput{AutoScalingGroups: []at.AutoScalingGroup{original}}}, pages}
 	terminator.calls = 0
+	p.Recycler = NewWithAPI(&fakeEC2{describeErr: &smithy.GenericAPIError{Code: "InvalidInstanceID.NotFound"}})
 	if err := p.ReleaseSuccessor(t.Context(), got); err != nil || terminator.calls != 0 {
 		t.Fatalf("already released: err=%v calls=%d", err, terminator.calls)
 	}
@@ -171,7 +172,7 @@ func TestObserveSuccessor(t *testing.T) {
 	}
 	for _, status := range []et.UpdateStatus{et.UpdateStatusFailed, et.UpdateStatusSuccessful} {
 		update.Status = status
-		if err := p.ReleaseSuccessor(t.Context(), s); err != nil || terminator.calls != 0 {
+		if err := p.ReleaseSuccessor(t.Context(), s); !errors.Is(err, addfirst.ErrSuccessorUnidentified) || terminator.calls != 0 {
 			t.Fatalf("restored group after %s: err=%v calls=%d", status, err, terminator.calls)
 		}
 	}

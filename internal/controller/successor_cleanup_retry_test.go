@@ -430,10 +430,16 @@ func TestCancelledReplacementElsewhereRetriesWithoutALimit(t *testing.T) {
 	}
 }
 
-func TestCancelledReplacementOnGKEWithoutAMachineName(t *testing.T) {
+func TestCancelledReplacementWithoutAMachineName(t *testing.T) {
+	t.Run("gke", func(t *testing.T) { cancelledWithoutMachine(t, true) })
+	t.Run("eks", func(t *testing.T) { cancelledWithoutMachine(t, false) })
+}
+
+func cancelledWithoutMachine(t *testing.T, gce bool) {
+	t.Helper()
 	for _, ended := range []bool{true, false} {
 		t.Run(fmt.Sprintf("ended_%t", ended), func(t *testing.T) {
-			c, st, p, id := abandonedReplacement(t, true, func(cloud.Successor) error {
+			c, st, p, id := abandonedReplacement(t, gce, func(cloud.Successor) error {
 				return fmt.Errorf("i-0secret UnauthorizedOperation: %w: %w", cloud.ErrNeedsOperator, addfirst.ErrSuccessorUnidentified)
 			})
 			p.unlisted = true
@@ -466,5 +472,22 @@ func TestCancelledReplacementOnGKEWithoutAMachineName(t *testing.T) {
 				t.Fatalf("repeat cleanup %v, calls %d", err, len(p.asked))
 			}
 		})
+	}
+}
+
+func TestCancelledReplacementOnEKSAfterDetach(t *testing.T) {
+	c, st, p, id := abandonedReplacement(t, false, func(cloud.Successor) error {
+		return fmt.Errorf("i-0secret UnauthorizedOperation: %w: %w", cloud.ErrNeedsOperator, addfirst.ErrSuccessorRemains)
+	})
+	inc, err := release(t, c, st, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := inc.Successor; inc.State != types.StateNeedsHuman || s.Outcome != types.SuccessorHandedOver || !strings.Contains(s.Reason, "could not confirm that it is deleted") || !strings.Contains(s.Reason, settlementCommand(id)) {
+		t.Fatalf("state %s successor %+v", inc.State, s)
+	}
+	cloudAnswerOnlyInTheLog(t, inc, trail(t, st, id))
+	if _, err := release(t, c, st, id); err != nil || len(p.asked) != 1 {
+		t.Fatalf("repeat cleanup %v, calls %d", err, len(p.asked))
 	}
 }

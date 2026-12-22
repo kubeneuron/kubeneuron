@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package aws
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	sdk "github.com/aws/aws-sdk-go-v2/aws"
+	ct "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/aws-sdk-go-v2/service/eks"
+	et "github.com/aws/aws-sdk-go-v2/service/eks/types"
+	"github.com/aws/smithy-go"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+)
+
+// Detach with a decrement returns the exact original membership without
+// necessarily stopping the new instance. Reconcile from the saved record.
+func TestReleaseDetachedSuccessor(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		unsaved bool
+		state   ct.InstanceStateName
+		readErr error
+		want    error
+	}{
+		{"no saved ID", true, ct.InstanceStateNameRunning, nil, addfirst.ErrSuccessorUnidentified},
+		{"failed update", true, ct.InstanceStateNameRunning, nil, addfirst.ErrSuccessorUnidentified},
+		{"running", false, ct.InstanceStateNameRunning, nil, addfirst.ErrSuccessorRemains},
+		{"stopped", false, ct.InstanceStateNameStopped, nil, addfirst.ErrSuccessorRemains},
+		{"unreadable", false, "", errors.New("provider detail"), addfirst.ErrSuccessorRemains},
+		{"terminated", false, ct.InstanceStateNameTerminated, nil, nil},
+		{"shutting down", false, ct.InstanceStateNameShuttingDown, nil, nil},
+		{"not found", false, "", &smithy.GenericAPIError{Code: "InvalidInstanceID.NotFound"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider, sim := newSuccessorLab(t)
+			f := sim.(*successorLab)
+			s := createdOnLab(t, provider)
+			if tc.unsaved {
+				s.Phase = cloud.SuccessorRequested
+				s.ProviderID = ""
+			}
+			if tc.name == "failed update" {
+				f.scalingUpdateFixture.out.Update.Status = et.UpdateStatusFailed
+			}
+			saved, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := &f.membershipFixture.group.AutoScalingGroups[0]
+			if len(g.Instances) != 2 || sdk.ToString(g.Instances[1].InstanceId) != "i-new" {
+				t.Fatal("expected a launch")
+			}
+			g.Instances = g.Instances[:1]
+			g.DesiredCapacity = sdk.Int32(1)
+			for range 2 {
+				var record cloud.Successor
+				if err := json.Unmarshal(saved, &record); err != nil {
+					t.Fatal(err)
+				}
+				ec := &fakeEC2{instanceID: "i-new", states: []ct.InstanceStateName{tc.state}, describeErr: tc.readErr}
+				p := &managedProvider{Recycler: NewWithAPI(ec), repairReader: &repairReader{cluster: "training", eks: f, scaling: f}, updater: f, terminator: f}
+				err := p.ReleaseSuccessor(t.Context(), record)
+				reads := 1
+				if tc.unsaved {
+					reads = 0
+				}
+				if !errors.Is(err, tc.want) || (tc.want != nil && !errors.Is(err, cloud.ErrNeedsOperator)) || f.calls != 0 || ec.terminateCalls != 0 || ec.describeCalls != reads {
+					t.Fatalf("release=%v reads=%d ASG calls=%d EC2 writes=%d", err, ec.describeCalls, f.calls, ec.terminateCalls)
+				}
+			}
+		})
+	}
+}
+
+type terminationHistory struct {
+	*successorLab
+	status  et.UpdateStatus
+	listErr error
+}
+
+func (w *terminationHistory) ListUpdates(context.Context, *eks.ListUpdatesInput, ...func(*eks.Options)) (*eks.ListUpdatesOutput, error) {
+	return &eks.ListUpdatesOutput{UpdateIds: []string{"update-1", "update-2"}}, w.listErr
+}
+
+func (w *terminationHistory) DescribeUpdate(ctx context.Context, in *eks.DescribeUpdateInput, opts ...func(*eks.Options)) (*eks.DescribeUpdateOutput, error) {
+	if sdk.ToString(in.UpdateId) == "update-2" {
+		return &eks.DescribeUpdateOutput{Update: &et.Update{Id: in.UpdateId, CreatedAt: sdk.Time(time.Now().Add(-time.Minute)), Type: et.UpdateTypeConfigUpdate, Status: w.status}}, nil
+	}
+	return w.scalingUpdateFixture.DescribeUpdate(ctx, in, opts...)
+}
+
+func TestEKSSuccessorChecksUpdatesBeforeTermination(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		group   et.NodegroupStatus
+		update  et.UpdateStatus
+		listErr error
+		allow   bool
+	}{
+		{"running", et.NodegroupStatusActive, et.UpdateStatusInProgress, nil, false},
+		{"updating", et.NodegroupStatusUpdating, et.UpdateStatusSuccessful, nil, false},
+		{"unknown", et.NodegroupStatusActive, "", nil, false},
+		{"unreadable", et.NodegroupStatusActive, et.UpdateStatusSuccessful, errors.New("provider detail"), false},
+		{"complete", et.NodegroupStatusActive, et.UpdateStatusSuccessful, nil, true},
+	} {
+		for _, path := range []string{"replace", "release"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				provider, sim := newSuccessorLab(t)
+				f := sim.(*successorLab)
+				p := provider.(*managedProvider)
+				s := createdOnLab(t, p)
+				f.groupHistory.group.Status = tc.group
+				w := &terminationHistory{successorLab: f, status: tc.update, listErr: tc.listErr}
+				p.eks = w
+				p.updater = w
+				var err error
+				if path == "replace" {
+					err = p.ReplaceWithSuccessor(t.Context(), s)
+				} else {
+					f.expectedID = "i-new"
+					err = p.ReleaseSuccessor(t.Context(), s)
+				}
+				if tc.allow {
+					if err != nil || f.calls != 1 {
+						t.Fatalf("terminate: %v, calls=%d", err, f.calls)
+					}
+				} else if f.calls != 0 || !errors.Is(err, cloud.ErrNeedsOperator) || errors.Is(err, addfirst.ErrDeleteUnsent) != (path == "replace") {
+					t.Fatalf("refusal: %v, calls=%d", err, f.calls)
+				}
+			})
+		}
+	}
+}

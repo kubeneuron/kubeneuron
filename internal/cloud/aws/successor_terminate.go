@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	sdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
@@ -78,6 +79,9 @@ func (p *managedProvider) ReplaceWithSuccessorIntents(ctx context.Context, s clo
 	if err := p.confirmCreatedSuccessor(ctx, s); err != nil {
 		return err
 	}
+	if err := p.checkTerminationUpdates(ctx, s); err != nil {
+		return fmt.Errorf("%w: %w", addfirst.ErrDeleteUnsent, err)
+	}
 	err := terminatePinned(ctx, p.terminator, s.Instance)
 	intents.TellSent(err)
 	if accessDenied(err) && intents.Found != nil {
@@ -113,6 +117,19 @@ func (p *managedProvider) releaseCreatedSuccessor(ctx context.Context, s cloud.S
 			return err
 		}
 		if settledMembership(s, group, strings.Split(s.State["members"], ",")) {
+			// Detaching a machine with a decrement restores the planned group
+			// without stopping the machine. Read the saved successor itself.
+			id, err := p.InstanceID(s.ProviderID)
+			if err != nil || slices.Contains(strings.Split(s.State["members"], ","), id) {
+				return fmt.Errorf("%w: invalid identity for the missing successor", cloud.ErrNeedsOperator)
+			}
+			state, err := p.PinnedInstanceState(ctx, cloud.Successor{Instance: id})
+			if err != nil {
+				return &mutation.Failure{Reason: "aws: could not confirm deletion of the successor", Cause: errors.Join(cloud.ErrNeedsOperator, addfirst.ErrSuccessorRemains, err)}
+			}
+			if state != addfirst.Terminated {
+				return fmt.Errorf("%w: %w", cloud.ErrNeedsOperator, addfirst.ErrSuccessorRemains)
+			}
 			return nil
 		}
 		switch replacementObservation(s, group) {
@@ -129,7 +146,28 @@ func (p *managedProvider) releaseCreatedSuccessor(ctx context.Context, s cloud.S
 	if err != nil || id == s.Instance {
 		return fmt.Errorf("%w: invalid successor identity for release", cloud.ErrNeedsOperator)
 	}
+	if err := p.checkTerminationUpdates(ctx, s); err != nil {
+		return err
+	}
 	return terminatePinned(ctx, p.terminator, id)
+}
+
+// An EKS update can precede any visible ASG activity. Check both the
+// nodegroup and its update history before either decrement. A completed
+// change within the repair observation window is not a running update.
+func (p *managedProvider) checkTerminationUpdates(ctx context.Context, s cloud.Successor) error {
+	ng, err := p.successorNodegroup(ctx, s)
+	if err == nil {
+		if ng.Status != et.NodegroupStatusActive {
+			return fmt.Errorf("%w: EKS nodegroup is not active", cloud.ErrNeedsOperator)
+		}
+		_, err = checkUpdateHistory(ctx, p.eks, p.updates, p.cluster, s.State["nodegroup"], time.Now())
+		var hold *cloud.RecoveryHold
+		if err == nil || (errors.As(err, &hold) && hold.Code == cloud.HoldRecentChange) {
+			return nil
+		}
+	}
+	return &mutation.Failure{Reason: "aws: could not confirm that no EKS update is running", Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 }
 
 func (p *managedProvider) confirmCreatedSuccessor(ctx context.Context, s cloud.Successor) error {
@@ -221,7 +259,8 @@ func (p *managedProvider) releaseRequestedSuccessor(ctx context.Context, s cloud
 		return err
 	}
 	if settledMembership(s, group, strings.Split(s.State["members"], ",")) {
-		return nil
+		// No saved identity lets us exclude a launch followed by a detach.
+		return fmt.Errorf("%w: %w", cloud.ErrNeedsOperator, addfirst.ErrSuccessorUnidentified)
 	}
 	if update.Status == et.UpdateStatusSuccessful {
 		created, err := p.observeSuccessor(ctx, s)

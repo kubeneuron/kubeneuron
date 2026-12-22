@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
 	at "github.com/aws/aws-sdk-go-v2/service/autoscaling/types"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
+	et "github.com/aws/aws-sdk-go-v2/service/eks/types"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -92,17 +93,24 @@ func (p *managedProvider) PrepareSuccessor(ctx context.Context, s cloud.Successo
 	}
 }
 
-func (p *managedProvider) successorGroup(ctx context.Context, s cloud.Successor) (at.AutoScalingGroup, error) {
+func (p *managedProvider) successorNodegroup(ctx context.Context, s cloud.Successor) (*et.Nodegroup, error) {
 	if s.State["cluster"] != p.cluster || p.cluster == "" {
-		return at.AutoScalingGroup{}, fmt.Errorf("%w: EKS cluster changed", cloud.ErrNeedsOperator)
+		return nil, fmt.Errorf("%w: EKS cluster changed", cloud.ErrNeedsOperator)
 	}
 	group := s.State["nodegroup"]
 	ng, err := p.eks.DescribeNodegroup(ctx, &eks.DescribeNodegroupInput{ClusterName: &p.cluster, NodegroupName: &group})
 	if err != nil {
-		return at.AutoScalingGroup{}, err
+		return nil, err
 	}
 	if ng == nil || ng.Nodegroup == nil || s.State["nodegroup_arn"] == "" || sdk.ToString(ng.Nodegroup.NodegroupArn) != s.State["nodegroup_arn"] || ng.Nodegroup.Resources == nil || len(ng.Nodegroup.Resources.AutoScalingGroups) != 1 || sdk.ToString(ng.Nodegroup.Resources.AutoScalingGroups[0].Name) != s.Pool || s.Pool == "" {
-		return at.AutoScalingGroup{}, fmt.Errorf("%w: EKS no longer confirms the planned nodegroup and backing ASG", cloud.ErrNeedsOperator)
+		return nil, fmt.Errorf("%w: EKS no longer confirms the planned nodegroup and backing ASG", cloud.ErrNeedsOperator)
+	}
+	return ng.Nodegroup, nil
+}
+
+func (p *managedProvider) successorGroup(ctx context.Context, s cloud.Successor) (at.AutoScalingGroup, error) {
+	if _, err := p.successorNodegroup(ctx, s); err != nil {
+		return at.AutoScalingGroup{}, err
 	}
 	groups, err := p.scaling.DescribeAutoScalingGroups(ctx, &autoscaling.DescribeAutoScalingGroupsInput{AutoScalingGroupNames: []string{s.Pool}, IncludeInstances: sdk.Bool(true)})
 	if err != nil {
