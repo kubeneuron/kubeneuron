@@ -244,11 +244,16 @@ func (c *Controller) removeFinishedSuccessorTag(ctx context.Context, l *leftMark
 	// removal the audit trail does not record would read as an operator's.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), successorSweepTimeout)
 	defer cancel()
-	if err := plat.FinishSuccessorReplacement(ctx, rec.Successor); err != nil {
+	removed, err := plat.FinishSuccessorReplacement(ctx, rec.Successor)
+	if err != nil {
 		if c.logOnce.first("successor-tag/" + owner.ID + "/" + err.Error()) {
 			c.log.Info("the tag of a handed-over add-first replacement stays on its pool", "incident", owner.ID, "operation", rec.Operation, "reason", stepLogError(err))
 		}
 		return false
+	}
+	if !removed {
+		// The final read found no tag. There is no write to attribute to us.
+		return true
 	}
 	result := fmt.Sprintf("the pool shows add-first operation %s finished (the old machine gone, the successor in the pool, and the pool back at the node count it had before it grew), so KubeNeuron removed its kubeneuron-successor tag", rec.Operation)
 	if err := c.store.AppendAudit(ctx, &types.AuditEntry{

@@ -287,22 +287,23 @@ func (p *successorPlatform) ObserveSuccessorReplacement(_ context.Context, s clo
 
 // FinishSuccessorReplacement closes the operation while the pool shows its
 // instance gone, as the Kubernetes platform does.
-func (p *successorPlatform) FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) error {
+func (p *successorPlatform) FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) (bool, error) {
 	observed, err := p.ObserveSuccessorReplacement(ctx, s)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if observed != addfirst.Settled {
-		return fmt.Errorf("the pool does not show instance %s gone", s.Instance)
+		return false, fmt.Errorf("the pool does not show instance %s gone", s.Instance)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.finished++
+	before := len(p.markers)
 	if p.finishErr == nil {
 		// Closed: the operation's tag is off the pool.
 		p.markers = slices.DeleteFunc(p.markers, func(m poolmarker.Marker) bool { return m.Successor == poolmarker.SuccessorToken(s.Operation) })
 	}
-	return p.finishErr
+	return len(p.markers) < before, p.finishErr
 }
 
 func (p *successorPlatform) ReplacePinnedNode(_ context.Context, pin cloud.NodeIdentity) error {

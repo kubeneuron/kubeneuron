@@ -113,7 +113,7 @@ func TestSuccessorDeleteIsReadAndClosedFromThePool(t *testing.T) {
 	if got, err := p.ObserveSuccessorReplacement(ctx, createdSuccessor()); err != nil || got != addfirst.Unknown {
 		t.Fatalf("provider without an observer: %q, %v; want unknown", got, err)
 	}
-	if err := p.FinishSuccessorReplacement(ctx, createdSuccessor()); err == nil || blind.replaced != 0 {
+	if _, err := p.FinishSuccessorReplacement(ctx, createdSuccessor()); err == nil || blind.replaced != 0 {
 		t.Fatalf("closed without a reading of the pool: err=%v, sent=%d", err, blind.replaced)
 	}
 	for _, observed := range []addfirst.Observation{addfirst.Unknown, addfirst.Untouched, addfirst.Deleting, addfirst.Settled} {
@@ -122,8 +122,8 @@ func TestSuccessorDeleteIsReadAndClosedFromThePool(t *testing.T) {
 		if got, err := p.ObserveSuccessorReplacement(ctx, createdSuccessor()); err != nil || got != observed {
 			t.Fatalf("observed %q, %v; want %q", got, err, observed)
 		}
-		err := p.FinishSuccessorReplacement(ctx, createdSuccessor())
-		if (err == nil) != (observed == addfirst.Settled) || rec.replaced != 0 {
+		removed, err := p.FinishSuccessorReplacement(ctx, createdSuccessor())
+		if removed || (err == nil) != (observed == addfirst.Settled) || rec.replaced != 0 {
 			t.Fatalf("pool %q: closing err=%v, sent %d replacements while closing, want zero", observed, err, rec.replaced)
 		}
 	}

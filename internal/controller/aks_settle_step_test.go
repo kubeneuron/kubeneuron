@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
-	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
-
+	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
+	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -148,6 +148,7 @@ func testAKSClose(t *testing.T, entry string, allowed bool) {
 	case "release":
 		err = c.releaseSuccessor(ctx, inc, "test cleanup")
 	case "leftover tag":
+		p.markers = []poolmarker.Marker{m}
 		if c.removeFinishedSuccessorTag(ctx, &leftMarker{owner: inc, marker: m}) != allowed || (len(tagRemovals(t, st)) == 1) != allowed {
 			t.Fatal("incorrect tag removal")
 		}
@@ -168,5 +169,21 @@ func testAKSClose(t *testing.T, entry string, allowed bool) {
 	}
 	if got != want {
 		t.Fatalf("outcome=%s want=%s", got, want)
+	}
+}
+
+func TestAKSAlreadyClearedTagHasNoRemovalEntry(t *testing.T) {
+	p := newSuccessorPlatform()
+	p.observe = func() (addfirst.Observation, error) { return addfirst.Settled, nil }
+	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+	// The sweep saw the tag, but the final pool read no longer lists it.
+	m := leftTag(t, st, false, true)
+	recordDelete(t, st, func(*types.SuccessorRecord) {})
+	left := &leftMarker{owner: mustIncident(t, st, "old"), marker: m}
+	if !c.removeFinishedSuccessorTag(t.Context(), left) || p.finished != 1 {
+		t.Fatal("expected successful closure after a final check")
+	}
+	if entries := tagRemovals(t, st); len(entries) != 0 {
+		t.Fatalf("recorded removal of an absent tag: %v", entries)
 	}
 }

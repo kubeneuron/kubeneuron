@@ -299,13 +299,13 @@ func (h *honestCloud) ObserveSuccessorReplacement(_ context.Context, s cloud.Suc
 	return addfirst.Settled, nil
 }
 
-func (h *honestCloud) FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) error {
+func (h *honestCloud) FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) (bool, error) {
 	observed, err := h.ObserveSuccessorReplacement(ctx, s)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if observed != addfirst.Settled {
-		return fmt.Errorf("the pool does not show instance %s gone", s.Instance)
+		return false, fmt.Errorf("the pool does not show instance %s gone", s.Instance)
 	}
 	return h.successorPlatform.FinishSuccessorReplacement(ctx, s)
 }

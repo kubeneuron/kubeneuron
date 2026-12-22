@@ -50,13 +50,16 @@ func TestAKSFinishOnly(t *testing.T) {
 						f.count = 4
 					}
 				}})
-				err := adapter.FinishSuccessorReplacement(t.Context(), s)
+				removed, err := adapter.FinishSuccessorReplacement(t.Context(), s)
 				if !observed {
 					t.Fatal("did not observe a settled replacement")
 				}
 				writes := 0
 				if state == "settled" {
 					writes = 1
+				}
+				if removed != (writes == 1) {
+					t.Fatalf("removed=%v, expected %d writes", removed, writes)
 				}
 				if (err != nil) != (state == "grown-again") || len(f.calls) != writes || len(f.machines) != int(f.count) || (state == "grown-again" && len(f.machines) != 4) {
 					t.Fatalf("finish: err=%v, calls=%v, count=%d, members=%d", err, f.calls, f.count, len(f.machines))

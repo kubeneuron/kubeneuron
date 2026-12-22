@@ -311,7 +311,8 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	if len(added) == 0 && pl.Count == before && strings.EqualFold(pl.ProvisioningState, "Succeeded") {
 		// The successor is gone and the pool is at its size: only the tag of
 		// an earlier release is left.
-		return p.closeSuccessor(ctx, s, true)
+		_, closeErr := p.closeSuccessor(ctx, s, true)
+		return closeErr
 	}
 	if s.Phase == cloud.SuccessorCreated {
 		successor, ok := machineByProviderID(machines, s.ProviderID)
@@ -327,7 +328,8 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 		if err := p.api.DeleteMachines(ctx, t.pool, []string{successor.Name}); err != nil {
 			return &mutation.Failure{Reason: fmt.Sprintf("azure: deleting successor %s from agent pool %s: the result is unknown", successor.Name, t.pool), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 		}
-		return p.closeSuccessor(ctx, s, true)
+		_, closeErr := p.closeSuccessor(ctx, s, true)
+		return closeErr
 	}
 	if len(added) != 0 {
 		return fmt.Errorf("azure: agent pool %s has %d machines that were not there at the plan of operation %s: %w", t.pool, len(added), s.Operation, cloud.ErrNeedsOperator)
@@ -395,9 +397,10 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 			}
 			return &mutation.Failure{Reason: fmt.Sprintf("azure: deleting machine %s from agent pool %s: the result is unknown", t.machine, t.pool), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 		}
-		return p.closeSuccessor(ctx, s, false)
+		_, closeErr := p.closeSuccessor(ctx, s, false)
+		return closeErr
 	}
-	if err := p.closeSuccessor(ctx, s, false); err != nil {
+	if _, err := p.closeSuccessor(ctx, s, false); err != nil {
 		return err
 	}
 	if intents.Found != nil {
@@ -408,40 +411,40 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 
 // FinishSuccessorReplacement can only clear the tag. A fresh read that
 // shows the original machine again must never start a new delete.
-func (p *Provider) FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) error {
+func (p *Provider) FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) (bool, error) {
 	return p.closeSuccessor(ctx, s, false)
 }
 
 // closeSuccessor drops the operation's tag once the pool is back to its size.
 // A pool still a node larger is never shrunk here: AKS would choose which
 // machine goes.
-func (p *Provider) closeSuccessor(ctx context.Context, s cloud.Successor, releasing bool) error {
+func (p *Provider) closeSuccessor(ctx context.Context, s cloud.Successor, releasing bool) (bool, error) {
 	name := s.Pool
 	pl, err := p.api.Pool(ctx, name)
 	if err != nil {
 		err = errors.Join(cloud.ErrNeedsOperator, err)
-		return &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s failed", name), Cause: err}
+		return false, &mutation.Failure{Reason: fmt.Sprintf("azure: reading agent pool %s failed", name), Cause: err}
 	}
 	members, err := p.api.Machines(ctx, name)
 	if err != nil {
-		return errors.Join(cloud.ErrNeedsOperator, err)
+		return false, errors.Join(cloud.ErrNeedsOperator, err)
 	}
 	step := finishReplacement
 	if releasing {
 		step = finishRelease
 	} else if _, present := pl.Tags[successorTag]; !present {
 		// A previous clear can have succeeded without a reply.
-		return addPlan(s).checkWrite(observedReplacement, pl, members)
+		return false, addPlan(s).checkWrite(observedReplacement, pl, members)
 	}
 	if err := addPlan(s).checkWrite(step, pl, members); err != nil {
-		return err
+		return false, err
 	}
 	tags := maps.Clone(pl.Tags)
 	delete(tags, successorTag)
 	if err := p.api.WritePool(ctx, name, pl, pl.Count, tags); err != nil {
-		return &mutation.Failure{Reason: fmt.Sprintf("azure: the operation is done; clearing the %s tag of agent pool %s failed", successorTag, name), Cause: err}
+		return false, &mutation.Failure{Reason: fmt.Sprintf("azure: the operation is done; clearing the %s tag of agent pool %s failed", successorTag, name), Cause: err}
 	}
-	return nil
+	return true, nil
 }
 
 func plannedPool(s cloud.Successor) (int32, []string, error) {

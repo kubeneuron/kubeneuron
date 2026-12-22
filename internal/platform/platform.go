@@ -1067,7 +1067,8 @@ type SuccessorDeleteRecorder interface {
 	ObserveSuccessorReplacement(ctx context.Context, s cloud.Successor) (addfirst.Observation, error)
 	// FinishSuccessorReplacement closes a replacement whose pinned instance
 	// the pool shows gone. It needs no pinned node and deletes nothing.
-	FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) error
+	// The result is true only when this call removed the pool tag.
+	FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) (bool, error)
 }
 
 // SuccessorDeleteIntents is a SuccessorDeleteRecorder that also tells the

@@ -192,7 +192,7 @@ func (c *Controller) finishSuccessorDelete(ctx context.Context, inc *types.Incid
 		return errors.New("the platform cannot close an add-first replacement")
 	}
 	callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
-	err := plat.FinishSuccessorReplacement(callCtx, inc.Successor.Successor)
+	_, err := plat.FinishSuccessorReplacement(callCtx, inc.Successor.Successor)
 	cancel()
 	if err != nil {
 		return err

@@ -327,24 +327,24 @@ func (p *Platform) ObserveSuccessorReplacement(ctx context.Context, s cloud.Succ
 // FinishSuccessorReplacement reads the pool again and lets the provider
 // close the operation only while the pool shows the pinned instance gone:
 // continued from there, the replacement deletes nothing.
-func (p *Platform) FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) error {
+func (p *Platform) FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) (bool, error) {
 	provider, err := p.successorProvider()
 	if err != nil {
-		return err
+		return false, err
 	}
 	observed, err := p.ObserveSuccessorReplacement(ctx, s)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if observed != addfirst.Settled {
-		return fmt.Errorf("successor operation %s: the pool does not show instance %s gone", s.Operation, s.Instance)
+		return false, fmt.Errorf("successor operation %s: the pool does not show instance %s gone", s.Operation, s.Instance)
 	}
 	// A provider that clears a marker must preserve the close-only
 	// request across its final read even if membership changes.
 	if finisher, ok := provider.(interface {
-		FinishSuccessorReplacement(context.Context, cloud.Successor) error
+		FinishSuccessorReplacement(context.Context, cloud.Successor) (bool, error)
 	}); ok {
 		return finisher.FinishSuccessorReplacement(ctx, s)
 	}
-	return nil
+	return false, nil
 }
