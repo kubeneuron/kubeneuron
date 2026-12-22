@@ -15,6 +15,24 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
+// A pool set to deallocate its machines gets no delete, and none is told as
+// accepted.
+func TestAKSAddFirstOnADeallocatingPoolTellsNoDelete(t *testing.T) {
+	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
+		f := &stoppingPool{fakeAKS: newFake(3), mode: "Delete"}
+		p := testProvider(f.fakeAKS)
+		p.api = f
+		s := prepare(t, p, newOperation(), cloud.SuccessorPlanned)
+		s = prepare(t, p, s, cloud.SuccessorRequested)
+		s = prepare(t, p, s, cloud.SuccessorCreated)
+		f.mode = "Deallocate"
+		err := p.ReplaceWithSuccessorIntents(t.Context(), s, addfirst.Intents{Sent: func() { t.Error("told as sent") }})
+		if err == nil || f.deletes != 0 {
+			t.Fatalf("replace = %v, requests=%d; want it stopped with no delete", err, f.deletes)
+		}
+	})
+}
+
 // A mode change between reading the pool and the delete can leave the
 // original machine listed even though the pool returned to its old size.
 type stoppingPool struct {
