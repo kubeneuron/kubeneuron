@@ -992,6 +992,14 @@ func TestAddFirstReplaceSendsNoDeleteFromAChangedPool(t *testing.T) {
 		"successor being recreated":      {func(f *fakeGKE, _ *cloud.Successor) { at(f, succ).Action = "RECREATING" }, false},
 		"successor being stopped":        {func(f *fakeGKE, _ *cloud.Successor) { at(f, succ).Action = "STOPPING" }, false},
 		"successor stopped":              {func(f *fakeGKE, _ *cloud.Successor) { at(f, succ).Status = "STOPPED" }, false},
+		"successor gone":                 {func(f *fakeGKE, _ *cloud.Successor) { f.leave(succ) }, false},
+		"successor gone, size kept":      {func(f *fakeGKE, _ *cloud.Successor) { f.leave(succ); f.groups[0].target = 4 }, false},
+		"successor gone, group not read": {func(f *fakeGKE, _ *cloud.Successor) { f.leave(succ); f.groupErr = errors.New("no answer") }, false},
+		"group no longer the pool's": {func(f *fakeGKE, _ *cloud.Successor) {
+			g := *f.groups[0]
+			g.ref.name = "gke-training-other-grp"
+			f.groups[0] = &g
+		}, false},
 		"plan one short":                 {plan(0, 1), false},
 		"plan that names the successor":  {plan(0, 1, 3), false},
 		"plan with a member not in pool": {plan(0, 1, 5), false},
@@ -1018,15 +1026,37 @@ func TestAddFirstReplaceSendsNoDeleteFromAChangedPool(t *testing.T) {
 	}
 }
 
-// A size that cannot be read sends no delete, and is not a changed pool.
-func TestAddFirstReplaceWithoutTheGroupSizeSendsNoDelete(t *testing.T) {
+// A recorded successor of another group sends no delete either. That is what
+// KubeNeuron recorded, not a pool that changed.
+func TestAddFirstReplaceWithASuccessorOfAnotherGroupSendsNoDelete(t *testing.T) {
 	f := newFakeGKE(3)
 	p := testProvider(f)
 	s := created(t, p)
 	f.calls = nil
-	f.groupErr = errors.New("no answer")
-	if err := p.ReplaceWithSuccessor(t.Context(), s); err == nil || errors.Is(err, addfirst.ErrDeleteUnsent) || len(f.calls) != 0 {
-		t.Fatalf("replace = %v, calls %q; want the read's error and no write", err, f.calls)
+	s.ProviderID = strings.Replace(s.ProviderID, testZone, "other-zone", 1)
+	if err := p.ReplaceWithSuccessor(t.Context(), s); !errors.Is(err, cloud.ErrNeedsOperator) || !errors.Is(err, addfirst.ErrDeleteUnsent) || errors.Is(err, addfirst.ErrPoolNotAsPlanned) || len(f.calls) != 0 {
+		t.Fatalf("replace = %v, calls %q; want needs-operator, the delete unsent and no write", err, f.calls)
+	}
+}
+
+// A read that fails sends no delete, and is not a changed pool.
+func TestAddFirstReplaceWithoutAReadOfThePoolSendsNoDelete(t *testing.T) {
+	for name, fail := range map[string]func(*fakeGKE, error){
+		"cluster":    func(f *fakeGKE, err error) { f.clusterErr = err },
+		"members":    func(f *fakeGKE, err error) { f.membersErr = err },
+		"group size": func(f *fakeGKE, err error) { f.groupErr = err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3)
+			p := testProvider(f)
+			s := created(t, p)
+			f.calls = nil
+			unread := errors.New("no answer")
+			fail(f, unread)
+			if err := p.ReplaceWithSuccessor(t.Context(), s); !errors.Is(err, unread) || errors.Is(err, addfirst.ErrDeleteUnsent) || errors.Is(err, addfirst.ErrPoolNotAsPlanned) || len(f.calls) != 0 {
+				t.Fatalf("replace = %v, calls %q; want the read's error and no write", err, f.calls)
+			}
+		})
 	}
 }
 

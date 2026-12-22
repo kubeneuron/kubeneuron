@@ -188,16 +188,18 @@ func TestAddFirstDeleteNotSentGoesToAPersonAtOnce(t *testing.T) {
 		text   func(string) string
 		result error
 		logged string
+		unread error // of the pool, when it is asked how far the delete got
 	}{
-		"changed pool":                    {unsentDelete(), false, changedPoolText, errPoolNotAsPlanned, "i-0secret is gone or leaving"},
-		"changed pool, next playbook":     {unsentDelete(), true, changedPoolText, errPoolNotAsPlanned, "i-0secret is gone or leaving"},
-		"unconfirmed pool":                {unconfirmed, false, unconfirmedPoolText, errPoolNotConfirmed, notRead},
-		"unconfirmed pool, next playbook": {unconfirmed, true, unconfirmedPoolText, errPoolNotConfirmed, notRead},
+		"changed pool":                    {unsentDelete(), false, changedPoolText, errPoolNotAsPlanned, "i-0secret is gone or leaving", nil},
+		"changed pool, then not read":     {unsentDelete(), false, changedPoolText, errPoolNotAsPlanned, "i-0secret is gone or leaving", errSecretAnswer},
+		"changed pool, next playbook":     {unsentDelete(), true, changedPoolText, errPoolNotAsPlanned, "i-0secret is gone or leaving", nil},
+		"unconfirmed pool":                {unconfirmed, false, unconfirmedPoolText, errPoolNotConfirmed, notRead, nil},
+		"unconfirmed pool, next playbook": {unconfirmed, true, unconfirmedPoolText, errPoolNotConfirmed, notRead, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sp := newSuccessorPlatform()
 			sp.replaceErr = tc.err
-			sp.observe = func() (addfirst.Observation, error) { return addfirst.Deleting, nil }
+			sp.observe = func() (addfirst.Observation, error) { return addfirst.Deleting, tc.unread }
 			c, st, notifier := successorFixture(t, recoverymode.Automatic, sp, "")
 			if tc.next {
 				withNextPlaybook(t, c)

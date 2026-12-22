@@ -391,10 +391,12 @@ func successorName(s cloud.Successor, g groupRef) (string, error) {
 // ReplaceWithSuccessor deletes the pinned instance once its successor of the
 // same operation is in the pool; the delete leaves the pool at its size
 // before the request. Right before it the group must list every planned
-// member and the running successor at a size above that: otherwise no delete is
-// sent, and the error wraps addfirst.ErrDeleteUnsent. A delete whose result is
-// unknown needs an operator: retrying it blindly, or releasing the successor,
-// could leave the pool with neither.
+// member and the running successor at a size above that: otherwise, or when the
+// group is not the pool's any more, no delete is sent, and the error wraps
+// addfirst.ErrDeleteUnsent. A read that fails sends none either; it is not
+// marked, and the pool is read again. A delete whose result is unknown needs an
+// operator: retrying it blindly, or releasing the successor, could leave the
+// pool with neither.
 func (p *Provider) ReplaceWithSuccessor(ctx context.Context, s cloud.Successor) error {
 	return p.ReplaceWithSuccessorIntents(ctx, s, addfirst.Intents{})
 }
@@ -406,15 +408,19 @@ func (p *Provider) ReplaceWithSuccessor(ctx context.Context, s cloud.Successor) 
 // refused the delete.
 func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Successor, intents addfirst.Intents) error {
 	pl, g, members, err := p.successorPool(ctx, s)
+	if errors.Is(err, cloud.ErrNeedsOperator) {
+		// The planned group is not the pool's any more.
+		return fmt.Errorf("%w: %w: %w", err, addfirst.ErrPoolNotAsPlanned, addfirst.ErrDeleteUnsent)
+	}
 	if err != nil {
 		return err
 	}
 	succ, err := parseInstance(s.ProviderID)
 	if err != nil || succ.project != g.project || succ.zone != g.zone {
-		return fmt.Errorf("gcp: successor %q of operation %s is not in instance group %s: %w", s.ProviderID, s.Operation, g.name, cloud.ErrNeedsOperator)
+		return fmt.Errorf("gcp: successor %q of operation %s is not in instance group %s: %w: %w", s.ProviderID, s.Operation, g.name, cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent)
 	}
 	if _, ok := memberNamed(members, succ.name); !ok {
-		return fmt.Errorf("gcp: successor %s of operation %s is not in node pool %s: %w", succ.name, s.Operation, pl.Name, cloud.ErrNeedsOperator)
+		return fmt.Errorf("gcp: successor %s of operation %s is not in node pool %s: %w: %w: %w", succ.name, s.Operation, pl.Name, cloud.ErrNeedsOperator, addfirst.ErrPoolNotAsPlanned, addfirst.ErrDeleteUnsent)
 	}
 	old, err := parseInstanceID(s.Instance)
 	if err != nil {

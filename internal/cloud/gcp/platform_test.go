@@ -192,14 +192,17 @@ func TestPlatformAddFirstPoolChangesWhileTheDeleteIsRecorded(t *testing.T) {
 		target int32
 		unread bool
 		calls  int
+		unsent bool
 	}{
-		"nothing":                                {1, "NONE", 4, false, 1},
-		"old instance deleted":                   {1, "DELETING", 3, false, 0},
-		"old instance abandoned":                 {1, "ABANDONING", 3, false, 0},
-		"other instance deleted":                 {2, "DELETING", 3, false, 0},
-		"successor being stopped":                {3, "STOPPING", 4, false, 0},
-		"successor being replaced":               {3, "RECREATING", 4, false, 0},
-		"other instance deleted, group not read": {2, "DELETING", 3, true, 0},
+		"nothing":                                {1, "NONE", 4, false, 1, false},
+		"old instance deleted":                   {1, "DELETING", 3, false, 0, true},
+		"old instance abandoned":                 {1, "ABANDONING", 3, false, 0, true},
+		"other instance deleted":                 {2, "DELETING", 3, false, 0, true},
+		"successor being stopped":                {3, "STOPPING", 4, false, 0, true},
+		"successor being replaced":               {3, "RECREATING", 4, false, 0, true},
+		"successor gone":                         {3, "", 3, false, 0, true},
+		"successor gone, group not read":         {3, "", 3, true, 0, true},
+		"other instance deleted, group not read": {2, "DELETING", 3, true, 0, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeGKE(3)
@@ -216,13 +219,15 @@ func TestPlatformAddFirstPoolChangesWhileTheDeleteIsRecorded(t *testing.T) {
 				recorded++
 				g := f.groups[0]
 				i := slices.IndexFunc(g.members, func(m member) bool { return m.Name == testName(testZone, tc.member) })
-				g.members[i].Action, g.target = tc.action, tc.target
+				if g.members[i].Action, g.target = tc.action, tc.target; tc.action == "" {
+					g.members = slices.Delete(g.members, i, i+1)
+				}
 				if tc.unread {
 					f.groupErr = errors.New("backend error")
 				}
 				return nil
 			}, addfirst.Intents{Sent: func() { sent++ }})
-			if recorded != 1 || len(f.calls) != tc.calls || sent != tc.calls || (err == nil) != (tc.calls == 1) || errors.Is(err, addfirst.ErrDeleteUnsent) != (tc.calls == 0 && !tc.unread) {
+			if recorded != 1 || len(f.calls) != tc.calls || sent != tc.calls || (err == nil) != (tc.calls == 1) || errors.Is(err, addfirst.ErrDeleteUnsent) != tc.unsent {
 				t.Fatalf("%v, recorded %d, told sent %d, calls %q; want %d", err, recorded, sent, f.calls, tc.calls)
 			}
 		})
