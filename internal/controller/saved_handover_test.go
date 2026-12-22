@@ -123,12 +123,20 @@ func savedHandoverCases() []savedHandoverCase {
 		{name: "a late successor of a node that is gone", setup: func(t *testing.T) (*Controller, *sqlite.Store, platform.Platform, *successorPlatform, string) {
 			p := newSuccessorPlatform()
 			p.nodeReady = false // never ready
-			c, st, _ := successorFixtureTimeout(t, recoverymode.Automatic, p, "", 200*time.Millisecond)
+			c, st, _ := successorFixtureTimeout(t, recoverymode.Automatic, p, "", time.Hour)
 			id := openOn(t, c, "n1")
-			waitSettled(t, c, st, id, func(inc *types.Incident) bool {
-				return inc.Successor != nil && inc.Successor.Phase == cloud.SuccessorCreated
+			// The step waits for the successor until its timeout. Stop it, so
+			// that a caller can replace the store before the next one starts.
+			crashWhen(t, c, st, id, func(inc *types.Incident) bool {
+				return inc.Successor != nil && inc.Successor.Phase == cloud.SuccessorCreated && inc.Successor.Node != ""
 			})
+			c = restartWith(t, c, st, p)
 			p.removeOutside("n1", false)
+			inc := mustIncident(t, st, id)
+			inc.Successor.RequestedAt = inc.Successor.RequestedAt.Add(-2 * time.Hour)
+			if err := st.UpdateIncident(t.Context(), inc); err != nil {
+				t.Fatal(err)
+			}
 			return c, st, p, p, id
 		}},
 		{name: "a late successor whose removal is not confirmed", setup: func(t *testing.T) (*Controller, *sqlite.Store, platform.Platform, *successorPlatform, string) {
