@@ -89,6 +89,7 @@ func stepFailureDetail(err error) string {
 	var stays nodeStaysCordoned
 	var unfinished uncordonUnfinished
 	var restriction *removefirst.PoolRestriction
+	var held *poolHeldError
 	switch {
 	case errors.As(err, &denied):
 		// why is the capacity guidance, prepared without the cloud's message.
@@ -105,6 +106,8 @@ func stepFailureDetail(err error) string {
 		return unfinished.Error()
 	case errors.As(err, &restriction):
 		return restriction.Error()
+	case errors.As(err, &held):
+		return held.msg
 	}
 	return failedStepResult(err)
 }

@@ -67,11 +67,13 @@ const unknownDeletePoolReason = "the node pool could not be identified, so KubeN
 var errUnknownDeletePool = errors.New(unknownDeletePoolReason)
 
 // deletePoolRefusal returns only the controller's reason for refusing the
-// intent. A provider can wrap that refusal with its own diagnostic.
+// intent. A provider can wrap that refusal with its own diagnostic. It is
+// shown to every reader and in the channels, so a wait for another
+// replacement, which names that incident, is only in stepFailureDetail.
 func deletePoolRefusal(err error) string {
 	var held *poolHeldError
 	switch {
-	case errors.As(err, &held):
+	case errors.As(err, &held) && held.kind == errPoolHeldForOperator:
 		return held.msg
 	case errors.Is(err, errUnknownDeletePool):
 		return unknownDeletePoolReason
@@ -147,10 +149,11 @@ func (c *Controller) replaceRemoveFirst(ctx context.Context, inc *types.Incident
 	}
 }
 
-// endedWait is waited, the last wait of a step, when err is only that ctx
-// ended during a later read; any other err stays.
+// endedWait is waited, the last wait of a step, when all that err tells a
+// reader is that ctx ended during a later read; an err with a reason of its
+// own stays.
 func endedWait(ctx context.Context, err, waited error) error {
-	if waited != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+	if waited != nil && ctx.Err() != nil && stepFailureDetail(err) == stepFailureDetail(ctx.Err()) {
 		return waited
 	}
 	return err

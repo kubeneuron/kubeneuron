@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -71,7 +73,7 @@ func TestFailedReplacementShowsOnlyOwnReason(t *testing.T) {
 					logs := &jsonLog{}
 					c.log = logs.logger()
 					id := openOn(t, c, "n1")
-					waitSettled(t, c, st, id, func(i *types.Incident) bool { return i.State.Halted() })
+					waitSettled(t, c, st, id, haltedAfterFailedStep(t, st))
 					entries := trail(t, st, id)
 					detail := failedDetail(t, entries)
 					if tc.detail != "" && detail != tc.detail {
@@ -95,10 +97,22 @@ func TestFailedReplacementShowsOnlyOwnReason(t *testing.T) {
 	}
 }
 
+// haltedAfterFailedStep waits for the failed step's row too: a step that
+// hands the replacement over halts the incident before its row is written.
+func haltedAfterFailedStep(t *testing.T, st *sqlite.Store) func(*types.Incident) bool {
+	return func(i *types.Incident) bool {
+		return i.State.Halted() && slices.ContainsFunc(trail(t, st, i.ID), failedStepRow)
+	}
+}
+
+func failedStepRow(e *types.AuditEntry) bool {
+	return strings.HasPrefix(e.Result, types.FailedStepPrefix)
+}
+
 // failedDetail is the detail of the failed step's row.
 func failedDetail(t *testing.T, entries []*types.AuditEntry) string {
 	t.Helper()
-	i := slices.IndexFunc(entries, func(e *types.AuditEntry) bool { return strings.HasPrefix(e.Result, types.FailedStepPrefix) })
+	i := slices.IndexFunc(entries, failedStepRow)
 	if i < 0 {
 		t.Fatalf("no failed step%s", dump(entries))
 	}
@@ -111,18 +125,45 @@ func TestFailedReplacementNamesTheHeldPool(t *testing.T) {
 	p := newPlannedPlatform()
 	c, st := plannedFixture(t, p)
 	hook := &atPlanPlatform{plannedPlatform: p}
-	var held *types.Incident
+	// The other incident is stored once, as it was left: a pass that runs
+	// next to the step could change it between two writes.
+	elsewhere, other := plannedFixture(t, newPlannedPlatform())
+	held := leaveForOperator(t, elsewhere, other, "n3", "gpu")
+	var once sync.Once
 	hook.at = func() {
-		if held == nil {
-			held = leaveForOperator(t, c, st, "n3", "gpu")
-		}
+		once.Do(func() {
+			if err := st.CreateIncident(context.Background(), held); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 	c.platform = hook
 	id := openOn(t, c, "n1")
-	waitSettled(t, c, st, id, func(i *types.Incident) bool { return i.State.Halted() })
+	waitSettled(t, c, st, id, haltedAfterFailedStep(t, st))
 	want := poolWaitsForOperator("gpu", held) + "; this repair is refused until then"
 	if got := failedDetail(t, trail(t, st, id)); got != want || !strings.Contains(got, settlementCommand(held.ID)) {
 		t.Fatalf("detail %q, want %q", got, want)
+	}
+}
+
+// requireWaitOnlyInDetail checks that a failed step that waited for incident
+// other names it in the row's detail only: not in the row's result, in the
+// escalation message or in the hand-over at the end of the ladder.
+func requireWaitOnlyInDetail(t *testing.T, err error, other string) {
+	t.Helper()
+	f := errorFailure("step platform.replace_node failed", err, "")
+	if !strings.Contains(f.auditDetail, other) || !strings.Contains(stepFailureDetail(err), other) {
+		t.Errorf("the detail does not name %s: %q", other, f.auditDetail)
+	}
+	for where, text := range map[string]string{
+		"result": failedStepResult(err), "escalation": f.withDetails("current"), "hand-over": f.mutationOutcome,
+	} {
+		if strings.Contains(text, other) || strings.Contains(text, "node pool") {
+			t.Errorf("the %s shows the wait: %q", where, text)
+		}
+	}
+	if f.mutationOutcome != "" {
+		t.Errorf("the wait is handed over as a refusal: %q", f.mutationOutcome)
 	}
 }
 
@@ -145,6 +186,8 @@ func TestStepReasonOfAWait(t *testing.T) {
 		t.Fatalf("detail %q of %v, want %q", stepFailureDetail(err), err, want)
 	}
 
+	requireWaitOnlyInDetail(t, err, other.ID)
+
 	// The step ends during a read after the first wait: the wait stays its
 	// reason, unless that read has a reason of its own.
 	refusal := &removefirst.PoolRestriction{Reason: "node pool gpu has 3 of 4 nodes"}
@@ -155,6 +198,7 @@ func TestStepReasonOfAWait(t *testing.T) {
 		"while the plan is recorded": {nil, want},
 		"while the plan is made":     {fmt.Errorf("list nodes: %w", context.Canceled), want},
 		"with a refusal":             {refusal, refusal.Error()},
+		"with a joined refusal":      {errors.Join(context.Canceled, refusal), refusal.Error()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ending, end := context.WithCancel(t.Context())
@@ -211,6 +255,7 @@ func TestStepReasonOfAWait(t *testing.T) {
 	if got := stepFailureDetail(err); !errors.Is(err, errPoolSizeOpen) || !strings.HasPrefix(got, want) {
 		t.Fatalf("detail %q, want %q", got, want)
 	}
+	requireWaitOnlyInDetail(t, err, "inc-1")
 }
 
 var _ platform.PlannedRemoveFirstRecycler = (*atPlanPlatform)(nil)

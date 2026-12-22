@@ -1353,8 +1353,9 @@ func TestShortPoolRefusalPlaces(t *testing.T) {
 			logs := &jsonLog{}
 			c.log = logs.logger()
 			id := openOn(t, c, "n1")
+			failed := haltedAfterFailedStep(t, st)
 			inc := waitSettled(t, c, st, id, func(i *types.Incident) bool {
-				return i.State.Halted() || auditHas(trail(t, st, id), "recovery-unavailable", "")
+				return failed(i) || auditHas(trail(t, st, id), "recovery-unavailable", "")
 			})
 			var rows []string
 			for _, e := range trail(t, st, id) {
