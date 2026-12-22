@@ -104,7 +104,7 @@ func TestReplaceWithSuccessorNeverTellsATerminateItDidNotSend(t *testing.T) {
 			tc.change(&st)
 			terminator := &terminateFixture{t: t, expectedID: "i-old", out: &autoscaling.TerminateInstanceInAutoScalingGroupOutput{Activity: &at.Activity{ActivityId: sdk.String("terminate-old")}}}
 			update := &et.Update{Id: sdk.String("update-1"), Status: et.UpdateStatusSuccessful}
-			eksReader := &scalingUpdateFixture{out: &eks.DescribeUpdateOutput{Update: update}, groupHistory: groupHistory{group: et.Nodegroup{NodegroupArn: sdk.String("ng"), Resources: &et.NodegroupResources{AutoScalingGroups: []et.AutoScalingGroup{{Name: sdk.String("workers")}}}}}}
+			eksReader := &scalingUpdateFixture{out: &eks.DescribeUpdateOutput{Update: update}, groupHistory: groupHistory{group: et.Nodegroup{Status: et.NodegroupStatusActive, NodegroupArn: sdk.String("ng"), Resources: &et.NodegroupResources{AutoScalingGroups: []et.AutoScalingGroup{{Name: sdk.String("workers")}}}}}}
 			p := managedProvider{repairReader: &repairReader{cluster: "training", eks: eksReader}, terminator: terminator}
 			reader := observedASG{membershipFixture{t, &autoscaling.DescribeAutoScalingGroupsOutput{AutoScalingGroups: []at.AutoScalingGroup{st.group}}}, launchActivityPages{"": {Activities: st.launch}}}
 			p.scaling = reader

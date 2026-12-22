@@ -148,6 +148,9 @@ func TestEKSSuccessorChecksUpdatesBeforeTermination(t *testing.T) {
 					f.expectedID = "i-new"
 					err = p.ReleaseSuccessor(t.Context(), s)
 				}
+				if errors.Is(err, addfirst.ErrPoolNotAsPlanned) {
+					t.Fatalf("operation check reported a changed pool: %v", err)
+				}
 				if tc.allow {
 					if err != nil || f.calls != 1 {
 						t.Fatalf("terminate: %v, calls=%d", err, f.calls)

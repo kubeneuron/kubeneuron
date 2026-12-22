@@ -56,6 +56,9 @@ func TestAddFirstResizeBeforeOldDelete(t *testing.T) {
 
 func checkResizeRefusal(t *testing.T, f *fakeGKE, err error) {
 	t.Helper()
+	if errors.Is(err, addfirst.ErrPoolNotAsPlanned) {
+		t.Fatalf("operation check reported a changed pool: %v", err)
+	}
 	if !errors.Is(err, cloud.ErrNeedsOperator) || !errors.Is(err, addfirst.ErrDeleteUnsent) || len(f.calls) != 0 || f.groups[0].target != 4 {
 		t.Fatalf("replace = %v, calls %q, target %d, want no delete and handover", err, f.calls, f.groups[0].target)
 	}
