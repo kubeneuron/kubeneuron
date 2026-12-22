@@ -18,15 +18,21 @@ const (
 	// RemoveFirstHeldForOperator is held_for of a record handed to an
 	// operator with its pool's size not set back.
 	RemoveFirstHeldForOperator = "operator"
+	// RemoveFirstDeleteWaitsFor is what the delete of an open record waits
+	// for. The pool can be at its size, so no node count goes with it.
+	RemoveFirstDeleteWaitsFor = "delete_waits_for"
 )
 
-// RemoveFirstHeldNote is the note of an open record whose resize is held, or
-// of one handed to an operator with its pool short, as the pools row shows
-// it; "" otherwise.
+// RemoveFirstHeldNote is the note of an open record whose delete waits for its
+// pool or whose resize is held, or of one handed to an operator with its pool
+// short, as the pools row shows it; "" otherwise.
 func RemoveFirstHeldNote(inc *Incident) string {
 	r := inc.RemoveFirst
 	if r.Open() && r.Phase == RemoveFirstGrowthHeld {
 		return r.Reason
+	}
+	if r.Open() && r.State[RemoveFirstDeleteWaitsFor] != "" {
+		return fmt.Sprintf("replacement of %s is waiting for %s (incident %s)", inc.Target.Node, r.State[RemoveFirstDeleteWaitsFor], inc.ID)
 	}
 	if r != nil && r.Outcome == RemoveFirstNeedsOperator && inc.State == StateNeedsHuman && r.State[RemoveFirstHeldFor] == RemoveFirstHeldForOperator {
 		return fmt.Sprintf("%s of %s nodes — replacement of %s needs the operator (incident %s)",

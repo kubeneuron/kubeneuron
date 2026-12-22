@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +47,11 @@ type plannedPlatform struct {
 	deletes, resizes                        map[string]int
 	// plans counts the plans asked for, by operation.
 	plans map[string]int
+	// beforeDelete is what the read right before the delete finds: with an
+	// error nothing is sent.
+	beforeDelete error
+	// unsettled makes that read find a pool the delete has to wait for.
+	unsettled bool
 	// atDelete runs before each delete is sent.
 	atDelete func(op string)
 }
@@ -86,6 +92,18 @@ func (p *plannedPlatform) ContinueRemoveFirst(_ context.Context, _ cloud.NodeIde
 		return plan, nil
 	}
 	if !p.gone[plan.Instance] {
+		if err := p.beforeDelete; err != nil {
+			p.pmu.Unlock()
+			return plan, err
+		}
+		if p.unsettled {
+			p.pmu.Unlock()
+			return removefirst.WaitForPool(plan), nil
+		}
+		if !removefirst.DeleteMaySend(plan, time.Now()) {
+			p.pmu.Unlock()
+			return plan, nil
+		}
 		at := p.atDelete
 		p.pmu.Unlock()
 		if at != nil {
@@ -525,6 +543,104 @@ func TestRemoveFirstDeadlineWithoutProgress(t *testing.T) {
 	if inc.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator || !strings.Contains(inc.RemoveFirst.Reason, "Pool gpu has had 3 of 4 nodes for more than an hour") ||
 		!strings.Contains(inc.RemoveFirst.Reason, "--cloud-operation-settled") {
 		t.Fatalf("plan %+v", inc.RemoveFirst)
+	}
+}
+
+// waitingForPool is an incident whose delete waits for its pool, with the
+// step's process gone.
+func waitingForPool(t *testing.T) (*plannedPlatform, *Controller, *sqlite.Store, string) {
+	t.Helper()
+	p := newPlannedPlatform()
+	p.unsettled = true
+	c, st := plannedFixture(t, p)
+	id := openOn(t, c, "n1")
+	crashWhen(t, c, st, id, func(inc *types.Incident) bool { return types.RemoveFirstHeld(inc) != "" })
+	return p, c, st, id
+}
+
+func poolWaitRows(trail []*types.AuditEntry) (rows []string) {
+	for _, e := range trail {
+		if e.Action == "remove-first-held" {
+			rows = append(rows, e.Result)
+		}
+	}
+	return rows
+}
+
+// A delete that waits for its pool says so on the incident, once, also after
+// a restart; the note goes when the pool has settled and the delete is sent.
+func TestWaitForASettledPoolIsShownOnce(t *testing.T) {
+	p, c, st, id := waitingForPool(t)
+	r := restartWith(t, c, st, p)
+	for range 3 {
+		r.sweepRemoveFirst(t.Context())
+	}
+	inc := mustIncident(t, st, id)
+	line := "pool gpu: replacement of n1 is waiting for the pool to stop changing and to list exactly the planned machines (incident " + id + ")"
+	if got := types.RemoveFirstHeld(inc); got != line || !slices.Equal(r.heldResizes()["gpu"], []string{strings.TrimPrefix(line, "pool gpu: ")}) {
+		t.Fatalf("line %q, pools %q", got, r.heldResizes())
+	}
+	want := []string{"Node pool gpu is still changing, or does not list exactly the planned machines. KubeNeuron sends no request to delete the machine of node n1 while this is so. " +
+		"It checks again until one hour after the replacement was planned, then hands the replacement to an operator."}
+	if rows := poolWaitRows(trail(t, st, id)); !slices.Equal(rows, want) {
+		t.Fatalf("rows %q", rows)
+	}
+	if deletes, _ := p.calls(inc.RemoveFirst.Operation); deletes != 0 {
+		t.Fatalf("%d deletes while the pool changes", deletes)
+	}
+
+	p.set(func(p *plannedPlatform) { p.beforeDelete = errors.New("read failed") })
+	r.sweepRemoveFirst(t.Context())
+	if got := types.RemoveFirstHeld(mustIncident(t, st, id)); got != line {
+		t.Fatalf("a failed read changed the note to %q", got)
+	}
+	p.set(func(p *plannedPlatform) { p.beforeDelete, p.unsettled = nil, false })
+	r.sweepRemoveFirst(t.Context())
+	inc = mustIncident(t, st, id)
+	if deletes, _ := p.calls(inc.RemoveFirst.Operation); deletes != 1 || types.RemoveFirstHeld(inc) != "" || inc.RemoveFirst.State["size"] != "4" {
+		t.Fatalf("deletes %d, plan %+v", deletes, inc.RemoveFirst)
+	}
+}
+
+// The wait ends for an operator an hour after the recorded plan, whichever
+// process counts it, and at once when a machine is missing.
+func TestWaitForASettledPoolEnds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end  func(*plannedPlatform, *types.Incident)
+		want string
+	}{
+		"an hour after the plan": {func(_ *plannedPlatform, inc *types.Incident) {
+			inc.RemoveFirst.PlannedAt = time.Now().Add(-removeFirstDeadline - time.Second)
+		}, "started more than an hour ago"},
+		"settled only past the hour": {func(p *plannedPlatform, inc *types.Incident) {
+			inc.RemoveFirst.PlannedAt = time.Now().Add(-removeFirstDeadline - time.Second)
+			p.set(func(p *plannedPlatform) { p.unsettled = false })
+		}, "started more than an hour ago"},
+		"a machine is missing": {func(p *plannedPlatform, _ *types.Incident) {
+			p.set(func(p *plannedPlatform) { p.beforeDelete = fmt.Errorf("one is missing: %w", cloud.ErrNeedsOperator) })
+		}, "--cloud-operation-settled"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, c, st, id := waitingForPool(t)
+			inc := mustIncident(t, st, id)
+			planned := inc.RemoveFirst.PlannedAt
+			r := restartWith(t, c, st, p)
+			r.sweepRemoveFirst(t.Context())
+			if inc = mustIncident(t, st, id); !inc.RemoveFirst.Open() || !inc.RemoveFirst.PlannedAt.Equal(planned) {
+				t.Fatalf("the restart moved the plan from %s: %+v", planned, inc.RemoveFirst)
+			}
+			tc.end(p, inc)
+			if err := st.UpdateIncident(t.Context(), inc); err != nil {
+				t.Fatal(err)
+			}
+			r = restartWith(t, r, st, p)
+			r.sweepRemoveFirst(t.Context())
+			inc = mustIncident(t, st, id)
+			deletes, _ := p.calls(inc.RemoveFirst.Operation)
+			if inc.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator || !strings.Contains(inc.RemoveFirst.Reason, tc.want) || deletes != 0 || types.RemoveFirstHeld(inc) != "" {
+				t.Fatalf("deletes %d, plan %+v", deletes, inc.RemoveFirst)
+			}
+		})
 	}
 }
 

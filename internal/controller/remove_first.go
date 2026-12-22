@@ -31,7 +31,7 @@ import (
 // removeFirstDeadline is how long an open plan may go on past the delete,
 // with errors or without progress, before it is left for an operator with
 // the command that sets the size back.
-var removeFirstDeadline = time.Hour
+var removeFirstDeadline = removefirst.Deadline
 
 // errPoolPlanOpen is another incident's plan still open on the same pool.
 var errPoolPlanOpen = errors.New("another remove-first replacement is open on the node pool")
@@ -295,11 +295,26 @@ func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Inciden
 // open, to be continued.
 func (c *Controller) continueRemoveFirst(ctx context.Context, inc *types.Incident, plat platform.PlannedRemoveFirstRecycler, pin cloud.NodeIdentity) error {
 	rec := inc.RemoveFirst.Clone()
-	next, err := plat.ContinueRemoveFirst(ctx, pin, rec.RemoveFirstPlan)
+	waited := rec.State[types.RemoveFirstDeleteWaitsFor]
+	plan := rec.RemoveFirstPlan
+	if waited != "" {
+		// Each read says anew whether the delete waits for the pool.
+		plan.State = maps.Clone(plan.State)
+		delete(plan.State, types.RemoveFirstDeleteWaitsFor)
+	}
+	next, err := plat.ContinueRemoveFirst(ctx, pin, plan)
+	if err != nil && waited != "" {
+		next.State = rec.State // a failed read does not end the wait
+	}
 	if next.Phase != rec.Phase || !maps.Equal(next.State, rec.State) {
+		action, result := "remove-first-"+string(next.Phase), fmt.Sprintf("operation %s: %s", rec.Operation, next.Phase)
+		if next.State[types.RemoveFirstDeleteWaitsFor] != "" {
+			action, result = "remove-first-held", fmt.Sprintf(
+				"Node pool %s is still changing, or does not list exactly the planned machines. KubeNeuron sends no request to delete the machine of node %s while this is so. "+
+					"It checks again until one hour after the replacement was planned, then hands the replacement to an operator.", rec.Pool, inc.Target.Node)
+		}
 		rec.RemoveFirstPlan = next
-		if serr := c.saveRemoveFirst(ctx, inc, rec, "remove-first-"+string(next.Phase),
-			fmt.Sprintf("operation %s: %s", rec.Operation, next.Phase)); serr != nil {
+		if serr := c.saveRemoveFirst(ctx, inc, rec, action, result); serr != nil {
 			return errors.Join(err, serr)
 		}
 	}

@@ -20,8 +20,12 @@ import (
 // stateOperation: every zonal group of the pool at the plan. stateSize is the
 // node count each zone had, the same in all of them. stateMembers is the
 // instance's group before the delete, when it has at most
-// resizediff.MaxMembers members.
-const stateGroups = "groups"
+// resizediff.MaxMembers members; stateElsewhere are those of the other groups,
+// in the order of stateGroups.
+const (
+	stateGroups    = "groups"
+	stateElsewhere = "members_elsewhere"
+)
 
 // State keys written while the size is set back, besides the shared
 // removefirst ones: the location of the recorded resize operation.
@@ -259,7 +263,8 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 	if err != nil {
 		return plan, &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: err}
 	}
-	if _, ok := p.running(ops, pl.Name); ok {
+	_, running := p.running(ops, pl.Name)
+	if running && plan.Phase != cloud.RemoveFirstDeleting {
 		return plan, nil // another operation, or the plan's own resize, runs
 	}
 	members, err := p.api.Members(ctx, g)
@@ -294,6 +299,22 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 		if len(members) <= resizediff.MaxMembers {
 			plan.State = withState(plan.State, stateMembers, strings.Join(memberNames(members), ","))
 		}
+		if len(pl.Groups) > 1 {
+			elsewhere := make([]string, len(pl.Groups))
+			for i, gr := range pl.Groups {
+				if i == zone {
+					continue
+				}
+				listed, err := p.api.Members(ctx, gr)
+				if err != nil {
+					return plan, fmt.Errorf("gcp: listing instance group %s: %w", gr.name, err)
+				}
+				if len(listed) <= resizediff.MaxMembers {
+					elsewhere[i] = strings.Join(memberNames(listed), ",")
+				}
+			}
+			plan.State = withState(plan.State, stateElsewhere, strings.Join(elsewhere, ";"))
+		}
 		plan.Phase = cloud.RemoveFirstDeleting
 		return plan, nil
 	case present && m.Action == "DELETING":
@@ -313,24 +334,19 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 		}
 		// Nothing tells whose change it is, so no delete is sent into a zone
 		// that is at one below: an accepted one goes on without it, and any
-		// other would take a second machine. While every member is still
-		// listed this waits for the group to show which one goes.
-		if sizes[zone] != int32(before) {
-			if int64(len(members)) < before {
-				return plan, missing(g, len(members))
-			}
-			return plan, nil
-		}
+		// other would take a second machine. While every zone still lists its
+		// members this waits for the group to show which one goes.
+		atPlan := sizes[zone] == int32(before)
 		// With every zone at its size no delete of the plan was accepted, and
 		// the pool can have become a short one since the plan.
-		if p.belowRecorded(pl, int32(before)) != nil {
+		if atPlan && p.belowRecorded(pl, int32(before)) != nil {
 			return plan, refuse("node pool %s changed before the delete (zones at %d each, %d on record with GKE)", pl.Name, before, pl.InitialNodeCount)
 		}
 		// The sizes are what the zones are set to, not what they have: a zone
-		// that lists fewer members is short already. One that still changes, or
-		// lists more, is waited for: the change can be the plan's own delete,
-		// or another member on its way out.
-		full := stable
+		// that lists fewer members is short already. One that still changes,
+		// lists more, or lists another member than the plan has, is waited for:
+		// the change can be the plan's own delete, or a member on its way out.
+		full := stable && atPlan && !running
 		for i, gr := range pl.Groups {
 			listed := members
 			if i != zone {
@@ -341,10 +357,13 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 			if int64(len(listed)) < before {
 				return plan, missing(gr, len(listed))
 			}
-			full = full && int64(len(listed)) == before
+			full = full && int64(len(listed)) == before && asPlanned(plan, i, zone, listed)
 		}
 		if !full {
-			return plan, nil
+			return removefirst.WaitForPool(plan), nil
+		}
+		if !removefirst.DeleteMaySend(plan, p.now()) {
+			return plan, nil // the caller hands an overdue plan over
 		}
 		// A delete resent after a lost answer has the same request ID, so
 		// Compute Engine runs it once.
@@ -352,6 +371,9 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 			return plan, &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting instance %s from node pool %s failed", old.name, pl.Name), Cause: err}
 		}
 		return plan, nil
+	}
+	if running {
+		return plan, nil // another operation runs
 	}
 	// The group no longer lists the instance, which can have left it without
 	// being deleted.
@@ -418,6 +440,22 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 	plan.State = withState(plan.State, stateOperation, name)
 	plan.State = withState(plan.State, stateOperationLocation, p.location)
 	return plan, nil
+}
+
+// asPlanned reports whether the pool's group at index i lists the members it
+// had at the plan; zone is the index of the instance's own group. A plan that
+// did not record them, or recorded a group that was changing, tells nothing:
+// then only the count is known.
+func asPlanned(plan cloud.RemoveFirstPlan, i, zone int, listed []member) bool {
+	names := plan.State[stateMembers]
+	if i != zone {
+		names = ""
+		if elsewhere := strings.Split(plan.State[stateElsewhere], ";"); i < len(elsewhere) {
+			names = elsewhere[i]
+		}
+	}
+	planned := strings.Split(names, ",")
+	return names == "" || strconv.Itoa(len(planned)) != plan.State[stateSize] || slices.Equal(planned, memberNames(listed))
 }
 
 // ObserveRemoveFirstSize reads the node count of a plan's pool, for a resize

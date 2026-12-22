@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/resizediff"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 const removeFirstOp = "inc-1-a1"
@@ -42,6 +45,20 @@ func planRemoveFirst(t *testing.T, f *fakeGKE) cloud.RemoveFirstPlan {
 		t.Fatalf("plan %+v wrote %q", plan, f.calls)
 	}
 	return plan
+}
+
+// waits continues the plan once, as after a restart, and wants the plan as it
+// was, with the reason why nothing was sent.
+func waits(t *testing.T, f *fakeGKE, plan cloud.RemoveFirstPlan) cloud.RemoveFirstPlan {
+	t.Helper()
+	calls := len(f.calls)
+	p, plan := restarted(t, f, plan)
+	delete(plan.State, types.RemoveFirstDeleteWaitsFor) // as the controller does
+	next, err := p.ContinueRemoveFirst(t.Context(), plan)
+	if err != nil || !reflect.DeepEqual(next, removefirst.WaitForPool(plan)) || len(f.calls) != calls {
+		t.Fatalf("%+v, %v, calls %q, want the plan %+v to wait for the pool", next, err, f.calls, plan)
+	}
+	return next
 }
 
 // step continues the plan once, as after a restart, and wants the phase.
@@ -301,8 +318,8 @@ func TestRemoveFirstForeignResizeBetweenPhases(t *testing.T) {
 	op := f.addOp(opSetSize, "RUNNING", poolLink(testPool))
 	f.calls = nil
 	plan = step(t, f, plan, cloud.RemoveFirstDeleting)
-	if len(f.calls) != 0 {
-		t.Fatalf("calls %q while another operation runs", f.calls)
+	if plan.State[types.RemoveFirstDeleteWaitsFor] != "" {
+		t.Fatalf("the instance is gone and its delete still waits: %+v", plan)
 	}
 	op.Status = opDone
 	f.groups[0].target, f.groups[1].target = 3, 3
@@ -349,7 +366,7 @@ func TestRemoveFirstAcceptedDeleteNotShownYet(t *testing.T) {
 	if err == nil || errors.Is(err, cloud.ErrNeedsOperator) || f.groups[0].target != 2 {
 		t.Fatalf("accepted delete: %+v, %v, target %d", next, err, f.groups[0].target)
 	}
-	next = step(t, f, step(t, f, next, cloud.RemoveFirstDeleting), cloud.RemoveFirstDeleting)
+	next = waits(t, f, waits(t, f, next))
 	if len(f.calls) != 1 || f.groups[0].target != 2 {
 		t.Fatalf("while the delete runs: calls %q target %d", f.calls, f.groups[0].target)
 	}
@@ -372,10 +389,7 @@ func TestRemoveFirstSendsNoDeleteIntoAShortZone(t *testing.T) {
 			deleting := step(t, f, planRemoveFirst(t, f), cloud.RemoveFirstDeleting)
 			g := f.groups[0]
 			g.target = 2
-			next := step(t, f, deleting, cloud.RemoveFirstDeleting)
-			if len(f.calls) != 0 {
-				t.Fatalf("a delete into a zone that is one short: %q", f.calls)
-			}
+			next := waits(t, f, deleting)
 			g.members = g.members[:2]
 			p, plan := restarted(t, f, next)
 			next, err := p.ContinueRemoveFirst(t.Context(), plan)
@@ -396,13 +410,15 @@ func TestRemoveFirstSendsNoDeleteWhenAMachineIsMissing(t *testing.T) {
 		in     int  // the zone that lists one fewer
 		stable bool // what its group says of itself
 		waited bool // the zone was one below its plan before
+		short  bool // the instance's own zone is one below its plan, all listed
 	}{
-		"changing":               {[]string{testZone}, 0, false, false},
-		"settled":                {[]string{testZone}, 0, true, false},
-		"after a wait":           {[]string{testZone}, 0, false, true},
-		"after a wait, settled":  {[]string{testZone}, 0, true, true},
-		"in another zone":        {[]string{testZone, "us-central1-b"}, 1, true, false},
-		"changing, another zone": {[]string{testZone, "us-central1-b"}, 1, false, false},
+		"changing":                        {[]string{testZone}, 0, false, false, false},
+		"settled":                         {[]string{testZone}, 0, true, false, false},
+		"after a wait":                    {[]string{testZone}, 0, false, true, false},
+		"after a wait, settled":           {[]string{testZone}, 0, true, true, false},
+		"in another zone":                 {[]string{testZone, "us-central1-b"}, 1, true, false, false},
+		"in another zone, own zone short": {[]string{testZone, "us-central1-b"}, 1, true, false, true},
+		"changing, another zone":          {[]string{testZone, "us-central1-b"}, 1, false, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeGKE(3, tc.zones...)
@@ -410,8 +426,12 @@ func TestRemoveFirstSendsNoDeleteWhenAMachineIsMissing(t *testing.T) {
 			g := f.groups[tc.in]
 			if tc.waited {
 				g.target = 2
-				plan = step(t, f, plan, cloud.RemoveFirstDeleting)
+				plan = waits(t, f, plan)
 				g.target = 3
+			}
+			if tc.short {
+				f.groups[0].target = 2
+				plan = waits(t, f, plan)
 			}
 			g.members, g.stable = g.members[:2], tc.stable
 			p, plan := restarted(t, f, plan)
@@ -433,6 +453,9 @@ func TestRemoveFirstWaitsForASettledPoolBeforeTheDelete(t *testing.T) {
 		"one more listed": func(g *fakeGroup) {
 			g.members = append(g.members, member{Name: "gke-training-gpu-extra", Action: "DELETING"})
 		},
+		"another machine in place of a planned one": func(g *fakeGroup) {
+			g.members = append(slices.Clone(g.members[:2]), member{Name: "gke-training-gpu-other"})
+		},
 	} {
 		for zone := range 2 {
 			t.Run(fmt.Sprintf("%s, zone %d", name, zone), func(t *testing.T) {
@@ -441,10 +464,7 @@ func TestRemoveFirstWaitsForASettledPoolBeforeTheDelete(t *testing.T) {
 				g := f.groups[zone]
 				members := slices.Clone(g.members)
 				change(g)
-				plan = step(t, f, plan, cloud.RemoveFirstDeleting)
-				if len(f.calls) != 0 {
-					t.Fatalf("a delete into a pool that still changes: %q", f.calls)
-				}
+				plan = waits(t, f, plan)
 				g.members, g.stable = members, true
 				plan = step(t, f, plan, cloud.RemoveFirstDeleting)
 				plan = resize(t, f, plan)
@@ -454,6 +474,93 @@ func TestRemoveFirstWaitsForASettledPoolBeforeTheDelete(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Another operation on the pool before the delete is a wait like any other.
+func TestRemoveFirstWaitsForAnotherOperationBeforeTheDelete(t *testing.T) {
+	f := newFakeGKE(3)
+	plan := step(t, f, planRemoveFirst(t, f), cloud.RemoveFirstDeleting)
+	op := f.addOp(opSetSize, "RUNNING", poolLink(testPool))
+	plan = waits(t, f, plan)
+	op.Status = opDone
+	step(t, f, plan, cloud.RemoveFirstDeleting)
+	if !slices.Equal(f.calls, []string{"delete " + testZone + " " + testName(testZone, 1)}) {
+		t.Fatalf("calls %q", f.calls)
+	}
+
+	// A machine that is missing already is not waited for.
+	f = newFakeGKE(3, testZone, "us-central1-b")
+	plan = step(t, f, planRemoveFirst(t, f), cloud.RemoveFirstDeleting)
+	f.addOp(opSetSize, "RUNNING", poolLink(testPool))
+	f.groups[1].members = f.groups[1].members[1:]
+	_, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan)
+	if !errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 {
+		t.Fatalf("%v, calls %q", err, f.calls)
+	}
+}
+
+// A plan saved without its machines' names, or while a group listed more than
+// its size, has only the count to go by.
+func TestRemoveFirstWithoutPlannedNamesGoesByTheCount(t *testing.T) {
+	for name, change := range map[string]func(cloud.RemoveFirstPlan){
+		"no names": func(plan cloud.RemoveFirstPlan) {
+			delete(plan.State, stateMembers)
+			delete(plan.State, stateElsewhere)
+		},
+		"no names of the other zone": func(plan cloud.RemoveFirstPlan) {
+			plan.State[stateMembers] = strings.Replace(plan.State[stateMembers], testName(testZone, 2), "gke-training-gpu-other", 1)
+			delete(plan.State, stateElsewhere)
+		},
+		"one more at the plan": func(plan cloud.RemoveFirstPlan) {
+			plan.State[stateMembers] += ",gke-training-gpu-extra"
+			plan.State[stateElsewhere] += ",gke-training-gpu-extra"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3, testZone, "us-central1-b")
+			plan := step(t, f, planRemoveFirst(t, f), cloud.RemoveFirstDeleting)
+			change(plan)
+			for _, g := range f.groups {
+				g.members[2].Name = "gke-training-gpu-other"
+			}
+			f.groups[1].members = append(f.groups[1].members, member{Name: "gke-training-gpu-more"})
+			plan = waits(t, f, plan)
+			f.groups[1].members = f.groups[1].members[:3]
+			step(t, f, plan, cloud.RemoveFirstDeleting)
+			if len(f.calls) != 1 {
+				t.Fatalf("calls %q, want the delete", f.calls)
+			}
+		})
+	}
+}
+
+// No delete goes out later than an hour after the plan, also when the pool
+// settles only then. One accepted before is still seen in the pool.
+func TestRemoveFirstSendsNoDeleteAfterTheDeadline(t *testing.T) {
+	for name, tc := range map[string]struct {
+		age   time.Duration
+		calls int
+	}{"inside the hour": {59 * time.Minute, 1}, "past the hour": {time.Hour + time.Second, 0}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3)
+			plan := step(t, f, planRemoveFirst(t, f), cloud.RemoveFirstDeleting)
+			f.groups[0].stable = false
+			plan = waits(t, f, plan)
+			f.groups[0].stable = true
+			plan.PlannedAt = time.Now().Add(-tc.age)
+			plan = step(t, f, plan, cloud.RemoveFirstDeleting)
+			if len(f.calls) != tc.calls {
+				t.Fatalf("calls %q, want %d", f.calls, tc.calls)
+			}
+			plan.PlannedAt = time.Now().Add(-2 * time.Hour)
+			f.groups[0].target, f.groups[0].members = 2, slices.Delete(slices.Clone(f.groups[0].members), 1, 2)
+			f.deleted = append(f.deleted, testName(testZone, 1))
+			step(t, f, plan, cloud.RemoveFirstResizing)
+			if len(f.calls) != tc.calls {
+				t.Fatalf("calls %q after the instance is gone, want %d", f.calls, tc.calls)
+			}
+		})
 	}
 }
 
@@ -735,9 +842,7 @@ func TestRemoveFirstRefusesAPoolBelowItsRecordAtTheDelete(t *testing.T) {
 				t.Fatalf("continued to %q, %v, calls %q, want a hand-over and no delete", next.Phase, err, f.calls)
 			}
 			f.groups[0].target = 2
-			if next, err := p.ContinueRemoveFirst(t.Context(), plan); err != nil || next.Phase != cloud.RemoveFirstDeleting || len(f.calls) != 0 {
-				t.Fatalf("after an accepted delete: %q, %v, calls %q, want a wait", next.Phase, err, f.calls)
-			}
+			waits(t, f, plan)
 		})
 	}
 }

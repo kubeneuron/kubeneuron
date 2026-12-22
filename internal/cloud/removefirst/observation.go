@@ -8,10 +8,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // PoolRestriction describes a restriction established by the adapter.
@@ -209,6 +212,28 @@ func ResizeMaySend(plan cloud.RemoveFirstPlan) bool {
 // when the plan was made.
 type PoolSize struct {
 	Current, Planned int32
+}
+
+// Deadline is how long after its plan a remove-first operation may go on.
+const Deadline = time.Hour
+
+// DeleteMaySend reports whether the plan's delete may still be sent at now. A
+// plan past its Deadline goes to an operator, so no delete may start then; one
+// accepted earlier shows in the pool without being sent again.
+func DeleteMaySend(plan cloud.RemoveFirstPlan, now time.Time) bool {
+	return now.Sub(plan.PlannedAt) <= Deadline
+}
+
+// WaitForPool is plan as a provider returns it when its delete was not sent on
+// this read: no zone lists fewer machines than planned, but the pool is still
+// changing or does not list exactly the planned ones. The plan stays open and
+// the next pass reads the pool again.
+func WaitForPool(plan cloud.RemoveFirstPlan) cloud.RemoveFirstPlan {
+	state := make(map[string]string, len(plan.State)+1)
+	maps.Copy(state, plan.State)
+	state[types.RemoveFirstDeleteWaitsFor] = "the pool to stop changing and to list exactly the planned machines"
+	plan.State = state
+	return plan
 }
 
 type noSendKey struct{}
