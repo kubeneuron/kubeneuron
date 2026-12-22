@@ -170,7 +170,7 @@ func TestGrowthHoldPendingAtRestart(t *testing.T) {
 		t.Fatal("a still-grown pool lost its warning or caused another notice")
 	}
 	p.settleErr = nil
-	p.settle = removefirst.SettleResult{Untagged: true, Size: 2, Before: 2}
+	p.settle = removefirst.SettleResult{Confirmed: true, Untagged: true, Size: 2, Before: 2}
 	c.sweepRemoveFirst(ctx)
 	if got := mustIncident(t, st, id); got.RemoveFirst.Open() || confirmedRows(t, st, id) != 1 || p.settles != 2 || p.deletes != 1 {
 		t.Fatalf("record %+v", got.RemoveFirst)
@@ -291,6 +291,7 @@ func TestGrowthHoldRetainsConfirmedDeletion(t *testing.T) {
 			t.Fatal("lost confirmation before successful tag cleanup")
 		}
 		p.settleErr = nil
+		p.settle.Confirmed = true
 		c.sweepRemoveFirst(ctx)
 		rec = mustIncident(t, st, id).RemoveFirst
 		if rec.Open() || rec.Outcome != types.RemoveFirstDeleteConfirmed || p.settles != 3 || len(sink.events) != 1 {

@@ -1170,7 +1170,7 @@ func successorCordonKeptMessage(node, pool, incidentID string) string {
 // could not be released after KubeNeuron left it in its pool.
 func successorReleaseKeptMessage(node, pool, incidentID string) string {
 	return fmt.Sprintf("KubeNeuron added node %s to pool %s as a replacement for incident %s and has abandoned the replacement. "+
-		"KubeNeuron cordoned the node to remove it, stopped because a workload runs on it, the machine it replaces is gone, or the cloud did not confirm the removal, and could not release its cordon: the node stays cordoned and is billed. "+
+		"KubeNeuron cordoned the node to remove it, stopped because a workload runs on it, the machine it replaces is gone, or the cloud did not confirm the removal, and could not release its cordon: the node stays cordoned and may still be billed. "+
 		"KubeNeuron does not evict the pods on it. "+
 		"KubeNeuron tries again on every pass while the replacement is abandoned. "+
 		"Find out why KubeNeuron's change to the Node does not go through (the controller log has the last answer of the API server) and remove the cause. "+

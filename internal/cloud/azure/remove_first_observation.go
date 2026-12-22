@@ -148,8 +148,8 @@ func (p *Provider) ObserveRemoveFirstGrow(ctx context.Context, g removefirst.Gro
 
 // SettleGrownPool finishes a fixed-size pool grown for machine once the
 // machine is gone: the replacing tag is dropped when the pool is back to the
-// size the tag recorded. An absent or different tag requires an operator. A
-// pool still one node larger is never shrunk here, and is reported.
+// size the tag recorded. A missing tag can follow a lost clear response.
+// Verify the complete saved membership before accepting that outcome.
 func (p *Provider) SettleGrownPool(ctx context.Context, poolName, machineName, instanceID string, g removefirst.Grow) (removefirst.SettleResult, error) {
 	pl, err := p.api.Pool(ctx, poolName)
 	if err != nil {
@@ -161,6 +161,19 @@ func (p *Provider) SettleGrownPool(ctx context.Context, poolName, machineName, i
 	}
 	plan := removePlan(g, instanceID)
 	if plan.Autoscaling && pl.Autoscaling && g.Marker == "" {
+		// The caller confirmed the deletion. This pool was never grown.
+		res.Confirmed = true
+		return res, nil
+	}
+	if _, present := pl.Tags[replacingTag]; !present {
+		members, err := p.api.Machines(ctx, poolName)
+		if err != nil {
+			return res, targetError(errors.Join(cloud.ErrNeedsOperator, err))
+		}
+		if err := plan.checkWrite(observedReplacement, pl, members); err != nil {
+			return removefirst.SettleResult{}, targetError(err)
+		}
+		res.Confirmed = true
 		return res, nil
 	}
 	if err := p.finish(ctx, poolName, pl, plan); err != nil {
@@ -169,6 +182,6 @@ func (p *Provider) SettleGrownPool(ctx context.Context, poolName, machineName, i
 		}
 		return res, targetError(err)
 	}
-	res.Untagged = true
+	res.Confirmed, res.Untagged = true, true
 	return res, nil
 }

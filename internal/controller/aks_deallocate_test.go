@@ -137,7 +137,10 @@ func TestAKSRemoveFirstAfterRestart(t *testing.T) {
 			}
 			got := mustIncident(t, st, id)
 			if scenario == "gone" {
-				if got.RemoveFirst.Open() || got.RemoveFirst.Outcome != types.RemoveFirstDeleteConfirmed {
+				// A legacy delete intent has no membership proof and this
+				// platform cannot supply a settlement verdict.
+				if got.State != types.StateNeedsHuman || got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator ||
+					!strings.HasPrefix(got.RemoveFirst.Reason, "After the removal, KubeNeuron could not verify the machines, size and tags") {
 					t.Fatalf("plan %+v", got.RemoveFirst)
 				}
 				return

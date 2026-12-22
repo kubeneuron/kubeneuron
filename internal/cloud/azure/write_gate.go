@@ -85,7 +85,7 @@ const (
 	deleteSuccessor
 	finishReplacement
 	finishRelease
-	// Read-only verification of a previously cleared add-first operation.
+	// Read-only verification of a previously cleared operation.
 	observedReplacement
 	observedRelease
 )
@@ -97,7 +97,7 @@ var errPoolBusy = errors.New("azure: agent pool is busy; retry")
 // settled state needs a person. The list and pool GET are separate reads.
 func (p writePlan) checkWrite(step poolStep, pl pool, live []machine) error {
 	if !strings.EqualFold(pl.ProvisioningState, "Succeeded") {
-		if strings.EqualFold(pl.ProvisioningState, "Updating") {
+		if strings.EqualFold(pl.ProvisioningState, "Updating") && (step != observedReplacement || p.token != "") {
 			return errPoolBusy
 		}
 		return cloud.ErrNeedsOperator
@@ -166,7 +166,7 @@ func (p writePlan) checkWrite(step poolStep, pl pool, live []machine) error {
 			delete(want, strings.ToLower(p.New.Name))
 		}
 	case deleteOriginal, deleteSuccessor, finishReplacement, observedReplacement:
-		if (step == deleteSuccessor || step == observedReplacement) && !add {
+		if step == deleteSuccessor && !add {
 			return cloud.ErrNeedsOperator
 		}
 		if p.Autoscaling {

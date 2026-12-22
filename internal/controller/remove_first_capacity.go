@@ -271,16 +271,18 @@ func unremovedSizeSentence(g removefirst.Grow, read int32) string {
 // to its size, and a pool still one node larger is left for an operator.
 func (c *Controller) settleDeletedTarget(ctx context.Context, inc *types.Incident) error {
 	rec := inc.RemoveFirst
+	const unverified = "After the removal, KubeNeuron could not verify the machines, size and tags of the AKS pool against this replacement."
+	g := savedPool(rec)
+	needsProof := rec.Provider == "azure" || g.Marker != "" || g.Snapshot != ""
 	untaggedReason := ""
 	if settler, ok := c.platform.(interface {
 		SettlePinnedPool(context.Context, string, string, string, removefirst.Grow) (removefirst.SettleResult, error)
 	}); ok {
 		callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
-		g := savedPool(rec)
 		res, err := settler.SettlePinnedPool(callCtx, rec.Pool, rec.MachineName, rec.Instance, g)
 		cancel()
-		if errors.Is(err, removefirst.ErrTargetChanged) {
-			return c.parkRemoveFirst(ctx, inc, "KubeNeuron could not confirm the replacement marker after removal. Check the AKS pool size and tags.")
+		if errors.Is(err, removefirst.ErrTargetChanged) || (err == nil && needsProof && !res.Confirmed) {
+			return c.parkRemoveFirst(ctx, inc, unverified)
 		}
 		// A refused grow-then-delete already has a visible cost warning.
 		// Keep following the pool while the tag and excess size remain,
@@ -292,6 +294,9 @@ func (c *Controller) settleDeletedTarget(ctx context.Context, inc *types.Inciden
 			// A bare marker only reports the size mismatch in the handover.
 			if err != cloud.ErrNeedsOperator {
 				c.logRemoveFirstHandover(ctx, inc, err)
+			}
+			if res.Size == res.Before {
+				return c.parkRemoveFirst(ctx, inc, unverified)
 			}
 			reason := fmt.Sprintf("Machine %s was removed from pool %s.", rec.MachineName, rec.Pool)
 			if res.Extra {
@@ -316,6 +321,8 @@ func (c *Controller) settleDeletedTarget(ctx context.Context, inc *types.Inciden
 			}
 			return err
 		}
+	} else if needsProof {
+		return c.parkRemoveFirst(ctx, inc, unverified)
 	} else if rec.Phase == types.RemoveFirstGrowthHeld {
 		return cloud.ErrRemoveFirstUnplanned
 	}

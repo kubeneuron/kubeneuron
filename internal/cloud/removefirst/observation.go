@@ -139,6 +139,9 @@ type GrowObservation struct {
 // SettleResult is what finishing a grown pool after its machine is gone
 // found: Size is the count read, Before the size the marker recorded.
 type SettleResult struct {
+	// Confirmed is the provider's positive settlement verdict. A lost tag-clear
+	// response can be confirmed by membership without another write.
+	Confirmed    bool
 	Size, Before int32
 	// Extra is true when the pool was read settled at one node more than
 	// before: the delete went through and the pool did not shrink.

@@ -780,4 +780,4 @@ func restoreHandover(err error, pool, planned, id string) handover {
 	return h
 }
 
-const aksTargetChanged = "KubeNeuron could not confirm the machine or the replacement marker in the AKS pool. It did not send this removal request. The pool may have an extra node that can be billed."
+const aksTargetChanged = "KubeNeuron could not verify the machines and tags in the AKS pool against this replacement. It did not send this removal request. The pool may have an extra node that can be billed."

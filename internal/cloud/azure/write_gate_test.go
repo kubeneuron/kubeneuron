@@ -18,6 +18,8 @@ func TestAKSWriteGate(t *testing.T) {
 	settled := []machine{other, next}
 	token := poolmarker.SuccessorToken("inc-9-a1")
 	rm := writePlan{membership: membership{Original: original, New: next}, old: old, before: 2, marker: marker(old.Name, 2)}
+	rm3 := writePlan{membership: membership{Original: []machine{old, other, foreign}, New: next}, old: old, before: 3, marker: marker(old.Name, 3)}
+	settled3 := []machine{other, foreign, next}
 	add := rm
 	add.token, add.marker = token, marker(token, 2)
 	startRemove, startAdd := rm, add
@@ -29,10 +31,14 @@ func TestAKSWriteGate(t *testing.T) {
 	}
 	removeTag := map[string]string{replacingTag: rm.marker}
 	addTag := map[string]string{successorTag: add.marker}
+	auto3 := size(3, nil)
+	auto3.Autoscaling = true
 	auto := size(2, nil)
 	auto.Autoscaling = true
 	busy := size(2, removeTag)
 	busy.ProvisioningState = "Updating"
+	clearedBusy := busy
+	clearedBusy.Tags = nil
 	stopped, err := (&stoppingPool{fakeAKS: newFakeAKS(3), mode: "Deallocate"}).Pool(t.Context(), testPool)
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +88,20 @@ func TestAKSWriteGate(t *testing.T) {
 		{"short retry", rm, deleteOriginal, size(3, removeTag), original, hold},
 		{"another growth retry", rm, deleteOriginal, size(3, map[string]string{replacingTag: marker(old.Name, 1)}), grown, hold},
 		{"another growth settle", rm, finishReplacement, size(2, map[string]string{replacingTag: marker(old.Name, 1)}), settled, hold},
+		{"observed after clear", rm, observedReplacement, size(2, nil), settled, nil},
+		{"unsettled after clear", rm, observedReplacement, clearedBusy, settled, hold},
+		{"extra after clear", rm, observedReplacement, size(3, nil), []machine{other, next, foreign}, hold},
+		{"short after clear", rm, observedReplacement, size(2, nil), settled[:1], hold},
+		{"unknown after clear", rm, observedReplacement, size(2, nil), []machine{other, foreign}, hold},
+		{"all three after clear", rm3, observedReplacement, size(3, nil), settled3, nil},
+		{"swapped paths", rm3, observedReplacement, size(3, nil), []machine{{other.Name, next.ResourceID}, foreign, {next.Name, other.ResourceID}}, hold},
+		{"removed path still listed", rm3, observedReplacement, size(3, nil), []machine{other, foreign, {next.Name, old.ResourceID}}, hold},
+		{"conflicting successor tag", rm3, observedReplacement, size(3, addTag), settled3, hold},
+		{"switched to autoscaling", rm3, observedReplacement, auto3, settled3, hold},
+		{"missing saved successor", startRemove, observedReplacement, size(2, nil), settled, hold},
+		{"missing saved marker", writePlan{membership: rm.membership, old: old, before: 2}, observedReplacement, size(2, nil), settled, hold},
+		{"empty tag after clear", rm, observedReplacement, size(2, map[string]string{replacingTag: ""}), settled, hold},
+		{"tagged short list", rm, finishReplacement, size(2, removeTag), settled[:1], hold},
 		{"missing tag correct size", rm, finishReplacement, size(2, nil), settled, hold},
 		{"missing tag extra", rm, finishReplacement, size(3, nil), []machine{other, next, foreign}, hold},
 		{"missing tag short", rm, finishReplacement, size(2, nil), settled[:1], hold},
@@ -128,8 +148,17 @@ func TestAKSDeferredSettlementRequiresRecordedMembers(t *testing.T) {
 		if err := settle(legacy); !errors.Is(err, removefirst.ErrTargetChanged) || f.tags[replacingTag] != proof.Marker {
 			t.Fatalf("incomplete record: %v, tags=%v", err, f.tags)
 		}
-		if err := settle(proof); err != nil || f.tags[replacingTag] != "" {
+		if m := membershipOf(proof.Snapshot); m.New.Name == "" || m.New.ResourceID == "" {
+			t.Fatal("successor missing before settlement")
+		}
+		before := len(f.calls)
+		if err := settle(proof); err != nil || f.tags[replacingTag] != "" || len(f.calls) != before+1 {
 			t.Fatalf("saved record: %v, tags=%v", err, f.tags)
+		}
+		// Lose the clear response and reload the saved proof with a fresh provider.
+		res, err := testProvider(f).SettleGrownPool(t.Context(), proof.Pool, proof.Machine, testInstance(1), proof)
+		if err != nil || !res.Confirmed || res.Untagged || len(f.calls) != before+1 {
+			t.Fatalf("cleared pool: %+v, %v calls=%v", res, err, f.calls)
 		}
 	})
 }

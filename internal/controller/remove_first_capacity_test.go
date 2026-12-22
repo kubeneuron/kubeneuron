@@ -223,9 +223,32 @@ func TestRefusedGrowClosesOnlyOnAnUnchangedPool(t *testing.T) {
 
 // A delete confirmed after a restart finishes the pool grown for it.
 func TestConfirmedDeleteSettlesTheGrownPool(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"no verdict", nil},
+		{"short membership", cloud.ErrNeedsOperator},
+		{"unverified tags", removefirst.ErrTargetChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &growPlatform{plannedPlatform: newPlannedPlatform(), deleteState: removefirst.Deleted, settle: removefirst.SettleResult{Size: 3, Before: 3}, settleErr: tc.err}
+			r, st, id := growing(t, p, 0)
+			inc := mustIncident(t, st, id)
+			if err := r.claimDeleteIntent(t.Context(), inc, *inc.CloudIdentity, "gpu", "machine-old", ""); err != nil {
+				t.Fatal(err)
+			}
+			r.sweepRemoveFirst(t.Context())
+			got := mustIncident(t, st, id)
+			t.Log(got.State, got.RemoveFirst.Outcome, got.RemoveFirst.Reason)
+			if got.State != types.StateNeedsHuman || got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator || got.RemoveFirst.Reason != "After the removal, KubeNeuron could not verify the machines, size and tags of the AKS pool against this replacement. Check the machine and the size of the pool, then run "+settlementCommand(id) {
+				t.Fatal("wrong settlement handover")
+			}
+		})
+	}
 	t.Run("back to size", func(t *testing.T) {
 		p := &growPlatform{plannedPlatform: newPlannedPlatform(), deleteState: removefirst.Deleted,
-			settle: removefirst.SettleResult{Size: 2, Before: 2, Untagged: true}}
+			settle: removefirst.SettleResult{Confirmed: true, Size: 2, Before: 2, Untagged: true}}
 		r, st, id := growing(t, p, 0)
 		inc := mustIncident(t, st, id)
 		if err := r.claimDeleteIntent(t.Context(), inc, *inc.CloudIdentity, "gpu", "machine-old", ""); err != nil {
@@ -391,7 +414,8 @@ func lostGrow(t *testing.T, p *lostGrowPlatform, out *bytes.Buffer) (*Controller
 // the delete once.
 func TestRestartAfterTheGrowSendsTheDelete(t *testing.T) {
 	p := &lostGrowPlatform{growPlatform: &growPlatform{plannedPlatform: newPlannedPlatform(),
-		reads: []removefirst.GrowObservation{{State: removefirst.GrowApplied, Size: 3}}, deleteState: removefirst.Listed}}
+		settle: removefirst.SettleResult{Confirmed: true, Size: 2, Before: 2},
+		reads:  []removefirst.GrowObservation{{State: removefirst.GrowApplied, Size: 3}}, deleteState: removefirst.Listed}}
 	var out bytes.Buffer
 	r, st, id := lostGrow(t, p, &out)
 	for range 3 {
