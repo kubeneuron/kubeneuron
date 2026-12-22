@@ -141,8 +141,9 @@ type SuccessorProvider interface {
 	// that no request of the operation is still in flight: it never reached
 	// the cloud, or the cloud ended it. Members equal to those before are not
 	// enough after a request whose answer was lost. Otherwise it returns
-	// ErrNeedsOperator and changes nothing. The caller has made sure the
-	// successor runs no workload.
+	// ErrNeedsOperator and changes nothing. Any other error is for the caller
+	// to try again: a read that failed, or a change still under way. The
+	// caller has made sure the successor runs no workload.
 	ReleaseSuccessor(ctx context.Context, s Successor) error
 	// ReplaceWithSuccessor removes the pinned instance once its created
 	// successor has taken over, leaving the pool at its size before the

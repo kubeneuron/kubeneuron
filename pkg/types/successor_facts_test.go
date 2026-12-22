@@ -33,3 +33,14 @@ func TestSuccessorLineSaysWhenNoNodeCame(t *testing.T) {
 		}
 	}
 }
+
+func TestSuccessorCloneKeepsItsOwnCleanupClock(t *testing.T) {
+	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	since := first
+	rec := &SuccessorRecord{CleanupFailedAt: &since}
+	c := rec.Clone()
+	since = since.Add(time.Hour)
+	if c.CleanupFailedAt == nil || !c.CleanupFailedAt.Equal(first) {
+		t.Fatalf("clone's cleanup clock = %v after a change to the original, want %v", c.CleanupFailedAt, first)
+	}
+}

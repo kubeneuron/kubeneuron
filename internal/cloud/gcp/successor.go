@@ -23,14 +23,16 @@ import (
 
 // State keys of a GCP successor operation. The plan records the pool's group,
 // size and members, and the resize operations it already had; the request
-// adds the name of the GKE operation that grew it. Nothing is written into
-// Google Cloud to mark the operation.
+// adds the name of the GKE operation that grew it; a release adds the name of
+// a new member it found leaving. Nothing is written into Google Cloud to mark
+// the operation.
 const (
 	stateGroup     = "group"
 	stateSize      = "size"
 	stateMembers   = "members"
 	stateSeen      = "seen"
 	stateOperation = "operation"
+	stateLeaving   = "leaving"
 )
 
 var (
@@ -136,9 +138,17 @@ func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor) (clo
 	if err != nil {
 		return s, fmt.Errorf("gcp: reading instance group %s: %w", g.name, err)
 	}
-	if mine, err := p.ownResize(s, ops, gr.TargetSize); err != nil || mine != "" {
-		if err != nil {
-			return s, err
+	before, planned, err := plannedPool(s)
+	if err != nil {
+		return s, err
+	}
+	mine, err := p.ownResize(s, ops)
+	if err != nil {
+		return s, err
+	}
+	if mine != "" {
+		if gr.TargetSize != before+1 {
+			return s, resizedSincePlan(s, mine)
 		}
 		s.Phase, s.State = cloud.SuccessorRequested, withState(s.State, stateOperation, mine)
 		return s, nil
@@ -151,10 +161,6 @@ func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor) (clo
 		return s, fmt.Errorf("gcp: reading GKE cluster %s: %w", p.cluster, err)
 	}
 	if err := addFirstRefusal(pl, c, recoverymode.SameZone); err != nil {
-		return s, err
-	}
-	before, planned, err := plannedPool(s)
-	if err != nil {
 		return s, err
 	}
 	if gr.TargetSize != before || !slices.Equal(memberNames(members), planned) {
@@ -219,34 +225,37 @@ func (p *Provider) settleSuccessor(ctx context.Context, s cloud.Successor) (clou
 
 // ReleaseSuccessor undoes an abandoned operation; see cloud.SuccessorProvider.
 // The pool is never shrunk through GKE, which would choose the node: only
-// the operation's own new member is deleted, by name.
+// the operation's own new member is deleted, by name. A read that fails is
+// returned as it is, to be tried again. Of an operation that may have reached
+// GKE, nil needs a read that shows every planned member in the pool and
+// staying.
 func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) error {
 	if s.UnrequestedPlan() {
 		return nil
 	}
-	// Without the pool's members and size nothing shows that its other
-	// members remain, so the new one stays.
+	size, _, err := plannedPool(s)
+	if err == nil {
+		_, err = parseGroup(s.State[stateGroup])
+	}
+	if err != nil {
+		return fmt.Errorf("gcp: successor operation %s cannot be undone: %w: %w", s.Operation, err, cloud.ErrNeedsOperator)
+	}
 	pl, g, members, err := p.successorPool(ctx, s)
 	if err != nil {
-		return fmt.Errorf("%w: %w", err, cloud.ErrNeedsOperator)
+		return err
 	}
 	gr, err := p.api.Group(ctx, g)
 	if err != nil {
-		return fmt.Errorf("gcp: reading instance group %s: %w: %w", g.name, err, cloud.ErrNeedsOperator)
+		return fmt.Errorf("gcp: reading instance group %s: %w", g.name, err)
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
 		return &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: err}
 	}
-	mine, err := p.ownResize(s, ops, gr.TargetSize)
-	if errors.Is(err, cloud.ErrAddFirstUnavailable) {
-		return nil // the pool was resized, but not by this operation
-	}
-	if err != nil {
+	mine, err := p.ownResize(s, ops)
+	notOurs := errors.Is(err, cloud.ErrAddFirstUnavailable)
+	if err != nil && !notOurs {
 		return err
-	}
-	if mine == "" {
-		return nil // nothing of this operation reached GKE
 	}
 	if s.Phase == cloud.SuccessorCreated {
 		// Once the pinned instance is gone, or going, the successor is what
@@ -263,9 +272,19 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 			return fmt.Errorf("gcp: instance %s of operation %s is gone or being deleted from node pool %s, so successor %s stays: %w", old.name, s.Operation, pl.Name, s.ProviderID, cloud.ErrNeedsOperator)
 		}
 	}
+	if err := plannedStay(s, members); err != nil {
+		return fmt.Errorf("gcp: node pool %s, operation %s: %w: %w", pl.Name, s.Operation, err, cloud.ErrNeedsOperator)
+	}
+	if notOurs || mine == "" {
+		return nil // nothing of this operation reached GKE
+	}
 	added, err := addedMembers(s, members)
 	if err != nil {
 		return err
+	}
+	name, err := p.successorName(s)
+	if err != nil {
+		return fmt.Errorf("gcp: operation %s: %w: %w", s.Operation, err, cloud.ErrNeedsOperator)
 	}
 	switch len(added) {
 	case 0:
@@ -273,30 +292,60 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 		// The operation's one new member goes, whether it runs or is still
 		// being created (a zone out of GPUs keeps retrying): deleting it by
 		// name takes the pool back to its size.
-		if s.Phase == cloud.SuccessorCreated && g.instance(added[0].Name).providerID() != s.ProviderID {
-			return fmt.Errorf("gcp: node pool %s does not hold just the successor %s of operation %s: %w", pl.Name, s.ProviderID, s.Operation, cloud.ErrNeedsOperator)
+		m := added[0]
+		if name != "" && m.Name != name {
+			return fmt.Errorf("gcp: node pool %s does not hold just the successor %s of operation %s: %w", pl.Name, name, s.Operation, cloud.ErrNeedsOperator)
 		}
-		if err := removable(s, gr, members, added[0]); err != nil {
-			return fmt.Errorf("gcp: member %s of node pool %s stays, operation %s: %w: %w", added[0].Name, pl.Name, s.Operation, err, cloud.ErrNeedsOperator)
+		gone := leaving(m)
+		if gr.TargetSize != size+1 && (!gone || gr.TargetSize != size) {
+			return fmt.Errorf("gcp: member %s of node pool %s stays, operation %s: the group is at size %d, planned %d: %w", m.Name, pl.Name, s.Operation, gr.TargetSize, size, cloud.ErrNeedsOperator)
 		}
-		if added[0].Action == "DELETING" {
-			return nil // on its way out, and every other member stays
+		if gone {
+			s.State = withState(s.State, stateLeaving, m.Name)
+			return &addfirst.SuccessorLeaving{Successor: s, Cause: fmt.Errorf("gcp: successor %s is already leaving node pool %s (%s); waiting", m.Name, pl.Name, m.Action)}
 		}
-		if err := p.api.DeleteInstances(ctx, g, []string{added[0].Name}, requestID("release", s.Operation, added[0].Name)); err != nil {
-			return &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting successor %s from node pool %s: the result is unknown", added[0].Name, pl.Name), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
+		if err := p.api.DeleteInstances(ctx, g, []string{m.Name}, requestID("release", s.Operation, m.Name)); err != nil {
+			return &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting successor %s from node pool %s: the result is unknown", m.Name, pl.Name), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
 		}
 		return nil
 	default:
 		return fmt.Errorf("gcp: node pool %s has %d members that were not there at the plan of operation %s: %w", pl.Name, len(added), s.Operation, cloud.ErrNeedsOperator)
 	}
 	// No new member: undone already, or the request may still bring one.
-	if op, err := p.api.Operation(ctx, mine); err != nil || op.Status != opDone {
-		return fmt.Errorf("gcp: GKE operation %s that grew node pool %s is not known to be done, and no new member is listed yet: %w", mine, pl.Name, cloud.ErrNeedsOperator)
+	op, err := p.api.Operation(ctx, mine)
+	if err != nil {
+		return fmt.Errorf("gcp: reading GKE operation %s: %w", mine, err)
+	}
+	if op.Status != opDone {
+		return fmt.Errorf("gcp: GKE operation %s that grew node pool %s is not done, and no new member is listed yet: %w", mine, pl.Name, cloud.ErrNeedsOperator)
 	}
 	if int(gr.TargetSize) != len(members) {
 		return fmt.Errorf("gcp: instance group %s is at size %d with %d members; a member may still come: %w", g.name, gr.TargetSize, len(members), cloud.ErrNeedsOperator)
 	}
-	return nil // no member came, or an earlier release deleted it
+	if name == "" {
+		return nil // no member was seen, or an earlier release deleted it
+	}
+	// A member that was abandoned leaves the list too, and still runs.
+	state, err := p.instanceState(ctx, g.instance(name))
+	switch {
+	case err != nil:
+		return &addfirst.SuccessorLeaving{Successor: s, Cause: err}
+	case state == addfirst.Terminated:
+		return nil
+	case state == addfirst.Ending:
+		return &addfirst.SuccessorLeaving{Successor: s, Cause: fmt.Errorf("gcp: successor %s left node pool %s and is %s; waiting", name, pl.Name, state)}
+	}
+	return fmt.Errorf("gcp: successor %s left node pool %s and is %s: %w: %w", name, pl.Name, state, cloud.ErrNeedsOperator, addfirst.ErrSuccessorRemains)
+}
+
+// successorName is the name of the operation's new member, or "" when none
+// was identified: the created one, or one that a release found leaving.
+func (p *Provider) successorName(s cloud.Successor) (string, error) {
+	if s.Phase != cloud.SuccessorCreated {
+		return s.State[stateLeaving], nil
+	}
+	in, err := parseInstance(s.ProviderID)
+	return in.name, err
 }
 
 // ReplaceWithSuccessor deletes the pinned instance once its successor of the
@@ -386,14 +435,12 @@ func (p *Provider) resizes(ops []operation, pool string) []string {
 }
 
 // ownResize finds the resize this operation's request started: one the plan
-// had not seen. More than one cannot be told apart.
-func (p *Provider) ownResize(s cloud.Successor, ops []operation, targetSize int32) (string, error) {
+// had not seen and that started after the request. More than one cannot be
+// told apart. The size it set is for the caller to compare: the group's own
+// size may have changed again since.
+func (p *Provider) ownResize(s cloud.Successor, ops []operation) (string, error) {
 	if s.State[stateOperation] != "" {
 		return s.State[stateOperation], nil
-	}
-	before, _, err := plannedPool(s)
-	if err != nil {
-		return "", err
 	}
 	seen := strings.Split(s.State[stateSeen], ",")
 	var fresh []operation
@@ -410,13 +457,16 @@ func (p *Provider) ownResize(s cloud.Successor, ops []operation, targetSize int3
 	}
 	op := fresh[0]
 	// Ours only if it started after the request went out (the caller records
-	// the time first; a minute for the clocks) and grew the pool by one. A
-	// resize someone made while the step waited for approval is not.
-	early := !s.RequestedAt.IsZero() && (op.Start.IsZero() || op.Start.Before(s.RequestedAt.Add(-clockSkew)))
-	if early || targetSize != before+1 {
-		return "", fmt.Errorf("%w: node pool %s was resized (GKE operation %s) since the successor was planned", cloud.ErrAddFirstUnavailable, s.Pool, op.Name)
+	// the time first; a minute for the clocks). A resize someone made while
+	// the step waited for approval is not.
+	if !s.RequestedAt.IsZero() && (op.Start.IsZero() || op.Start.Before(s.RequestedAt.Add(-clockSkew))) {
+		return "", resizedSincePlan(s, op.Name)
 	}
 	return op.Name, nil
+}
+
+func resizedSincePlan(s cloud.Successor, op string) error {
+	return fmt.Errorf("%w: node pool %s was resized (GKE operation %s) since the successor was planned", cloud.ErrAddFirstUnavailable, s.Pool, op)
 }
 
 // clockSkew is how far the controller's clock may be from GKE's.
@@ -444,29 +494,24 @@ func addedMembers(s cloud.Successor, members []member) ([]member, error) {
 	return added, nil
 }
 
-// removable is an error unless the pool, as just read, keeps all its planned
-// members when added, the operation's new one, is deleted: each of them is
-// listed and staying, and the group is one above its plan, or already back at
-// it with added on its way out. Anything else is a change by someone else,
-// and added may be what the pool has left.
-func removable(s cloud.Successor, gr group, members []member, added member) error {
-	size, planned, err := plannedPool(s)
+// plannedStay is an error unless every member of the plan is listed and none
+// of them is leaving: a change by someone else, after which the operation's
+// new member may be what the pool has left.
+func plannedStay(s cloud.Successor, members []member) error {
+	_, planned, err := plannedPool(s)
 	if err != nil {
 		return err
 	}
 	for _, name := range planned {
-		if m, ok := memberNamed(members, name); !ok || m.Action == "DELETING" || m.Action == "ABANDONING" {
+		if m, ok := memberNamed(members, name); !ok || leaving(m) {
 			return fmt.Errorf("planned member %s is gone or leaving", name)
 		}
 	}
-	if added.Action != "DELETING" {
-		size++
-	}
-	if gr.TargetSize != size {
-		return fmt.Errorf("the group is at size %d, want %d", gr.TargetSize, size)
-	}
 	return nil
 }
+
+// leaving is a member that its group is deleting or abandoning.
+func leaving(m member) bool { return m.Action == "DELETING" || m.Action == "ABANDONING" }
 
 // memberNames lists member names, sorted.
 func memberNames(members []member) []string {

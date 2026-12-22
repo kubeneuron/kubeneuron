@@ -19,6 +19,23 @@ import (
 // still run, this does not say that it is terminated (see InstanceReader).
 var ErrOldInstanceGone = errors.New("the pinned instance is gone, and its successor serves in its place")
 
+// ErrSuccessorRemains is wrapped, with cloud.ErrNeedsOperator, by a
+// ReleaseSuccessor whose successor left its pool without being deleted, as an
+// instance does that was abandoned by its group: it can still be billed.
+var ErrSuccessorRemains = errors.New("the successor left its pool, and its machine is not deleted")
+
+// SuccessorLeaving is the error of a ReleaseSuccessor that sent no delete
+// because the successor is already leaving its pool, or has left it and is not
+// yet shown as deleted. The caller stores Successor, as after a
+// PrepareSuccessor, and asks again.
+type SuccessorLeaving struct {
+	Successor cloud.Successor
+	Cause     error
+}
+
+func (e *SuccessorLeaving) Error() string { return e.Cause.Error() }
+func (e *SuccessorLeaving) Unwrap() error { return e.Cause }
+
 // Observation is what the cloud shows of the delete of a created successor's
 // pinned instance.
 type Observation string

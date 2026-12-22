@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -931,7 +932,7 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 				}
 			}
 		} else if !errors.Is(err, cloud.ErrReplacementCapacity) && !errors.Is(err, cloud.ErrNeedsOperator) {
-			return err
+			return c.successorCleanupFailed(ctx, inc, "", err)
 		} else {
 			c.warnSuccessor(ctx, inc, "checking a requested successor before cleanup failed", err)
 		}
@@ -974,6 +975,8 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 			if specific, ok := oldInstanceHandover(inc, c.checkOldInstance(ctx, inc), true); ok {
 				h = specific
 			}
+		} else if errors.Is(err, addfirst.ErrSuccessorRemains) {
+			h = remainingSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID)
 		}
 		if err := c.handOverSuccessorCleanup(ctx, inc, h); err != nil {
 			return err
@@ -984,12 +987,59 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 		return nil
 	}
 	if err != nil {
-		return err
+		return c.successorCleanupFailed(ctx, inc, cordoned, err)
 	}
 	if rec.Phase == cloud.SuccessorCreated {
 		return c.endSuccessor(ctx, inc, types.SuccessorReleased, why)
 	}
 	return c.endSuccessor(ctx, inc, types.SuccessorNotCreated, why)
+}
+
+// successorCleanupFailed returns err, which is tried again on the next pass,
+// and records when the cleanup first failed. On GKE an operator gets the
+// cleanup once it has been failing for removeFirstDeadline, a hold on the
+// cordoned node released first: until then a cloud API that does not answer
+// for a while calls nobody.
+func (c *Controller) successorCleanupFailed(ctx context.Context, inc *types.Incident, cordoned string, err error) error {
+	if !onComputeEngine(inc) || errors.Is(ctx.Err(), context.Canceled) {
+		return err
+	}
+	// The read that failed may have used up the pass's time.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), successorSweepTimeout)
+	defer cancel()
+	rec := inc.Successor.Clone()
+	var leaving *addfirst.SuccessorLeaving
+	left := errors.As(err, &leaving)
+	if rec.CleanupFailedAt != nil && time.Since(*rec.CleanupFailedAt) > removeFirstDeadline {
+		c.warnSuccessor(ctx, inc, "removing an abandoned successor kept failing; an operator gets it", err)
+		if cordoned != "" {
+			if _, _, rerr := c.platform.ReleaseCordonOwners(ctx, cordoned, []string{successorReleaseOwner(inc.ID)}); rerr != nil {
+				return successorHoldFailed(cordoned, false, rerr)
+			}
+		}
+		if left {
+			return c.handOverSuccessorCleanup(ctx, inc, remainingSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID))
+		}
+		return c.handOverSuccessorCleanup(ctx, inc, unconfirmedSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID))
+	}
+	moved := left && !maps.Equal(rec.State, leaving.Successor.State)
+	if rec.CleanupFailedAt != nil && !moved {
+		return err
+	}
+	if rec.CleanupFailedAt == nil {
+		now := time.Now().UTC()
+		rec.CleanupFailedAt = &now
+	}
+	if moved {
+		rec.State = maps.Clone(leaving.Successor.State)
+	}
+	rec.Reason = successorRetryReason
+	detail := err.Error()
+	if serr := c.saveSuccessorDetail(ctx, inc, rec, "successor-retrying", fmt.Sprintf("operation %s: %s", rec.Operation, rec.Reason), &detail); serr != nil {
+		return serr
+	}
+	c.rememberSuccessorRetry(inc.ID, detail)
+	return err
 }
 
 const busySuccessorCheck = "Check its workloads and the size of the pool, and remove the extra node when it is safe. Then run"
@@ -1002,6 +1052,12 @@ func unidentifiedSuccessorHandover(node, pool, id string) handover {
 
 func unconfirmedSuccessorHandover(node, pool, id string) handover {
 	return handover{What: fmt.Sprintf("KubeNeuron could not confirm that the replacement node for %s was removed from pool %s. The pool may not have the planned number of nodes; a node more than planned can be billed.", node, pool), Check: fmt.Sprintf("Check which machines remain in pool %s and its size, then run", pool), Command: settlementCommand(id)}
+}
+
+// remainingSuccessorHandover is for a successor that is leaving its pool, or
+// left it, and whose machine is not shown as deleted.
+func remainingSuccessorHandover(node, pool, id string) handover {
+	return handover{What: fmt.Sprintf("The new machine that KubeNeuron added to pool %s as a replacement for node %s is leaving the pool or has left it, and KubeNeuron could not confirm that it is deleted. It may still be running and billed.", pool, node), Check: "Find the new machine with your cloud provider, and delete it if nothing needs it. Then run", Command: settlementCommand(id)}
 }
 
 // handOverSuccessorCleanup ends the operation for an operator. The incident
