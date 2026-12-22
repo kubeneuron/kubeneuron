@@ -315,7 +315,7 @@ func groupMemberName(g groupRef, project, name, path string) (string, error) {
 // Plans for large groups may omit the original member list.
 func (g groupRef) matchesOriginal(old instance, original string) bool {
 	return old.project == g.project && old.zone == g.zone &&
-		(original == "" || slices.Contains(strings.Split(original, ","), old.name))
+		(original == "" || original == noMembers || slices.Contains(strings.Split(original, ","), old.name))
 }
 
 func (g groupRef) instancePath(name string) string {

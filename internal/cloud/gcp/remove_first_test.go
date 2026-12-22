@@ -606,6 +606,37 @@ func TestRemoveFirstOverTheNameLimit(t *testing.T) {
 	}
 }
 
+// A member that was listed before the delete is not reported as the new one
+// when the plan could not keep the names.
+func TestRemoveFirstNamesNoNewMemberWithoutTheNames(t *testing.T) {
+	for _, tc := range []struct{ size, listed, left int }{
+		{1, 101, 1},
+		{100, 101, 1},
+		{100, 101, 2},
+		{101, 101, 1},
+	} {
+		t.Run(fmt.Sprintf("size %d, listed %d, then %d", tc.size, tc.listed, tc.left), func(t *testing.T) {
+			f := newFakeGKE(tc.size)
+			g, old := f.groups[0], testName(testZone, 1)
+			if tc.size == 1 {
+				g.members[0].Name, g.next = old, 2
+			}
+			plan := planRemoveFirst(t, f)
+			g.grow(int32(tc.listed), nil)
+			plan = step(t, f, plan, cloud.RemoveFirstDeleting)
+			g.members = slices.DeleteFunc(g.members, func(m member) bool { return m.Name == old })[:tc.left]
+			f.deleted = append(f.deleted, old)
+			plan = step(t, f, plan, cloud.RemoveFirstDone)
+			if len(f.calls) != 0 {
+				t.Fatalf("calls %q, want none", f.calls)
+			}
+			if id := resizediff.FromPlan(plan); id != "" {
+				t.Fatalf("new member %q, want none: it was listed before the delete", id)
+			}
+		})
+	}
+}
+
 // The error of a delete that was sent says so; one of a read does not, so the
 // caller can tell a plan that still waits from one that may have deleted.
 func TestRemoveFirstErrorTellsWhetherTheDeleteWasSent(t *testing.T) {

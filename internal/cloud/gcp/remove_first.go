@@ -402,7 +402,7 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 		}
 		plan.Phase = cloud.RemoveFirstDone
 		plan.State = withState(plan.State, stateEvidence, evidence)
-		if before := plan.State[stateMembers]; before != "" {
+		if before := plan.State[stateMembers]; before != "" && before != noMembers {
 			if added := resizediff.Added(strings.Split(before, ","), memberNames(members), old.name); added != "" {
 				plan.State = resizediff.WithInstance(plan.State, g.instance(added).providerID())
 			}
