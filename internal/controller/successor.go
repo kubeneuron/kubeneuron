@@ -1419,7 +1419,8 @@ func (c *Controller) reportSuccessorKept(ctx context.Context, inc *types.Inciden
 	case cordon:
 		key = successorCordonKeptAction + "/" + node
 		message = successorCordonKeptMessage(node, inc.Successor.Pool, inc.ID)
-	case errors.Is(err, platform.ErrNodeChangeRefused):
+	case inc.Successor.Outcome != settledByOperator && errors.Is(err, platform.ErrNodeChangeRefused):
+		// After settlement the operator has already decided what to keep.
 		message = successorReleaseKeptMessage(node, inc.Successor.Pool, inc.ID)
 	default:
 		line, message = unconfirmedReleaseLog, unconfirmedReleaseMessage(node, inc.ID)

@@ -852,7 +852,12 @@ func (c *Controller) abandonedReleaseFailed(ctx context.Context, node, owner str
 		c.log.Warn("releasing an abandoned remediation's hold on a node failed, will retry",
 			"node", node, "incident", inc.ID, "err", err)
 	}
-	if owner == successorReleaseOwner(inc.ID) && inc.Successor != nil && inc.Successor.Outcome == types.SuccessorHandedOver {
+	// Settling an earlier attempt, an expired incident or a superseded
+	// incident leaves its state unchanged. Keep counting the same hold
+	// across settlement. Only a resolved incident gets the audit below.
+	successor := owner == successorReleaseOwner(inc.ID)
+	if s := inc.Successor; successor && s != nil && (s.Outcome == types.SuccessorHandedOver ||
+		(s.Outcome == settledByOperator && inc.State != types.StateResolved)) {
 		if c.failedReleases.failedHold(node, owner) >= abandonedReleaseNoticeAfter {
 			c.reportSuccessorKept(ctx, inc, node, false, err)
 		}
@@ -875,7 +880,6 @@ func (c *Controller) abandonedReleaseFailed(ctx context.Context, node, owner str
 	// An operator can settle the incident while this same replacement
 	// hold is still failing. Record the failure on the resolved incident,
 	// but share the notice with the release attempts before settlement.
-	successor := owner == successorReleaseOwner(inc.ID)
 	if successor && !c.markCordonReported(successorReleaseKeptAction+"/"+node, inc.ID) {
 		return
 	}

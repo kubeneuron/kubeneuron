@@ -436,6 +436,23 @@ func TestReleaseFailureDuringListingSurvivesThatListing(t *testing.T) {
 // Settlement changes the state used to record a failed release. It does
 // not give the same replacement hold a second notice in the same run.
 func TestSuccessorReleaseNoticeAcrossSettlement(t *testing.T) {
+	for _, state := range types.IncidentStates() {
+		t.Run(string(state), func(t *testing.T) {
+			// An earlier operation leaves the current attempt alone.
+			want := state
+			if state == types.StateNeedsHuman {
+				want = types.StateResolved
+			}
+			testReleaseAcrossSettlement(t, state, "earlier-attempt", want)
+		})
+	}
+	t.Run("current operation", func(t *testing.T) {
+		testReleaseAcrossSettlement(t, types.StateExecuting, "", types.StateResolved)
+	})
+}
+
+func testReleaseAcrossSettlement(t *testing.T, state types.IncidentState, operation string, want types.IncidentState) {
+	t.Helper()
 	for _, tt := range []struct {
 		name                    string
 		before, prior, failSend int
@@ -443,14 +460,17 @@ func TestSuccessorReleaseNoticeAcrossSettlement(t *testing.T) {
 		{"reported before settlement", 3, 1, 0},
 		{"threshold after settlement", 2, 0, 0},
 		{"retry after settlement", 2, 0, 1},
+		{"send failed before settlement", 3, 0, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c, st, inc, _, _ := resolvedCordonFixture(t, refusedEveryTime)
 			rn := &failingNotifier{fail: tt.failSend}
 			c.notifier = rn
 			ctx := t.Context()
-			inc.State = types.StateNeedsHuman
+			inc.State = state
 			inc.Successor = &types.SuccessorRecord{Outcome: types.SuccessorHandedOver}
+			inc.Successor.Operation = operation
+			inc.Successor.Pool = "pool-b"
 			if err := st.UpdateIncident(ctx, inc); err != nil {
 				t.Fatal(err)
 			}
@@ -462,16 +482,39 @@ func TestSuccessorReleaseNoticeAcrossSettlement(t *testing.T) {
 			if len(rn.events) != tt.prior || len(uncordonFailedEntries(t, st, inc.ID)) != 0 {
 				t.Fatalf("before settlement: notices %v, audit %v", rn.kinds(), uncordonFailedEntries(t, st, inc.ID))
 			}
-			if _, _, err := c.ResolveSettledCloudOperation(ctx, inc.ID, "operator", "checked the pool", 0, "settle"); err != nil {
+			saved, _, err := c.ResolveSettledCloudOperation(ctx, inc.ID, "operator", "checked the pool", 0, "settle")
+			if err != nil {
 				t.Fatal(err)
 			}
-			for range 4 {
+			if saved.State != want || saved.Successor.Outcome != settledByOperator {
+				t.Fatalf("got %s and %s after settlement", saved.State, saved.Successor.Outcome)
+			}
+			for i := range 4 {
 				c.reconcileCordonedNodes(ctx)
+				if tt.before+i+1 >= 3+tt.failSend && len(rn.events) != 1 {
+					t.Fatalf("after %d failures: notices %v", fixture.passes, rn.kinds())
+				}
 			}
 			entries := uncordonFailedEntries(t, st, inc.ID)
 			if fixture.passes != tt.before+4 || len(rn.events) != 1 || rn.events[0].Kind != notify.EventNodeKept ||
-				len(entries) != 1 || entries[0].Params["node"] != "node-b" {
+				rn.events[0].Node != "node-b" || rn.events[0].IncidentID != inc.ID {
 				t.Fatalf("after settlement: attempts %d, notices %v, audit %v", fixture.passes, rn.kinds(), entries)
+			}
+			if want == types.StateResolved {
+				if len(entries) != 1 || entries[0].Params["node"] != "node-b" {
+					t.Fatalf("resolved incident audit: %v", entries)
+				}
+			} else if len(entries) != 0 {
+				t.Fatalf("unexpected audit on %s: %v", want, entries)
+			}
+			message := unconfirmedReleaseMessage("node-b", inc.ID)
+			if tt.prior != 0 {
+				message = successorReleaseKeptMessage("node-b", "pool-b", inc.ID)
+			} else if want == types.StateResolved {
+				message = uncordonFailedMessage("node-b", inc.ID)
+			}
+			if rn.events[0].Message != message {
+				t.Errorf("notice: %q, want %q", rn.events[0].Message, message)
 			}
 		})
 	}
