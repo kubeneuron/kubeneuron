@@ -28,6 +28,7 @@ func TestWithholdDetailsGoesByTheKindOfOldRecords(t *testing.T) {
 		{"a replaced successor", AuditEntry{Actor: "system", Action: "successor-" + SuccessorReplaced, Result: "operation o ended replaced: x"}, true},
 		{"a capacity refusal", AuditEntry{Actor: "system", Action: "successor-" + SuccessorCapacityDenied, Result: "quota"}, true},
 		{"a remove-first not started", AuditEntry{Actor: "system", Action: "remove-first-" + RemoveFirstNotStarted, Result: "operation o ended not-started: x"}, true},
+		{"a remove-first left for an operator", AuditEntry{Actor: "system", Action: "remove-first-" + RemoveFirstNeedsOperator, Result: "operation o ended needs-operator: x"}, true},
 		// A step may be named like one of the controller's own moves, and an
 		// earlier release recorded both alike.
 		{"a restart, or a step named recover", AuditEntry{Actor: "system", Action: "recover", FromState: StateExecuting, ToState: StateEvaluating, Result: "controller restarted mid-step"}, true},
@@ -92,6 +93,60 @@ func TestWithholdRecordDetails(t *testing.T) {
 	own := &Incident{ID: "j", Successor: &SuccessorRecord{Reason: "retrying after a failed step"}}
 	if WithholdRecordDetails(own) != own {
 		t.Fatal("an own reason was replaced")
+	}
+}
+
+// A release before OwnReason could end an operation with the provider's text
+// as the reason, whatever the outcome.
+func TestWithholdRecordDetailsOfAnEndedSuccessor(t *testing.T) {
+	for _, outcome := range []string{SuccessorReplaced, SuccessorReleased, SuccessorNotCreated, SuccessorHandedOver, SuccessorCapacityDenied} {
+		old := &Incident{ID: "i", Successor: &SuccessorRecord{Outcome: outcome, Reason: rawText}}
+		if got := WithholdRecordDetails(old).Successor.Reason; got != AuditDetailsWithheld {
+			t.Errorf("%s: an ordinary reader gets %q", outcome, got)
+		}
+		if got := DiagnosticRecord(old).Successor.Reason; got != rawText || old.Successor.Reason != rawText {
+			t.Errorf("%s: diagnostics get %q, the record has %q", outcome, got, old.Successor.Reason)
+		}
+		own := &Incident{ID: "i", Successor: &SuccessorRecord{Outcome: outcome, Reason: "no replacement was ready within 20m0s", OwnReason: true}}
+		if WithholdRecordDetails(own) != own {
+			t.Errorf("%s: an own reason was replaced", outcome)
+		}
+		none := &Incident{ID: "i", Successor: &SuccessorRecord{Outcome: outcome}}
+		if WithholdRecordDetails(none) != none {
+			t.Errorf("%s: a record without a reason was changed", outcome)
+		}
+	}
+	settled := &Incident{ID: "i", Successor: &SuccessorRecord{Outcome: SettledByOperator, Reason: "the pool has two nodes"}}
+	if WithholdRecordDetails(settled) != settled {
+		t.Error("what the operator found was replaced")
+	}
+}
+
+// So could a remove-first plan. The reason of a plan that runs is a growth
+// hold, which every release wrote itself.
+func TestWithholdRecordDetailsOfAnEndedRemoveFirstPlan(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rec      RemoveFirstRecord
+		withheld bool
+	}{
+		"an earlier release's": {RemoveFirstRecord{Outcome: RemoveFirstNeedsOperator, Reason: rawText}, true},
+		"this release's":       {RemoveFirstRecord{Outcome: RemoveFirstNeedsOperator, Reason: "the pool did not refill", OwnReason: true}, false},
+		"marked but prefixed":  {RemoveFirstRecord{Outcome: RemoveFirstNotStarted, Reason: RemoveFirstUnavailableNoted + rawText, OwnReason: true}, true},
+		"settled":              {RemoveFirstRecord{Outcome: SettledByOperator, Reason: "the pool has two nodes"}, false},
+		"a growth hold":        {RemoveFirstRecord{Reason: "held"}, false},
+		"no reason":            {RemoveFirstRecord{Outcome: RemoveFirstNeedsOperator}, false},
+	} {
+		inc := &Incident{ID: "i", RemoveFirst: &tc.rec}
+		want := tc.rec.Reason
+		if tc.withheld {
+			want = AuditDetailsWithheld
+		}
+		if got := WithholdRecordDetails(inc).RemoveFirst.Reason; got != want {
+			t.Errorf("%s: an ordinary reader gets %q, want %q", name, got, want)
+		}
+		if got := DiagnosticRecord(inc).RemoveFirst.Reason; got != tc.rec.Reason {
+			t.Errorf("%s: diagnostics get %q", name, got)
+		}
 	}
 }
 

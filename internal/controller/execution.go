@@ -397,7 +397,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 	result, err := c.executeStep(ctx, inc, step)
 	// Even if the outcome write below fails, retain the original cause.
 	if err != nil {
-		if errors.Is(err, errNodePaused) || errors.Is(err, errCloudRecoveryUnavailable) || errors.Is(err, errSuccessorDeletePending) {
+		if errors.Is(err, errNodePaused) || errors.Is(err, errCloudRecoveryUnavailable) || errors.Is(err, errSuccessorDeletePending) || errors.Is(err, errHandoverUnsaved) {
 			c.log.Info("step held", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
 		} else if !errors.Is(err, cloud.ErrIdentityChanged) && !bundleScriptMissing(step, result) {
 			c.log.Warn("step failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
@@ -448,10 +448,14 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		return
 	}
 	// A recorded add-first delete is confirmed from the pool, by the
-	// reconcile pass, and its step is not run again.
-	if errors.Is(err, errCloudRecoveryUnavailable) || errors.Is(err, errSuccessorDeletePending) {
+	// reconcile pass, and its step is not run again. Nor is a step whose
+	// hand-over is not saved: the next pass saves it.
+	if errors.Is(err, errCloudRecoveryUnavailable) || errors.Is(err, errSuccessorDeletePending) || errors.Is(err, errHandoverUnsaved) {
 		held := errCloudRecoveryUnavailable.Error()
-		if errors.Is(err, errSuccessorDeletePending) {
+		switch {
+		case errors.Is(err, errHandoverUnsaved):
+			held = errHandoverUnsaved.Error()
+		case errors.Is(err, errSuccessorDeletePending):
 			held = errSuccessorDeletePending.Error()
 		}
 		if holdErr := c.transition(ctx, inc, types.StateEvaluating, "system", step.Name, held, withDetail(step.Params, stepFailureDetail(err))); holdErr != nil {
@@ -501,6 +505,19 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		if errors.As(err, &kept) {
 			if qErr := c.quarantine(ctx, inc, kept.handover); qErr != nil {
 				c.log.Error("handing over a kept successor failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(qErr))
+			}
+			return
+		}
+		if inc.State.Halted() {
+			// The step sent the incident to an operator itself, and the next
+			// playbook would take it back from them.
+			return
+		}
+		if h, ok := savedSuccessorHandover(inc); ok {
+			// The step handed the replacement to an operator, so the next
+			// playbook would act on a pool that nobody has checked yet.
+			if qErr := c.quarantine(ctx, inc, h); qErr != nil {
+				c.log.Error("handing over a replacement failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(qErr))
 			}
 			return
 		}

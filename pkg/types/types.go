@@ -475,6 +475,9 @@ type RemoveFirstRecord struct {
 	Outcome string     `json:"outcome,omitempty"`
 	// Reason explains an open growth hold or the final outcome.
 	Reason string `json:"reason,omitempty"`
+	// OwnReason says that Reason of an ended plan is KubeNeuron's own text,
+	// as SuccessorRecord.OwnReason does.
+	OwnReason bool `json:"own_reason,omitempty"`
 }
 
 // Open reports whether the plan has not ended yet.
@@ -518,6 +521,10 @@ const (
 	SuccessorHandedOver     = "needs-operator"  // left for a person, with the reason
 	SuccessorCapacityDenied = "capacity-denied" // the pool could not give a successor
 )
+
+// SettledByOperator is the outcome of an add-first or remove-first operation
+// that an operator settled. Its reason is what they found.
+const SettledByOperator = "settled-by-operator"
 
 // SuccessorRecord is the incident's durable record of an add-first
 // successor: the provider's operation, the Kubernetes node it became, and
@@ -567,6 +574,10 @@ type SuccessorRecord struct {
 	CapacityReason string `json:"capacity_reason,omitempty"`
 	// Reason is why it ended that way, or why it waits.
 	Reason string `json:"reason,omitempty"`
+	// OwnReason says that Reason of an ended operation is KubeNeuron's own
+	// text. Without it the operation was ended by an earlier release, which
+	// could keep the cloud provider's text there.
+	OwnReason bool `json:"own_reason,omitempty"`
 	// Notice tells an operator about a successor that this operation left
 	// running when no handover of the incident did. NoticeState is pending
 	// until a notification channel accepts it, then sent at NoticeAt;

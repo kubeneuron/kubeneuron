@@ -89,6 +89,9 @@ type Controller struct {
 	// remove-first delete of an incident's operation untouched, without a
 	// reading since that did not.
 	untouched sync.Map
+	// unsavedHandovers are, per incident, the hand-over of its replacement
+	// to an operator that the store did not take (see retryUnsavedHandover).
+	unsavedHandovers sync.Map
 	// nodeMarks is, per open incident, the janitor's last record of a live
 	// read that found no Node of its name (see nodeMark).
 	nodeMarks        sync.Map

@@ -487,7 +487,7 @@ func (c *Controller) endRemoveFirst(ctx context.Context, inc *types.Incident, ou
 		return nil
 	}
 	now := time.Now().UTC()
-	rec.Outcome, rec.Reason, rec.EndedAt = outcome, reason, &now
+	rec.Outcome, rec.Reason, rec.OwnReason, rec.EndedAt = outcome, reason, reason != "", &now
 	if rec.Version == 1 && outcome == types.RemoveFirstDeleteConfirmed {
 		rec.Phase = cloud.RemoveFirstDone
 	}
@@ -499,7 +499,7 @@ func (c *Controller) endRemoveFirst(ctx context.Context, inc *types.Incident, ou
 		c.log.Error("a remove-first replacement needs an operator", "incident", inc.ID, "pool", rec.Pool, "reason", reason)
 	}
 	var kept *string
-	if outcome == types.RemoveFirstNotStarted {
+	if outcome == types.RemoveFirstNotStarted || outcome == types.RemoveFirstNeedsOperator {
 		// An empty marker distinguishes an authored result from legacy text.
 		kept = new(string)
 	}

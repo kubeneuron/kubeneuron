@@ -146,6 +146,11 @@ func (c *Controller) rewindIncidentsToQuiesce(ctx context.Context, node string) 
 			complete = false
 			continue
 		}
+		if _, ok := savedSuccessorHandover(inc); ok {
+			// Its next pass sends it to an operator and runs no step. As
+			// another attempt it would no longer have that handover.
+			continue
+		}
 		book, ok := c.runtimeConfig(ctx).Engine.Playbook(inc.Playbook)
 		if !ok {
 			continue

@@ -18,8 +18,6 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
-	"github.com/kubeneuron/kubeneuron/internal/store"
-	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -234,22 +232,6 @@ func TestAddFirstDeleteNotSentGoesToAPersonAtOnce(t *testing.T) {
 	}
 }
 
-// handoverRefusingStore refuses to write the end of a handed-over operation.
-type handoverRefusingStore struct{ *sqlite.Store }
-
-func (s handoverRefusingStore) WithTx(ctx context.Context, fn func(store.Tx) error) error {
-	return s.Store.WithTx(ctx, func(tx store.Tx) error { return fn(handoverRefusingTx{tx}) })
-}
-
-type handoverRefusingTx struct{ store.Tx }
-
-func (tx handoverRefusingTx) UpdateIncident(ctx context.Context, inc *types.Incident) error {
-	if inc.Successor != nil && inc.Successor.Outcome == types.SuccessorHandedOver {
-		return errors.New("store unavailable")
-	}
-	return tx.Tx.UpdateIncident(ctx, inc)
-}
-
 // A hand-over that cannot be written leaves the replacement open for the
 // reconcile pass: the incident does not move on to its next playbook.
 func TestAddFirstChangedPoolHandoverThatIsNotWrittenStaysOpen(t *testing.T) {
@@ -258,7 +240,7 @@ func TestAddFirstChangedPoolHandoverThatIsNotWrittenStaysOpen(t *testing.T) {
 	sp.observe = func() (addfirst.Observation, error) { return addfirst.Deleting, nil }
 	c, st, _ := successorFixture(t, recoverymode.Automatic, sp, "")
 	withNextPlaybook(t, c)
-	c.store = handoverRefusingStore{st}
+	c.store = refuseHandovers(st)
 	registerSuccessorAgent(t, st, 8)
 	id := openOn(t, c, "n1")
 	inc, entries := reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {

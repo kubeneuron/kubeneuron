@@ -448,6 +448,10 @@ func TestMissingPoolSettlementMessage(t *testing.T) {
 	if inc.State != types.StateNeedsHuman || inc.RemoveFirst.Reason != want || !auditHas(trail(t, st, id), "remove-first-needs-operator", want) {
 		t.Fatalf("incident %s: %+v", inc.State, inc.RemoveFirst)
 	}
+	// An ordinary reader gets it too: only an earlier release's is withheld.
+	if read := types.WithholdDetails(trail(t, st, id)); !auditHas(read, "remove-first-needs-operator", want) {
+		t.Fatalf("an ordinary reader does not get the text%s", dump(read))
+	}
 	if strings.Contains(dump(trail(t, st, id)), "private-project") {
 		t.Fatal("provider error in incident audit")
 	}

@@ -59,6 +59,27 @@ func TestIncidentDetailWithholdsWhatTheDiagnosticsRouteServes(t *testing.T) {
 	}
 }
 
+// An earlier release could end a replacement with the provider's text as the
+// reason, and a remove-first plan too. An ordinary reader gets neither it nor
+// the fact made of it.
+func TestIncidentReadsWithholdTheReasonOfAnEarlierRelease(t *testing.T) {
+	for name, inc := range map[string]*types.Incident{
+		"add first":    {Successor: &types.SuccessorRecord{Outcome: types.SuccessorHandedOver, Reason: poison}},
+		"remove first": {RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstNeedsOperator, Reason: poison}},
+	} {
+		inc.ID, inc.State, inc.Target.Node = "inc-1", types.StateNeedsHuman, "n1"
+		s, _, _ := basicAuthServer(t)
+		s.EnableOperatorAPI(&auditOperator{fakeOperator: &fakeOperator{incidents: []*types.Incident{inc}}, inc: inc}, "static-token")
+		handler := s.Routes()
+		for path, shown := range map[string]bool{"": false, "/inc-1": false, "/inc-1/diagnostics": true} {
+			got := getBackup(handler, operatorRequest("GET", "/api/v1/incidents"+path, "static-token", ""))
+			if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"outcome"`) || strings.Contains(got.Body.String(), "poison") != shown {
+				t.Errorf("%s: incidents%s = %d %s; want the text: %v", name, path, got.Code, got.Body.String(), shown)
+			}
+		}
+	}
+}
+
 // Every panel session is refused the diagnostics route and told how to read
 // the details instead; its ordinary read keeps working.
 func TestDiagnosticsRefusesEveryPanelSession(t *testing.T) {

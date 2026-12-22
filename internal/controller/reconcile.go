@@ -157,6 +157,12 @@ func (c *Controller) advance(ctx context.Context, inc *types.Incident) error {
 	// A hold this pass meets is recorded once the pass is over, when the
 	// incident is still where the pass found it.
 	c.holds.take(inc.ID)
+	if err := c.retryUnsavedHandover(ctx, inc); err != nil {
+		return err
+	}
+	if h, ok := savedSuccessorHandover(inc); ok {
+		return c.quarantine(ctx, inc, h)
+	}
 	if inc.State == types.StateAwaitingApproval {
 		// Record a hold with the decision this pass reads.
 		return c.advanceAwaitingApproval(ctx, inc)

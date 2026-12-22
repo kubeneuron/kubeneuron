@@ -14,7 +14,7 @@ import (
 )
 
 // settledByOperator is the outcome of a cloud operation an operator settled.
-const settledByOperator = "settled-by-operator"
+const settledByOperator = types.SettledByOperator
 
 // An operation handed to an operator is closed to automatic reconciliation,
 // but still needs an explicit account of its outcome before repair can resume.

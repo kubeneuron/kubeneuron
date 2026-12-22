@@ -32,6 +32,7 @@ func TestIncidentDetailCarriesSuccessorAndSettlement(t *testing.T) {
 		CloudIdentity: &cloud.NodeIdentity{ProviderID: "azure:///sub/rg/vmss/0"},
 		Successor: &types.SuccessorRecord{Outcome: types.SuccessorHandedOver, Node: "worker-new",
 			Reason:    "Replacement node worker-new is busy. Then run " + types.SettlementCommand("inc-parked"),
+			OwnReason: true,
 			Successor: cloud.Successor{Operation: "op-1", Pool: "training", Phase: cloud.SuccessorCreated, RequestedAt: at}}}
 	plain := &types.Incident{ID: "inc-plain", State: types.StateNeedsHuman, Target: types.Target{Node: "worker-2"}}
 	handler := operatorServer(&detailOperator{fakeOperator: &fakeOperator{}, byID: map[string]*types.Incident{parked.ID: parked, plain.ID: plain}}, "secret")

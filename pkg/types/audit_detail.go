@@ -122,7 +122,7 @@ func resultMayBeRaw(e AuditEntry) bool {
 		case SuccessorReplaced, SuccessorReleased, SuccessorNotCreated, SuccessorHandedOver, SuccessorCapacityDenied:
 			return true
 		}
-	case e.Action == "remove-first-"+RemoveFirstNotStarted:
+	case e.Action == "remove-first-"+RemoveFirstNotStarted, e.Action == "remove-first-"+RemoveFirstNeedsOperator:
 		return true
 	case RecoveryHeldRecord(e.Action):
 		return true
@@ -142,6 +142,26 @@ func RecoveryHeldRecord(action string) bool {
 // of the controller's own moves, such as a restart's.
 func StepEndRecord(from, to IncidentState, actor string) bool {
 	return actor == "system" && from == StateExecuting && (to == StateEvaluating || to == StateVerifying)
+}
+
+// reasonMayBeRaw reports whether the reason can be a cloud provider's text:
+// an earlier release kept one while it retried a step, behind a prefix of its
+// own, and as the reason of an operation it ended. What such a text looks
+// like does not matter. The reason of a settled operation is what the
+// operator found, in every release.
+func (s *SuccessorRecord) reasonMayBeRaw() bool {
+	if s.Reason == "" {
+		return false
+	}
+	return strings.HasPrefix(s.Reason, SuccessorRetryReasonPrefix) || (!s.Open() && s.Outcome != SettledByOperator && !s.OwnReason)
+}
+
+// reasonMayBeRaw is SuccessorRecord.reasonMayBeRaw for a remove-first plan.
+func (r *RemoveFirstRecord) reasonMayBeRaw() bool {
+	if r.Reason == "" {
+		return false
+	}
+	return strings.HasPrefix(r.Reason, RemoveFirstUnavailableNoted) || (!r.Open() && r.Outcome != SettledByOperator && !r.OwnReason)
 }
 
 // WithholdRecordDetails is inc as an ordinary reader gets it: a successor
@@ -177,7 +197,7 @@ func withholdRecordDetails(inc *Incident, diagnostics bool) *Incident {
 	}
 	out := inc
 	if s := inc.Successor; s != nil {
-		hideReason := !diagnostics && strings.HasPrefix(s.Reason, SuccessorRetryReasonPrefix)
+		hideReason := !diagnostics && s.reasonMayBeRaw()
 		if hideReason || hasPrivateState(s.State) {
 			out = inc.Clone()
 			if hideReason {
@@ -189,7 +209,7 @@ func withholdRecordDetails(inc *Incident, diagnostics bool) *Incident {
 		}
 	}
 	if r := inc.RemoveFirst; r != nil {
-		hideReason := !diagnostics && strings.HasPrefix(r.Reason, RemoveFirstUnavailableNoted)
+		hideReason := !diagnostics && r.reasonMayBeRaw()
 		if hideReason || hasPrivateState(r.State) {
 			if out == inc {
 				out = inc.Clone()

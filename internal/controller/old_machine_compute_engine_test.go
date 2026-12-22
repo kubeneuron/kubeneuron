@@ -247,7 +247,7 @@ func TestRemoveFirstOnGKEDoesNotEndWhileTheOldMachineRemains(t *testing.T) {
 				}
 				want += " Find the old machine with your cloud provider, and delete it if nothing needs it." +
 					" Check the size of the pool; if it is one node short, set it back to 4 nodes. Then run " + settlementCommand(inc.ID)
-				if inc.State != types.StateNeedsHuman || inc.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator || inc.RemoveFirst.Reason != want {
+				if inc.State != types.StateNeedsHuman || inc.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator || inc.RemoveFirst.Reason != want || !inc.RemoveFirst.OwnReason {
 					t.Fatalf("state = %s, plan %+v; want it with a person, saying %q%s", inc.State, inc.RemoveFirst, want, audit())
 				}
 				for _, secret := range []string{"i-0secret", "111122223333", "UnauthorizedOperation"} {

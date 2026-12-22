@@ -133,7 +133,7 @@ func TestShowEndsWithSettlementCommand(t *testing.T) {
 	busy := "Replacement node worker-new is busy. Check its workloads and the size of the pool, and remove the extra node when it is safe."
 	incidents := []*types.Incident{
 		{ID: "inc-parked", State: types.StateNeedsHuman, Target: types.Target{Node: "worker"}, CloudIdentity: &cloud.NodeIdentity{ProviderID: "azure:///sub/rg/vmss/0"},
-			Successor: &types.SuccessorRecord{Outcome: types.SuccessorHandedOver, Reason: busy + " Then run " + types.SettlementCommand("inc-parked"), Successor: cloud.Successor{Operation: "op-1", Pool: "training", RequestedAt: at}}},
+			Successor: &types.SuccessorRecord{Outcome: types.SuccessorHandedOver, Reason: busy + " Then run " + types.SettlementCommand("inc-parked"), OwnReason: true, Successor: cloud.Successor{Operation: "op-1", Pool: "training", RequestedAt: at}}},
 		{ID: "inc-closed", State: types.StateResolved, Target: types.Target{Node: "worker-2"}, CloudIdentity: &cloud.NodeIdentity{ProviderID: "gce://project/zone/node"},
 			RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstNeedsOperator, RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: "op-2", Pool: "inference", PlannedAt: at}}},
 		{ID: "inc-superseded", State: types.StateSuperseded, Target: types.Target{Node: "worker-5"}, CloudIdentity: &cloud.NodeIdentity{ProviderID: "aws:///zone/i-old"},

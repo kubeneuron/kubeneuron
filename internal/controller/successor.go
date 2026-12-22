@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -578,7 +579,7 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident, st
 			return nil
 		}
 		if !rec.RequestedAt.IsZero() && time.Since(rec.RequestedAt) > timeout {
-			why := fmt.Sprintf("no replacement was ready within %s", timeout)
+			why := noReplacementWithin + timeout.String()
 			gone, err := c.keepSuccessorOfGoneNode(ctx, inc, why)
 			switch {
 			case gone && err != nil:
@@ -645,6 +646,7 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident, st
 // than being retried on the next poll.
 func successorStops(ctx context.Context, err error) bool {
 	return ctx.Err() != nil ||
+		errors.Is(err, errHandoverUnsaved) ||
 		errors.Is(err, cloud.ErrReplacementCapacity) ||
 		errors.Is(err, cloud.ErrNeedsOperator) ||
 		errors.Is(err, cloud.ErrAddFirstUnavailable)
@@ -671,6 +673,9 @@ func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, 
 		why := capacityreason.GuidanceOf(err)
 		if rerr := c.releaseSuccessor(ctx, inc, why); rerr != nil {
 			c.log.Warn("releasing successor after capacity failure", "incident", inc.ID, "step", step, "err", stepLogError(rerr))
+			if errors.Is(rerr, errHandoverUnsaved) {
+				return fmt.Errorf("add-first replacement: %w", rerr)
+			}
 			return fmt.Errorf("add-first replacement: replacement capacity unavailable: %w: %s Removing what was requested failed and is retried", cloud.ErrReplacementCapacity, why)
 		}
 		if inc.Successor.Outcome == types.SuccessorNotCreated || inc.Successor.Outcome == types.SuccessorReleased {
@@ -831,6 +836,9 @@ func (c *Controller) warnSuccessor(ctx context.Context, inc *types.Incident, msg
 	}
 }
 
+// replacementHandedOver starts the reason that handOverSuccessor records.
+const replacementHandedOver = "the replacement was handed to an operator"
+
 // handOverSuccessor ends the operation for an operator because of err. The
 // record keeps KubeNeuron's sentence, which the webhook sends with the
 // incident. The provider diagnostic stays in the controller log.
@@ -838,7 +846,7 @@ func (c *Controller) handOverSuccessor(ctx context.Context, inc *types.Incident,
 	if c.log != nil {
 		c.log.Warn("replacement handed to operator", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 	}
-	reason := errorFailure("the replacement was handed to an operator", err, "")
+	reason := errorFailure(replacementHandedOver, err, "")
 	reason.said += cloudLogHint
 	reason.auditDetail = ""
 	return c.endSuccessorFor(ctx, inc, types.SuccessorHandedOver, reason)
@@ -860,7 +868,7 @@ func (c *Controller) endSuccessorWithFallback(ctx context.Context, inc *types.In
 		return nil
 	}
 	now := time.Now().UTC()
-	rec.Outcome, rec.Reason, rec.EndedAt = outcome, reason.said, &now
+	rec.Outcome, rec.Reason, rec.OwnReason, rec.EndedAt = outcome, reason.said, reason.said != "", &now
 	if notice != "" {
 		rec.Notice, rec.NoticeState = notice, types.SuccessorNoticePending
 	}
@@ -870,8 +878,13 @@ func (c *Controller) endSuccessorWithFallback(ctx context.Context, inc *types.In
 	}
 	detail := reason.auditDetail
 	if err := c.saveSuccessorWithFallback(ctx, inc, rec, "successor-"+outcome, result, &detail, fallback); err != nil {
-		return err
+		if outcome != types.SuccessorHandedOver {
+			return err
+		}
+		c.unsavedHandovers.Store(inc.ID, unsavedHandover{operation: rec.Operation, reason: reason, notice: notice, fallback: fallback})
+		return fmt.Errorf("%w: %w", errHandoverUnsaved, err)
 	}
+	c.unsavedHandovers.Delete(inc.ID)
 	c.poolReplacementEnded(rec.Pool)
 	if outcome == types.SuccessorReplaced {
 		c.refusals.reread()
@@ -880,6 +893,93 @@ func (c *Controller) endSuccessorWithFallback(ctx context.Context, inc *types.In
 		metrics.ReplacementOverlapSeconds.WithLabelValues(providerOf(inc), rec.Pool, outcome).Observe(now.Sub(*rec.ReadyAt).Seconds())
 	}
 	return nil
+}
+
+// errHandoverUnsaved holds the step of a replacement that goes to an operator
+// when the store did not take that. An ordinary failure of the step would
+// start the next playbook on a pool that an operator has to check first.
+var errHandoverUnsaved = errors.New("the hand-over of the replacement to an operator is not saved yet")
+
+// unsavedHandover is what endSuccessorWithFallback could not save.
+type unsavedHandover struct {
+	operation string
+	reason    failure
+	notice    string
+	fallback  *handover
+	// cordoned is the replacement's Node while releaseSuccessor's hold on it is
+	// still to be released, "" otherwise.
+	cordoned string
+}
+
+// successorHoldKeptWarning goes into a hand-over that is saved after the hold
+// on node, the replacement's Node, could not be released.
+func successorHoldKeptWarning(node string) string {
+	return "KubeNeuron could not confirm that it released its hold on replacement node " + node + ". The node can still be cordoned. Check which holds remain before you uncordon it."
+}
+
+// retryUnsavedHandover saves the hand-over of inc's replacement that an
+// earlier write did not. It asks nothing of the cloud. The hold that the
+// removal took on the replacement's Node is released first, so that the text
+// that is saved can say when that failed. The hand-over is kept
+// in memory only: a controller that starts finds the operation open and
+// follows it from the cloud, as after any stop.
+func (c *Controller) retryUnsavedHandover(ctx context.Context, inc *types.Incident) error {
+	v, ok := c.unsavedHandovers.Load(inc.ID)
+	if !ok {
+		return nil
+	}
+	h := v.(unsavedHandover)
+	if !inc.Successor.Open() || inc.Successor.Operation != h.operation {
+		c.unsavedHandovers.Delete(inc.ID)
+		return nil
+	}
+	if h.fallback == nil && h.notice == "" {
+		// The incident may have ended since: the notice is then the only
+		// word an operator gets.
+		fallback := successorHandoverFor(inc, h.reason.said)
+		h.fallback = &fallback
+	}
+	reason, fallback := h.reason, h.fallback
+	if h.cordoned != "" {
+		if err := c.releaseUnsavedHold(ctx, inc, h.cordoned); err != nil {
+			c.warnSuccessor(ctx, inc, "releasing the hold on a replacement handed to an operator failed", err)
+			warned := *h.fallback
+			warned.What += " " + successorHoldKeptWarning(h.cordoned)
+			reason, fallback = ownFailure(warned.message()), &warned
+		} else {
+			h.cordoned = ""
+		}
+	}
+	err := c.endSuccessorWithFallback(ctx, inc, types.SuccessorHandedOver, reason, h.notice, fallback)
+	if err != nil {
+		// The next pass tries both again, from the text without the warning.
+		c.unsavedHandovers.Store(inc.ID, h)
+	}
+	return err
+}
+
+// releaseUnsavedHold releases releaseSuccessor's hold on node, within a time
+// of its own: a Kubernetes API that does not answer must not keep the
+// hand-over from being saved.
+func (c *Controller) releaseUnsavedHold(ctx context.Context, inc *types.Incident, node string) error {
+	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
+	defer cancel()
+	_, _, err := c.platform.ReleaseCordonOwners(ctx, node, []string{successorReleaseOwner(inc.ID)})
+	return err
+}
+
+// forgetEndedHandovers drops the unsaved hand-overs of operations that are not
+// among open any more: an operator settled them, and their incident may have
+// ended too, so that no other pass comes back to it.
+func (c *Controller) forgetEndedHandovers(open []*types.Incident) {
+	c.unsavedHandovers.Range(func(id, v any) bool {
+		if !c.isInFlight(id.(string)) && !slices.ContainsFunc(open, func(inc *types.Incident) bool {
+			return inc.ID == id && inc.Successor.Operation == v.(unsavedHandover).operation
+		}) {
+			c.unsavedHandovers.Delete(id)
+		}
+		return true
+	})
 }
 
 func providerOf(inc *types.Incident) string {
@@ -992,13 +1092,21 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 		} else if errors.Is(err, addfirst.ErrSuccessorRemains) {
 			h = remainingSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID)
 		}
-		if err := c.handOverSuccessorCleanup(ctx, inc, h); err != nil {
+		err := c.handOverSuccessorCleanup(ctx, inc, h)
+		if errors.Is(err, errHandoverUnsaved) {
+			// The pass that saves it releases the hold too.
+			if v, ok := c.unsavedHandovers.Load(inc.ID); ok {
+				unsaved := v.(unsavedHandover)
+				unsaved.cordoned = cordoned
+				c.unsavedHandovers.Store(inc.ID, unsaved)
+			}
 			return err
 		}
+		// Saved, also when the incident did not follow it to an operator yet.
 		if cordoned != "" {
 			c.uncordonAbandoned(ctx, platform.CordonedNode{Name: cordoned}, owner, inc, "the replacement was handed to an operator")
 		}
-		return nil
+		return err
 	}
 	if err != nil {
 		return c.successorCleanupFailed(ctx, inc, cordoned, err)
@@ -1093,6 +1201,51 @@ func (c *Controller) handOverSuccessorCleanup(ctx context.Context, inc *types.In
 	return c.quarantineAfterStep(ctx, inc, h, false)
 }
 
+// savedSuccessorHandover is the handover saved with the replacement of inc's
+// current attempt when inc itself did not go to an operator, as when the
+// controller stopped between the two writes. Nothing else may run for inc
+// then: its next step, or the next playbook, would act on a pool that an
+// operator has to check first.
+func savedSuccessorHandover(inc *types.Incident) (handover, bool) {
+	s := inc.Successor
+	if s == nil || s.Outcome != types.SuccessorHandedOver || s.Operation != successorOperation(inc) || inc.State.Halted() {
+		return handover{}, false
+	}
+	if !s.OwnReason || s.Reason == "" {
+		// An earlier release recorded it, and its reason can be the provider's
+		// own text. No form of it says otherwise: it stays in the record, for a
+		// reader of the diagnostics.
+		return handover{
+			What:    fmt.Sprintf("KubeNeuron handed the replacement of %s in pool %s to an operator before this version was installed, and the saved reason is not shown here.", inc.Target.Node, s.Pool),
+			Check:   "Check the pool's size and members against the incident's record. Then run",
+			Command: settlementCommand(inc.ID),
+		}, true
+	}
+	return successorHandoverFor(inc, s.Reason), true
+}
+
+// successorHandoverFor is the handover that reason, KubeNeuron's own text for
+// inc's replacement handed to an operator, was saved for.
+func successorHandoverFor(inc *types.Incident, reason string) handover {
+	command := settlementCommand(inc.ID)
+	// The record keeps the whole message. The sentence it is cut after does
+	// not matter: the parts are joined again as they were.
+	if text, ok := strings.CutSuffix(reason, " "+command); ok {
+		if what, check, ok := strings.Cut(text, ". "); ok {
+			return handover{What: what + ".", Check: check, Command: command}
+		}
+	}
+	if why, ok := strings.CutSuffix(reason, goneNodeKept); ok {
+		if timeout, err := time.ParseDuration(strings.TrimPrefix(why, noReplacementWithin)); err == nil {
+			return lateSuccessorKeptHandover(inc, timeout)
+		}
+		return goneNodeSuccessorHandover(inc)
+	}
+	h := unconfirmedSuccessorHandover(inc.Target.Node, inc.Successor.Pool, inc.ID)
+	h.What = strings.ToUpper(reason[:1]) + reason[1:]
+	return h
+}
+
 // runningWork names a workload on the node that is neither infrastructure nor
 // finished, or "".
 func runningWork(workloads []platform.Workload) string {
@@ -1119,8 +1272,15 @@ func (c *Controller) sweepSuccessors(ctx context.Context) {
 		c.log.Error("listing open successor operations failed", "err", stepLogError(err))
 		return
 	}
+	c.forgetEndedHandovers(open)
 	for _, inc := range open {
 		if c.isInFlight(inc.ID) {
+			continue
+		}
+		if _, unsaved := c.unsavedHandovers.Load(inc.ID); unsaved {
+			if err := c.retryUnsavedHandover(ctx, inc); err != nil {
+				c.warnSuccessor(ctx, inc, "saving the hand-over of a replacement failed; retrying", err)
+			}
 			continue
 		}
 		if inc.Successor.DeleteIntentAt != nil {
@@ -1271,6 +1431,10 @@ func (c *Controller) keepSuccessorOfGoneNode(ctx context.Context, inc *types.Inc
 	return true, c.endSuccessor(ctx, inc, types.SuccessorHandedOver, why+goneNodeKept)
 }
 
+// noReplacementWithin, before the policy's timeout, is why a replacement that
+// did not become ready is abandoned.
+const noReplacementWithin = "no replacement was ready within "
+
 const goneNodeKept = "; the node it was to replace is gone, so the successor is kept"
 
 // successorNodeGone reports that a live read finds no Node of the name inc's
@@ -1288,16 +1452,20 @@ func (c *Controller) successorNodeGone(ctx context.Context, inc *types.Incident)
 // keepSweptSuccessor ends an abandoned operation whose node is gone, with
 // the successor kept. An incident that waits outside a step for this
 // operation goes to an operator, with the handover of a step that timed out
-// on it; it is handed over before the operation ends, so a crash between
-// the two leaves a halted incident, whose notice the next sweep records.
-// Otherwise the operation ends with a notice.
+// on it. The operation ends first: a stop between the two leaves the saved
+// handover, which the next pass sends the incident with
+// (savedSuccessorHandover). Otherwise the operation ends with a notice.
 func (c *Controller) keepSweptSuccessor(ctx context.Context, inc *types.Incident, why string) error {
 	if inc.Successor.Operation == successorOperation(inc) && !inc.State.Halted() {
 		timeout := recoverymode.EffectiveSuccessorTimeout(c.incidentPolicy(ctx, inc).SuccessorTimeout)
-		if err := c.quarantine(ctx, inc, lateSuccessorKeptHandover(inc, timeout)); err != nil {
+		ended := goneNodeSuccessorHandover(inc)
+		if err := c.endSuccessorWithFallback(ctx, inc, types.SuccessorHandedOver, ownFailure(why+goneNodeKept), "", &ended); err != nil {
 			return err
 		}
-		return c.endSuccessor(ctx, inc, types.SuccessorHandedOver, why+goneNodeKept)
+		if inc.Successor.NoticeState == types.SuccessorNoticePending {
+			return nil
+		}
+		return c.quarantine(ctx, inc, lateSuccessorKeptHandover(inc, timeout))
 	}
 	return c.endSuccessorNoticed(ctx, inc, types.SuccessorHandedOver, ownFailure(why+goneNodeKept), keptSuccessorNotice(inc, goneNodeSuccessorHandover(inc)))
 }
@@ -1403,7 +1571,7 @@ func (c *Controller) successorAbandoned(ctx context.Context, inc *types.Incident
 	case s.ReadyAt == nil && !s.RequestedAt.IsZero():
 		timeout := recoverymode.EffectiveSuccessorTimeout(c.incidentPolicy(ctx, inc).SuccessorTimeout)
 		if time.Since(s.RequestedAt) > timeout {
-			return fmt.Sprintf("no replacement was ready within %s", timeout)
+			return noReplacementWithin + timeout.String()
 		}
 	}
 	return ""
