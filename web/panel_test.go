@@ -236,6 +236,7 @@ func TestPanelSaysTheStoreIsOther(t *testing.T) {
 const els = {};
 const $ = id => (els[id] ??= {style: {}});
 let cache = {}, openIncident = null;
+const pendingRows = new Map();
 const location = {hash: "#/fleet"};
 const renderOverview = () => {}, renderIncidents = () => {}, renderFleet = () => {};
 const loadView = async () => {};
@@ -594,7 +595,7 @@ func TestPanelApprovalHelpIsInTheDrawerAndOnceAboveTheTable(t *testing.T) {
 	if !strings.Contains(page, `$("dActions").innerHTML = rowActions(inc, true, d.decision) + healthCheckControl(inc);`) {
 		t.Error("the drawer does not ask rowActions for the help")
 	}
-	if !strings.Contains(page, `<td class="ta-r ws-nw">${rowActions(inc, false, !pendingRows.get(inc))}</td>`) {
+	if !strings.Contains(page, `<td class="ta-r ws-nw">${rowActions(inc, false, !rowPending(inc))}</td>`) {
 		t.Error("the table rows do not build their actions without the help")
 	}
 	if !regexp.MustCompile(`<p id="incHelp"[^>]*>` + regexp.QuoteMeta(help) + `</p>`).MatchString(page) {
@@ -2020,8 +2021,8 @@ func TestPanelTableOffersOnlyPendingRounds(t *testing.T) {
 		Reads []string
 		Next  string
 	}
-	panelScript(t, []string{"rememberDecision", "loadRowApprovals", "rowActions"}, `
-const decidedRounds = new Map(), pendingRows = new WeakMap(), renderIncidents = () => {};
+	panelScript(t, []string{"rowPending", "rememberDecision", "loadRowApprovals", "rowActions"}, `
+const decidedRounds = new Map(), pendingRows = new Map(), renderIncidents = () => {};
 const reads = [], rows = {}, cache = {incidents:[]}, openIncident = null;
 let epoch = 2;
 const make = id => ({id, state: id === "executing" ? "EXECUTING" : "AWAITING_APPROVAL", approval_epoch: 2});
@@ -2033,7 +2034,7 @@ const api = async path => {
   incident.approval_epoch = id === "changed" ? 3 : epoch;
   return {incident, decision: ["approved","rejected","withdrawn"].includes(id) && incident.approval_epoch === 2 ? id : ""};
 };
-const actions = inc => rowActions(inc, false, !pendingRows.get(inc));
+const actions = inc => rowActions(inc, false, !rowPending(inc));
 (async () => {
   const cases = ["approved", "rejected", "withdrawn", "pending", "changed", "unavailable", "executing"].map(make);
   for(const inc of cases) Object.freeze(inc);
@@ -2043,6 +2044,7 @@ const actions = inc => rowActions(inc, false, !pendingRows.get(inc));
   epoch = 3;
   const next = {...make("approved"), approval_epoch: epoch};
   await loadRowApprovals([next]);
+  rows["previous-round"] = actions(cases[0]);
   process.stdout.write(JSON.stringify({rows, reads, next:actions(next)}));
 })();
 `, nil, &got)
@@ -2063,7 +2065,7 @@ const actions = inc => rowActions(inc, false, !pendingRows.get(inc));
 
 func TestPanelDrawerDropsStaleApprovalActions(t *testing.T) {
 	var got []string
-	panelScript(t, []string{"clearDrawerDetails", "renderDrawer", "rememberDecision", "loadRowApprovals"}, `
+	panelScript(t, []string{"clearDrawerDetails", "renderDrawer", "rowPending", "rememberDecision", "loadRowApprovals"}, `
 let openIncident = "fixture", drawerRequest = 0;
 const calls = [];
 const api = () => new Promise((resolve, reject) => calls.push({resolve,reject}));
@@ -2073,7 +2075,7 @@ const actions = $("dActions");
 actions.innerHTML = "Approve Reject";
 $("dTl").innerHTML = "old timeline";
 const row = {id:"fixture",state:"AWAITING_APPROVAL",approval_epoch:2};
-const cache = {incidents:[row]}, decidedRounds = new Map(), pendingRows = new WeakMap(), renderIncidents = () => {};
+const cache = {incidents:[row]}, decidedRounds = new Map(), pendingRows = new Map(), renderIncidents = () => {};
 (async () => {
   const old = renderDrawer();
   const latest = renderDrawer();
@@ -2103,12 +2105,12 @@ const cache = {incidents:[row]}, decidedRounds = new Map(), pendingRows = new We
   await failed;
   calls[4].resolve({incident:row});
   await table;
-  results.push(String(pendingRows.get(row)));
-  pendingRows.set(row,true);
+  results.push(String(rowPending(row)));
+  pendingRows.set(row.id, {row, pending:true});
   const refresh = renderDrawer();
   calls[6].reject(new Error("offline"));
   await refresh;
-  results.push(String(pendingRows.get(row)));
+  results.push(String(rowPending(row)));
   process.stdout.write(JSON.stringify(results));
 })();
 `, nil, &got)
@@ -2120,10 +2122,10 @@ const cache = {incidents:[row]}, decidedRounds = new Map(), pendingRows = new We
 
 func TestPanelLateTableDecisionDisablesBothViews(t *testing.T) {
 	var got []string
-	panelScript(t, []string{"rememberDecision", "loadRowApprovals", "rowActions", "healthCheckControl"}, `
+	panelScript(t, []string{"rowPending", "rememberDecision", "loadRowApprovals", "rowActions", "healthCheckControl"}, `
 const earlier = {id:"fixture",state:"AWAITING_APPROVAL",approval_epoch:2};
 const visible = {...earlier};
-const cache = {incidents:[visible]}, decidedRounds = new Map(), pendingRows = new WeakMap();
+const cache = {incidents:[visible]}, decidedRounds = new Map(), pendingRows = new Map();
 const openIncident = earlier.id, renderIncidents = () => {};
 const actions = {innerHTML:rowActions(visible, true),querySelector:() => ({dataset:{round:"2"}})};
 const $ = id => actions;
@@ -2132,10 +2134,10 @@ const api = () => new Promise(resolve => {finish=resolve});
 (async () => {
   const response = loadRowApprovals([earlier]);
   // Both a newer list object and the open drawer already showed the pending round.
-  pendingRows.set(visible, true);
+  pendingRows.set(visible.id, {row:visible, pending:true});
   finish({incident:earlier, decision:"approved"});
   await response;
-  process.stdout.write(JSON.stringify([actions.innerHTML, rowActions(visible, false, !pendingRows.get(visible))]));
+  process.stdout.write(JSON.stringify([actions.innerHTML, rowActions(visible, false, !rowPending(visible))]));
 })();
 `, nil, &got)
 	if len(got) != 2 {
@@ -2156,15 +2158,15 @@ func TestPanelRemembersVoteBeforeRefresh(t *testing.T) {
 		Remembered, Stale   bool
 		Posts, Refreshes    int
 	}
-	panelScript(t, []string{"decide", "tick", "rowActions", "rememberDecision", "healthCheckControl", "loadRowApprovals"}, `
+	panelScript(t, []string{"decide", "tick", "rowActions", "rowPending", "rememberDecision", "healthCheckControl", "loadRowApprovals"}, `
 const openIncident = "fixture", actor = () => "tester", toast = () => {};
-const cache = {incidents:[]}, decidedRounds = new Map(), pendingRows = new WeakMap();
+const cache = {incidents:[]}, decidedRounds = new Map(), pendingRows = new Map();
 const impactSeen = {"fixture#2": {digest:"read",shown:true}};
 const actions = {querySelector:() => ({dataset:{round:"2"}})}, $ = () => actions;
 let impactNotice = null, result, table, finish;
 function renderIncidents(){
   const row = cache.incidents[0];
-  table = rowActions(row, false, !pendingRows.get(row));
+  table = rowActions(row, false, !rowPending(row));
 }
 function refresh(){
   if(!result.refreshes++){
@@ -2192,14 +2194,14 @@ async function api(path, method){
     const earlier = {...row};
     const read = loadRowApprovals([earlier]);
     cache.incidents = [row];
-    pendingRows.set(row,true);
+    pendingRows.set(row.id, {row, pending:true});
     actions.innerHTML = rowActions(row,true) + healthCheckControl(row);
     renderIncidents();
     await decide(row.id,verb === "approve" ? "approve" : "reject",2);
     finish({incident:earlier});
     await read;
     result.remembered = decidedRounds.get(row.id) === 2;
-    result.stale = !!pendingRows.get(earlier) || !!pendingRows.get(row);
+    result.stale = rowPending(earlier) || rowPending(row);
     results.push(result);
   }
   process.stdout.write(JSON.stringify(results));
@@ -2241,6 +2243,85 @@ const api = async () => {posts++};
 	for _, actions := range got[1:] {
 		if strings.Contains(actions, "Approve") || strings.Contains(actions, "Reject") || !strings.Contains(actions, ">Resolve</button>") {
 			t.Errorf("actions without a positive round: %s", actions)
+		}
+	}
+}
+
+// Each list refresh has fresh objects. The last confirmation belongs to the
+// incident and round, and is usable during the next read of that same round.
+func TestPanelPendingAcrossListRefreshes(t *testing.T) {
+	var got map[string][]bool
+	panelScript(t, []string{"tick", "renderIncidents", "rowPending", "rememberDecision", "loadRowApprovals", "rowActions"}, `
+const pendingRows = new Map(), decidedRounds = new Map();
+let cache = {incidents:[]}, openIncident = null, next, help;
+const FILTERS = [["all","All",()=>true]], filter = "all", location = {hash:"#/incidents"};
+const renderOverview = () => {}, renderFleet = () => {}, playbookCell = () => "";
+const els = {}, $ = id => els[id] ??= {style:{},classList:{toggle:(_, hide) => help = !hide}};
+const calls = [];
+const api = path => {
+  if(path.endsWith("/incidents")) return next ? [{...next}] : [];
+  if(path.endsWith("/pause")) return {};
+  if(path.endsWith("/nodes")) return [];
+  return new Promise((resolve,reject) => calls.push({resolve,reject}));
+};
+const buttons = () => {
+  const html = $("incRows").innerHTML;
+  const approve = html.includes(">Approve<"), reject = html.includes(">Reject<");
+  if(approve !== reject || approve !== help) throw new Error("buttons and help disagree");
+  return approve;
+};
+const flush = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+  const results = {};
+  for(const which of ["decision","failure","different","round","state","gone"]){
+    const first = {id:which,state:"AWAITING_APPROVAL",approval_epoch:2,target:{node:"n"}};
+    next = first;
+    await tick();
+    const out = results[which] = [buttons()];
+    calls.shift().resolve({incident:first});
+    await flush();
+    out.push(buttons());
+    await tick();
+    out.push(buttons());
+    await tick();
+    out.push(buttons(),calls.length === 1);
+    const read = calls.shift();
+    if(which === "decision") read.resolve({incident:first,decision:"approved"});
+    if(which === "failure") read.reject(new Error("offline"));
+    if(which === "different") read.resolve({incident:{...first,approval_epoch:3}});
+    if(["round","state","gone"].includes(which)){
+      next = which === "gone" ? null : which === "round" ? {...first,approval_epoch:3} : {...first,state:"EXECUTING"};
+      await tick();
+      out.push(buttons());
+      read.resolve({incident:first});
+    }
+    await flush();
+    out.push(buttons());
+    if(which === "round") {
+      calls.pop().resolve({incident:next});
+      await flush();
+      out.push(buttons());
+    }
+    if(which === "state" || which === "gone"){
+      next = first;
+      await tick();
+      out.push(buttons());
+    }
+    calls.length = 0;
+  }
+  process.stdout.write(JSON.stringify(results));
+})();
+`, nil, &got)
+	for _, name := range []string{"decision", "failure", "different", "round", "state", "gone"} {
+		want := []bool{false, true, true, true, true, false}
+		switch name {
+		case "round":
+			want = append(want, false, true)
+		case "state", "gone":
+			want = append(want, false, false)
+		}
+		if !reflect.DeepEqual(got[name], want) {
+			t.Errorf("%s: got %v, want %v", name, got[name], want)
 		}
 	}
 }

@@ -745,14 +745,19 @@ function statCard(n, label, cls){
 /* The list has no decision. Read only visible waiting rows, at most once
    per list refresh. A decision is final for that incident and round. */
 const decidedRounds = new Map();
-// Only a successful detail read can mark this list object as pending.
-const pendingRows = new WeakMap();
+// Each entry holds the latest row for one waiting round. Reuse a confirmed
+// answer and any outstanding request when tick replaces that row.
+const pendingRows = new Map();
+function rowPending(inc){
+  const entry = pendingRows.get(inc.id);
+  return !!entry?.pending && entry.row.approval_epoch === inc.approval_epoch && inc.state === "AWAITING_APPROVAL";
+}
 function rememberDecision(id, round){
   const epoch = Math.max(round, decidedRounds.get(id) || 0);
   decidedRounds.set(id, epoch);
   // Another list refresh may have replaced the object whose request just finished.
   const row = cache.incidents.find(i => i.id === id && i.approval_epoch <= epoch);
-  if(row) pendingRows.set(row, false);
+  if(pendingRows.get(id)?.row.approval_epoch <= epoch) pendingRows.delete(id);
   // A pending drawer can outlive either a table read or a vote.
   if(openIncident !== id) return;
   const button = $("dActions").querySelector("button[data-action=decide]");
@@ -762,23 +767,34 @@ function rememberDecision(id, round){
 }
 async function loadRowApprovals(rows){
   const waiting = rows.filter(i => i.state === "AWAITING_APPROVAL" && i.approval_epoch > 0 &&
-    !pendingRows.has(i) && (decidedRounds.get(i.id) || 0) < i.approval_epoch);
-  if(!waiting.length) return;
+    (decidedRounds.get(i.id) || 0) < i.approval_epoch);
   await Promise.all(waiting.map(async inc => {
-    // null marks an outstanding read. A failed drawer refresh can invalidate it.
-    pendingRows.set(inc, null);
-    try {
-      const d = await api("/api/v1/incidents/" + encodeURIComponent(inc.id));
-      const current = d.incident;
-      if(current.id !== inc.id || current.state !== inc.state || current.approval_epoch !== inc.approval_epoch) return;
-      if(d.decision){
-        rememberDecision(inc.id, inc.approval_epoch);
-      } else if(pendingRows.get(inc) === null && (decidedRounds.get(inc.id) || 0) < inc.approval_epoch){
-        pendingRows.set(inc, true);
-      }
-    } catch(e){ pendingRows.set(inc, false); }
+    const id = inc.id;
+    let entry = pendingRows.get(id);
+    if(entry?.row.approval_epoch !== inc.approval_epoch){
+      entry = {row:inc, pending:false};
+      pendingRows.set(id, entry);
+    } else {
+      if(entry.row === inc) return;
+      entry.row = inc;
+      if(entry.loading) return;
+    }
+    entry.loading = true;
+    let detail;
+    try { detail = await api("/api/v1/incidents/" + encodeURIComponent(id)); }
+    catch(e){ /* An unreadable detail withdraws the previous confirmation. */ }
+    entry.loading = false;
+    const current = detail?.incident;
+    const matches = current?.id === id && current.state === inc.state && current.approval_epoch === inc.approval_epoch;
+    if(matches && detail.decision){
+      rememberDecision(id, inc.approval_epoch);
+      renderIncidents();
+    } else if(pendingRows.get(id) === entry && entry.pending !== matches){
+      // A drawer error, vote, or change of round may have retired this read.
+      entry.pending = matches;
+      renderIncidents();
+    }
   }));
-  renderIncidents();
 }
 function rowActions(inc, help, decided){
   let out = "";
@@ -819,7 +835,7 @@ function renderIncidents(){
   }).join("");
   const rows = cache.incidents.filter(f[2]);
   if(location.hash === "#/incidents") loadRowApprovals(rows);
-  $("incHelp").classList.toggle("hide", !rows.some(inc => pendingRows.get(inc)));
+  $("incHelp").classList.toggle("hide", !rows.some(rowPending));
   $("incRows").innerHTML = rows.map(inc => `<tr class="sel ${inc.id===openIncident?"selected":""}" data-action="open-incident" data-id="${esc(inc.id)}">
       <td class="mono" title="${esc(inc.id)}">${esc(inc.id.length > 42 ? inc.id.slice(0,42)+"…" : inc.id)}${inc.dry_run ? ' <span class="dimmer">dry-run</span>':''}</td>
       <td><span class="pill ${esc(inc.state)}">${esc(inc.state).replace("_"," ")}</span></td>
@@ -827,7 +843,7 @@ function renderIncidents(){
       <td class="mono">${esc(inc.target.node)}</td>
       <td>${playbookCell(inc, false)}</td>
       <td>${inc.signals_seen}</td>
-      <td class="ta-r ws-nw">${rowActions(inc, false, !pendingRows.get(inc))}</td></tr>`).join("")
+      <td class="ta-r ws-nw">${rowActions(inc, false, !rowPending(inc))}</td></tr>`).join("")
     || `<tr><td colspan="7" class="dimmer">nothing here — the fleet is healthy</td></tr>`;
 }
 // gpuClassFor is the colour of a GPU's square: that of its active incident,
@@ -1767,8 +1783,8 @@ async function renderDrawer(){
     clearDrawerDetails();
     $("dLoadError").textContent = "Could not load the details of this incident.";
     const row = cache.incidents.find(i => i.id === id);
-    if(row && pendingRows.has(row)){
-      pendingRows.set(row, false);
+    if(row && pendingRows.has(id)){
+      pendingRows.set(id, {row, pending:false});
       renderIncidents();
     }
     return;
@@ -1888,6 +1904,11 @@ async function tick(){
     const [pause, incidents, nodes] = await Promise.all([
       api("/api/v1/pause"), api("/api/v1/incidents"), api("/api/v1/nodes")]);
     cache = Object.assign(cache, {pause, incidents: incidents || [], nodes: nodes || []});
+    // Drop confirmations for rounds no longer in the list, including hidden rows.
+    const waiting = new Map(cache.incidents.filter(i => i.state === "AWAITING_APPROVAL").map(i => [i.id, i.approval_epoch]));
+    for(const [id, entry] of pendingRows){
+      if(waiting.get(id) !== entry.row.approval_epoch) pendingRows.delete(id);
+    }
     $("pauseChip").style.display = pause.paused ? "block" : "none";
     // One action for the current state: Resume in the chip while paused.
     $("pauseButton").style.display = pause.paused ? "none" : "";
