@@ -146,13 +146,26 @@ func StepEndRecord(from, to IncidentState, actor string) bool {
 
 // WithholdRecordDetails is inc as an ordinary reader gets it: a successor
 // or remove-first reason that kept an error's text is replaced by
-// AuditDetailsWithheld. Pool membership stays in the diagnostic record.
+// AuditDetailsWithheld. Both membership lists are withheld.
 // inc itself is not changed.
 func WithholdRecordDetails(inc *Incident) *Incident {
+	return withholdRecordDetails(inc, false)
+}
+
+// DiagnosticRecord keeps the diagnostic reason and the original member
+// names but omits the AKS snapshot with resource IDs even for diagnostics.
+func DiagnosticRecord(inc *Incident) *Incident {
+	return withholdRecordDetails(inc, true)
+}
+
+func withholdRecordDetails(inc *Incident, diagnostics bool) *Incident {
 	if inc == nil {
 		return nil
 	}
-	keys := [...]string{"aks_members", "members"}
+	keys := []string{"aks_members"}
+	if !diagnostics {
+		keys = append(keys, "members")
+	}
 	hasMembers := func(state map[string]string) bool {
 		for _, key := range keys {
 			if _, ok := state[key]; ok {
@@ -163,7 +176,7 @@ func WithholdRecordDetails(inc *Incident) *Incident {
 	}
 	out := inc
 	if s := inc.Successor; s != nil {
-		hideReason := strings.HasPrefix(s.Reason, SuccessorRetryReasonPrefix)
+		hideReason := !diagnostics && strings.HasPrefix(s.Reason, SuccessorRetryReasonPrefix)
 		if hideReason || hasMembers(s.State) {
 			out = inc.Clone()
 			if hideReason {
@@ -175,7 +188,7 @@ func WithholdRecordDetails(inc *Incident) *Incident {
 		}
 	}
 	if r := inc.RemoveFirst; r != nil {
-		hideReason := strings.HasPrefix(r.Reason, RemoveFirstUnavailableNoted)
+		hideReason := !diagnostics && strings.HasPrefix(r.Reason, RemoveFirstUnavailableNoted)
 		if hideReason || hasMembers(r.State) {
 			if out == inc {
 				out = inc.Clone()

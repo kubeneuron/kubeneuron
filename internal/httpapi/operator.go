@@ -1113,6 +1113,8 @@ func (s *Server) serveIncidentDetail(w http.ResponseWriter, r *http.Request, wit
 	shown := audit
 	if withhold {
 		inc, shown = types.WithholdRecordDetails(inc), types.WithholdDetails(audit)
+	} else {
+		inc = types.DiagnosticRecord(inc)
 	}
 	detail := IncidentDetail{Incident: inc, Audit: shown, RecoveryAvailability: types.RecoveryAvailabilityFromAudit(shown)}
 	if recovery := detail.RecoveryAvailability; recovery != nil && recovery.OwnerID != "" {
