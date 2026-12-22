@@ -199,6 +199,14 @@ Before you upgrade:
   backup download and for an incident's details carries no such header, and
   its body is unchanged. The `401` body is unchanged. Checked in unit tests;
   not run on a live cluster.
+- On AKS, let open replacements finish before you upgrade. A replacement
+  that an earlier release started has no saved list that pairs each
+  machine of the pool with its Azure resource ID, and the new controller
+  checks the pool against that list before each write: such a
+  replacement can need an operator after
+  the upgrade. A restore of a backup taken before the
+  upgrade can bring such a record back. Read from the code; no upgrade
+  with an open replacement was run.
 
 ## Upgrading from v1.0.0-rc.2
 

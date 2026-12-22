@@ -367,12 +367,12 @@ func (l *leftMarker) reason() string {
 		return fmt.Sprintf("agent pool %s carries the %s tag of add-first operation %s (incident %s, %s), which ended without removing it",
 			m.Pool, m.Tag, l.owner.Successor.Operation, l.owner.ID, l.owner.State) + blocks
 	case m.Successor != "":
-		return fmt.Sprintf("agent pool %s carries the %s tag %s of an add-first operation this controller has no record of", m.Pool, m.Tag, m.Value) + blocks
+		return fmt.Sprintf("agent pool %s carries the %s tag %s with no matching add-first operation on record for this pool", m.Pool, m.Tag, m.Value) + blocks
 	case l.owner != nil:
 		return fmt.Sprintf("agent pool %s carries the %s tag %s of the remove-first replacement of incident %s (%s), which ended without removing it",
 			m.Pool, m.Tag, m.Value, l.owner.ID, l.owner.State) + blocks
 	default:
-		return fmt.Sprintf("agent pool %s carries the %s tag %s of a remove-first replacement this controller has no record of", m.Pool, m.Tag, m.Value) + blocks
+		return fmt.Sprintf("agent pool %s carries the %s tag %s with no matching remove-first replacement on record for this pool", m.Pool, m.Tag, m.Value) + blocks
 	}
 }
 

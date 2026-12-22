@@ -14,7 +14,11 @@ only after you have watched it decide on your own cluster; see
     appear: the region can run out of capacity or your subscription out of
     quota. On a fixed-size pool KubeNeuron first grows the pool by one node,
     which Azure bills while it exists. If the operation is abandoned
-    part-way, that extra node can remain until a person removes it. You, the
+    part-way, that extra node can remain until a person removes it. In a node
+    pool with scale-down mode `Deallocate`, a delete request can leave the
+    machine in the pool, and it may still exist and be billed; KubeNeuron
+    starts no replacement in such a pool (see
+    [Pools with scale-down mode Deallocate](#pools-with-scale-down-mode-deallocate)). You, the
     operator, are responsible for the instances this step deletes and for the
     capacity it leaves.
 
@@ -82,9 +86,10 @@ AKS:
       The hold ends when a later pass confirms that the old machine is gone
       and finishes the replacement on the pool; an extra node in the pool, a
       pool busy with another operation or a failed clean-up can keep the hold.
-      If KubeNeuron cannot confirm the deletion, the hold also ends when a
+      While no deletion is confirmed, the hold also ends when a
       later read shows the pool at its node count from before the growth; that
-      does not show which machine was removed. Neither of the two resolves the
+      does not show which machine was removed. Once a deletion is confirmed,
+      the pool's node count alone no longer ends the hold. Neither of the two resolves the
       incident.
 
       After you have checked the pool, you can end the hold with
@@ -95,9 +100,10 @@ AKS:
 
       If the pool has up to 100 machines and exactly one machine is new
       after the growth, the resolution names it (`replacement_correlation:
-      resize-diff`). The machine list from before the growth is kept in
-      memory only, no tag is written for it: a retry or a controller restart
-      between the growth and the delete finds the new node as the only one
+      resize-diff`). The machine list from before the growth is saved with the incident, no
+      tag is written for it. After a controller restart between the growth and
+      the delete KubeNeuron compares the pool with the saved list to find the
+      added machine; the resolution can then name the new node as the only one
       that joined the pool (`pool`). It has been exercised with simulated
       providers only.
     - On a pool under the **cluster autoscaler**, KubeNeuron deletes the
@@ -113,10 +119,12 @@ AKS:
   like any other change. A pool with neither, still at its count two
   minutes after the record, ends the replacement with nothing changed. Any
   other pool needs an operator. Azure does not report the resize operation
-  itself, so the result rests on the pool's final state. Once the machine is
-  deleted, the tag is removed if the pool is back at its count; otherwise
-  the incident needs an operator, with the count read. Tested with simulated
-  providers only. A pool left a node larger, or
+  itself, so the result rests on the pool's final state. Once the pool's machine list no longer has the machine, the tag is
+  removed if the pool is back at its count and its machines agree with
+  those saved for the replacement; otherwise the incident needs an
+  operator (see
+  [Checks against the machines saved at the start](#checks-against-the-machines-saved-at-the-start)).
+  Tested with simulated providers only. A pool left a node larger, or
   a tag left behind, is reported as needing an operator and is never shrunk
   automatically: shrinking would delete a node AKS chooses.
 - Under `RemoveFirst`, the ready-and-no-auto-repair check runs before the
@@ -125,11 +133,139 @@ AKS:
   auto-repair can act on it while KubeNeuron deletes it. Under `AddFirst` the
   check runs again before the pool is grown and before the old machine is
   deleted.
-- Each write to the pool carries its version (`If-Match`), so it never
-  overwrites a change made after KubeNeuron read the pool.
+- Each write to the pool carries its version (`If-Match`), so it does not
+  overwrite a change of the pool object made after KubeNeuron read the
+  pool. The machine list is a separate read; see
+  [Checks against the machines saved at the start](#checks-against-the-machines-saved-at-the-start).
 - A node is recognized only if it is a machine of an agent pool of the
   configured cluster: its scale set instance must be in the cluster's node
   resource group and listed by AKS in that pool. Anything else is refused.
+
+### Pools with scale-down mode Deallocate
+
+KubeNeuron starts no replacement, add-first or remove-first, in a node
+pool whose scale-down mode is `Deallocate`: on a pool under the cluster
+autoscaler too, and for a step that needs an approval as well as for an
+automatic one. In such a pool a delete request can leave the old machine
+listed in the pool, and a later scale-up can start the same machine
+again. This was seen in one run without KubeNeuron, on one AKS cluster in
+one region, on a CPU node pool with the autoscaler off, AKS API version
+2026-09-01; nothing was observed about the machine's disks or billing.
+The replacement is refused before the node is cordoned, and the
+incident's audit trail has a `recovery-unavailable` entry with the reason
+`This AKS pool has scale-down mode Deallocate. A removal can leave the old machine in the pool, and a later scale-up can start it again.`
+One `needs_human` notification is queued as well, for add-first and for
+remove-first; a controller restart does not queue it again, and delivery
+can be retried, so it can arrive more than once. It says
+`recovery unavailable: This AKS pool has scale-down mode Deallocate. A removal can leave the old machine in the pool, and a later scale-up can start it again. The node is not cordoned or drained. Check the pool configuration.`
+While the pool has this mode, the incident waits in evaluation and the
+node is not cordoned or drained. KubeNeuron
+can use a recent read of the pool for this, and the mode can change
+after the read. When KubeNeuron finds the mode only when it is about to
+grow the pool, the replacement step fails and the pool is not grown.
+
+After a delete request, in every pool, KubeNeuron takes the old machine
+as removed only when the pool's machine list no longer has it, by name or
+by resource path. The pool's node count alone does not count, and a list
+that could not be read in full is a failed read, repeated on later
+passes. KubeNeuron does not read the power state of the virtual machine.
+When the list has a machine with the old machine's name at another
+resource path, KubeNeuron does not take it as the old machine, leaves the
+new node alone and leaves the replacement to an operator.
+
+When the list still has the same old machine and the pool's mode is
+`Deallocate`, KubeNeuron sends no further delete and leaves the
+replacement to an operator with the outcome `needs-operator`. While the
+incident waits for this replacement, one `needs_human` notification is
+queued; delivery can be retried, so it can arrive more than once. It says
+`AKS still lists the old machine in a pool with scale-down mode Deallocate. The machine may still exist and be billed. A later scale-up can start it again.`
+When a check is still inconclusive after one hour, the replacement is
+left to an operator in the same way, with
+`After one hour KubeNeuron could not confirm that the old machine left the AKS pool. The machine may still exist and be billed.`
+The hour runs from the recorded delete for add-first and from the plan of
+the replacement for remove-first, and a controller restart does not start
+it again. For add-first both texts end with
+`KubeNeuron did not remove the new node.`
+Check the machine and the size of the pool in Azure, then run the
+`kubeneuronctl resolve <id> --cloud-operation-settled` command that the
+hand-over prints: it records your conclusion and does not check or change
+the pool.
+
+For these reads KubeNeuron uses the pool read and the machine list
+(`Microsoft.ContainerService/managedClusters/agentPools/read` and
+`Microsoft.ContainerService/managedClusters/agentPools/machines/read`),
+rights that the role in step 2 of [Setup](#setup) already lists; it reads
+nothing from Azure Compute for them. This was checked with a stand-in for
+the Azure API, not on AKS under that role.
+
+Checked in unit tests with a stand-in for the Azure API; this has not run
+on AKS.
+
+### Checks against the machines saved at the start
+
+When a replacement starts on AKS, add-first or remove-first, KubeNeuron
+saves the name and the Azure resource ID of every machine of the pool
+with the incident (see [Data and privacy](data-and-privacy.md)).
+KubeNeuron checks the pool and the machine list before it grows the
+pool, deletes a machine or removes its tag, and sends the request only
+when the check passes. The first check can use the read that supplied
+the saved list. On later checks, including after a controller restart,
+KubeNeuron compares what it reads with what it saved.
+
+If KubeNeuron reads the pool and its machine list successfully, the pool
+does not use Deallocate and KubeNeuron cannot match the original machine
+to a single machine of the pool before cordoning the node, the
+remove-first replacement is refused with a `recovery-unavailable` entry
+and the reason
+`KubeNeuron could not match the original machine to a single machine in the AKS pool.`
+The `needs_human` notification says
+`recovery unavailable: KubeNeuron could not match the original machine to a single machine in the AKS pool. The node is not cordoned or drained. Check the pool configuration.`
+
+The three texts that follow belong to remove-first replacements. When
+the check before a removal request shows machines or tags that do not
+agree with this replacement, KubeNeuron does not send the request and
+leaves the replacement to an operator with the first text; a read that
+fails can be repeated on a later pass instead. The first text is
+`KubeNeuron could not verify the machines and tags in the AKS pool against this replacement. It did not send this removal request. The pool may have an extra node that can be billed.`
+When the old machine is gone and the check of the pool after the removal
+fails (another size, other machines or other tags than this replacement
+expects), KubeNeuron changes nothing in the pool and leaves the
+replacement to an operator with
+`After the removal, KubeNeuron could not verify the machines, size and tags of the AKS pool against this replacement.`
+When that check passed and KubeNeuron cannot confirm that its request to
+remove the `kubeneuron-replacing` tag took effect, later passes read the
+pool again; they can find the tag already gone or send the request
+again. If this still fails one hour after the plan of the replacement,
+the replacement is left to an operator with the text below; during a
+hold after a refused deletion the hour does not apply and KubeNeuron
+keeps reading. When Azure's answer is one that KubeNeuron does not
+retry, the replacement is left to an operator at once, during such a
+hold as well. The text is
+`After the removal, KubeNeuron could not confirm that it cleared the kubeneuron-replacing tag of the AKS pool.`
+The pool may or may not still carry the tag. A controller restart does
+not start the hour again. Each of the three texts is followed by
+`Check the machine and the size of the pool, then run` and the
+`kubeneuronctl resolve <id> --cloud-operation-settled` command; the
+outcome is `needs-operator`, and an incident that was still active goes
+to `NEEDS_HUMAN`. These texts do not print the saved list or the value of
+a tag.
+
+On a pool under the cluster autoscaler, where KubeNeuron writes no tag
+and does not resize, the same check runs after the old machine has left
+the machine list: the pool is still autoscaled and `Succeeded`, its node
+count is the number of machines listed, the other saved machines are
+there and the pool carries neither KubeNeuron tag. If it does not hold,
+or the machine list cannot be read, the replacement is left to an
+operator with the second text above. If the pool itself cannot be read,
+KubeNeuron reads again on later passes and leaves the replacement to an
+operator when that still fails one hour after the plan.
+
+The pool read, the machine list and the write are separate requests to
+Azure. A change that someone else makes to the pool's machines after
+KubeNeuron's read and before its request is not seen by this check.
+
+Checked in unit tests with a stand-in for the Azure API and a SQLite
+store; this has not run on AKS.
 
 ### Add-first on AKS
 
@@ -150,20 +286,35 @@ The phases are those of [Add-first replacement](playbook-authoring.md#add-first-
 3. **Created.** Once the pool is `Succeeded` at the grown count with exactly
    one machine that was not there at the plan, that machine is the
    successor. A `Failed` pool with no new machine is a lack of capacity: the
-   step fails and the count is written back, as described below. Any other
+   step fails, and what happens to the pool is described below. Any other
    result needs an operator.
 4. **Replace.** After the successor's node is ready and the old node is
-   drained, KubeNeuron deletes only the old machine, checks the pool is back
-   to its count and removes the tag. The drain is the playbook's: the shipped
+   drained, KubeNeuron deletes only the old machine, checks that the pool's machine
+   list no longer has it, that the pool is back to its count and that its
+   machines agree with those saved for the replacement, and removes the
+   tag. The drain is the playbook's: the shipped
    playbooks cordon and drain before the replacement; a custom playbook must
    do so itself.
 
 When the replacement is abandoned, KubeNeuron deletes only the successor
-machine (if nothing but DaemonSet pods runs on it), or, if no machine came,
-writes the count back and removes the tag. It does neither while the pool is
+machine (if nothing but DaemonSet pods runs on it). If no machine came,
+it does not write the count back: it removes its tag only when a new
+read shows the pool `Succeeded` at its count from before the growth with
+exactly the machines saved at the start. When the pool is still
+`Failed`, or is at the grown count with no added machine, it changes
+nothing in the pool, and the replacement is left to
+an operator; the hand-over says that KubeNeuron could not confirm that
+the replacement node was removed and that a node more than planned can
+be billed. It deletes nothing while the pool is
 still scaling, or when the pool holds machines it cannot account for: that
-needs an operator. A delete whose result is unknown also needs an operator,
-and the successor is kept.
+needs an operator. A delete whose result is unknown also needs an
+operator. The successor counts as removed only when the
+pool's machine list no longer has it. When AKS accepted its removal and
+the list still has it or cannot be read, and when the pool's mode is
+`Deallocate` by then, so that KubeNeuron sends no delete for it, the
+replacement is left to an operator at once with the same hand-over, and
+KubeNeuron does not remove its tag. The one-hour limit for the old
+machine does not apply to the successor.
 
 Add-first and remove-first replacements never run in the same pool at the
 same time.
@@ -386,7 +537,7 @@ status` lists the pool until then.
 
 While either tag is there and no open replacement owns it, `kubeneuronctl pools`
 shows the pool as unavailable and names the operation and incident that left it,
-or says the controller has no record of it. A replacement of another node in
+or says that no matching replacement is on record for this pool. A replacement of another node in
 that pool waits before the node is cordoned, sends one notification and
 continues once the tag is removed. When the pool also has a replacement left for
 an operator whose outcome is not recorded, a remove-first replacement continues
@@ -411,12 +562,23 @@ of the pool's node, through which it reads them. If the mark stays after the
 next check, the controller's log has the error:
 `kubectl -n <ns> logs deploy/<name>-controller`
 
-KubeNeuron removes a `kubeneuron-successor` tag it left in one case only: the
-incident recorded the delete of the old machine, and the pool now shows that
-machine gone, the successor in the pool, and the pool in the Succeeded state
-with the node count written in the tag. It changes neither the pool's size
-nor its machines, records the removal on the incident's audit trail and
-leaves the incident's state as it is.
+KubeNeuron removes a `kubeneuron-successor` tag it left in one case only:
+the replacement was handed over; its record names this pool and the
+tag's token and holds the names and resource IDs of the pool's machines
+and the pool's node count from before the growth; the incident recorded
+its intent to delete the old machine; and a new read shows a fixed-size
+pool, `Succeeded`, at that node count, with exactly the saved machines
+and the successor in place of the old machine, with that same
+`kubeneuron-successor` tag and no `kubeneuron-replacing` tag. It
+changes neither the pool's size nor its machines and leaves the
+incident's state as it is. The incident's audit trail gets a
+`successor-tag-removed` entry. When KubeNeuron saw the tag on the pool
+and that last read shows the pool in the same state with neither tag,
+it writes nothing to the pool and the entry is `successor-tag-absent`;
+when the tag was already gone at the read before, there is no entry. A
+tag with the same value on another pool is not removed and gets no
+entry; KubeNeuron starts no replacement in that pool while it carries
+the tag.
 
 While remediation is paused, KubeNeuron still removes its own
 `kubeneuron-replacing` tag from an AKS pool when a replacement that had
