@@ -343,20 +343,30 @@ is also sent, with the incident, after the API server has refused on three
 passes in a row the cordon of an abandoned add-first replacement, the
 release of that cordon while the replacement is still open, or the release
 of the cordon of a cloud interruption that has ended. After an add-first
-replacement was handed to an operator, every try to release KubeNeuron's
-cordon on the replacement's node that does not succeed counts: a read of the
-node that fails, a change that the API server refuses, and a change that
-gets no answer or an HTTP 5xx answer. The notice is sent after three such
-tries in one controller run with no successful one between them; the try
-that follows a saved hand-over can be the first of the three. The count is
-kept for one hold, and it starts again when a pass does not find that hold
-in its list of nodes. When the try that triggers the notice was not a
-refusal, the notice says that KubeNeuron could not confirm the release of
-its hold on the node, that the node can still be cordoned, and that you
+replacement was handed to an operator, or an operator recorded its outcome
+with `kubeneuronctl resolve --cloud-operation-settled`, every try to release
+KubeNeuron's cordon on the replacement's node that does not succeed counts:
+a read of the node that fails, a change that the API server refuses, and a
+change that gets no answer or an HTTP 5xx answer. The notice is sent after
+three such tries in one controller run with no successful one between them;
+the try that follows a saved hand-over can be the first of the three. The
+count is kept for one hold, and it starts again when a pass does not find
+that hold in its list of nodes. When the try that triggers the notice was
+not a refusal, the notice says that KubeNeuron could not confirm the release
+of its hold on the node, that the node can still be cordoned, and that you
 should check the controller log and which holds remain before you uncordon
-it. Each of these is sent once per controller start or change of leader; for
-the release of one replacement's cordon that is once, before or after the
-hand-over. Except for the release after a hand-over, a pass that fails with
+it. After an operator recorded the outcome and while the incident is not
+resolved, the notice says the same when that try was a refusal. Once the
+incident is resolved and an operator has recorded the replacement's outcome,
+in either order, the notice for a refusal says that the node could not be
+uncordoned and stays cordoned, and at the next failed try that is the third
+or a later one KubeNeuron also records `uncordon-failed` in the incident's
+audit trail, if the trail has none for that node yet, whether or not the
+notice was already sent. Each of these is sent once per controller start or
+change of leader; for the release of one replacement's cordon that is once,
+whether the tries came before the hand-over, after it, or after an operator
+recorded the outcome. Except for the release after a hand-over or after an
+operator recorded the outcome, a pass that fails with
 any other error, such as a timeout or an HTTP 5xx answer, neither counts nor
 breaks the row. The same holds for the degraded
 taint: for a kept taint whose mark the API server refused on the node, the
@@ -967,8 +977,14 @@ notice says that KubeNeuron could not confirm the release of its hold on the
 node and that the node can still be cordoned, and the controller log has the
 error of that try in the `err` field of the line `could not confirm the
 release of a hold on a node`. Either line is written when the notice is sent.
-The audit entry has the text for the kind of failure that was recorded first,
-so a later notice can differ from it. The line `releasing an abandoned
+The audit entry has the text for the kind of failure that was recorded
+first, so a later notice can differ from it. For the cordon on the node of
+an add-first replacement that was handed to an operator, this paragraph
+holds once an operator has recorded the replacement's outcome; until then
+the notice for that cordon is sent as after a hand-over, and no
+`uncordon-failed` entry is recorded. A notice for the release of that cordon
+that was already sent in that controller run is not sent a second time; the
+audit entry is still recorded. The line `releasing an abandoned
 remediation's hold on a node failed, will retry`, written when a release first
 fails and not on every pass, may carry an earlier, different error. After a
 controller restart or a change of leader the count starts again, and the
