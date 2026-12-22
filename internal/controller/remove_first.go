@@ -14,6 +14,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/resizediff"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -41,11 +42,25 @@ var errPoolPlanOpen = errors.New("another remove-first replacement is open on th
 // plan would take its size now as the size to set it back to.
 var errPoolHeldForOperator = errors.New("node pool waits for an operator after another remove-first replacement")
 
-// poolHeldError is errPoolHeldForOperator with the text an operator reads.
-type poolHeldError struct{ msg string }
+// poolHeldError is why a pool is not used for a replacement now: kind is
+// errPoolHeldForOperator, errPoolPlanOpen or errPoolSizeOpen, and msg the text
+// an operator reads. KubeNeuron writes all of msg, with nothing from the cloud
+// or the store in it.
+type poolHeldError struct {
+	kind error
+	msg  string
+}
 
 func (e *poolHeldError) Error() string        { return e.msg }
-func (e *poolHeldError) Is(target error) bool { return target == errPoolHeldForOperator }
+func (e *poolHeldError) Is(target error) bool { return target == e.kind }
+
+// KubeNeuronText marks the text as KubeNeuron's own (owntext.Own).
+func (e *poolHeldError) KubeNeuronText() {}
+
+// poolWait is a pool that waits for the replacement why names.
+func poolWait(kind error, why string) error {
+	return &poolHeldError{kind: kind, msg: kind.Error() + ": " + why}
+}
 
 const unknownDeletePoolReason = "the node pool could not be identified, so KubeNeuron did not send the delete. Check the node's pool membership and pool label before trying another replacement"
 
@@ -70,7 +85,7 @@ func deletePoolRefusal(err error) string {
 func (c *Controller) replaceRemoveFirst(ctx context.Context, inc *types.Incident, plat platform.PlannedRemoveFirstRecycler, pin cloud.NodeIdentity) (res *types.ActionResult, handled bool, err error) {
 	op := successorOperation(inc)
 	if rec := inc.RemoveFirst; rec.Open() && rec.Operation != op {
-		return nil, true, fmt.Errorf("platform.replace_node: remove-first operation %s of an earlier attempt is still setting node pool %s back", rec.Operation, rec.Pool)
+		return nil, true, owntext.Errorf("platform.replace_node: remove-first operation %s of an earlier attempt is still setting node pool %s back", rec.Operation, rec.Pool)
 	}
 	if rec := inc.RemoveFirst; rec != nil && !rec.Open() && rec.Operation == op && rec.Phase != cloud.RemoveFirstPlanned {
 		// This attempt's plan already ended past the delete: it is not
@@ -85,21 +100,25 @@ func (c *Controller) replaceRemoveFirst(ctx context.Context, inc *types.Incident
 		ctx, cancel = context.WithTimeout(ctx, defaultRecycleWaitTimeout)
 		defer cancel()
 	}
+	var waited error
 	for !inc.RemoveFirst.Open() {
 		if err := c.awaitPoolSize(ctx, inc); err != nil {
-			return nil, true, fmt.Errorf("platform.replace_node: %w", err)
+			return nil, true, fmt.Errorf("platform.replace_node: %w", endedWait(ctx, err, waited))
 		}
 		plan, err := plat.PlanRemoveFirst(ctx, pin, op)
 		if errors.Is(err, cloud.ErrRemoveFirstUnplanned) {
 			return nil, false, nil
 		}
 		if err != nil {
-			return nil, true, fmt.Errorf("platform.replace_node: %w", err)
+			return nil, true, fmt.Errorf("platform.replace_node: %w", endedWait(ctx, err, waited))
 		}
 		// A plan of another incident on the pool is waited for; the plan is
 		// made again once it ends, since the pool's size may have changed.
-		if err := c.claimRemoveFirst(ctx, inc, plan); err != nil && (!errors.Is(err, errPoolPlanOpen) && !errors.Is(err, errPoolSizeOpen) || !c.pause(ctx)) {
-			return nil, true, fmt.Errorf("platform.replace_node: %w", err)
+		if err := c.claimRemoveFirst(ctx, inc, plan); err != nil {
+			if !errors.Is(err, errPoolPlanOpen) && !errors.Is(err, errPoolSizeOpen) || !c.pause(ctx) {
+				return nil, true, fmt.Errorf("platform.replace_node: %w", endedWait(ctx, err, waited))
+			}
+			waited = err
 		}
 	}
 	for {
@@ -126,6 +145,15 @@ func (c *Controller) replaceRemoveFirst(ctx context.Context, inc *types.Incident
 			return nil, true, fmt.Errorf("platform.replace_node: remove-first operation %s still in phase %s: %w", rec.Operation, inc.RemoveFirst.Phase, ctx.Err())
 		}
 	}
+}
+
+// endedWait is waited, the last wait of a step, when err is only that ctx
+// ended during a later read; any other err stays.
+func endedWait(ctx context.Context, err, waited error) error {
+	if waited != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return waited
+	}
+	return err
 }
 
 // pause waits one poll interval; false when ctx ended first.
@@ -223,7 +251,7 @@ func poolPlanOpen(ctx context.Context, tx store.Tx, inc *types.Incident, rec *ty
 	}
 	for _, other := range open {
 		if other.ID != inc.ID && other.RemoveFirst.Pool == rec.Pool && providerOf(other) == providerOf(inc) {
-			return fmt.Errorf("%w: incident %s is still setting node pool %s back to its size (operation %s); waiting", errPoolPlanOpen, other.ID, rec.Pool, other.RemoveFirst.Operation)
+			return poolWait(errPoolPlanOpen, fmt.Sprintf("incident %s is still setting node pool %s back to its size (operation %s); waiting", other.ID, rec.Pool, other.RemoveFirst.Operation))
 		}
 	}
 	if rec.Phase == cloud.RemoveFirstPlanned {
@@ -240,7 +268,7 @@ func poolPlanOpen(ctx context.Context, tx store.Tx, inc *types.Incident, rec *ty
 	// another one without a name.
 	for _, other := range held {
 		if other.ID != inc.ID && rec.Pool != "" && other.RemoveFirst.Pool == rec.Pool && providerOf(other) == providerOf(inc) {
-			return &poolHeldError{poolWaitsForOperator(rec.Pool, other) + "; this repair is refused until then"}
+			return &poolHeldError{kind: errPoolHeldForOperator, msg: poolWaitsForOperator(rec.Pool, other) + "; this repair is refused until then"}
 		}
 	}
 	return nil
@@ -851,6 +879,8 @@ func restoreHandover(err error, pool, planned, id string) handover {
 		h.Check = "Check the size of the pool; the autoscaler may already have replaced the node. Then run"
 	case errors.Is(err, removefirst.ErrUnequalZones):
 		h.What = fmt.Sprintf("KubeNeuron did not set the size of pool %s back because its zones now have different sizes, so it cannot tell which zone is one node short.", pool)
+	case errors.Is(err, removefirst.ErrChangedBeforeDelete):
+		h.What = fmt.Sprintf("Pool %s changed while the machine that KubeNeuron was replacing was still in it. KubeNeuron sends no further request to delete that machine and does not change the size of the pool.", pool)
 	case errors.Is(err, removefirst.ErrChangedZones):
 		h.What = fmt.Sprintf("KubeNeuron did not set the size of pool %s back because the zones of the pool changed after the replacement started.", pool)
 	}

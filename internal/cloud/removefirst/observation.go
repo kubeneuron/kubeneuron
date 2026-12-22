@@ -18,7 +18,8 @@ import (
 )
 
 // PoolRestriction describes a restriction established by the adapter.
-// Reason is operator-facing and must not contain a provider diagnostic.
+// Reason is operator-facing and must not contain a provider diagnostic or the
+// name of an instance: wrap the restriction to keep one for the log.
 type PoolRestriction struct {
 	Reason string
 	// Notify asks for a hold notice before the node is disrupted.
@@ -57,6 +58,9 @@ var (
 	ErrAutoscaled   = errors.New("pool is autoscaled")
 	ErrUnequalZones = errors.New("zones have different sizes")
 	ErrChangedZones = errors.New("pool zones changed")
+	// ErrChangedBeforeDelete is a pool that no longer fits the plan while the
+	// machine is still in it: no size was to be restored yet.
+	ErrChangedBeforeDelete = errors.New("pool changed before the machine left it")
 )
 
 // InstanceNotDeleted is the error of a plan past its delete whose pool no

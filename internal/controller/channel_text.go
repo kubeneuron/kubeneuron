@@ -10,6 +10,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/actuator"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/stepfailure"
 	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -87,6 +88,7 @@ func stepFailureDetail(err error) string {
 	var health *healthRefusal
 	var stays nodeStaysCordoned
 	var unfinished uncordonUnfinished
+	var restriction *removefirst.PoolRestriction
 	switch {
 	case errors.As(err, &denied):
 		// why is the capacity guidance, prepared without the cloud's message.
@@ -101,6 +103,8 @@ func stepFailureDetail(err error) string {
 		return stays.Error()
 	case errors.As(err, &unfinished):
 		return unfinished.Error()
+	case errors.As(err, &restriction):
+		return restriction.Error()
 	}
 	return failedStepResult(err)
 }

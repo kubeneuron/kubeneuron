@@ -39,6 +39,7 @@ func TestRestoreHandoverMessages(t *testing.T) {
 		{"autoscaled", removefirst.ErrAutoscaled, "KubeNeuron did not set the size of pool train back because the pool is now autoscaled.", "Check the size of the pool; the autoscaler may already have replaced the node. Then run"},
 		{"unequal", removefirst.ErrUnequalZones, "KubeNeuron did not set the size of pool train back because its zones now have different sizes, so it cannot tell which zone is one node short.", check},
 		{"changed", removefirst.ErrChangedZones, "KubeNeuron did not set the size of pool train back because the zones of the pool changed after the replacement started.", check},
+		{"changed before the delete", removefirst.ErrChangedBeforeDelete, "Pool train changed while the machine that KubeNeuron was replacing was still in it. KubeNeuron sends no further request to delete that machine and does not change the size of the pool.", check},
 		{"unknown", nil, "KubeNeuron could not safely restore the size of pool train.", check},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

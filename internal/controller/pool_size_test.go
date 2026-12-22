@@ -845,8 +845,8 @@ func TestRemoveFirstPlanRefusedWhileThePoolSizeIsOpen(t *testing.T) {
 		t.Fatalf("awaitPoolSize = %v", err)
 	}
 	plan := cloud.RemoveFirstPlan{Operation: "inc-2-a0", Instance: "i-n1", Pool: "train", Phase: cloud.RemoveFirstPlanned, PlannedAt: time.Now()}
-	if err := c.claimRemoveFirst(t.Context(), next, plan); !errors.Is(err, errPoolSizeOpen) || !strings.Contains(err.Error(), why) {
-		t.Fatalf("claimRemoveFirst = %v", err)
+	if err := c.claimRemoveFirst(t.Context(), next, plan); !errors.Is(err, errPoolSizeOpen) || !strings.HasPrefix(stepFailureDetail(err), errPoolSizeOpen.Error()+": "+why) {
+		t.Fatalf("claimRemoveFirst = %v, shown as %q", err, stepFailureDetail(err))
 	}
 	if got := mustIncident(t, st, next.ID); got.RemoveFirst != nil {
 		t.Fatalf("the plan was recorded: %+v", got.RemoveFirst)
@@ -1331,9 +1331,10 @@ func TestPoolSizeSmallerRecord(t *testing.T) {
 
 // A refusal names the commands that set the size, with the project's ID. Before
 // the cordon it is in the audit's hold and in the controller log. At the
-// replacement step the audit says only that the pool cannot replace the node
-// that way, and the controller log has the refusal. No notification has it, and
-// the incident's record does not.
+// replacement step it is in the details of the audit's rows, which a reader
+// needs the diagnostics permission for, and in the controller log; the rows'
+// results say only that the pool cannot replace the node that way. No
+// notification has it, and the incident's record does not.
 func TestShortPoolRefusalPlaces(t *testing.T) {
 	refusal := &removefirst.PoolRestriction{Reason: "node pool gpu has fewer nodes than the cloud has on record. Set the size first: run " + sizeCommand}
 	for name, tc := range map[string]struct {
@@ -1341,8 +1342,8 @@ func TestShortPoolRefusalPlaces(t *testing.T) {
 		rows   []string
 	}{
 		"before the cordon": {func(p *plannedPlatform) { p.removeFirstRefusal = refusal }, []string{"recovery-unavailable"}},
-		"at the plan":       {func(p *plannedPlatform) { p.planErr = refusal }, nil},
-		"at the delete":     {func(p *plannedPlatform) { p.recheckErr = refusal }, nil},
+		"at the plan":       {func(p *plannedPlatform) { p.planErr = refusal }, []string{"quarantine", "replace"}},
+		"at the delete":     {func(p *plannedPlatform) { p.recheckErr = refusal }, []string{"quarantine", "replace"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPlannedPlatform()
@@ -1365,7 +1366,7 @@ func TestShortPoolRefusalPlaces(t *testing.T) {
 			if !slices.Equal(rows, tc.rows) {
 				t.Errorf("the command is in the audit rows %q, want %q%s", rows, tc.rows, dump(trail(t, st, id)))
 			}
-			if tc.rows == nil && !auditHas(trail(t, st, id), "replace", "the node's pool cannot replace the node by removing it first") {
+			if slices.Contains(tc.rows, "replace") && !auditHas(trail(t, st, id), "replace", "the node's pool cannot replace the node by removing it first") {
 				t.Errorf("the failed step does not say why%s", dump(trail(t, st, id)))
 			}
 			logs.mu.Lock()

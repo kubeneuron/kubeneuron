@@ -251,13 +251,10 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 	}
 	zone := slices.Index(pl.Groups, g)
 	if zone < 0 {
-		return plan, refuse("instance group %s of the plan is not in node pool %s", g.name, pl.Name)
+		return plan, fmt.Errorf("instance group %s: %w", g.name, refuse("the plan's instance group is not in node pool %s", pl.Name))
 	}
-	if pl.Autoscaling {
+	if pl.Autoscaling || c.Autopilot {
 		return plan, errors.Join(removefirst.ErrAutoscaled, refuse("node pool %s is no longer fixed-size", pl.Name))
-	}
-	if c.Autopilot {
-		return plan, refuse("node pool %s is no longer fixed-size", pl.Name)
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
@@ -284,7 +281,7 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 		// Nothing was sent: only see that the pool is as planned, so the
 		// caller can record that the delete is about to be.
 		if !present || m.Action != "NONE" && m.Action != "" {
-			return plan, refuse("instance %s is no longer a running member of node pool %s", old.name, pl.Name)
+			return plan, fmt.Errorf("instance %s: %w", old.name, refuse("the node's instance is no longer a running member of node pool %s", pl.Name))
 		}
 		for _, n := range sizes {
 			if n != int32(before) {
@@ -322,12 +319,15 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 	case present:
 		// The zone at one below can be the plan's own delete, accepted and not
 		// yet shown on the member, or a change by someone else.
+		changed := func(format string, args ...any) error {
+			return errors.Join(removefirst.ErrChangedBeforeDelete, refuse("node pool %s changed before the delete (%s)", pl.Name, fmt.Sprintf(format, args...)))
+		}
 		missing := func(in groupRef, listed int) error {
-			return refuse("node pool %s changed before the delete (zones at %s, planned %d each, and %s has %d members with instance %s still there)", pl.Name, joinSizes(sizes), before, in.name, listed, old.name)
+			return changed("zones at %s, planned %d each, and %s has %d members with instance %s still there", joinSizes(sizes), before, in.name, listed, old.name)
 		}
 		for i, n := range sizes {
 			if n != int32(before) && (i != zone || n != int32(before)-1) {
-				return plan, refuse("node pool %s changed before the delete (zones at %s, planned %d each)", pl.Name, joinSizes(sizes), before)
+				return plan, changed("zones at %s, planned %d each", joinSizes(sizes), before)
 			}
 		}
 		// Nothing tells whose change it is, so no delete is sent into a zone
@@ -338,7 +338,7 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 		// With every zone at its size no delete of the plan was accepted, and
 		// the pool can have become a short one since the plan.
 		if atPlan && p.belowRecorded(pl, int32(before)) != nil {
-			return plan, refuse("node pool %s changed before the delete (zones at %d each, %d on record with GKE)", pl.Name, before, pl.InitialNodeCount)
+			return plan, changed("zones at %d each, %d on record with GKE", before, pl.InitialNodeCount)
 		}
 		// The sizes are what the zones are set to, not what they have: a zone
 		// that lists fewer members is short already. One that still changes,

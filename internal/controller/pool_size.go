@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
-	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -54,7 +53,7 @@ const poolSizeStepTime = 30 * time.Second
 // an add-first replacement: a write that crossed another change of the pool's
 // size would undo it, and a remove-first plan would take the pool for a short
 // one.
-var errPoolSizeOpen = owntext.New("the node pool's size is still being recorded after another replacement")
+var errPoolSizeOpen = errors.New("the node pool's size is still being recorded after another replacement")
 
 // poolSizeRecorder is the platform's recorder, or nil when its cloud keeps no
 // pool size of its own.
@@ -108,7 +107,7 @@ func refusePoolSizeOpen(ctx context.Context, tx store.Tx, inc *types.Incident, p
 	if err != nil || other == nil {
 		return err
 	}
-	return owntext.Errorf("%w: %s", errPoolSizeOpen, poolSizeWaits(pool, other))
+	return poolWait(errPoolSizeOpen, poolSizeWaits(pool, other))
 }
 
 // awaitPoolSize waits while the recorded size of the pool of inc's node is
@@ -135,7 +134,7 @@ func (c *Controller) awaitPoolSize(ctx context.Context, inc *types.Incident) err
 			if held == nil {
 				return err
 			}
-			return owntext.Errorf("%w: %s", errPoolSizeOpen, poolSizeWaits(pool, held))
+			return poolWait(errPoolSizeOpen, poolSizeWaits(pool, held))
 		}
 	}
 }

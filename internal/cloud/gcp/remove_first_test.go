@@ -278,7 +278,7 @@ func TestRemoveFirstRecordedResizeIsNotResent(t *testing.T) {
 	plan := step(t, f, resizing(t, f), cloud.RemoveFirstResizing)
 	f.ops[len(f.ops)-1].ErrorCode = 9
 	f.calls = nil
-	if _, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan); !errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 {
+	if _, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan); !errors.Is(err, cloud.ErrNeedsOperator) || changedBeforeDelete(err) || len(f.calls) != 0 {
 		t.Fatalf("operation with an error: %v, calls %q", err, f.calls)
 	}
 
@@ -286,7 +286,7 @@ func TestRemoveFirstRecordedResizeIsNotResent(t *testing.T) {
 	plan = step(t, f, resizing(t, f), cloud.RemoveFirstResizing)
 	f.groups[0].target = 2
 	f.calls = nil
-	if _, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan); !errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 {
+	if _, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan); !errors.Is(err, cloud.ErrNeedsOperator) || changedBeforeDelete(err) || len(f.calls) != 0 {
 		t.Fatalf("finished operation, pool short: %v, calls %q", err, f.calls)
 	}
 
@@ -333,7 +333,7 @@ func TestRemoveFirstForeignResizeBetweenPhases(t *testing.T) {
 	f.groups[1].target = 3
 	f.calls = nil
 	_, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan)
-	if !errors.Is(err, cloud.ErrNeedsOperator) || strings.Contains(err.Error(), "gcloud") || len(f.calls) != 0 {
+	if !errors.Is(err, cloud.ErrNeedsOperator) || changedBeforeDelete(err) || strings.Contains(err.Error(), "gcloud") || len(f.calls) != 0 {
 		t.Fatalf("%v, calls %q", err, f.calls)
 	}
 }
@@ -347,11 +347,76 @@ func TestRemoveFirstRefusesAPoolChangedBeforeTheDelete(t *testing.T) {
 	if _, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan); !errors.Is(err, cloud.ErrRemoveFirstUnavailable) || len(f.calls) != 0 {
 		t.Fatalf("%v, calls %q", err, f.calls)
 	}
-	f = newFakeGKE(3)
-	plan = planRemoveFirst(t, f)
-	f.autoscaling = true
-	if _, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan); !errors.Is(err, cloud.ErrRemoveFirstUnavailable) || len(f.calls) != 0 {
-		t.Fatalf("autoscaling on: %v, calls %q", err, f.calls)
+	for name, set := range map[string]func(*fakeGKE){
+		"autoscaling on": func(f *fakeGKE) { f.autoscaling = true },
+		"autopilot":      func(f *fakeGKE) { f.autopilot = true },
+	} {
+		f = newFakeGKE(3)
+		plan = planRemoveFirst(t, f)
+		set(f)
+		_, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan)
+		if !errors.Is(err, cloud.ErrRemoveFirstUnavailable) || !errors.Is(err, removefirst.ErrAutoscaled) || len(f.calls) != 0 {
+			t.Fatalf("%s: %v, calls %q", name, err, f.calls)
+		}
+	}
+}
+
+// A zone at another size while the instance is still in the pool is a change
+// before the delete, whichever zone it is: no delete, and no size is set.
+func TestRemoveFirstTellsAResizeBeforeTheDelete(t *testing.T) {
+	for name, tc := range map[string]struct {
+		zone   int
+		target int32
+	}{
+		"its zone larger":       {0, 4},
+		"its zone two below":    {0, 1},
+		"another zone larger":   {1, 4},
+		"another zone one less": {1, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3, testZone, "us-central1-b")
+			deleting := step(t, f, planRemoveFirst(t, f), cloud.RemoveFirstDeleting)
+			f.groups[tc.zone].target = tc.target
+			p, plan := restarted(t, f, deleting)
+			next, err := p.ContinueRemoveFirst(t.Context(), plan)
+			if !changedBeforeDelete(err) || strings.Contains(err.Error(), "gcloud") || next.Phase != cloud.RemoveFirstDeleting || len(f.calls) != 0 {
+				t.Fatalf("%q, %v, calls %q, want a hand-over and no delete", next.Phase, err, f.calls)
+			}
+		})
+	}
+}
+
+// The reason of a refusal is shown in the incident and names no instance and
+// no instance group; the error, which the controller logs, has the name.
+func TestRemoveFirstRefusalNamesNoInstance(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*fakeGKE, *cloud.RemoveFirstPlan) string
+		reason string
+	}{
+		"the instance is gone": {func(f *fakeGKE, _ *cloud.RemoveFirstPlan) string {
+			gone := f.groups[0].members[1].Name
+			f.groups[0].members = slices.Delete(f.groups[0].members, 1, 2)
+			return gone
+		}, "the node's instance is no longer a running member of node pool "},
+		"another instance group": {func(_ *fakeGKE, plan *cloud.RemoveFirstPlan) string {
+			plan.State[stateGroup] = groupRef{project: testProject, zone: testZone, name: "gke-other-grp"}.url()
+			return "gke-other-grp"
+		}, "the plan's instance group is not in node pool "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3)
+			plan := planRemoveFirst(t, f)
+			named := tc.change(f, &plan)
+			_, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan)
+			refusedPool(t, f, err, tc.reason+plan.Pool)
+			var restriction *removefirst.PoolRestriction
+			if errors.As(err, &restriction) && strings.Contains(restriction.Error(), named) {
+				t.Errorf("reason %q names %q", restriction, named)
+			}
+			if !strings.Contains(err.Error(), named) {
+				t.Errorf("error %q does not name %q", err, named)
+			}
+		})
 	}
 }
 
@@ -393,7 +458,7 @@ func TestRemoveFirstSendsNoDeleteIntoAShortZone(t *testing.T) {
 			g.members = g.members[:2]
 			p, plan := restarted(t, f, next)
 			next, err := p.ContinueRemoveFirst(t.Context(), plan)
-			if !errors.Is(err, cloud.ErrNeedsOperator) || !strings.Contains(err.Error(), "2 members with instance "+testName(testZone, 1)+" still there") ||
+			if !changedBeforeDelete(err) || !strings.Contains(err.Error(), "2 members with instance "+testName(testZone, 1)+" still there") ||
 				next.Phase != cloud.RemoveFirstDeleting || len(f.calls) != 0 || g.target != 2 {
 				t.Fatalf("%q, %v, calls %q, target %d, want a hand-over and no delete", next.Phase, err, f.calls, g.target)
 			}
@@ -436,7 +501,7 @@ func TestRemoveFirstSendsNoDeleteWhenAMachineIsMissing(t *testing.T) {
 			g.members, g.stable = g.members[:2], tc.stable
 			p, plan := restarted(t, f, plan)
 			next, err := p.ContinueRemoveFirst(t.Context(), plan)
-			if !errors.Is(err, cloud.ErrNeedsOperator) || !strings.Contains(err.Error(), g.ref.name+" has 2 members with instance "+testName(testZone, 1)+" still there") ||
+			if !changedBeforeDelete(err) || !strings.Contains(err.Error(), g.ref.name+" has 2 members with instance "+testName(testZone, 1)+" still there") ||
 				strings.Contains(err.Error(), "gcloud") || next.Phase != cloud.RemoveFirstDeleting || len(f.calls) != 0 {
 				t.Fatalf("%q, %v, calls %q, want a hand-over and no delete", next.Phase, err, f.calls)
 			}
@@ -495,7 +560,7 @@ func TestRemoveFirstWaitsForAnotherOperationBeforeTheDelete(t *testing.T) {
 	f.addOp(opSetSize, "RUNNING", poolLink(testPool))
 	f.groups[1].members = f.groups[1].members[1:]
 	_, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan)
-	if !errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 {
+	if !changedBeforeDelete(err) || len(f.calls) != 0 {
 		t.Fatalf("%v, calls %q", err, f.calls)
 	}
 }
@@ -843,6 +908,12 @@ func short(n int, zones ...string) *fakeGKE {
 	return f
 }
 
+// changedBeforeDelete reports a hand-over of a pool that changed while the
+// instance was still in it: it says so, and not that a size was not restored.
+func changedBeforeDelete(err error) bool {
+	return errors.Is(err, cloud.ErrNeedsOperator) && errors.Is(err, removefirst.ErrChangedBeforeDelete)
+}
+
 // refusedPool wants err to be a restriction of the pool that names each want,
 // and nothing sent to the cloud.
 func refusedPool(t *testing.T, f *fakeGKE, err error, want ...string) {
@@ -963,7 +1034,7 @@ func TestRemoveFirstRefusesAPoolBelowItsRecordAtTheDelete(t *testing.T) {
 			f.recorded = recorded
 			p, plan := restarted(t, f, deleting)
 			next, err := p.ContinueRemoveFirst(t.Context(), plan)
-			if !errors.Is(err, cloud.ErrNeedsOperator) || strings.Contains(err.Error(), "gcloud") || next.Phase != cloud.RemoveFirstDeleting || len(f.calls) != 0 {
+			if !changedBeforeDelete(err) || strings.Contains(err.Error(), "gcloud") || next.Phase != cloud.RemoveFirstDeleting || len(f.calls) != 0 {
 				t.Fatalf("continued to %q, %v, calls %q, want a hand-over and no delete", next.Phase, err, f.calls)
 			}
 			f.groups[0].target = 2
