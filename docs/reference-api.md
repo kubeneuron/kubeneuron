@@ -380,6 +380,13 @@ the records as sent, so its `reason` is withheld with them. The panel and
 rest: `kubeneuronctl incidents show <id> --details`, which reads
 `GET /api/v1/incidents/{id}/diagnostics`.
 
+The lists of a pool's machines that a replacement plan keeps
+(`successor.state.members`, `remove_first.state.members` and
+`remove_first.state.members_elsewhere`) are left out of `GET
+/api/v1/incidents`, `GET /api/v1/incidents/{id}` and the generic
+webhook, without a `details_withheld` mark for them. `GET
+/api/v1/incidents/{id}/diagnostics` includes them.
+
 
 ### Incident evidence
 
