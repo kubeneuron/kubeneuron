@@ -431,6 +431,78 @@ func TestAddFirstReleaseFollowsASuccessorThatIsLeaving(t *testing.T) {
 	}
 }
 
+// GKE does not keep its operations: a successor once found leaving is followed
+// all the same, from a record with the resize's name and from one without it.
+func TestAddFirstReleaseFollowsALeavingSuccessorWithoutItsResize(t *testing.T) {
+	added := testName(testZone, 3)
+	for name, tc := range map[string]struct {
+		change func(*fakeGKE)
+		want   string
+	}{
+		"still leaving":         {func(*fakeGKE) {}, "leaving"},
+		"outside, running":      {func(f *fakeGKE) { f.leave(added) }, "remains"},
+		"outside, stopping":     {func(f *fakeGKE) { f.leave(added); f.statuses = map[string]string{added: "STOPPING"} }, "leaving"},
+		"outside, unread":       {func(f *fakeGKE) { f.leave(added); f.instanceErrs = []error{errors.New("503 backend error")} }, "leaving"},
+		"deleted":               {func(f *fakeGKE) { f.leave(added); f.deleted = []string{added} }, "done"},
+		"deleted, another gone": {func(f *fakeGKE) { f.leave(added); f.deleted = []string{added}; f.leave(testName(testZone, 2)) }, "operator"},
+		"deleted, size not yet": {func(f *fakeGKE) { f.leave(added); f.deleted = []string{added}; f.groups[0].target = 4 }, "operator"},
+		"staying after all":     {func(f *fakeGKE) { f.groups[0].members[3].Action = "NONE" }, "unchecked"},
+		"another in its place": {func(f *fakeGKE) {
+			f.groups[0].members[3] = member{Name: testName(testZone, 7), Action: "NONE", Status: "RUNNING"}
+		}, "operator"},
+	} {
+		for _, phase := range []cloud.SuccessorPhase{cloud.SuccessorPlanned, cloud.SuccessorRequested, cloud.SuccessorCreated} {
+			for _, saved := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/%s/resize saved %t", name, phase, saved), func(t *testing.T) {
+					f := newFakeGKE(3)
+					p := testProvider(f)
+					s := prepare(t, p, newOperation(), cloud.SuccessorPlanned)
+					switch phase {
+					case cloud.SuccessorPlanned:
+						s.RequestedAt = f.now
+						f.LoseNextAnswer()
+						if _, err := p.PrepareSuccessor(t.Context(), s); err == nil {
+							t.Fatal("the lost answer reported no error")
+						}
+					case cloud.SuccessorCreated:
+						s = prepare(t, p, prepare(t, p, s, cloud.SuccessorRequested), cloud.SuccessorCreated)
+					default:
+						s = prepare(t, p, s, cloud.SuccessorRequested)
+					}
+					f.groups[0].members[3].Action = "ABANDONING"
+					var leaving *addfirst.SuccessorLeaving
+					if err := p.ReleaseSuccessor(t.Context(), s); !errors.As(err, &leaving) {
+						t.Fatalf("release = %v, want the leaving successor", err)
+					}
+					s = leaving.Successor
+					if s.State[stateOperation] != f.ops[0].Name || s.State[stateLeaving] != added {
+						t.Fatalf("state %v, want the resize %s and the member %s", s.State, f.ops[0].Name, added)
+					}
+					if !saved {
+						delete(s.State, stateOperation)
+					}
+					f.ops, f.calls = nil, nil
+					tc.change(f)
+					if phase == cloud.SuccessorRequested && saved {
+						// The cleanup polls such an operation first.
+						if next, err := p.PrepareSuccessor(t.Context(), s); err != nil && !errors.Is(err, cloud.ErrNeedsOperator) {
+							t.Fatalf("poll = %+v, %v; want no error to try again", next, err)
+						}
+					}
+					want, calls := tc.want, []string(nil)
+					if want == "unchecked" && phase == cloud.SuccessorCreated {
+						want, calls = "done", []string{"delete " + testZone + " " + added}
+					}
+					err := testProvider(f).ReleaseSuccessor(t.Context(), s)
+					if got := releaseAnswer(err); got != want || !slices.Equal(f.calls, calls) {
+						t.Fatalf("release = %v (%s), calls %q; want %s and %q", err, got, f.calls, want, calls)
+					}
+				})
+			}
+		}
+	}
+}
+
 // Another new member than the one that was leaving is not the operation's to
 // delete.
 func TestAddFirstReleaseKeepsAnotherNewMember(t *testing.T) {
@@ -662,6 +734,111 @@ func TestAddFirstReleaseWithoutAGrowthStillChecksThePool(t *testing.T) {
 			if err := p.ReleaseSuccessor(t.Context(), s); releaseAnswer(err) != tc.want || len(f.calls) != 0 {
 				t.Fatalf("%s: release = %v, calls %q; want %s and no write", name, err, f.calls, tc.want)
 			}
+		}
+	}
+}
+
+// A pool that is not as planned, with no resize of the operation listed, may
+// still have grown by it: nothing is called undone.
+func TestAddFirstReleaseOfAnUnlistedGrowthNeedsAnOperator(t *testing.T) {
+	added := testName(testZone, 3)
+	for name, change := range map[string]func(*fakeGKE){
+		"grown":              func(*fakeGKE) {},
+		"no member yet":      func(f *fakeGKE) { f.leave(added); f.groups[0].target = 4 },
+		"size set back":      func(f *fakeGKE) { f.groups[0].target = 3 },
+		"new member leaving": func(f *fakeGKE) { f.groups[0].members[3].Action = "ABANDONING"; f.groups[0].target = 3 },
+	} {
+		f := newFakeGKE(3)
+		p := testProvider(f)
+		s := prepare(t, p, newOperation(), cloud.SuccessorPlanned)
+		s.RequestedAt = f.now
+		f.LoseNextAnswer()
+		if _, err := p.PrepareSuccessor(t.Context(), s); err == nil {
+			t.Fatal("the lost answer reported no error")
+		}
+		f.ops, f.calls = nil, nil
+		change(f)
+		if err := testProvider(f).ReleaseSuccessor(t.Context(), s); releaseAnswer(err) != "operator" || len(f.calls) != 0 {
+			t.Fatalf("%s: release = %v, calls %q; want needs-operator and no write", name, err, f.calls)
+		}
+	}
+}
+
+// The request's own resize is saved, GKE no longer lists it and no new member
+// was ever seen: whether it brought one is not known, so the release waits.
+func TestAddFirstReleaseWaitsWhenItsResizeIsGoneAndNoMemberWasSeen(t *testing.T) {
+	f := newFakeGKE(3)
+	p := testProvider(f)
+	s := prepare(t, p, prepare(t, p, newOperation(), cloud.SuccessorPlanned), cloud.SuccessorRequested)
+	f.leave(testName(testZone, 3))
+	f.groups[0].target = 3
+	f.ops, f.calls = nil, nil
+	err := testProvider(f).ReleaseSuccessor(t.Context(), s)
+	if !errors.Is(err, errNoOperation) || errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 {
+		t.Fatalf("release = %v, calls %q; want to try again and no write", err, f.calls)
+	}
+}
+
+// A group that lists another number of members than its size is not planned
+// from: its missing member would later pass for the new one.
+func TestAddFirstWaitsForEveryMemberBeforeThePlan(t *testing.T) {
+	for _, target := range []int32{2, 4} {
+		f := newFakeGKE(3)
+		f.groups[0].target = target
+		p := testProvider(f)
+		s, err := p.PrepareSuccessor(t.Context(), newOperation())
+		if err == nil || errors.Is(err, cloud.ErrNeedsOperator) || errors.Is(err, cloud.ErrAddFirstUnavailable) || s.Phase != "" || len(f.calls) != 0 {
+			t.Fatalf("size %d: plan = %+v, %v, calls %q; want to wait", target, s, err, f.calls)
+		}
+		f.groups[0].target = 3
+		prepare(t, p, newOperation(), cloud.SuccessorPlanned)
+	}
+}
+
+// A saved plan that names another number of members than its size cannot tell
+// the new member from an old one: nothing grows, is taken for the successor or
+// is deleted, and its release is never called done.
+func TestAddFirstPlanThatMissesAMemberNeedsAnOperator(t *testing.T) {
+	names := func(numbers ...int) string {
+		var out []string
+		for _, n := range numbers {
+			out = append(out, testName(testZone, n))
+		}
+		return strings.Join(out, ",")
+	}
+	for name, members := range map[string]string{"one short": names(0, 1), "one more": names(0, 1, 2, 5)} {
+		for _, phase := range []cloud.SuccessorPhase{cloud.SuccessorPlanned, cloud.SuccessorRequested, cloud.SuccessorCreated} {
+			t.Run(name+"/"+string(phase), func(t *testing.T) {
+				f := newFakeGKE(3)
+				p := testProvider(f)
+				s := prepare(t, p, newOperation(), cloud.SuccessorPlanned)
+				if phase != cloud.SuccessorPlanned {
+					s = prepare(t, p, s, cloud.SuccessorRequested)
+				}
+				if phase == cloud.SuccessorCreated {
+					s = prepare(t, p, s, cloud.SuccessorCreated)
+				}
+				s.RequestedAt = f.now
+				s.State = withState(s.State, stateMembers, members)
+				f.calls = nil
+				if phase != cloud.SuccessorCreated {
+					if next, err := p.PrepareSuccessor(t.Context(), s); !errors.Is(err, cloud.ErrNeedsOperator) || next.Phase != phase {
+						t.Fatalf("prepare = %+v, %v; want needs-operator", next, err)
+					}
+				}
+				release := func(what string) {
+					t.Helper()
+					if err := p.ReleaseSuccessor(t.Context(), s); releaseAnswer(err) != "operator" || len(f.calls) != 0 {
+						t.Fatalf("%s: release = %v, calls %q; want needs-operator and no write", what, err, f.calls)
+					}
+				}
+				release("as found")
+				f.leave(testName(testZone, 3))
+				f.deleted = []string{testName(testZone, 3)}
+				release("new member gone")
+				f.leave(testName(testZone, 2))
+				release("another gone too")
+			})
 		}
 	}
 }

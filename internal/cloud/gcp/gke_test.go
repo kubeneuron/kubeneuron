@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	compute "cloud.google.com/go/compute/apiv1"
+	container "cloud.google.com/go/container/apiv1"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 
@@ -84,6 +85,41 @@ func TestDeleteInstancesRefusesOnlyTheRequest(t *testing.T) {
 			var answer *googleapi.Error
 			if tc.refused && (!errors.As(err, &answer) || answer.Code != tc.answer || !strings.Contains(err.Error(), fmt.Sprintf("answer %d", tc.answer)) || strings.Contains(err.Error(), removefirst.ErrRefused.Error())) {
 				t.Fatalf("err = %v; want the answer, as it reads", err)
+			}
+		})
+	}
+}
+
+// Only a 404 is an operation that GKE does not list.
+func TestOperationTellsAMissingOne(t *testing.T) {
+	for _, tc := range []struct {
+		answer  int
+		missing bool
+	}{
+		{answer: http.StatusOK},
+		{answer: http.StatusNotFound, missing: true},
+		{answer: http.StatusForbidden},
+		{answer: http.StatusBadRequest},
+	} {
+		t.Run(http.StatusText(tc.answer), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.answer)
+				if tc.answer == http.StatusOK {
+					_, _ = fmt.Fprint(w, `{"name":"operation-1","status":"DONE"}`)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"error":{"code":%d,"message":"answer %d"}}`, tc.answer, tc.answer)
+			}))
+			defer srv.Close()
+			clusters, err := container.NewClusterManagerRESTClient(t.Context(), option.WithEndpoint(srv.URL), option.WithHTTPClient(srv.Client()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = clusters.Close() }()
+			got, err := (&sdkAPI{clusters: clusters, settings: settings{project: testProject, location: testLocation}}).Operation(t.Context(), "operation-1")
+			if (err == nil) != (tc.answer == http.StatusOK) || (err == nil && got.Status != opDone) || errors.Is(err, errNoOperation) != tc.missing {
+				t.Fatalf("operation %+v, %v; want missing %t", got, err, tc.missing)
 			}
 		})
 	}

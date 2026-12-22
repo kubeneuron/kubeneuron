@@ -192,12 +192,15 @@ func (f *fakeGKE) Operation(_ context.Context, name string) (operation, error) {
 	if f.operationErr != nil {
 		return operation{}, f.operationErr
 	}
+	if name == "" {
+		return operation{}, errors.New("read of an operation without a name")
+	}
 	for _, op := range f.ops {
 		if op.Name == name {
 			return op, nil
 		}
 	}
-	return operation{}, errors.New("no such operation")
+	return operation{}, errNoOperation
 }
 
 // poolLink is a node pool's target link as GKE writes it, with the project

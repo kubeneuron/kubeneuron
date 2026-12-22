@@ -130,6 +130,7 @@ type gkeAPI interface {
 	Members(ctx context.Context, g groupRef) ([]member, error)
 	// Operations lists the GKE operations of the cluster's location.
 	Operations(ctx context.Context) ([]operation, error)
+	// Operation reads a GKE operation; a missing one is errNoOperation.
 	Operation(ctx context.Context, name string) (operation, error)
 	// SetPoolSize asks GKE to set the node count of every zone of a pool and
 	// returns the operation without waiting for it.
@@ -343,6 +344,9 @@ func (a *sdkAPI) Operations(ctx context.Context) ([]operation, error) {
 
 func (a *sdkAPI) Operation(ctx context.Context, name string) (operation, error) {
 	op, err := a.clusters.GetOperation(ctx, &containerpb.GetOperationRequest{Name: fmt.Sprintf("projects/%s/locations/%s/operations/%s", a.project, a.location, name)})
+	if notFound(err) {
+		return operation{}, errNoOperation
+	}
 	if err != nil {
 		return operation{}, err
 	}
