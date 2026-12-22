@@ -440,6 +440,18 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 	if err := replaceable(s, gr, members, old.name, succ.name); err != nil {
 		return fmt.Errorf("gcp: node pool %s, operation %s: %w: %w: %w: %w", pl.Name, s.Operation, err, cloud.ErrNeedsOperator, addfirst.ErrPoolNotAsPlanned, addfirst.ErrDeleteUnsent)
 	}
+	// A resize may already be underway without a change in the group's
+	// target or member list. Only a completed resize or one known to be
+	// elsewhere is safe to ignore here.
+	ops, err := p.api.Operations(ctx)
+	if err != nil {
+		return &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: errors.Join(cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent, err)}
+	}
+	for _, op := range ops {
+		if op.Type == opSetSize && op.Status != opDone && !p.elsewhere(op, pl.Name) {
+			return fmt.Errorf("gcp: a node pool resize may still be in progress: %w: %w", cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent)
+		}
+	}
 	err = p.api.DeleteInstances(ctx, g, []string{old.name}, requestID("replace", s.Operation, old.name))
 	intents.TellSent(err)
 	if err != nil {

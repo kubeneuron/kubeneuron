@@ -143,12 +143,15 @@ func (p *Provider) elsewhere(op operation, pool string) bool {
 		return false
 	}
 	name, rest, _ := strings.Cut(rest, "/")
+	if name == "" {
+		return false
+	}
 	if name != p.cluster {
 		return true
 	}
 	if after, ok := strings.CutPrefix(rest, "nodePools/"); ok {
 		other, _, _ := strings.Cut(after, "/")
-		return other != pool
+		return other != "" && other != pool
 	}
 	return false
 }
