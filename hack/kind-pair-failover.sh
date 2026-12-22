@@ -334,23 +334,38 @@ sleep 10
 
 # --- results -----------------------------------------------------------------------------
 
-# For each event: the outage is from the first failed attempt after it to the
-# first successful attempt after that failure. No failure within 40 s is 0.
+# Measure the first outage starting within 40 s of each event. Require a
+# sample in that window and a final success before the next event or EOF.
+# Recovery can take longer than 40 s, and a first success can be transient.
 awk -v events="$events" '
 	BEGIN { while ((getline line < events) > 0) { split(line, f, " "); n++; et[n] = f[1]; ek[n] = f[2] } }
-	{ t[NR] = $1; r[NR] = $2 }
+	NF == 2 && $1 ~ /^[0-9]+([.][0-9]+)?$/ && ($2 == "ok" || $2 == "fail") {
+		samples++; t[samples] = $1; r[samples] = $2
+	}
 	END {
+		if (!n) { print "no failover events"; exit 1 }
 		for (i = 1; i <= n; i++) {
-			first = 0; back = 0; fails = 0
-			for (j = 1; j <= NR; j++) {
-				if (t[j] < et[i] || t[j] > et[i] + 40) continue
-				if (!first && r[j] == "fail") first = t[j]
-				if (first && r[j] == "fail") fails++
-				if (first && r[j] == "ok") { back = t[j]; break }
+			seen = 0; fails = 0; back = 0
+			for (j = 1; j <= samples; j++) {
+				if (t[j] < et[i]) continue
+				if (i < n && t[j] >= et[i+1]) break
+				last = r[j]
+				if (t[j] <= et[i] + 40) seen = 1
+				if (back || (!fails && t[j] > et[i] + 40)) continue
+				if (last == "fail") {
+					if (!fails) first = t[j]
+					fails++
+				} else if (fails) back = t[j]
 			}
-			if (!first) printf "%s %d: no failed request\n", ek[i], i
-			else if (!back) printf "%s %d: still failing 40 s later\n", ek[i], i
+			if (!seen) {
+				printf "%s %d: no probe samples within 40 s\n", ek[i], i
+				failed = 1
+			} else if (last != "ok") {
+				printf "%s %d: no recovery before end of capture\n", ek[i], i
+				failed = 1
+			} else if (!fails) printf "%s %d: no failed request\n", ek[i], i
 			else printf "%s %d: unavailable %.1f s (%d failed requests)\n", ek[i], i, back - first, fails
 		}
+		exit failed
 	}' "$OUT_DIR/probe.log" | tee "$OUT_DIR/results.txt"
 note "results in $OUT_DIR (source $(git -C "$SOURCE_ROOT" rev-parse --short HEAD))"
