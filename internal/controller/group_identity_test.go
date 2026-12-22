@@ -32,7 +32,10 @@ func (inconsistentGroup) FinishSuccessorReplacement(context.Context, cloud.Succe
 	return fmt.Errorf("private-project: %w", mutation.ErrGroupIdentity)
 }
 
-func (inconsistentGroup) ReplacePinnedNodeWithSuccessorIntent(_ context.Context, _ cloud.NodeIdentity, _ cloud.Successor, record func() error) error {
+func (p inconsistentGroup) ReplacePinnedNodeWithSuccessorIntent(_ context.Context, _ cloud.NodeIdentity, _ cloud.Successor, record func() error) error {
+	if p.phase == "before intent" {
+		return fmt.Errorf("private-project: %w", mutation.ErrGroupIdentity)
+	}
 	if err := record(); err != nil {
 		return err
 	}
@@ -40,16 +43,17 @@ func (inconsistentGroup) ReplacePinnedNodeWithSuccessorIntent(_ context.Context,
 }
 
 func TestAddFirstGroupIdentityHandover(t *testing.T) {
-	for _, phase := range []string{"first request", "after restart", "repeat", "finish"} {
+	for _, phase := range []string{"before intent", "first request", "after restart", "repeat", "finish"} {
 		t.Run(phase, func(t *testing.T) {
 			cc := newCrashingCloud(nodeLingers, afterIntent)
 			c, st := crashingFixture(t, cc)
 			plat := inconsistentGroup{cc, phase}
-			if phase == "first request" {
+			first := phase == "before intent" || phase == "first request"
+			if first {
 				c = restartWith(t, c, st, plat)
 			}
 			id := openOn(t, c, "n1")
-			if phase != "first request" {
+			if !first {
 				crashWhen(t, c, st, id, func(*types.Incident) bool { return cc.stopped() })
 				c = restartWith(t, c, st, plat)
 				if phase == "repeat" {
@@ -60,6 +64,9 @@ func TestAddFirstGroupIdentityHandover(t *testing.T) {
 			passes(restartWith(t, c, st, plat), 3)
 			inc := mustIncident(t, st, id)
 			entries := trail(t, st, id)
+			if phase == "before intent" && inc.Successor.DeleteIntentAt != nil {
+				t.Fatalf("recorded delete intent despite an earlier identity mismatch%s", dump(entries))
+			}
 			if inc.State != types.StateNeedsHuman || inc.Successor.Outcome != types.SuccessorHandedOver || handedOver(entries) != groupIdentityHandover(id).message() {
 				t.Fatalf("successor %+v%s", inc.Successor, dump(entries))
 			}

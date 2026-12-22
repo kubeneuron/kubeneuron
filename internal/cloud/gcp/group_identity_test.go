@@ -223,3 +223,54 @@ func TestMemberProjectIsScopedToOneList(t *testing.T) {
 		t.Fatalf("second list: %v, err=%v, group reads=%d", members, err, reads.Load())
 	}
 }
+
+func TestGroupIdentitySelfLink(t *testing.T) {
+	base := newFakeGKE(3).groups[0].ref
+	withProject := func(project string) groupRef {
+		r := base
+		r.project = project
+		return r
+	}
+	for _, tc := range []struct {
+		name       string
+		ask        groupRef
+		link       string
+		memberProj string
+		ok         bool
+	}{
+		{"matching project IDs", base, "https://example.invalid/compute/v1/" + base.url(), base.project, true},
+		{"number asked, id back", withProject("123456"), base.url(), base.project, false},
+		{"foreign group and foreign members", base, withProject("other-project").url(), "other-project", false},
+		{"other number asked", withProject("123456"), withProject("999999").url(), "999999", false},
+		{"query in group link", base, base.url() + "?x=1", base.project, false},
+		{"managers spelling differs", base, strings.Replace(base.url(), "instanceGroupManagers", "instanceGroups", 1), base.project, false},
+		{"domain project", withProject("example.com:proj"), withProject("example.com:proj").url(), "example.com:proj", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/listManagedInstances") {
+					_, _ = fmt.Fprintf(w, `{"managedInstances":[{"instance":%q}]}`, "https://example.invalid/compute/v1/"+withProject(tc.memberProj).instancePath("node-a"))
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"selfLink":%q}`, tc.link)
+			}))
+			defer srv.Close()
+			g, err := compute.NewInstanceGroupManagersRESTClient(t.Context(), option.WithEndpoint(srv.URL), option.WithHTTPClient(srv.Client()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = g.Close() }()
+			members, err := (&sdkAPI{groups: g}).Members(t.Context(), tc.ask)
+			if tc.ok {
+				if err != nil || len(members) != 1 || members[0].Name != "node-a" {
+					t.Fatalf("members=%v, err=%v", members, err)
+				}
+				return
+			}
+			if !errors.Is(err, mutation.ErrGroupIdentity) || !errors.Is(err, cloud.ErrNeedsOperator) || len(members) != 0 {
+				t.Fatalf("expected identity refusal, got members=%v, err=%v", members, err)
+			}
+		})
+	}
+}
