@@ -118,7 +118,7 @@ func (p *managedProvider) releaseCreatedSuccessor(ctx context.Context, s cloud.S
 		case addfirst.Settled:
 			return fmt.Errorf("%w: %w: the group no longer lists pinned instance %s, and successor %s serves in its place", cloud.ErrNeedsOperator, addfirst.ErrOldInstanceGone, s.Instance, s.ProviderID)
 		case addfirst.Deleting:
-			return fmt.Errorf("%w: pinned instance %s is terminating, and successor %s stays", cloud.ErrNeedsOperator, s.Instance, s.ProviderID)
+			return fmt.Errorf("%w: pinned instance %s is listed as terminating or terminated, or is listed in service with the desired capacity back at the size before the successor was added. KubeNeuron sent no termination request for successor %s in this call", cloud.ErrNeedsOperator, s.Instance, s.ProviderID)
 		}
 	}
 	if err := p.confirmCreatedSuccessor(ctx, s); err != nil {
