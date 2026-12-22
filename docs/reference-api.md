@@ -385,7 +385,11 @@ The lists of a pool's machines that a replacement plan keeps
 `remove_first.state.members_elsewhere`) are left out of `GET
 /api/v1/incidents`, `GET /api/v1/incidents/{id}` and the generic
 webhook, without a `details_withheld` mark for them. `GET
-/api/v1/incidents/{id}/diagnostics` includes them.
+/api/v1/incidents/{id}/diagnostics` includes them. The same holds for
+the key `successor.state.leaving`: the name of an added GKE machine,
+which KubeNeuron can save while it cleans up after giving an add-first
+replacement up, when a read shows that machine being deleted or
+abandoned in its instance group.
 
 
 ### Incident evidence
