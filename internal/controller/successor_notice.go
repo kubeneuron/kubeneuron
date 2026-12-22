@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -24,13 +26,16 @@ import (
 // sent on the first pass.
 type successorNotices struct {
 	mu    sync.Mutex
-	slots map[string]*noticeSlot
+	slots map[noticeKey]*noticeSlot
 }
 
+// noticeKey is one notice: an incident can have one of its last operation and
+// ones of the operations before, each with its own pauses.
+type noticeKey struct{ incident, operation string }
+
 type noticeSlot struct {
-	operation string
-	attempt   int
-	at        time.Time
+	attempt int
+	at      time.Time
 }
 
 // due reports whether the notice of operation is to be sent now, and if so
@@ -39,12 +44,13 @@ func (r *successorNotices) due(id, operation string, now time.Time) (bool, int) 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.slots == nil {
-		r.slots = map[string]*noticeSlot{}
+		r.slots = map[noticeKey]*noticeSlot{}
 	}
-	s := r.slots[id]
-	if s == nil || s.operation != operation {
-		s = &noticeSlot{operation: operation}
-		r.slots[id] = s
+	key := noticeKey{id, operation}
+	s := r.slots[key]
+	if s == nil {
+		s = &noticeSlot{}
+		r.slots[key] = s
 	} else if now.Before(s.at) {
 		return false, 0
 	}
@@ -53,10 +59,10 @@ func (r *successorNotices) due(id, operation string, now time.Time) (bool, int) 
 	return true, s.attempt - 1
 }
 
-func (r *successorNotices) forget(id string) {
+func (r *successorNotices) forget(id, operation string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.slots, id)
+	delete(r.slots, noticeKey{id, operation})
 }
 
 // keptSuccessorNotice is the notice of the successor that h is about, for an
@@ -108,7 +114,7 @@ func (c *Controller) sweepSuccessorNotices(ctx context.Context) {
 		return
 	}
 	for _, inc := range waiting {
-		if err := c.sendSuccessorNotice(ctx, inc); err != nil {
+		if err := c.sendSuccessorNotices(ctx, inc); err != nil {
 			c.log.Warn("sending a successor notice failed; retrying", "incident", inc.ID, "err", err)
 		}
 	}
@@ -133,33 +139,52 @@ func earlierNotices(old *types.SuccessorRecord, operation string) []types.Earlie
 	return out
 }
 
-// sendEarlierNotice sends the oldest notice of the operations before inc's
-// last one. It waits until that one ended with its pool's size settled: a
-// resize before would work against the replacement.
-func (c *Controller) sendEarlierNotice(ctx context.Context, inc *types.Incident) error {
+// dropEarlierNotices takes the waiting notices about the size of s's own pool
+// off s, and returns their operations.
+func dropEarlierNotices(s *types.SuccessorRecord) []string {
+	var dropped []string
+	s.EarlierNotices = slices.DeleteFunc(s.EarlierNotices, func(n types.EarlierNotice) bool {
+		if n.Pool != s.Pool {
+			return false
+		}
+		dropped = append(dropped, n.Operation)
+		return true
+	})
+	return dropped
+}
+
+// sendEarlierNotice sends the notice of an operation before inc's last one.
+// It waits until that one ended with its pool's size settled: a resize before
+// would work against the replacement.
+func (c *Controller) sendEarlierNotice(ctx context.Context, inc *types.Incident, earlier types.EarlierNotice) error {
 	s := inc.Successor
 	if s.Open() || s.PoolSize.Open() || c.isInFlight(inc.ID) {
 		return nil
 	}
-	first := s.EarlierNotices[0]
-	if s.PoolSize != nil && s.PoolSize.State == types.PoolSizeSet && s.Pool == first.Pool {
-		return c.endEarlierNotice(ctx, inc.ID, first.Operation, "successor-notice-dropped", "the pool's size was recorded since")
-	}
-	// The event is about the earlier operation: a channel that keys its
-	// alerts by operation must not take the last one's for this one.
+	// The event is about the earlier operation, and carries only what is kept
+	// of it: nothing of the last one is about this notice.
 	about := *inc
-	about.Successor = &types.SuccessorRecord{Successor: s.Successor}
-	about.Successor.Operation, about.Successor.Pool = first.Operation, first.Pool
-	return c.sendOperationNotice(ctx, &about, notify.EventPoolSizeNotRecorded, first.Operation, first.Notice, func(ctx context.Context, _, action, result string) error {
-		return c.endEarlierNotice(ctx, inc.ID, first.Operation, action, result)
+	about.Successor = &types.SuccessorRecord{Successor: cloud.Successor{Operation: earlier.Operation, Pool: earlier.Pool}}
+	return c.sendOperationNotice(ctx, &about, notify.EventPoolSizeNotRecorded, earlier.Operation, earlier.Notice, func(ctx context.Context, _, action, result string) error {
+		return c.endEarlierNotice(ctx, inc.ID, earlier.Operation, action, result)
 	})
+}
+
+// sendSuccessorNotices sends each waiting notice of inc that is due. One that
+// no channel accepts holds up no other.
+func (c *Controller) sendSuccessorNotices(ctx context.Context, inc *types.Incident) error {
+	if inc.Successor == nil {
+		return nil
+	}
+	var errs []error
+	for _, earlier := range inc.Successor.EarlierNotices {
+		errs = append(errs, c.sendEarlierNotice(ctx, inc, earlier))
+	}
+	return errors.Join(append(errs, c.sendSuccessorNotice(ctx, inc))...)
 }
 
 func (c *Controller) sendSuccessorNotice(ctx context.Context, inc *types.Incident) error {
 	s := inc.Successor
-	if s != nil && len(s.EarlierNotices) > 0 {
-		return c.sendEarlierNotice(ctx, inc)
-	}
 	if !s.NoticePending() {
 		return nil
 	}
@@ -263,13 +288,18 @@ func (c *Controller) endNotice(ctx context.Context, id, operation, action, resul
 		if err := tx.UpdateIncident(ctx, inc); err != nil {
 			return err
 		}
-		return tx.AppendAudit(ctx, &types.AuditEntry{
-			IncidentID: id, Time: now, FromState: inc.State, ToState: inc.State, Actor: "system",
-			Action: action, Result: result, DryRun: inc.DryRun, Params: map[string]string{"operation": operation},
-		})
+		return tx.AppendAudit(ctx, noticeEntry(inc, now, operation, action, result))
 	})
 	if err == nil {
-		c.successorNotices.forget(id)
+		c.successorNotices.forget(id, operation)
 	}
 	return err
+}
+
+// noticeEntry is the audit row of what became of operation's notice.
+func noticeEntry(inc *types.Incident, now time.Time, operation, action, result string) *types.AuditEntry {
+	return &types.AuditEntry{
+		IncidentID: inc.ID, Time: now, FromState: inc.State, ToState: inc.State, Actor: "system",
+		Action: action, Result: result, DryRun: inc.DryRun, Params: map[string]string{"operation": operation},
+	}
 }

@@ -197,7 +197,7 @@ func TestKeptSuccessorNoticeIsSentUntilAChannelAcceptsIt(t *testing.T) {
 		t.Fatalf("%d sends before the pause; want one, and the notice still waiting", n)
 	}
 	c.successorNotices.mu.Lock()
-	c.successorNotices.slots[inc.ID].at = time.Now().Add(-time.Second)
+	c.successorNotices.slots[noticeKey{inc.ID, inc.Successor.Operation}].at = time.Now().Add(-time.Second)
 	c.successorNotices.mu.Unlock()
 	c.sweepSuccessorNotices(ctx)
 	if n, counted := sends(), testutil.ToFloat64(metrics.SuccessorNoticeResends)-resends; n != 2 || counted != 1 {

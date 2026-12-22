@@ -15,9 +15,13 @@ type SizeState string
 const (
 	// SizeUnknown: the pool or its record cannot be read.
 	SizeUnknown SizeState = ""
-	// SizeRecorded: nothing to write. The record is not larger than the pool,
-	// is what it was before the operation, or the pool is gone.
+	// SizeRecorded: the record is the size the pool has. Nothing to write.
 	SizeRecorded SizeState = "recorded"
+	// SizeSmaller: the record is smaller than the pool, so the pool does not
+	// pass for a short one. Nothing to write.
+	SizeSmaller SizeState = "smaller"
+	// SizeGone: the cloud shows no such pool any more.
+	SizeGone SizeState = "gone"
 	// SizeStale: the record still counts the temporary node, and the pool is
 	// at its size before the operation.
 	SizeStale SizeState = "stale"
@@ -38,6 +42,9 @@ type RecordedSize struct {
 	Size string
 	// Now is the size the pool has now, or "" when that was not read.
 	Now string
+	// Recorded is the size the cloud has on record, or "" when it has none or
+	// that was not read.
+	Recorded string
 	// Why is why the state is SizeUnclear.
 	Why string
 	// Command is what a person runs to bring the record and the pool

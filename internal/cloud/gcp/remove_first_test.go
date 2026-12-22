@@ -607,3 +607,26 @@ func TestCheckReplacePermissionOfAShortPool(t *testing.T) {
 	f = short(3, testZone, "us-central1-b")
 	refusedPool(t, f, testProvider(f).CheckReplacePermission(t.Context(), testInstance(1)), "--num-nodes 2 ", "--num-nodes 3 ")
 }
+
+// A pool can become a short one after the plan and before the delete, when
+// someone resizes it through GKE and its group back: nothing is deleted then.
+// A delete that was accepted is resent whatever the record says since, as the
+// same request.
+func TestRemoveFirstRefusesAPoolBelowItsRecordAtTheDelete(t *testing.T) {
+	for name, recorded := range map[string]int32{"a larger size on record": 4, "no size on record": 0} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3)
+			deleting := step(t, f, planRemoveFirst(t, f), cloud.RemoveFirstDeleting)
+			f.recorded = recorded
+			p, plan := restarted(t, f, deleting)
+			next, err := p.ContinueRemoveFirst(t.Context(), plan)
+			if !errors.Is(err, cloud.ErrNeedsOperator) || strings.Contains(err.Error(), "gcloud") || next.Phase != cloud.RemoveFirstDeleting || len(f.calls) != 0 {
+				t.Fatalf("continued to %q, %v, calls %q, want a hand-over and no delete", next.Phase, err, f.calls)
+			}
+			f.groups[0].target = 2
+			if _, err := p.ContinueRemoveFirst(t.Context(), plan); err != nil || len(f.calls) != 1 || !strings.HasPrefix(f.calls[0], "delete") {
+				t.Fatalf("resent after an accepted delete: %v, calls %q", err, f.calls)
+			}
+		})
+	}
+}

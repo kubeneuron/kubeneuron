@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -60,6 +61,8 @@ type sizedPlatform struct {
 	atPlan func()
 	// nowUntold leaves out the size the pool has now.
 	nowUntold bool
+	// gone is a pool that was deleted.
+	gone bool
 }
 
 var _ platform.PoolSizeRecorder = (*sizedPlatform)(nil)
@@ -119,6 +122,9 @@ func (p *sizedPlatform) ObserveRecordedSize(_ context.Context, s cloud.Successor
 	defer p.smu.Unlock()
 	p.observed++
 	out := addfirst.RecordedSize{Size: "4 nodes per zone", Command: sizeCommand, Now: fmt.Sprintf("%d nodes per zone", 4+p.drift)}
+	if p.recorded > 0 {
+		out.Recorded = fmt.Sprintf("%d nodes per zone", p.recorded)
+	}
 	if p.nowUntold {
 		out.Now = ""
 	}
@@ -128,14 +134,18 @@ func (p *sizedPlatform) ObserveRecordedSize(_ context.Context, s cloud.Successor
 	switch {
 	case p.observeErr != nil:
 		return out, p.observeErr
+	case p.gone:
+		out = addfirst.RecordedSize{State: addfirst.SizeGone, Size: out.Size}
 	case p.autoscaled:
 		out.State = addfirst.SizeAutoscaled
 	case p.waiting:
 		out.State = addfirst.SizeWaiting
 	case p.unclear != "":
 		out.State, out.Why = addfirst.SizeUnclear, p.unclear
-	case p.recorded <= 4+p.drift:
+	case p.recorded == 4+p.drift:
 		out.State = addfirst.SizeRecorded
+	case p.recorded < 4+p.drift:
+		out.State = addfirst.SizeSmaller
 	default:
 		out.State = addfirst.SizeStale
 	}
@@ -472,7 +482,7 @@ func TestPoolSizeNotTold(t *testing.T) {
 		"zones changed": {setup: func(p *sizedPlatform) { p.unclear, p.noCommand = "the zones changed", true }, ago: time.Minute,
 			want: "Incident inc-1: the node in node pool train was replaced, but the pool's size was not recorded with GKE: the zones changed." + tail + " Check the size of pool train."},
 		"unread": {setup: func(p *sizedPlatform) { p.observeErr = errors.New(sizeSecret) }, ago: 2 * poolSizeDeadline,
-			want: "Incident inc-1: the node in node pool train was replaced, but the pool's size was not recorded with GKE: it could not be read for more than an hour" + cloudLogHint + tail +
+			want: "Incident inc-1: the node in node pool train was replaced, but the pool's size was not recorded with GKE: the pool could not be read, more than an hour after the replacement ended" + cloudLogHint + tail +
 				" Check the size of pool train: if it has 4 nodes per zone, run " + sizeCommand + "."},
 		"still changing": {setup: func(p *sizedPlatform) { p.waiting = true }, ago: 2 * poolSizeDeadline,
 			want: "Incident inc-1: the node in node pool train was replaced, but the pool's size was not recorded with GKE: the pool was still changing more than an hour after the replacement ended." + tail +
@@ -942,6 +952,8 @@ func TestPoolSizeChangedBeforeTheWrite(t *testing.T) {
 	}
 }
 
+const sizeUnread = ". Until GKE has it on record, KubeNeuron may refuse to replace a node of this pool by removing it first. Check the size of pool train: if it has 4 nodes per zone, run " + sizeCommand + "."
+
 // The pool is read again after a write. One that is then not as it was
 // written is told to a person, with what was sent and what the pool is now.
 func TestPoolSizeChangedAfterTheWrite(t *testing.T) {
@@ -958,6 +970,10 @@ func TestPoolSizeChangedAfterTheWrite(t *testing.T) {
 			p.unclear = "node pool train has 2 nodes per zone now, not the 4 it had before the replacement"
 		}, types.SuccessorReplaced,
 			"the node in node pool train was replaced, but the pool's size was not recorded with GKE: KubeNeuron sent GKE 4 nodes per zone, and node pool train has 2 nodes per zone now, not the 4 it had before the replacement. Until GKE has it on record, KubeNeuron may refuse to replace a node of this pool by removing it first. Run " + sizeCommand + "."},
+		"a smaller record": {func(p *sizedPlatform) { p.recorded = 3 }, types.SuccessorReplaced,
+			"the node in node pool train was replaced. To record the pool's size, KubeNeuron sent GKE 4 nodes per zone, and GKE has 3 nodes per zone on record now; something else may have changed the pool at about the same time. Check that pool train has the size you want."},
+		"the size now not shown": {func(p *sizedPlatform) { p.nowUntold = true }, types.SuccessorReplaced,
+			"the node in node pool train was replaced, but the pool's size could not be confirmed with GKE: KubeNeuron sent GKE 4 nodes per zone, and GKE does not show the size now" + sizeUnread},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newSizedPlatform()
@@ -993,19 +1009,131 @@ func TestPoolSizeChangedAfterTheWrite(t *testing.T) {
 	}
 }
 
-// A size on record whose pool does not tell what it is set to now is not taken
-// as changed: there is nothing to compare, and no size to name in a notice.
-func TestPoolSizeOnRecordWithoutTheSizeNow(t *testing.T) {
+// A write that was sent and cannot be read back within the hour may have
+// arrived: the notice says what was sent and that it is not confirmed. The
+// provider's text is in the controller log, and nowhere else.
+func TestPoolSizeUnreadAfterTheWrite(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*sizedPlatform)
+		why    string
+	}{
+		"cannot be read": {func(p *sizedPlatform) {
+			p.observeErr = &mutation.Failure{Reason: "listing failed", Cause: errors.New(sizeSecret)}
+		}, "the pool could not be read, more than an hour after the replacement ended" + strings.TrimSuffix(cloudLogHint, ".")},
+		"still changing": {func(p *sizedPlatform) { p.waiting = true }, "the pool was still changing more than an hour after the replacement ended"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newSizedPlatform()
+			c, st, notifier := sizedFixture(t, p, "")
+			var log strings.Builder
+			c.log = slog.New(slog.NewTextHandler(&log, nil))
+			id := sizeOpen(t, st, p, "inc-1", "n2", 2*poolSizeDeadline).ID
+			if err := c.advancePoolSize(t.Context(), mustIncident(t, st, id)); err != nil || p.writes() != 1 {
+				t.Fatalf("%v, %d writes, want one", err, p.writes())
+			}
+			p.change(func() { tc.change(p) })
+			sweepSizes(c, 3)
+			want := "Incident inc-1: the node in node pool train was replaced, but the pool's size could not be confirmed with GKE: KubeNeuron sent GKE 4 nodes per zone, and " + tc.why + sizeUnread
+			if sent := sizeNotices(notifier); len(sent) != 1 || sent[0].Message != want {
+				t.Fatalf("notices %+v, want one saying\n%s", sent, want)
+			}
+			entries := trail(t, st, id)
+			if !auditHas(entries, poolSizeNotSetAction, "the size of node pool train could not be confirmed with GKE: KubeNeuron sent GKE 4 nodes per zone, and ") {
+				t.Fatalf("no row of the outcome%s", dump(entries))
+			}
+			if logged := strings.Contains(log.String(), sizeSecret); logged != (name == "cannot be read") {
+				t.Errorf("the provider's text in the log: %t\n%s", logged, log.String())
+			}
+			for _, e := range entries {
+				if row := fmt.Sprint(e.Result, e.Params); strings.Contains(row, sizeSecret) {
+					t.Errorf("an audit row has the provider's text: %s", row)
+				}
+			}
+		})
+	}
+}
+
+// Past the deadline the read right before a write settles the follow-up as
+// the first read does. Without that, a pool that is quiet at the first read
+// and not at the second would keep it open for good.
+func TestPoolSizeRereadPastTheDeadline(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change       func(*sizedPlatform)
+		state, why   string
+		notices, log int
+	}{
+		"an operation runs": {func(p *sizedPlatform) { p.waiting = true }, types.PoolSizeNotSet, "the pool was still changing", 1, 0},
+		"cannot be read again": {func(p *sizedPlatform) { p.observeErr = errors.New(sizeSecret) }, types.PoolSizeNotSet,
+			"the pool could not be read, more than an hour", 1, 1},
+		"recorded by someone": {func(p *sizedPlatform) { p.recorded = 4 }, types.PoolSizeUnchanged, "", 0, 0},
+		"deleted":             {func(p *sizedPlatform) { p.gone = true }, types.PoolSizeUnchanged, "", 0, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newSizedPlatform()
+			c, st, notifier := sizedFixture(t, p, "")
+			var log strings.Builder
+			c.log = slog.New(slog.NewTextHandler(&log, nil))
+			id := sizeOpen(t, st, p, "inc-1", "n2", 2*poolSizeDeadline).ID
+			p.atReread = func() { tc.change(p) }
+			if err := c.advancePoolSize(t.Context(), mustIncident(t, st, id)); err != nil {
+				t.Fatal(err)
+			}
+			c.sweepSuccessorNotices(t.Context())
+			s, sent := mustIncident(t, st, id).Successor.PoolSize, sizeNotices(notifier)
+			if s.State != tc.state || s.Sends != 0 || p.writes() != 0 || len(sent) != tc.notices {
+				t.Fatalf("size %+v, %d writes, notices %+v", s, p.writes(), sent)
+			}
+			if tc.notices > 0 && (!strings.Contains(sent[0].Message, "was not recorded with GKE: "+tc.why) || strings.Contains(sent[0].Message, sizeSecret)) {
+				t.Errorf("the notice says %q", sent[0].Message)
+			}
+			if n := strings.Count(log.String(), sizeSecret); (n > 0) != (tc.log > 0) {
+				t.Errorf("the provider's text is %d times in the log", n)
+			}
+		})
+	}
+}
+
+// A pool deleted since has no size to record and nothing for a person to do.
+// After a write the audit still says how it ended, and not as recorded.
+func TestPoolSizeOfADeletedPool(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sent  bool
+		state string
+		rows  []string
+	}{
+		"before a write": {false, types.PoolSizeUnchanged, nil},
+		"after a write":  {true, types.PoolSizeNotSet, []string{poolSizeIntentAction, poolSizeNotSetAction}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newSizedPlatform()
+			c, st, notifier := sizedFixture(t, p, "")
+			id := sizeOpen(t, st, p, "inc-1", "n2", time.Minute).ID
+			if tc.sent {
+				sweepSizes(c, 1)
+			}
+			p.change(func() { p.gone = true })
+			sweepSizes(c, 2)
+			entries := trail(t, st, id)
+			if s := mustIncident(t, st, id).Successor; s.PoolSize.State != tc.state || s.FollowUp() || len(sizeNotices(notifier)) != 0 ||
+				!slices.Equal(sizeEntries(entries), tc.rows) {
+				t.Fatalf("size %+v, notices %+v%s", s.PoolSize, sizeNotices(notifier), dump(entries))
+			}
+			if tc.sent && !auditHas(entries, poolSizeNotSetAction, "KubeNeuron sent GKE 4 nodes per zone, and the pool no longer exists") {
+				t.Fatalf("audit%s", dump(entries))
+			}
+		})
+	}
+}
+
+// A record smaller than the pool, with nothing sent, needs no write.
+func TestPoolSizeSmallerRecord(t *testing.T) {
 	p := newSizedPlatform()
 	c, st, notifier := sizedFixture(t, p, "")
-	inc := sizeOpen(t, st, p, "inc-1", "n2", time.Minute)
-	if err := c.advancePoolSize(t.Context(), mustIncident(t, st, inc.ID)); err != nil || p.writes() != 1 {
-		t.Fatalf("%v, %d writes, want one", err, p.writes())
-	}
-	p.change(func() { p.nowUntold = true })
-	sweepSizes(c, 3)
-	if s := mustIncident(t, st, inc.ID).Successor.PoolSize; s.State != types.PoolSizeSet || p.writes() != 1 || len(sizeNotices(notifier)) != 0 {
-		t.Fatalf("size %+v, %d writes, notices %+v, want it set without a notice", s, p.writes(), sizeNotices(notifier))
+	id := sizeOpen(t, st, p, "inc-1", "n2", time.Minute).ID
+	p.change(func() { p.recorded = 3 })
+	sweepSizes(c, 2)
+	if s := mustIncident(t, st, id).Successor.PoolSize; s.State != types.PoolSizeUnchanged || s.Size != "3 nodes per zone" || p.writes() != 0 || len(sizeNotices(notifier)) != 0 {
+		t.Fatalf("size %+v, %d writes, notices %+v", s, p.writes(), sizeNotices(notifier))
 	}
 }
 
@@ -1289,6 +1417,9 @@ func TestPoolSizeNoticeOfTheAttemptBeforeIsDropped(t *testing.T) {
 				auditHas(trail(t, st, id), "successor-notice-dropped", "the pool's size was recorded since") == (tc.sends > 0) {
 				t.Fatalf("successor %+v, size %+v, sent %+v", s, s.PoolSize, sizeNotices(notifier))
 			}
+			if c.successorNotices.slots[noticeKey{id, "inc-1-b"}] != nil {
+				t.Error("the pauses of a notice that ended are kept")
+			}
 			for _, e := range sizeNotices(notifier) {
 				if about := e.Incident.Successor; about.Operation != "inc-1-b" || about.Pool != tc.pool {
 					t.Errorf("the event is about %s in pool %s", about.Operation, about.Pool)
@@ -1328,5 +1459,131 @@ func TestPoolSizeNoticeOfTheAttemptBeforeWithoutAChannel(t *testing.T) {
 	c.sweepSuccessorNotices(t.Context())
 	if s := mustIncident(t, st, id).Successor; s.FollowUp() || !auditHas(trail(t, st, id), "successor-notice-skipped", "no notification channel") {
 		t.Fatalf("successor %+v%s", s, dump(trail(t, st, id)))
+	}
+}
+
+// The drop is part of recording the size: another attempt that begins before
+// the notices are looked at next does not bring the old one back.
+func TestPoolSizeNoticeIsDroppedAsTheSizeIsRecorded(t *testing.T) {
+	p := newSizedPlatform()
+	c, st, notifier := sizedFixture(t, p, "")
+	id := sizeOpen(t, st, p, "inc-1", "n2", time.Minute).ID
+	other := types.EarlierNotice{Operation: "inc-1-c", Pool: "other", Notice: "the other pool's size was not recorded"}
+	changeRecord(t, st, id, func(s *types.SuccessorRecord) {
+		s.EarlierNotices = []types.EarlierNotice{{Operation: "inc-1-b", Pool: "train", Notice: "the size was not recorded"}, other}
+	})
+	c.successorNotices.due(id, "inc-1-b", time.Now())
+	for range 2 {
+		c.sweepPoolSizes(t.Context())
+	}
+	if s := mustIncident(t, st, id).Successor; s.PoolSize.State != types.PoolSizeSet || !slices.Equal(s.EarlierNotices, []types.EarlierNotice{other}) {
+		t.Fatalf("successor %+v, size %+v", s, s.PoolSize)
+	}
+	if len(c.successorNotices.slots) != 0 {
+		t.Errorf("the dropped notice still has a retry: %v", c.successorNotices.slots)
+	}
+	nextAttempt(t, c, st, id, "inc-1-a2", func(s *types.SuccessorRecord) { s.Outcome = types.SuccessorNotCreated })
+	next := restartWith(t, c, st, p)
+	next.notifier = notifier
+	sweepSizes(next, 3)
+	drops := 0
+	for _, e := range trail(t, st, id) {
+		if e.Action == "successor-notice-dropped" {
+			drops++
+			if e.Params["operation"] != "inc-1-b" {
+				t.Errorf("the row is about %s", e.Params["operation"])
+			}
+		}
+	}
+	if sent := sizeNotices(notifier); drops != 1 || len(sent) != 1 || sent[0].Message != other.Notice {
+		t.Fatalf("%d drops, sent %+v", drops, sent)
+	}
+}
+
+// Only a size that was recorded makes an earlier notice untrue: every other
+// step and end of the follow-up leaves it waiting.
+func TestEarlierNoticeStaysUntilTheSizeIsRecorded(t *testing.T) {
+	earlier := []types.EarlierNotice{{Operation: "inc-1-b", Pool: "train", Notice: "the size was not recorded"}}
+	for _, state := range []string{types.PoolSizeSending, types.PoolSizeUnchanged, types.PoolSizeAutoscaled, types.PoolSizeNotSet} {
+		t.Run(state, func(t *testing.T) {
+			p := newSizedPlatform()
+			c, st, _ := sizedFixture(t, p, "")
+			id := sizeOpen(t, st, p, "inc-1", "n2", time.Minute).ID
+			changeRecord(t, st, id, func(s *types.SuccessorRecord) { s.EarlierNotices = earlier })
+			if err := c.savePoolSize(t.Context(), mustIncident(t, st, id), types.PoolSizeRecord{State: state}, "", "", "", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			s := mustIncident(t, st, id).Successor
+			if s.PoolSize.State != state || !slices.Equal(s.EarlierNotices, earlier) {
+				t.Errorf("successor %+v, size %+v", s, s.PoolSize)
+			}
+		})
+	}
+}
+
+// pickyChannel refuses the messages that contain refuse.
+type pickyChannel struct {
+	recordingNotifier
+	refuse string
+	tries  int
+}
+
+func (n *pickyChannel) Notify(ctx context.Context, ev notify.NotifyEvent) error {
+	if strings.Contains(ev.Message, n.refuse) {
+		n.tries++
+		return errors.New("refused")
+	}
+	return n.recordingNotifier.Notify(ctx, ev)
+}
+
+// A notice that no channel accepts waits alone, with its own pauses: the
+// other earlier ones and the last attempt's go out.
+func TestRefusedNoticeHoldsUpNoOther(t *testing.T) {
+	p := newSizedPlatform()
+	c, st, _ := sizedFixture(t, p, "")
+	id := sizeOpen(t, st, p, "inc-1", "n2", time.Minute).ID
+	changeRecord(t, st, id, func(s *types.SuccessorRecord) {
+		s.PoolSize = &types.PoolSizeRecord{State: types.PoolSizeNotSet}
+		s.Notice, s.NoticeState = "the last one", types.SuccessorNoticePending
+		s.EarlierNotices = []types.EarlierNotice{{Operation: "inc-1-b", Pool: "train", Notice: "the first one"}, {Operation: "inc-1-c", Pool: "train", Notice: "the second one"}}
+	})
+	picky := &pickyChannel{refuse: "the first one"}
+	c.notifier = picky
+	c.sweepSuccessorNotices(t.Context())
+	if !picky.hasMessage("the second one") || !picky.hasMessage("the last one") {
+		t.Fatalf("the first sweep sent %+v", picky.events)
+	}
+	for range 2 {
+		c.sweepSuccessorNotices(t.Context())
+	}
+	s := mustIncident(t, st, id).Successor
+	if len(s.EarlierNotices) != 1 || s.EarlierNotices[0].Operation != "inc-1-b" || s.NoticePending() || picky.tries != 1 {
+		t.Fatalf("successor %+v, %d tries, sent %+v", s, picky.tries, picky.events)
+	}
+	c.successorNotices.mu.Lock()
+	c.successorNotices.slots[noticeKey{id, "inc-1-b"}].at = time.Now().Add(-time.Second)
+	c.successorNotices.mu.Unlock()
+	picky.refuse = "nothing"
+	c.sweepSuccessorNotices(t.Context())
+	if s := mustIncident(t, st, id).Successor; s.FollowUp() || !picky.hasMessage("the first one") {
+		t.Fatalf("successor %+v, sent %+v", s, picky.events)
+	}
+}
+
+// The event of an earlier notice carries nothing of the last operation.
+func TestEarlierNoticeEventIsAboutItsOperation(t *testing.T) {
+	p := newSizedPlatform()
+	c, st, notifier := sizedFixture(t, p, "")
+	id := sizeOpen(t, st, p, "inc-1", "n2", time.Minute).ID
+	changeRecord(t, st, id, func(s *types.SuccessorRecord) {
+		s.PoolSize = &types.PoolSizeRecord{State: types.PoolSizeNotSet}
+		s.State = map[string]string{"later": "x"}
+		s.EarlierNotices = []types.EarlierNotice{{Operation: "inc-1-b", Pool: "other", Notice: "the size was not recorded"}}
+	})
+	c.sweepSuccessorNotices(t.Context())
+	sent := sizeNotices(notifier)
+	want := &types.SuccessorRecord{Successor: cloud.Successor{Operation: "inc-1-b", Pool: "other"}}
+	if len(sent) != 1 || !reflect.DeepEqual(sent[0].Incident.Successor, want) {
+		t.Fatalf("sent %+v", sent)
 	}
 }

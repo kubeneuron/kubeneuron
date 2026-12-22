@@ -308,6 +308,13 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 				return plan, refuse("node pool %s changed before the delete (zones at %s, planned %d each)", pl.Name, joinSizes(sizes), before)
 			}
 		}
+		// With every zone at its size no delete of the plan was accepted, and
+		// the pool can have become a short one since the plan.
+		if sizes[zone] == int32(before) {
+			if p.belowRecorded(pl, int32(before)) != nil {
+				return plan, refuse("node pool %s changed before the delete (zones at %d each, %d on record with GKE)", pl.Name, before, pl.InitialNodeCount)
+			}
+		}
 		// A delete resent after a lost answer has the same request ID, so
 		// Compute Engine runs it once.
 		if err := p.api.DeleteInstances(ctx, g, []string{old.name}, requestID("remove-first", plan.Operation, old.name)); err != nil {

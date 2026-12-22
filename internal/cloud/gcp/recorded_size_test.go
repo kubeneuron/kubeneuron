@@ -60,7 +60,7 @@ func TestRecordedSizeIsSetAfterAnAddFirst(t *testing.T) {
 				t.Fatalf("remove-first before the write = %v, want a refusal", err)
 			}
 			size, err := p.ObserveRecordedSize(t.Context(), s)
-			if err != nil || size.State != addfirst.SizeStale || size.Size != "3 nodes per zone" || len(f.calls) != 0 {
+			if err != nil || size.State != addfirst.SizeStale || size.Size != "3 nodes per zone" || size.Recorded != "4 nodes per zone" || len(f.calls) != 0 {
 				t.Fatalf("observed %+v, %v, calls %q", size, err, f.calls)
 			}
 			if want := resizeTo3 + " to record the size it has now, 3 nodes per zone"; size.Command != want {
@@ -74,7 +74,7 @@ func TestRecordedSizeIsSetAfterAnAddFirst(t *testing.T) {
 				t.Fatalf("calls %q, recorded %d, %d members, want one write that moves no node", f.calls, f.recorded, len(f.groups[0].members))
 			}
 			// Written already: a repeat sends nothing.
-			if size, err := p.SetRecordedSize(t.Context(), s); err != nil || size.State != addfirst.SizeRecorded || len(f.calls) != 1 {
+			if size, err := p.SetRecordedSize(t.Context(), s); err != nil || size.State != addfirst.SizeRecorded || size.Recorded != "3 nodes per zone" || len(f.calls) != 1 {
 				t.Fatalf("repeat = %+v, %v, calls %q", size, err, f.calls)
 			}
 			plan, err := p.PlanRemoveFirst(t.Context(), next, "inc-2-a1")
@@ -104,6 +104,8 @@ func TestRecordedSizeIsNotSet(t *testing.T) {
 			why:     "node pool gpu has 2 nodes per zone now, not the 3 it had before the replacement",
 			command: resizeTo2 + " to record the size it has now, 2 nodes per zone"},
 		"one node more now":          {change: func(f *fakeGKE, _ *cloud.Successor) { f.groups[0].target = 4 }, state: addfirst.SizeRecorded},
+		"two nodes more now":         {change: func(f *fakeGKE, _ *cloud.Successor) { f.groups[0].target = 5 }, state: addfirst.SizeSmaller},
+		"record is smaller":          {change: func(f *fakeGKE, _ *cloud.Successor) { f.recorded = 2 }, state: addfirst.SizeSmaller},
 		"record is the size already": {change: func(f *fakeGKE, _ *cloud.Successor) { f.recorded = 3 }, state: addfirst.SizeRecorded},
 		// GKE shows no size: nothing says that it is right.
 		"no record": {change: func(f *fakeGKE, _ *cloud.Successor) { f.recorded = 0 }, state: addfirst.SizeStale},
@@ -118,8 +120,10 @@ func TestRecordedSizeIsNotSet(t *testing.T) {
 		"short before the plan": {change: func(f *fakeGKE, s *cloud.Successor) { s.State[stateRecorded] = "5" }, state: addfirst.SizeUnclear,
 			why:     "node pool gpu had 3 nodes per zone before the replacement, fewer than the 5 GKE had on record",
 			command: "--num-nodes 5 --location " + testLocation + " --project " + testProject + " to go back to 5 per zone, which adds nodes that the cloud provider can bill"},
-		"short by the temporary node": {change: func(f *fakeGKE, s *cloud.Successor) { s.State[stateRecorded] = "4" }, state: addfirst.SizeRecorded},
-		"pool deleted":                {change: func(f *fakeGKE, s *cloud.Successor) { s.Pool = "old" }, state: addfirst.SizeRecorded},
+		"short by the temporary node": {change: func(f *fakeGKE, s *cloud.Successor) { s.State[stateRecorded] = "4" }, state: addfirst.SizeUnclear,
+			why:     "node pool gpu had 3 nodes per zone before the replacement, fewer than the 4 GKE had on record",
+			command: resizeTo3 + " to keep 3 per zone, or " + strings.Replace(resizeTo3, "nodes 3", "nodes 4", 1) + " to go back to 4 per zone"},
+		"pool deleted": {change: func(f *fakeGKE, s *cloud.Successor) { s.Pool = "old" }, state: addfirst.SizeGone},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, p, s := replaced(t)
@@ -127,6 +131,9 @@ func TestRecordedSizeIsNotSet(t *testing.T) {
 			size, err := p.ObserveRecordedSize(t.Context(), s)
 			if err != nil || size.State != tc.state || size.Why != tc.why || !strings.Contains(size.Command, tc.command) {
 				t.Fatalf("observed %+v, %v", size, err)
+			}
+			if tc.state == addfirst.SizeGone && size != (addfirst.RecordedSize{State: addfirst.SizeGone, Size: "3 nodes per zone"}) {
+				t.Fatalf("a deleted pool is told as %+v", size)
 			}
 			if tc.state == addfirst.SizeUnclear && tc.command == "" && size.Command != "" {
 				t.Fatalf("command %q for a pool whose size is not known", size.Command)
@@ -157,7 +164,7 @@ func TestRecordedSizeChangesBeforeTheWrite(t *testing.T) {
 		now    string
 	}{
 		"another size":                   {1, func(f *fakeGKE) { f.groups[0].target = 2 }, addfirst.SizeUnclear, "2 nodes per zone"},
-		"a larger size":                  {1, func(f *fakeGKE) { f.groups[0].target = 6 }, addfirst.SizeRecorded, "6 nodes per zone"},
+		"a larger size":                  {1, func(f *fakeGKE) { f.groups[0].target = 6 }, addfirst.SizeSmaller, "6 nodes per zone"},
 		"the autoscaler on":              {1, func(f *fakeGKE) { f.autoscaling = true }, addfirst.SizeAutoscaled, ""},
 		"an operation":                   {1, resize, addfirst.SizeWaiting, ""},
 		"nodes on the move":              {1, func(f *fakeGKE) { f.groups[0].stable = false }, addfirst.SizeWaiting, ""},

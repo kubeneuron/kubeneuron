@@ -44,7 +44,7 @@ func (p *Provider) ObserveRecordedSize(ctx context.Context, s cloud.Successor) (
 	}
 	pl, ok := c.pool(s.Pool)
 	if !ok {
-		out.State = addfirst.SizeRecorded
+		out.State, out.Command = addfirst.SizeGone, ""
 		return out, nil
 	}
 	if c.Autopilot || pl.Autoscaling {
@@ -70,11 +70,16 @@ func (p *Provider) ObserveRecordedSize(ctx context.Context, s cloud.Successor) (
 	}
 	out.Now = perZone(g.TargetSize)
 	recorded := pl.InitialNodeCount
+	if recorded > 0 {
+		out.Recorded = perZone(recorded)
+	}
 	was, err := strconv.ParseInt(s.State[stateRecorded], 10, 32)
 	known := err == nil && was > 0
 	switch {
-	case recorded > 0 && recorded <= g.TargetSize, known && int64(recorded) == was:
+	case recorded > 0 && recorded == g.TargetSize:
 		out.State = addfirst.SizeRecorded
+	case recorded > 0 && recorded < g.TargetSize:
+		out.State = addfirst.SizeSmaller
 	case g.TargetSize != before:
 		out.State, out.Command = addfirst.SizeUnclear, p.recordCommand(pl.Name, g.TargetSize)
 		out.Why = fmt.Sprintf("node pool %s has %s now, not the %d it had before the replacement", pl.Name, perZone(g.TargetSize), before)
