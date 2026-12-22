@@ -61,8 +61,15 @@ On a cluster where every node has a GPU, run install.sh with
 It applies the operator without its `affinity` and sets
 `spec.controller.allowGPUNodes: true`, and a later run for the same
 KubeNeuron keeps both. A run for another KubeNeuron does not take the
-setting from this one: without the flag, it applies the operator, which
-the installations share, with its `affinity` again.
+setting from this one, and its controller is kept off GPU nodes. Without
+the flag, such a run applies the operator, which the installations share,
+without its `affinity` while any KubeNeuron of the cluster has
+`spec.controller.allowGPUNodes: true`, and names those resources; when
+none has it, the run applies the operator with its `affinity`. If
+install.sh cannot read the KubeNeuron resources or the operator
+Deployment for this, it stops before it applies anything. The chart and
+the install manifest do not read the KubeNeuron resources: with them the
+operator has the `affinity` you install it with.
 With GPU nodes allowed, the kubelet of a GPU node that runs the operator or
 the controller holds their rights; see
 [Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run). Without

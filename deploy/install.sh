@@ -401,6 +401,25 @@ operator_namespaces() {
 	kubectl get deployments --all-namespaces -l 'app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator' --field-selector metadata.name=kubeneuron-operator -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}'
 }
 
+# kubeneurons_on_gpu_nodes prints a line for each KubeNeuron: its name, the
+# name with its installation namespace and spec.controller.allowGPUNodes,
+# tab-separated. It fails if it cannot list them.
+kubeneurons_on_gpu_nodes() {
+	local list
+	list=$(kubectl get kubeneurons -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.namespace}{"\t"}{.spec.controller.allowGPUNodes}{"\n"}{end}') || return 1
+	awk -F '\t' '$1 != "" { print $1 "\t" $1 ($2 == "" ? "" : " (namespace " $2 ")") "\t" $3 }' <<<"$list"
+}
+# only_allowing keeps the lines of kubeneurons_on_gpu_nodes with the value true.
+only_allowing() { awk -F '\t' '$3 == "true"' <<<"$1"; }
+# operator_without_affinity prints the operator Deployment's name if it is in
+# namespace kube-neuron and has no affinity. It fails if it cannot read it.
+operator_without_affinity() {
+	local operator
+	operator=$(kubectl -n kube-neuron get deployment kubeneuron-operator --ignore-not-found \
+		-o 'jsonpath={.metadata.name}{"\t"}{.spec.template.spec.affinity}') || return 1
+	[[ $operator != kubeneuron-operator$'\t' ]] || echo kubeneuron-operator
+}
+
 report_interrupted_cleanup() {
 	local status=$1 node remaining=""
 	while IFS= read -r node; do
@@ -686,6 +705,18 @@ if ((UNINSTALL)); then
 		[[ -z $labelled_nodes ]] || say "removed the kubeneuron.io/journal-dir node label"
 	else
 		say "left the kubeneuron.io/journal-dir node label: another KubeNeuron installation uses it"
+		# The operator, which the installations share, runs without its affinity
+		# while one of them allows GPU nodes; once none of those that remain
+		# does, it keeps running where it runs until install.sh runs again.
+		if ! operator_affinity=$(operator_without_affinity) || ! others=$(kubeneurons_on_gpu_nodes); then
+			say "Could not check whether the operator Deployment, which the remaining installations share, has no affinity while none of them allows GPU nodes. Check with:"
+			printf '  %s\n' "kubectl get kubeneurons -o custom-columns=NAME:.metadata.name,ALLOW-GPU-NODES:.spec.controller.allowGPUNodes" \
+				"kubectl -n kube-neuron get deployment kubeneuron-operator -o jsonpath='{.spec.template.spec.affinity}'"
+			say "If no row of the first command shows true and the second command prints nothing, run install.sh for one of the remaining installations."
+		elif [[ -n $operator_affinity && -z $(only_allowing "$others") ]]; then
+			remaining_names=$(cut -f2 <<<"$others")
+			say "The operator Deployment, which the remaining installations share, has no affinity, so the operator can run on a GPU node: no remaining KubeNeuron has spec.controller.allowGPUNodes: true. To apply the operator with its affinity, run install.sh for one of them, with --namespace where a namespace is named: ${remaining_names//$'\n'/, }"
+		fi
 		if ((DELETE_DATA)); then
 			pending_nodes=""
 			say "Agent data in /var/lib/kube-neuron was retained because another KubeNeuron installation may use the same directory."
@@ -1006,17 +1037,48 @@ gpu_node_count() {
 	echo $((all - others))
 }
 gpu_nodes_advice="Add a node without a GPU, or allow GPU nodes: run install.sh again with --allow-gpu-nodes"
-# A re-run keeps GPU nodes allowed only where the installation it updates
-# allows them: another KubeNeuron's setting is that one's own.
-if ((ALLOW_GPU_NODES == 0)) && [[ $(kubectl get kubeneuron "$NAME" --ignore-not-found -o jsonpath='{.spec.controller.allowGPUNodes}' 2>/dev/null) == true ]]; then
-	say "GPU nodes stay allowed for the operator and the controller: KubeNeuron $NAME has spec.controller.allowGPUNodes: true"
-	ALLOW_GPU_NODES=1
+# A re-run keeps GPU nodes allowed for the controller only where the
+# installation it updates allows them: another KubeNeuron's setting is that
+# one's own. The operator is shared by the installations of the cluster, so
+# it stays allowed on GPU nodes while any of them allows them. A read that
+# fails stops the run: taken as "not allowed", it would move the operator.
+OPERATOR_ON_GPU_NODES=$ALLOW_GPU_NODES
+crd_kubeneurons=$(kubectl get crd kubeneurons.kubeneuron.io --ignore-not-found -o name) ||
+	die "could not check whether the KubeNeuron resource type exists, so this run changed nothing. Check that your kubectl account can read CustomResourceDefinitions and retry."
+if [[ -n $crd_kubeneurons ]] && ((ALLOW_GPU_NODES == 0)); then
+	allowing=$(kubeneurons_on_gpu_nodes) ||
+		die "could not read the KubeNeuron resources of the cluster to see whether one allows GPU nodes, so this run changed nothing. Check that your kubectl account can list KubeNeuron objects and retry."
+	allowing=$(only_allowing "$allowing")
+	if grep -Fxq -- "$NAME" < <(cut -f1 <<<"$allowing"); then
+		say "GPU nodes stay allowed for the operator and the controller: KubeNeuron $NAME has spec.controller.allowGPUNodes: true"
+		ALLOW_GPU_NODES=1 OPERATOR_ON_GPU_NODES=1
+	elif [[ -n $allowing ]]; then
+		others_allowing=$(cut -f2 <<<"$allowing")
+		others_allowing=${others_allowing//$'\n'/, }
+		OPERATOR_ON_GPU_NODES=1
+	fi
+fi
+# This run gives an operator that runs without an affinity its affinity: say so.
+operator_affinity=""
+if ((OPERATOR_ON_GPU_NODES == 0)); then
+	operator_affinity=$(operator_without_affinity) ||
+		die "could not read the operator Deployment in namespace kube-neuron, so this run changed nothing. Check that your kubectl account can read Deployments there and retry."
 fi
 if ((ALLOW_GPU_NODES == 0)); then
 	all_nodes=$(kubectl get nodes -o name | wc -l)
 	off_gpu_nodes=$(kubectl get nodes -l "$off_gpu_labels" -o name | wc -l)
 	if ((all_nodes > 0 && off_gpu_nodes == 0)); then
+		# The setting of another KubeNeuron is that one's own: say so, as a
+		# run for it went on where this one stops.
+		[[ -z ${others_allowing:-} ]] ||
+			die "Every node of this cluster has a GPU, and the controller of $NAME does not run on GPU nodes: spec.controller.allowGPUNodes of another KubeNeuron does not apply to it. $gpu_nodes_advice"
 		die "Every node of this cluster has a GPU, and the operator and the controller do not run on GPU nodes by default. $gpu_nodes_advice"
+	fi
+	# Said once the run goes on: it applies the operator as these lines say.
+	if [[ -n ${others_allowing:-} ]]; then
+		say "The operator, which the installations of this cluster share, is applied without its affinity and can run on GPU nodes: spec.controller.allowGPUNodes is true on KubeNeuron $others_allowing. The controller of $NAME is still kept off GPU nodes."
+	elif [[ -n $operator_affinity ]]; then
+		say "The operator, which the installations of this cluster share, is applied with its affinity: no KubeNeuron has spec.controller.allowGPUNodes: true."
 	fi
 	# The label AKS puts on the GPU nodes of its node pools is not in the
 	# operator's affinity, and AKS does not taint these nodes itself. The GPU
@@ -1077,11 +1139,11 @@ if ((ALLOW_GPU_NODES == 0)); then
 			"The operator, the controller and the observability Pods can be scheduled on these nodes: KubeNeuron keeps them only off nodes labelled nvidia.com/gpu.present=true, nvidia.com/gpu=true, cloud.google.com/gke-accelerator, eks.amazonaws.com/instance-gpu-count, neuron.amazonaws.com/present=true or karpenter.azure.com/sku-gpu-manufacturer, and these nodes have none of those labels. Taints that Kubernetes or Karpenter set themselves, as on a cordoned node, and node.cilium.io/agent-not-ready, which a node has until Cilium runs on it, do not count. The kubelet of a node can read the Secrets of the Pods on it. To keep these Pods off, put a taint on $taint_on above. GPU workloads $toleration_in then need a toleration for it; the agents installed by install.sh already tolerate every taint. install.sh sees only the nodes that exist now. A GPU pool that has no nodes at the moment needs the taint too, and a pool you add later needs it when you create it. Look at the taints the pool already has before you change them. $advice")"
 	fi
 fi
-# Applies a manifest file: with --allow-gpu-nodes, the operator Deployment
-# loses its affinity before it is applied, so no Pod that cannot be
+# Applies a manifest file: where GPU nodes are allowed for the operator, its
+# Deployment loses its affinity before it is applied, so no Pod that cannot be
 # scheduled is rolled out first, and the next apply removes nothing.
 apply_operator_manifest() { # $1 = file
-	if ((ALLOW_GPU_NODES == 0)); then
+	if ((OPERATOR_ON_GPU_NODES == 0)); then
 		kubectl apply -f "$1" >/dev/null
 		return
 	fi

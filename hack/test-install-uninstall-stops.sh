@@ -3,7 +3,8 @@
 #
 # Pins the lines deploy/install.sh --uninstall prints when it stops: each
 # names the installation, the PVC or the object it was deleting and the next
-# step, in every state it can print in. kubectl is a stub; the clock of the
+# step, in every state it can print in, and the line on the operator that
+# the installations that remain leave without its affinity. kubectl is a stub; the clock of the
 # 120-second waits is advanced by a stubbed sleep.
 #
 #   hack/test-install-uninstall-stops.sh
@@ -24,6 +25,11 @@ mkdir "$tmp/bin"
 #   AGENT_NODES       the nodes where the agent runs, separated by spaces
 #   OBJECTS           there is a playbook, a policy and a Secret to delete
 #   METRICS           there is a Managed metrics store PVC
+#   REMAINING         the other installations, a line each, as name,
+#                     installation namespace and spec.controller.allowGPUNodes,
+#                     tab-separated; LIST_RC fails the list
+#   AFFINITY          the operator Deployment's affinity, empty for none;
+#                     OPERATOR_READ_RC fails its read
 #   FAIL_DELETE       a DELETE of an API path with this text fails
 #   POD_USERS         Pods in the namespace that mount a PVC, separated by
 #                     spaces, each POD:PVC[:COMPONENT[:PHASE[:INSTANCE[:MANAGER]]]];
@@ -43,7 +49,13 @@ case " $* " in
 *" get kubeneuron kubeneuron -o jsonpath={.metadata.deletionTimestamp} "*)
 	[[ $ROOT != deleting ]] || echo 2026-01-01T00:00:00Z ;;
 *" get kubeneuron kubeneuron -o json "*) echo '{"metadata":{"uid":"uid-1"},"spec":{"agent":{"image":"example/agent:test"}}}' ;;
-*" get kubeneuron -o name "*) ;;
+*" get kubeneuron -o name "*) [[ -z ${REMAINING:-} ]] || cut -f1 <<<"$REMAINING" | sed 's|^|kubeneuron.kubeneuron.io/|' ;;
+*" get kubeneurons -o jsonpath={range .items[*]}{.metadata.name}{\"\\t\"}{.spec.namespace}{\"\\t\"}{.spec.controller.allowGPUNodes}"*)
+	[[ ${LIST_RC:-0} == 0 ]] || exit "$LIST_RC"
+	printf '%s\n' "${REMAINING:-}" ;;
+*" -n kube-neuron get deployment kubeneuron-operator --ignore-not-found -o jsonpath={.metadata.name}"*)
+	[[ ${OPERATOR_READ_RC:-0} == 0 ]] || exit "$OPERATOR_READ_RC"
+	printf 'kubeneuron-operator\t%s' "${AFFINITY-nodeAffinity}" ;;
 *" get deployments --all-namespaces "*) printf '%s\n' ${OPERATOR_NS-kube-neuron} ;;
 *" pvc kubeneuron-metrics-store --ignore-not-found -o jsonpath={.metadata.uid} "*)
 	[[ -z ${METRICS:-} || -e $s/metrics-deleted ]] || echo uid-m ;;
@@ -124,9 +136,9 @@ run() {
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall "$@" >"$tmp/$name.out" 2>"$tmp/$name.raw" || status=$?
 	sed $'s/\033\\[[0-9;]*m//g' "$tmp/$name.raw" >"$tmp/$name.err"
 	if grep -F 'unexpected: kubectl' "$tmp/$name.err" >&2; then fail "$name: the stub was asked something it does not know"; fi
-	# No node has the journal label and no other installation is left, so no
-	# run prints a line about the label.
-	if grep -F 'journal-dir' "$tmp/$name.out" "$tmp/$name.err" >&2; then fail "$name: printed a journal label line"; fi
+	# No node has the journal label and, unless REMAINING names some, no other
+	# installation is left, so no run prints a line about the label.
+	if [[ -z ${REMAINING:-} ]] && grep -F 'journal-dir' "$tmp/$name.out" "$tmp/$name.err" >&2; then fail "$name: printed a journal label line"; fi
 }
 
 # expect_stop NAME LINE: the run stopped with this ERROR line.
@@ -329,5 +341,34 @@ grep -Fxq "$(interrupted 'removing the installation' 'gpu-a, gpu-b, gpu-c')" "$t
 ROOT=live PVC=owned AGENT_NODES=gpu-a NODES_UNREADABLE=1 run nodes-unreadable "${nodes[@]}"
 expect_stop nodes-unreadable "Uninstall stopped: could not read the node list to find the nodes where this installation's agent ran. Nothing was removed. Check that your kubectl account can list Nodes and retry."
 expect_mutations nodes-unreadable
+# The installations that remain share the operator. Where it runs without its
+# affinity and none of them allows GPU nodes, the uninstall says so and which
+# installations to run install.sh for, with their namespaces; where one allows them, or the
+# operator has its affinity, it says nothing; where it cannot read either, it
+# says what to check, and the uninstall still ends.
+affinity_left="==> The operator Deployment, which the remaining installations share, has no affinity, so the operator can run on a GPU node: no remaining KubeNeuron has spec.controller.allowGPUNodes: true. To apply the operator with its affinity, run install.sh for one of them, with --namespace where a namespace is named: training (namespace ml), inference"
+not_checked="==> Could not check whether the operator Deployment, which the remaining installations share, has no affinity while none of them allows GPU nodes. Check with:
+  kubectl get kubeneurons -o custom-columns=NAME:.metadata.name,ALLOW-GPU-NODES:.spec.controller.allowGPUNodes
+  kubectl -n kube-neuron get deployment kubeneuron-operator -o jsonpath='{.spec.template.spec.affinity}'
+==> If no row of the first command shows true and the second command prints nothing, run install.sh for one of the remaining installations."
+remaining=$'training\tml\tfalse\ninference\t\t'
+plain_out() { sed $'s/\033\\[[0-9;]*m//g' "$tmp/$1.out"; } # NAME: the run's stdout without colours
+uninstall_with_others() { # NAME: an uninstall that keeps data while REMAINING are left; it ends
+	ROOT=live PVC=owned run "$1" --skip-open-incident-check
+	[[ $status == 0 ]] || { cat "$tmp/$1.err" >&2; fail "$1: exit status $status, want 0"; }
+	grep -Fxq "==> left the kubeneuron.io/journal-dir node label: another KubeNeuron installation uses it" <(plain_out "$1") || fail "$1: no line on the label the others use"
+}
+REMAINING=$remaining AFFINITY='' uninstall_with_others operator-left
+grep -Fxq "$affinity_left" <(plain_out operator-left) || { cat "$tmp/operator-left.out" >&2; fail "operator-left: no line on the operator without its affinity"; }
+REMAINING=$'training\tml\ttrue\ninference\t\t' AFFINITY='' uninstall_with_others operator-allowed
+REMAINING=$remaining uninstall_with_others operator-affinity
+for name in operator-allowed operator-affinity; do
+	if grep -Fq -e "has no affinity" -e "Could not check" "$tmp/$name.out"; then fail "$name: a line on the operator's affinity where it is as it should be"; fi
+done
+for read in LIST_RC OPERATOR_READ_RC; do
+	(export "$read=1"; REMAINING=$remaining AFFINITY='' uninstall_with_others "operator-$read")
+	# Four lines, one command on each, to copy as they are.
+	[[ $(plain_out "operator-$read" | grep -Fx -A3 -- "${not_checked%%$'\n'*}") == "$not_checked" ]] || { cat "$tmp/operator-$read.out" >&2; fail "operator-$read: no line on what to check"; }
+done
 
 echo "install.sh uninstall stop lines: OK"

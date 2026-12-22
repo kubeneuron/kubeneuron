@@ -161,6 +161,15 @@ kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE
 4. After the script succeeds, check for other installations with
    `kubectl get kubeneurons`. Keep the operator while another installation uses it.
 
+   If the operator Deployment has no `affinity` and none of the remaining
+   installations has `spec.controller.allowGPUNodes: true`, the uninstall
+   says so and names them: the operator can then stay on a GPU node. If
+   the uninstall could not check this, it prints two commands to check
+   with. To apply the operator with its `affinity`, run install.sh for
+   one of the remaining installations, with its `--name` and, where the
+   uninstall names a namespace for it, its `--namespace`. The uninstall
+   itself does not change the operator Deployment.
+
    **Release manifest.** If you want to keep data, do not run
    `kubectl delete -f <install manifest>`. It deletes the KubeNeuron CRDs and
    every KubeNeuron custom resource cluster-wide, and deletes the
