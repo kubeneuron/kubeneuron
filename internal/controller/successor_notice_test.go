@@ -354,6 +354,79 @@ func TestKeptSuccessorNoticeSettledFirstIsDropped(t *testing.T) {
 	}
 }
 
+// A copy of the notice that still waits in a channel's queue is held against
+// the record as it is when the channel sends: no sweep has to come first, and
+// it is no matter that another channel took the notice before.
+func TestQueuedKeptSuccessorNoticeIsNotSentOnceSettled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		settle, taken bool
+	}{
+		"settled": {true, false}, "settled after another channel took it": {true, true},
+		"not settled": {false, false}, "not settled, another channel took it": {false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newSuccessorPlatform()
+			c, st, slow := successorFixture(t, recoverymode.Automatic, p, "")
+			fast := &recordingNotifier{}
+			first, second := notify.NewAsync(fast, c.log), notify.NewAsync(slow, c.log)
+			first.Channel, second.Channel = "slack", "webhook"
+			c.notifier = notify.Multi{first, second}
+			p.removeOutside("n1", false)
+			inc := keptIncident(types.StateResolved, cloud.SuccessorRequested, "", "")
+			if err := st.CreateIncident(t.Context(), inc); err != nil {
+				t.Fatal(err)
+			}
+			c.sweepSuccessors(t.Context())
+			c.sweepSuccessorNotices(t.Context())
+			if tc.taken {
+				drainQueue(t, first, fast)
+			}
+			if s := mustIncident(t, st, inc.ID).Successor; s.Outcome != types.SuccessorHandedOver || s.NoticePending() == tc.taken {
+				t.Fatalf("successor %+v", s)
+			}
+			if tc.settle {
+				if _, _, err := c.ResolveSettledCloudOperation(t.Context(), inc.ID, "bob", "removed the extra machine", 0, "settle"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			drainQueue(t, second, slow)
+			if sent := successorKept(slow, inc.ID); (len(sent) == 0) != tc.settle {
+				t.Fatalf("sent %+v%s", sent, dump(trail(t, st, inc.ID)))
+			}
+		})
+	}
+}
+
+// The notice speaks of its own replacement: one that is no longer on the
+// incident, or that another took the place of, has nothing left to say.
+func TestKeptSuccessorNoticeIsAboutItsOwnReplacement(t *testing.T) {
+	c, st, _ := successorFixture(t, recoverymode.Automatic, newSuccessorPlatform(), "")
+	kept := keptIncident(types.StateResolved, cloud.SuccessorRequested, "", "")
+	kept.Successor.Outcome = types.SuccessorHandedOver
+	gone := keptIncident(types.StateResolved, cloud.SuccessorRequested, "", "")
+	gone.ID, gone.Successor = "inc-gone", nil
+	for _, inc := range []*types.Incident{kept, gone} {
+		if err := st.CreateIncident(t.Context(), inc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		id, operation string
+		want          bool
+	}{
+		"its own": {kept.ID, kept.Successor.Operation, false},
+		"another": {kept.ID, kept.Successor.Operation + "-next", true},
+		"none":    {gone.ID, kept.Successor.Operation, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := c.noticeDropped(t.Context(), notify.EventSuccessorKept, tc.id, tc.operation, "")
+			if err != nil || got != tc.want {
+				t.Fatalf("dropped %v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
 // The settlement command a notice ends with works on an incident that
 // expired or was superseded: it settles the operation and keeps the state.
 func TestSettlementOfAKeptSuccessorOnAnEndedIncident(t *testing.T) {

@@ -225,11 +225,11 @@ func (c *Controller) sendOperationNotice(ctx context.Context, inc *types.Inciden
 				"incident", inc.ID, "operation", operation)
 		}
 	}
-	id := inc.ID
+	id, pool := inc.ID, inc.Successor.Pool
 	var once sync.Once
 	return notify.NotifyReported(ctx, c.notifier, notify.NotifyEvent{
 		Kind: kind, Incident: inc, Message: message,
-		Dropped: func(ctx context.Context) (bool, error) { return c.noticeDropped(ctx, id, operation) },
+		Dropped: func(ctx context.Context) (bool, error) { return c.noticeDropped(ctx, kind, id, operation, pool) },
 		Delivered: func(channel string) {
 			once.Do(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -244,16 +244,35 @@ func (c *Controller) sendOperationNotice(ctx context.Context, inc *types.Inciden
 	})
 }
 
-// noticeDropped reports whether operation's notice was dropped since it was
-// queued. That another channel took it is no reason to keep it from this one.
-func (c *Controller) noticeDropped(ctx context.Context, id, operation string) (bool, error) {
+// noticeDropped reports whether operation's queued notice is not true any
+// more. Each channel asks right before it sends, so the answer is read from
+// the store then: a notice that another channel took is not waiting any more,
+// and nothing else would mark it.
+func (c *Controller) noticeDropped(ctx context.Context, kind notify.EventKind, id, operation, pool string) (bool, error) {
+	if kind == notify.EventSuccessorKept {
+		inc, err := c.store.GetIncident(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		s := inc.Successor
+		return s == nil || s.Operation != operation || s.Outcome != types.SuccessorHandedOver, nil
+	}
 	rows, err := c.store.AuditTrail(ctx, id)
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(rows, func(e *types.AuditEntry) bool {
-		return e.Action == successorNoticeDroppedAction && e.Params["operation"] == operation
-	}), nil
+	reported := false
+	for _, e := range rows {
+		switch about := e.Params["operation"]; {
+		case about == operation && e.Action == successorNoticeDroppedAction:
+			return true, nil
+		case about == operation && e.Action == poolSizeNotSetAction:
+			reported = true
+		case reported && e.Action == poolSizeSetAction && e.Params["pool"] == pool:
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // endSuccessorNotice records that operation's notice is no longer waiting.

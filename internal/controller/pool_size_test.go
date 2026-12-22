@@ -1536,24 +1536,99 @@ func TestQueuedNoticeOfARecordedSizeIsNotSent(t *testing.T) {
 			if got := auditHas(trail(t, st, id), successorNoticeDroppedAction, "the pool's size was recorded since"); got != recorded {
 				t.Fatalf("notice dropped: %v%s", got, dump(trail(t, st, id)))
 			}
-			if other, err := c.noticeDropped(t.Context(), id, "inc-1-a1"); err != nil || other {
+			if other, err := c.noticeDropped(t.Context(), notify.EventPoolSizeNotRecorded, id, "inc-1-a1", "train"); err != nil || other {
 				t.Fatalf("the notice of the next attempt counts as dropped: %v, %v", other, err)
 			}
-			// The worker takes the queue in order, so the first notice was
-			// looked at once this one is out.
-			if err := queue.Notify(t.Context(), notify.NotifyEvent{Kind: notify.EventResolved, Message: "the last one"}); err != nil {
-				t.Fatal(err)
-			}
-			queue.Start(t.Context())
-			for end := time.Now().Add(10 * time.Second); !taken.hasMessage("the last one"); time.Sleep(time.Millisecond) {
-				if time.Now().After(end) {
-					t.Fatal("the queue did not drain")
-				}
-			}
+			drainQueue(t, queue, taken)
 			if sent := sizeNotices(taken); (len(sent) == 0) != recorded {
 				t.Fatalf("sent %+v", sent)
 			}
 		})
+	}
+}
+
+// drainQueue starts queue's worker and waits until it looked at every notice
+// queued so far. The worker takes them in order, so that is so once one more
+// is out.
+func drainQueue(t *testing.T, queue *notify.Async, taken *recordingNotifier) {
+	t.Helper()
+	if err := queue.Notify(t.Context(), notify.NotifyEvent{Kind: notify.EventResolved, Message: "the last one"}); err != nil {
+		t.Fatal(err)
+	}
+	queue.Start(t.Context())
+	for end := time.Now().Add(10 * time.Second); !taken.hasMessage("the last one"); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the queue did not drain")
+		}
+	}
+}
+
+// The first channel takes the notice, so it does not wait any more. A slower
+// channel still sends its copy, unless a later attempt had the size of the
+// same pool recorded before that.
+func TestSecondChannelLooksForALaterRecordedSize(t *testing.T) {
+	for name, tc := range map[string]struct {
+		later string // the pool of the attempt whose size is recorded since
+		sends int
+	}{"recorded since": {"train", 0}, "another pool recorded since": {"other", 1}, "nothing recorded since": {"", 1}} {
+		t.Run(name, func(t *testing.T) {
+			p := newSizedPlatform()
+			p.unclear = "it is not known"
+			c, st, fast := sizedFixture(t, p, "")
+			slow := &recordingNotifier{}
+			first, second := notify.NewAsync(fast, c.log), notify.NewAsync(slow, c.log)
+			first.Channel, second.Channel = "slack", "webhook"
+			c.notifier = notify.Multi{first, second}
+			id := sizeOpen(t, st, p, "inc-1", "n2", time.Minute).ID
+			sweepSizes(c, 1)
+			drainQueue(t, first, fast)
+			if s := mustIncident(t, st, id).Successor; s.NoticePending() || len(sizeNotices(fast)) != 1 {
+				t.Fatalf("the first channel did not take the notice: %+v, sent %+v", s, sizeNotices(fast))
+			}
+			if tc.later != "" {
+				p.change(func() { p.unclear = "" })
+				nextAttempt(t, c, st, id, "inc-1-a1", func(s *types.SuccessorRecord) {
+					s.Outcome, s.Pool = types.SuccessorReplaced, tc.later
+					s.PoolSize = &types.PoolSizeRecord{State: types.PoolSizePending}
+				})
+				c.sweepPoolSizes(t.Context())
+				c.sweepPoolSizes(t.Context())
+				if s := mustIncident(t, st, id).Successor; s.PoolSize.State != types.PoolSizeSet {
+					t.Fatalf("the later size is not recorded: %+v", s.PoolSize)
+				}
+			}
+			if auditHas(trail(t, st, id), successorNoticeDroppedAction, "") {
+				t.Fatalf("a notice that was sent has a row that it was dropped%s", dump(trail(t, st, id)))
+			}
+			drainQueue(t, second, slow)
+			if sent := sizeNotices(slow); len(sent) != tc.sends {
+				t.Fatalf("the second channel sent %+v, want %d", sent, tc.sends)
+			}
+		})
+	}
+}
+
+// A size recorded before the attempt a notice is about says nothing against
+// that notice.
+func TestQueuedNoticeAfterAnEarlierRecordedSizeIsSent(t *testing.T) {
+	p := newSizedPlatform()
+	c, st, taken := sizedFixture(t, p, "")
+	queue := notify.NewAsync(taken, c.log)
+	c.notifier = queue
+	id := sizeOpen(t, st, p, "inc-1", "n2", time.Minute).ID
+	sweepSizes(c, 2)
+	if s := mustIncident(t, st, id).Successor; s.PoolSize.State != types.PoolSizeSet {
+		t.Fatalf("the first size is not recorded: %+v", s.PoolSize)
+	}
+	p.change(func() { p.unclear = "it is not known" })
+	nextAttempt(t, c, st, id, "inc-1-a1", func(s *types.SuccessorRecord) {
+		s.Outcome = types.SuccessorReplaced
+		s.PoolSize = &types.PoolSizeRecord{State: types.PoolSizePending}
+	})
+	sweepSizes(c, 2)
+	drainQueue(t, queue, taken)
+	if sent := sizeNotices(taken); len(sent) != 1 {
+		t.Fatalf("sent %+v, want the notice of the second attempt", sent)
 	}
 }
 

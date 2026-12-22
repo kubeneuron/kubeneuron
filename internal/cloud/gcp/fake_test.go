@@ -65,6 +65,7 @@ type fakeGKE struct {
 	// clusterErr, groupErr and membersErr fail those reads; instanceErrs fail the
 	// next reads of an instance, one each, in order.
 	clusterErr, groupErr, membersErr error
+	membersErrIn                     string // the zone whose list cannot be read
 	// opsErr fails the lists of operations, operationErr the read of one.
 	// atOps runs before each list with its number, from 1: what changes
 	// there, the reads after the list see.
@@ -181,6 +182,9 @@ func (f *fakeGKE) Group(_ context.Context, ref groupRef) (group, error) {
 func (f *fakeGKE) Members(_ context.Context, ref groupRef) ([]member, error) {
 	if f.membersErr != nil {
 		return nil, f.membersErr
+	}
+	if f.membersErrIn == ref.zone {
+		return nil, errors.New("backend error")
 	}
 	g, err := f.group(ref)
 	if err != nil {

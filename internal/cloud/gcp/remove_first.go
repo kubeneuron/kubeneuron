@@ -266,7 +266,7 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 	if err != nil {
 		return plan, fmt.Errorf("gcp: listing instance group %s: %w", g.name, err)
 	}
-	sizes, _, err := p.zoneSizes(ctx, pl)
+	sizes, stable, err := p.zoneSizes(ctx, pl)
 	if err != nil {
 		return plan, err
 	}
@@ -303,6 +303,9 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 	case present:
 		// The zone at one below can be the plan's own delete, accepted and not
 		// yet shown on the member, or a change by someone else.
+		missing := func(in groupRef, listed int) error {
+			return refuse("node pool %s changed before the delete (zones at %s, planned %d each, and %s has %d members with instance %s still there)", pl.Name, joinSizes(sizes), before, in.name, listed, old.name)
+		}
 		for i, n := range sizes {
 			if n != int32(before) && (i != zone || n != int32(before)-1) {
 				return plan, refuse("node pool %s changed before the delete (zones at %s, planned %d each)", pl.Name, joinSizes(sizes), before)
@@ -314,7 +317,7 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 		// listed this waits for the group to show which one goes.
 		if sizes[zone] != int32(before) {
 			if int64(len(members)) < before {
-				return plan, refuse("node pool %s changed before the delete (zones at %s, planned %d each, and %s has %d members with instance %s still there)", pl.Name, joinSizes(sizes), before, g.name, len(members), old.name)
+				return plan, missing(g, len(members))
 			}
 			return plan, nil
 		}
@@ -322,6 +325,26 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 		// the pool can have become a short one since the plan.
 		if p.belowRecorded(pl, int32(before)) != nil {
 			return plan, refuse("node pool %s changed before the delete (zones at %d each, %d on record with GKE)", pl.Name, before, pl.InitialNodeCount)
+		}
+		// The sizes are what the zones are set to, not what they have: a zone
+		// that lists fewer members is short already. One that still changes, or
+		// lists more, is waited for: the change can be the plan's own delete,
+		// or another member on its way out.
+		full := stable
+		for i, gr := range pl.Groups {
+			listed := members
+			if i != zone {
+				if listed, err = p.api.Members(ctx, gr); err != nil {
+					return plan, fmt.Errorf("gcp: listing instance group %s: %w", gr.name, err)
+				}
+			}
+			if int64(len(listed)) < before {
+				return plan, missing(gr, len(listed))
+			}
+			full = full && int64(len(listed)) == before
+		}
+		if !full {
+			return plan, nil
 		}
 		// A delete resent after a lost answer has the same request ID, so
 		// Compute Engine runs it once.

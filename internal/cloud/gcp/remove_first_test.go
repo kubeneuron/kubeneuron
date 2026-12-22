@@ -5,6 +5,7 @@ package gcp
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -383,6 +384,87 @@ func TestRemoveFirstSendsNoDeleteIntoAShortZone(t *testing.T) {
 				t.Fatalf("%q, %v, calls %q, target %d, want a hand-over and no delete", next.Phase, err, f.calls, g.target)
 			}
 		})
+	}
+}
+
+// The size a zone is set to is not what it has: a machine that is missing
+// from a list leaves the pool short whatever the size says. No delete is sent
+// then, first or after a wait, in whichever zone it is.
+func TestRemoveFirstSendsNoDeleteWhenAMachineIsMissing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		zones  []string
+		in     int  // the zone that lists one fewer
+		stable bool // what its group says of itself
+		waited bool // the zone was one below its plan before
+	}{
+		"changing":               {[]string{testZone}, 0, false, false},
+		"settled":                {[]string{testZone}, 0, true, false},
+		"after a wait":           {[]string{testZone}, 0, false, true},
+		"after a wait, settled":  {[]string{testZone}, 0, true, true},
+		"in another zone":        {[]string{testZone, "us-central1-b"}, 1, true, false},
+		"changing, another zone": {[]string{testZone, "us-central1-b"}, 1, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3, tc.zones...)
+			plan := step(t, f, planRemoveFirst(t, f), cloud.RemoveFirstDeleting)
+			g := f.groups[tc.in]
+			if tc.waited {
+				g.target = 2
+				plan = step(t, f, plan, cloud.RemoveFirstDeleting)
+				g.target = 3
+			}
+			g.members, g.stable = g.members[:2], tc.stable
+			p, plan := restarted(t, f, plan)
+			next, err := p.ContinueRemoveFirst(t.Context(), plan)
+			if !errors.Is(err, cloud.ErrNeedsOperator) || !strings.Contains(err.Error(), g.ref.name+" has 2 members with instance "+testName(testZone, 1)+" still there") ||
+				strings.Contains(err.Error(), "gcloud") || next.Phase != cloud.RemoveFirstDeleting || len(f.calls) != 0 {
+				t.Fatalf("%q, %v, calls %q, want a hand-over and no delete", next.Phase, err, f.calls)
+			}
+		})
+	}
+}
+
+// With every machine listed and a zone that still changes, or lists one more,
+// nothing is sent and nothing is handed over: the delete goes out, once, when
+// the zone has settled.
+func TestRemoveFirstWaitsForASettledPoolBeforeTheDelete(t *testing.T) {
+	for name, change := range map[string]func(*fakeGroup){
+		"still changing": func(g *fakeGroup) { g.stable = false },
+		"one more listed": func(g *fakeGroup) {
+			g.members = append(g.members, member{Name: "gke-training-gpu-extra", Action: "DELETING"})
+		},
+	} {
+		for zone := range 2 {
+			t.Run(fmt.Sprintf("%s, zone %d", name, zone), func(t *testing.T) {
+				f := newFakeGKE(3, testZone, "us-central1-b")
+				plan := step(t, f, planRemoveFirst(t, f), cloud.RemoveFirstDeleting)
+				g := f.groups[zone]
+				members := slices.Clone(g.members)
+				change(g)
+				plan = step(t, f, plan, cloud.RemoveFirstDeleting)
+				if len(f.calls) != 0 {
+					t.Fatalf("a delete into a pool that still changes: %q", f.calls)
+				}
+				g.members, g.stable = members, true
+				plan = step(t, f, plan, cloud.RemoveFirstDeleting)
+				plan = resize(t, f, plan)
+				step(t, f, plan, cloud.RemoveFirstDone)
+				if !slices.Equal(f.calls, []string{"delete " + testZone + " " + testName(testZone, 1), "setSize gpu 3"}) {
+					t.Fatalf("calls %q", f.calls)
+				}
+			})
+		}
+	}
+}
+
+// A list that cannot be read is no evidence: nothing is sent.
+func TestRemoveFirstSendsNoDeleteWithoutEveryList(t *testing.T) {
+	f := newFakeGKE(3, testZone, "us-central1-b")
+	plan := step(t, f, planRemoveFirst(t, f), cloud.RemoveFirstDeleting)
+	f.membersErrIn = "us-central1-b"
+	next, err := testProvider(f).ContinueRemoveFirst(t.Context(), plan)
+	if err == nil || errors.Is(err, cloud.ErrNeedsOperator) || next.Phase != cloud.RemoveFirstDeleting || len(f.calls) != 0 {
+		t.Fatalf("%q, %v, calls %q, want an error to try again after and no delete", next.Phase, err, f.calls)
 	}
 }
 
