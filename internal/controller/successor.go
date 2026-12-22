@@ -379,6 +379,9 @@ func successorApprovalNote(inc *types.Incident) string {
 	return fmt.Sprintf("This step creates one temporary additional node in %s. The cloud provider bills it until the old node is deleted.", pool)
 }
 
+// planningReplacement is the action of a failed add-first plan.
+const planningReplacement = "planning the replacement"
+
 // planSuccessor records this attempt's operation and the provider's plan for
 // it. Planning reads the pool and changes nothing in the cloud.
 func (c *Controller) planSuccessor(ctx context.Context, inc *types.Incident) error {
@@ -417,7 +420,7 @@ func (c *Controller) planSuccessor(ctx context.Context, inc *types.Incident) err
 	}
 	planned, err := plat.PrepareSuccessor(ctx, pin, request)
 	if err != nil {
-		return c.cloudMutationFailure(inc.ID, "planning the replacement", err)
+		return c.cloudMutationFailure(inc.ID, planningReplacement, err)
 	}
 	if planned.Phase != cloud.SuccessorPlanned || planned.Operation != successorOperation(inc) || planned.Instance != pin.InstanceID {
 		return fmt.Errorf("the provider returned phase %q for operation %q when asked to plan", planned.Phase, planned.Operation)

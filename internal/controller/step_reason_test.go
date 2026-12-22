@@ -6,13 +6,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"google.golang.org/api/googleapi"
+
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/stepfailure"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
@@ -259,6 +264,25 @@ func TestStepReasonOfAWait(t *testing.T) {
 	requireWaitOnlyInDetail(t, err, "inc-1")
 }
 
+// pastDeadline is a context whose deadline passes when expire is called.
+type pastDeadline struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c *pastDeadline) expire() { close(c.done) }
+
+func (c *pastDeadline) Done() <-chan struct{} { return c.done }
+
+func (c *pastDeadline) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // atPreparePlatform runs at before each call for a successor and answers with
 // its error.
 type atPreparePlatform struct {
@@ -346,6 +370,37 @@ func TestStepReasonOfAnAddFirstWait(t *testing.T) {
 			}
 			if got := mustIncident(t, st, next.ID); got.Successor != nil {
 				t.Errorf("recorded during the wait: %+v", got.Successor)
+			}
+		})
+	}
+
+	// The deadline of a step passes during the second plan. A call that names
+	// what it did not finish keeps its reason; one that only ran out of time
+	// does not.
+	const listing = "gcp: listing GKE operations failed"
+	timedOut := "planning the replacement: " + listing + ": " + stepfailure.Timeout + cloudLogHint
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"past the deadline":                     {fmt.Errorf("list nodes: %w", context.DeadlineExceeded), want},
+		"past the deadline of a named read":     {&mutation.Failure{Reason: listing, Cause: context.DeadlineExceeded}, timedOut},
+		"with a named read the cloud timed out": {&mutation.Failure{Reason: listing, Cause: &googleapi.Error{Code: http.StatusGatewayTimeout}}, timedOut},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _, p, next := start(t, false)
+			ctx := &pastDeadline{Context: t.Context(), done: make(chan struct{})}
+			plans := 0
+			p.at = func() error {
+				if plans++; plans < 2 {
+					return nil
+				}
+				ctx.expire()
+				return tc.err
+			}
+			err := c.awaitSuccessor(ctx, next, "platform.replace_node")
+			if got := stepFailureDetail(err); got != tc.want || plans != 2 {
+				t.Fatalf("detail %q of %v after %d plans, want %q", got, err, plans, tc.want)
 			}
 		})
 	}
