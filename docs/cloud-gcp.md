@@ -464,7 +464,7 @@ After checking the outcome, record what you found:
 kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you found>"
 ```
 
-Until you record the outcome, KubeNeuron holds a new remove-first replacement in that pool before its node is cordoned: the incident gets a `recovery-unavailable` entry and one notification that say `node pool <pool> waits for an operator after incident <id>` and name this command, and `kubeneuronctl status` lists the pool. A plain `kubeneuronctl resolve <id>` closes the incident and does not end the hold. After you record the outcome, the held incident continues by itself. When the pool comes to wait for an operator only after a replacement has cordoned or drained its node, the `ReplaceNode` step of that replacement fails at once with an error that says the same. With the shipped playbook, that incident stays open for an operator with its node cordoned, and nothing starts the refused repair again by itself: after you record the outcome, resolve the refused incident, and the next fault signal or `kubeneuronctl remediate <node> --class <class>` opens a new one. Set the pool back to its size before you record the outcome. On a GKE node pool of fixed size in one zone, a repair that starts while the pool is still one node short takes the size it reads then as the pool's size: it removes one instance and sets the pool back to that smaller size. Its audit entries, `planned operation <op>: delete the instance, then set node pool <pool> back to its size` and then `remove-first-restored`, do not name the size, and nothing refers to the earlier hand-over. A pool in several zones with one zone short is not touched: the plan is refused with a message that begins `node pool <pool> has zones of different sizes`.
+Until you record the outcome, KubeNeuron holds a new remove-first replacement in that pool before its node is cordoned: the incident gets a `recovery-unavailable` entry and one notification that say `node pool <pool> waits for an operator after incident <id>` and name this command, and `kubeneuronctl status` lists the pool. A plain `kubeneuronctl resolve <id>` closes the incident and does not end the hold. After you record the outcome, the held incident continues by itself. When the pool comes to wait for an operator only after a replacement has cordoned or drained its node, the `ReplaceNode` step of that replacement fails at once with an error that says the same. With the shipped playbook, that incident stays open for an operator with its node cordoned, and nothing starts the refused repair again by itself: after you record the outcome, resolve the refused incident, and the next fault signal or `kubeneuronctl remediate <node> --class <class>` opens a new one. Set the pool back to its size before you record the outcome. On a GKE node pool of fixed size in one zone, a repair that starts while the pool is still one node short is refused when the pool then has fewer nodes than GKE has on record, or when GKE has no count on record. When the pool has at least the count on record and the other checks of the plan pass, the repair takes the size it reads then as the pool's size: it removes one instance and sets the pool back to that smaller size. The next section describes these checks. A pool in several zones with one zone short is not touched: the plan is refused with a message that begins `node pool <pool> has zones of different sizes`.
 
 ### The node count GKE has on record
 
@@ -538,11 +538,14 @@ unless it is a GKE operation that still runs when KubeNeuron lists the
 operations for the last time; the same holds for the cluster autoscaler turned
 on in that time. After the write KubeNeuron reads the pool once more. The size
 counts as recorded only when GKE shows both the pool at the size KubeNeuron
-sent and that size on record. When the pool is then set to another size than
-the one KubeNeuron sent, is under the cluster autoscaler, or has the size sent
-while GKE has a smaller count on record, a notice says so and asks you to check
-the pool; when KubeNeuron's write is the one that stays, nothing says so. When
-the pool cannot be read back, is still changing, GKE shows no size, or GKE
+sent and that size on record. When GKE then has a count on record that is not
+above the pool's size, and the pool's size or that count is not the size
+KubeNeuron sent, or when the pool is under the cluster autoscaler, a notice
+says so and asks you to check the pool; when KubeNeuron's write is the one that
+stays, nothing says so. When the pool then has another size than the one
+KubeNeuron sent and GKE has a larger count on record or none, the notice says
+that the size was not recorded. When the pool cannot be read back or is still
+changing, or when the pool still has the size sent and GKE shows no size or
 still shows the larger count on record a minute after the write, the notice
 says that the pool's size could not be confirmed with GKE: the write may have
 arrived. If the controller stops between recording the write and sending it,
@@ -551,15 +554,23 @@ KubeNeuron sent GKE a size when nothing was sent.
 
 When the size is not recorded, KubeNeuron sends one notice of the kind
 `pool_size_not_recorded` and writes one audit entry
-(`successor-size-not-recorded`). The notice says why, says that until GKE has
-the size on record KubeNeuron may refuse to replace a node of this pool by
-removing it first, and, where one is known, prints the command that records the
-size the pool has now; it names no machine. For a pool under the cluster
-autoscaler, and for a pool that no longer exists after a write, there is the
-audit entry and no notice. GKE's own error text is only in the controller log.
-`kubeneuronctl incidents show` and the panel have a `pool size` line:
-`being recorded with GKE`, `recorded with GKE: <N> nodes per zone`,
-`not recorded with GKE: <why>`, `could not be confirmed with GKE: <why>`, or
+(`successor-size-not-recorded`). The notice says why and names no machine. When
+the size was not recorded or could not be confirmed, the notice also says that
+until GKE has the size on record KubeNeuron may refuse to replace a node of
+this pool by removing it first, and, where one is known, prints the command
+that records the size the pool has now. After a write that counts as sent and
+that GKE did not refuse, the notice is another one in two cases: GKE has a
+count on record that is not above the pool's size, and the pool's size or that
+count is not the size KubeNeuron sent; or the pool is now under the cluster
+autoscaler. That notice says instead that something else may have changed the
+pool at about the same time and asks you to check that the pool has the size,
+or the settings, you want; it prints no command. For a pool that is under the
+cluster autoscaler when no such write was sent, and for a pool that no longer
+exists after such a write, there is the audit entry and no notice. GKE's own
+error text is only in the controller log. `kubeneuronctl incidents show` and
+the panel have a `pool size` line: `being recorded with GKE`,
+`recorded with GKE: <N> nodes per zone`, `not recorded with GKE: <why>`,
+`could not be confirmed with GKE: <why>`, or
 `not recorded: the pool is under the cluster autoscaler, which owns its size`.
 See [Notification delivery](operations.md#notification-delivery) for how the
 notice is sent.
@@ -598,10 +609,11 @@ What the read shows decides what follows:
   replacement to an operator at once. The hand-over says
   `KubeNeuron could not safely restore the size of pool <pool>.`, or that it
   did not set the size back because the pool is now autoscaled or its zones
-  changed; it asks to check the original machine and the size of the pool and
-  gives the settlement command. It does not say that the pool changed before
-  the delete: that reason, with the numbers, is in the controller log only,
-  where it can name an instance and an instance group.
+  changed; it asks to check the original machine and the size of the pool (for
+  a pool that is now autoscaled, only the size of the pool) and gives the
+  settlement command. It does not say that the pool changed before the delete:
+  that reason, with the numbers, is in the controller log only, where it can
+  name an instance and an instance group.
 - No zone lists fewer, but a zone is still changing, lists more machines than
   planned or lists another machine than a planned one, or another GKE operation
   runs on the pool: KubeNeuron sends no delete and reads the whole pool again
