@@ -339,5 +339,12 @@ func (p *Platform) FinishSuccessorReplacement(ctx context.Context, s cloud.Succe
 	if observed != addfirst.Settled {
 		return fmt.Errorf("successor operation %s: the pool does not show instance %s gone", s.Operation, s.Instance)
 	}
-	return provider.ReplaceWithSuccessor(ctx, s)
+	// A provider that clears a marker must preserve the close-only
+	// request across its final read even if membership changes.
+	if finisher, ok := provider.(interface {
+		FinishSuccessorReplacement(context.Context, cloud.Successor) error
+	}); ok {
+		return finisher.FinishSuccessorReplacement(ctx, s)
+	}
+	return nil
 }

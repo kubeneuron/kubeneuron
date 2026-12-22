@@ -406,6 +406,12 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 	return nil
 }
 
+// FinishSuccessorReplacement can only clear the tag. A fresh read that
+// shows the original machine again must never start a new delete.
+func (p *Provider) FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) error {
+	return p.closeSuccessor(ctx, s, false)
+}
+
 // closeSuccessor drops the operation's tag once the pool is back to its size.
 // A pool still a node larger is never shrunk here: AKS would choose which
 // machine goes.
@@ -423,6 +429,9 @@ func (p *Provider) closeSuccessor(ctx context.Context, s cloud.Successor, releas
 	step := finishReplacement
 	if releasing {
 		step = finishRelease
+	} else if _, present := pl.Tags[successorTag]; !present {
+		// A previous clear can have succeeded without a reply.
+		return addPlan(s).checkWrite(observedReplacement, pl, members)
 	}
 	if err := addPlan(s).checkWrite(step, pl, members); err != nil {
 		return err

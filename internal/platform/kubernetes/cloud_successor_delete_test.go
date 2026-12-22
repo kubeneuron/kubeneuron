@@ -123,12 +123,8 @@ func TestSuccessorDeleteIsReadAndClosedFromThePool(t *testing.T) {
 			t.Fatalf("observed %q, %v; want %q", got, err, observed)
 		}
 		err := p.FinishSuccessorReplacement(ctx, createdSuccessor())
-		want := 0
-		if observed == addfirst.Settled {
-			want = 1
-		}
-		if (err == nil) != (want == 1) || rec.replaced != want {
-			t.Fatalf("pool %q: closing err=%v, provider asked %d times, want %d", observed, err, rec.replaced, want)
+		if (err == nil) != (observed == addfirst.Settled) || rec.replaced != 0 {
+			t.Fatalf("pool %q: closing err=%v, sent %d replacements while closing, want zero", observed, err, rec.replaced)
 		}
 	}
 }

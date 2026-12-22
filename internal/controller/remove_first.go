@@ -592,7 +592,15 @@ func (c *Controller) awaitDeletedTarget(ctx context.Context, inc *types.Incident
 	for {
 		state, err := c.observeDeleteTarget(ctx, rec)
 		if err == nil && state == removefirst.Deleted {
-			return c.endRemoveFirst(ctx, inc, types.RemoveFirstDeleteConfirmed, "")
+			// The provider left any replacement tag for this step. As on
+			// restart, saving an operator handover can itself succeed.
+			if err := c.settleDeletedTarget(ctx, inc); err != nil {
+				return err
+			}
+			if inc.RemoveFirst.Outcome != types.RemoveFirstDeleteConfirmed {
+				return cloud.ErrNeedsOperator
+			}
+			return nil
 		}
 		if err == nil && state == removefirst.ListedDeallocate {
 			return errors.New(strings.TrimSuffix(aksStillListed, "."))
