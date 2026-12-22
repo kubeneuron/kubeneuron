@@ -452,6 +452,8 @@ case " $* " in
 " wait "*) ;;
 " get kubeneuron "*" -o name ") echo "kubeneuron.kubeneuron.io/$3" ;;
 " get namespaces -o "*) refused namespaces; cat "$s/namespaces" ;;
+# The installation this run updates, in the run's own namespace.
+" get kubeneuron kubeneuron --ignore-not-found -o jsonpath={.spec.namespace} ") cat "$s/own-namespace" ;;
 *"{.spec.namespace}"*) refused cr-namespaces; cat "$s/cr-namespaces" ;;
 *"{.spec.observability.collector.dcgmExporter.serviceName}"*) refused cr-services; cat "$s/cr-services" ;;
 *"{.spec.observability.collector.dcgmExporter.namespace}"*) refused cr-dcgm-namespaces; cat "$s/cr-dcgm-namespaces" ;;
@@ -475,6 +477,7 @@ install_with() {
 	shift
 	rm -f "$NS_STATE/applied" "$NS_STATE/patches" "$NS_STATE/rolebindings" "$NS_STATE/policy"
 	printf '%s\n' "$previous" >"$NS_STATE/previous-args"
+	printf '%s' "${2:-kube-neuron}" >"$NS_STATE/own-namespace" # $1 is --namespace, if given
 	if PATH="$tmp/bin:$PATH" bash deploy/install.sh --manifest "$tmp/manifest.yaml" "$@" >"$tmp/install.out" 2>"$tmp/install.err"; then
 		echo "the installer went on past the secrets the mock refuses" >&2
 		exit 1

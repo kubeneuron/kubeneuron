@@ -18,6 +18,11 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+# The calls that change the cluster, a line each.
+case " $* " in
+*" --dry-run="*|*" --local "*) ;;
+*" apply "*|*" create "*|*" replace "*|*" patch "*|*" annotate "*|*" label "*|*" delete "*) printf '%s\n' "${*//$'\n'/ }" >>"$T/writes" ;;
+esac
 case " $* " in
 *" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
 # ALLOWED: spec.controller.allowGPUNodes of the installation kubeneuron, which
@@ -34,6 +39,11 @@ case " $* " in
 *" get kubeneurons -o jsonpath="*) printf '%s' "${LISTED:-${ALLOWED:-}}" ;;
 *" get kubeneuron kubeneuron --ignore-not-found -o jsonpath={.spec.controller.allowGPUNodes} "*) printf '%s' "${ALLOWED:-}" ;;
 *" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${ALLOWED:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
+# INSTALLED_NS: the namespace of the installation kubeneuron, as install.sh
+# compares it with its own; INSTALLED_NS_RC fails the read.
+*" get kubeneuron kubeneuron --ignore-not-found -o jsonpath={.spec.namespace} "*)
+	[[ ${INSTALLED_NS_RC:-0} == 0 ]] || exit "$INSTALLED_NS_RC"
+	printf '%s' "${INSTALLED_NS:-}" ;;
 # The existing installation's node-level actions and host tooling, as
 # true|{"binDir":...}; EXISTING_SPEC_RC fails the read.
 *" get kubeneuron.kubeneuron.io/kubeneuron -o jsonpath={.spec.safety.nodeLevelActions}|{.spec.agent.hostTooling} "*)
@@ -174,8 +184,8 @@ urlquery() {
 export -f urlquery
 
 install() { # $@ = flags; the environment sets the cluster
-	rm -f "$tmp/applied.yaml" "$tmp/patches"
-	touch "$tmp/applied.yaml" "$tmp/patches"
+	rm -f "$tmp/applied.yaml" "$tmp/patches" "$tmp/writes"
+	touch "$tmp/applied.yaml" "$tmp/patches" "$tmp/writes"
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh "$@" >"$tmp/out" 2>&1
 }
 fail() { echo "$1" >&2; cat "$tmp/out" >&2; exit 1; }
@@ -196,6 +206,34 @@ for label in "${gpu_labels[@]}"; do
 		fail "no advice for a cluster where every node has a GPU ($label)"
 	[[ ! -s $tmp/applied.yaml ]] || fail "the installer applied objects before it stopped ($label)"
 done
+
+# An existing installation is updated only in its own namespace: with another
+# one, given or by default, or when the read fails, the run stops before it
+# writes anything, also with --allow-gpu-nodes.
+cpu_cluster="a:kubernetes.io/os=linux"
+for flags in "" "--namespace other" "--allow-gpu-nodes"; do
+	run_ns=kube-neuron
+	[[ $flags != *other* ]] || run_ns=other
+	# shellcheck disable=SC2086 # the flags are separate words
+	if ALLOWED=false INSTALLED_NS=ml NODES=$cpu_cluster install $flags; then fail "the installer went on for an installation in another namespace ($flags)"; fi
+	grep -Fq "KubeNeuron kubeneuron is in namespace ml, not $run_ns, so this run changed nothing. To update it, run install.sh again with --namespace ml" "$tmp/out" ||
+		fail "the installer does not name the installation's namespace ($flags)"
+	[[ ! -s $tmp/writes ]] || fail "the installer wrote before it stopped for the namespace ($flags)"
+done
+if ALLOWED=false INSTALLED_NS_RC=1 NODES=$cpu_cluster install; then fail "the installer went on without the namespace of the installation"; fi
+grep -Fq "could not read KubeNeuron kubeneuron to check its namespace, so this run changed nothing." "$tmp/out" ||
+	fail "no word on the failed read of the installation's namespace"
+[[ ! -s $tmp/writes ]] || fail "the installer wrote after the failed read of the installation's namespace"
+# In the installation's own namespace, by default or given, the run updates
+# it; without that installation, it makes one in the namespace given.
+ALLOWED=false INSTALLED_NS=kube-neuron NODES=$cpu_cluster install || fail "the installer stopped for an installation in its own namespace"
+grep -q 'patch kubeneuron kubeneuron' "$tmp/writes" || fail "the installation in the default namespace is not updated"
+ALLOWED=false INSTALLED_NS=ml NODES=$cpu_cluster install --namespace ml || fail "the installer stopped for the namespace of the installation"
+grep -q 'patch kubeneuron kubeneuron' "$tmp/writes" || fail "the installation in the given namespace is not updated"
+NODES=$cpu_cluster install --namespace ml || fail "the installer stopped a new installation"
+[[ $(yq 'select(.kind == "KubeNeuron") | .spec.namespace' "$tmp/applied.yaml") == ml ]] || fail "the new installation is not in the given namespace"
+# A cluster without the KubeNeuron resource type has nothing to compare.
+NO_CRD=1 INSTALLED_NS_RC=1 NODES=$cpu_cluster install || fail "the installer read an installation without its resource type"
 
 # The label AKS puts on its GPU nodes does not count: the operator's affinity
 # does not exclude such a node, as AKS node auto-provisioning makes no node

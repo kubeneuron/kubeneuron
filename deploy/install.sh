@@ -1045,6 +1045,15 @@ gpu_nodes_advice="Add a node without a GPU, or allow GPU nodes: run install.sh a
 OPERATOR_ON_GPU_NODES=$ALLOW_GPU_NODES
 crd_kubeneurons=$(kubectl get crd kubeneurons.kubeneuron.io --ignore-not-found -o name) ||
 	die "could not check whether the KubeNeuron resource type exists, so this run changed nothing. Check that your kubectl account can read CustomResourceDefinitions and retry."
+# An installation stays in its spec.namespace, which cannot change. A re-run
+# with another --namespace, or without it, would write Secrets into the wrong
+# namespace and wait for a controller that is not there.
+if [[ -n $crd_kubeneurons ]]; then
+	installed_ns=$(kubectl get kubeneuron "$NAME" --ignore-not-found -o jsonpath='{.spec.namespace}') ||
+		die "could not read KubeNeuron $NAME to check its namespace, so this run changed nothing. Check that your kubectl account can read KubeNeuron objects and retry."
+	[[ -z $installed_ns || $installed_ns == "$NS" ]] ||
+		die "KubeNeuron $NAME is in namespace $installed_ns, not $NS, so this run changed nothing. To update it, run install.sh again with --namespace $installed_ns"
+fi
 if [[ -n $crd_kubeneurons ]] && ((ALLOW_GPU_NODES == 0)); then
 	allowing=$(kubeneurons_on_gpu_nodes) ||
 		die "could not read the KubeNeuron resources of the cluster to see whether one allows GPU nodes, so this run changed nothing. Check that your kubectl account can list KubeNeuron objects and retry."

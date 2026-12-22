@@ -587,8 +587,11 @@ grant nothing until you bind them; see
     (External endpoints and Secret references) or its lack of one. It
     updates only the component images, the operator Deployment that the
     installations share and, when you pass them, `--observability` and
-    `--allow-gpu-nodes`. `--uninstall` removes the
-    installation while retaining SQLite state and the metrics store's claim;
+    `--allow-gpu-nodes`. Pass the installation's `--namespace` on every
+    re-run. A run with another namespace, or without the flag for an
+    installation outside `kube-neuron`, stops before it changes anything and
+    names the namespace to pass. `--uninstall` removes the installation
+    while retaining SQLite state and the metrics store's claim;
     `--uninstall --delete-data` explicitly removes both after confirmation.
     Reinstall with the same name, namespace and storage settings to reuse it. See the [uninstall guide](uninstall.md) for Helm removal, data retention and node cleanup.
 
