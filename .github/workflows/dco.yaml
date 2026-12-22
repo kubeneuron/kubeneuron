@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 name: DCO
 
-# Every commit of a pull request carries its author's Signed-off-by
-# (Developer Certificate of Origin, decided m994). A separate workflow on
+# Check author sign-offs and the exception for Dependabot. A separate workflow on
 # purpose: ci.yaml skips documentation-only changes, and a documentation
 # contribution is a contribution under the project's licence too.
 on:
@@ -18,9 +17,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Every commit is signed off by its author
+      - name: Check each commit’s sign-off
         env:
+          GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bash hack/verify-dco.sh "$BASE_SHA" "$HEAD_SHA"
+        # Read the verifier from the base commit before checking the range.
+        run: |
+          git show "$BASE_SHA:hack/verify-dco.sh" > "$RUNNER_TEMP/verify-dco.sh"
+          bash "$RUNNER_TEMP/verify-dco.sh" "$BASE_SHA" "$HEAD_SHA"
