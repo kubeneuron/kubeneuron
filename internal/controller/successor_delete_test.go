@@ -593,6 +593,38 @@ func TestReleaseRefusedOnceTheOldMachineIsGoneSaysThePoolHasItsNodes(t *testing.
 	}
 }
 
+// Every hand-over that says that the successor was kept names its node, or,
+// with no name on record, says that the new machine was kept.
+func TestHandoverOfAKeptSuccessorWithoutANodeName(t *testing.T) {
+	for name, handOver := range map[string]func(*types.Incident) handover{
+		"old machine gone":         oldMachineGoneHandover,
+		"delete unconfirmed":       unconfirmedDeleteHandover,
+		"operation does not close": keptSuccessorNotClosedHandover,
+		"old machine runs": func(inc *types.Incident) handover {
+			h, _ := oldInstanceHandover(inc, oldInstanceRemains{addfirst.Running, "terminated"}, false)
+			return h
+		},
+		"old machine unread": func(inc *types.Incident) handover {
+			h, _ := oldInstanceHandover(inc, errOldInstanceUnread, true)
+			return h
+		},
+	} {
+		for _, provider := range []string{"aws:///zone/i-n1", "gce://project/zone/i-n1"} {
+			t.Run(name+"/"+provider[:3], func(t *testing.T) {
+				inc := &types.Incident{ID: "inc-7", CloudIdentity: &cloud.NodeIdentity{ProviderID: provider},
+					Successor: &types.SuccessorRecord{Successor: cloud.Successor{Pool: "train"}, Node: "n9"}}
+				inc.Target.Node = "n1"
+				named := handOver(inc).message()
+				inc.Successor.Node = ""
+				got := handOver(inc).message()
+				if want := strings.Replace(named, "The new node n9 was kept", "The new machine was kept", 1); got != want || got == named {
+					t.Fatalf("without a node name: %q\nwith one: %q", got, named)
+				}
+			})
+		}
+	}
+}
+
 // printedSettlementReleasesTheNode runs what a hand-over of an unsettled
 // successor prints: a plain resolve closes the incident but keeps the node's
 // repair, and the settlement command releases it.

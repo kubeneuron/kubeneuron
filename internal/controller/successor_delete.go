@@ -97,6 +97,16 @@ func (c *Controller) checkOldInstance(ctx context.Context, inc *types.Incident) 
 	return nil
 }
 
+// keptMachine names the successor at the start of a sentence. Without a
+// recorded node name it says only that there is a machine: its Node may not
+// have registered, or KubeNeuron may not have seen it.
+func keptMachine(rec *types.SuccessorRecord) string {
+	if rec.Node == "" {
+		return "The new machine"
+	}
+	return "The new node " + rec.Node
+}
+
 // oldInstanceHandover is the hand-over for err of a replacement that is
 // otherwise done, or false while it is to be tried again: an old machine that
 // is not terminated is left to an operator at once, one that cannot be read
@@ -108,7 +118,7 @@ func oldInstanceHandover(inc *types.Incident, err error, overdue bool) (handover
 	if left := errors.As(err, &remains); onComputeEngine(inc) && (left || errors.Is(err, errOldInstanceUnread)) {
 		what, ok := computeEngineOldMachine(inc.Target.Node, rec.Pool, remains.state, overdue)
 		return handover{
-			What:    what + fmt.Sprintf(" The new node %s was kept.", rec.Node),
+			What:    what + " " + keptMachine(rec) + " was kept.",
 			Check:   "Find the old machine with your cloud provider, and delete it if nothing needs it. Then run",
 			Command: settlementCommand(inc.ID),
 		}, ok
@@ -125,7 +135,7 @@ func oldInstanceHandover(inc *types.Incident, err error, overdue bool) (handover
 		return handover{}, false
 	}
 	return handover{
-		What:    what + fmt.Sprintf(" It may still be running and billed. The new node %s was kept.", rec.Node),
+		What:    what + " It may still be running and billed. " + keptMachine(rec) + " was kept.",
 		Check:   "Find the old machine with your cloud provider, and terminate it if nothing needs it. Then run",
 		Command: settlementCommand(inc.ID),
 	}, true
@@ -250,7 +260,7 @@ func (c *Controller) claimSuccessorDelete(ctx context.Context, inc *types.Incide
 		rec.DeleteIntentAt = &now
 	}
 	return c.saveSuccessor(ctx, inc, rec, successorDeleteIntentAction,
-		fmt.Sprintf("Deleting the old machine %s of node %s. The new node %s stays in the pool", pin.InstanceID, pin.Node, rec.Node))
+		fmt.Sprintf("Deleting the old machine %s of node %s. %s stays in the pool", pin.InstanceID, pin.Node, keptMachine(rec)))
 }
 
 // observeSuccessorDelete asks the provider how far the recorded delete got.
@@ -430,7 +440,7 @@ func aksRemovalHandover(inc *types.Incident, reason string) handover {
 func unconfirmedDeleteHandover(inc *types.Incident) handover {
 	rec := inc.Successor
 	return handover{
-		What:    fmt.Sprintf("The controller asked the cloud to delete the old machine of node %s and could not confirm in 1 hour whether it was deleted. The new node %s was kept.", inc.Target.Node, rec.Node),
+		What:    fmt.Sprintf("The controller asked the cloud to delete the old machine of node %s and could not confirm in 1 hour whether it was deleted. %s was kept.", inc.Target.Node, keptMachine(rec)),
 		Check:   fmt.Sprintf("Check that pool %s has the machines you expect, then run", rec.Pool),
 		Command: settlementCommand(inc.ID),
 	}
@@ -441,7 +451,7 @@ func unconfirmedDeleteHandover(inc *types.Incident) handover {
 func oldMachineGoneHandover(inc *types.Incident) handover {
 	rec := inc.Successor
 	return handover{
-		What:    fmt.Sprintf("The replacement failed after the old machine of node %s was deleted. The new node %s was kept, and pool %s has the planned number of nodes.", inc.Target.Node, rec.Node, rec.Pool),
+		What:    fmt.Sprintf("The replacement failed after the old machine of node %s was deleted. %s was kept, and pool %s has the planned number of nodes.", inc.Target.Node, keptMachine(rec), rec.Pool),
 		Check:   "Check that the new node is Ready, then run",
 		Command: settlementCommand(inc.ID),
 	}

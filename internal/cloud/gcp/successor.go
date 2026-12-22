@@ -224,13 +224,15 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	if s.UnrequestedPlan() {
 		return nil
 	}
+	// Without the pool's members and size nothing shows that its other
+	// members remain, so the new one stays.
 	pl, g, members, err := p.successorPool(ctx, s)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", err, cloud.ErrNeedsOperator)
 	}
 	gr, err := p.api.Group(ctx, g)
 	if err != nil {
-		return fmt.Errorf("gcp: reading instance group %s: %w", g.name, err)
+		return fmt.Errorf("gcp: reading instance group %s: %w: %w", g.name, err, cloud.ErrNeedsOperator)
 	}
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
@@ -273,6 +275,12 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 		// name takes the pool back to its size.
 		if s.Phase == cloud.SuccessorCreated && g.instance(added[0].Name).providerID() != s.ProviderID {
 			return fmt.Errorf("gcp: node pool %s does not hold just the successor %s of operation %s: %w", pl.Name, s.ProviderID, s.Operation, cloud.ErrNeedsOperator)
+		}
+		if err := removable(s, gr, members, added[0]); err != nil {
+			return fmt.Errorf("gcp: member %s of node pool %s stays, operation %s: %w: %w", added[0].Name, pl.Name, s.Operation, err, cloud.ErrNeedsOperator)
+		}
+		if added[0].Action == "DELETING" {
+			return nil // on its way out, and every other member stays
 		}
 		if err := p.api.DeleteInstances(ctx, g, []string{added[0].Name}, requestID("release", s.Operation, added[0].Name)); err != nil {
 			return &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting successor %s from node pool %s: the result is unknown", added[0].Name, pl.Name), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
@@ -434,6 +442,30 @@ func addedMembers(s cloud.Successor, members []member) ([]member, error) {
 		}
 	}
 	return added, nil
+}
+
+// removable is an error unless the pool, as just read, keeps all its planned
+// members when added, the operation's new one, is deleted: each of them is
+// listed and staying, and the group is one above its plan, or already back at
+// it with added on its way out. Anything else is a change by someone else,
+// and added may be what the pool has left.
+func removable(s cloud.Successor, gr group, members []member, added member) error {
+	size, planned, err := plannedPool(s)
+	if err != nil {
+		return err
+	}
+	for _, name := range planned {
+		if m, ok := memberNamed(members, name); !ok || m.Action == "DELETING" || m.Action == "ABANDONING" {
+			return fmt.Errorf("planned member %s is gone or leaving", name)
+		}
+	}
+	if added.Action != "DELETING" {
+		size++
+	}
+	if gr.TargetSize != size {
+		return fmt.Errorf("the group is at size %d, want %d", gr.TargetSize, size)
+	}
+	return nil
 }
 
 // memberNames lists member names, sorted.

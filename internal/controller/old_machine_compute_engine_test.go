@@ -131,37 +131,43 @@ func TestKeptSuccessorOnGKEDoesNotEndWhileTheOldMachineRemains(t *testing.T) {
 
 // A cancelled add-first replacement on GKE whose old machine left the pool
 // says that the machine was deleted only when Compute Engine no longer finds
-// it. The machine is read once: a person gets the incident either way.
+// it. The machine is read once: a person gets the incident either way. The new
+// machine is called a node only by its recorded name.
 func TestReleaseOnGKESaysWhatComputeEngineShowsOfTheOldMachine(t *testing.T) {
 	for _, tc := range computeEngineMachines {
-		t.Run(tc.name, func(t *testing.T) {
-			sp := newSuccessorPlatform()
-			sp.gce = true
-			sp.releaseErr = fmt.Errorf("%w: %w", cloud.ErrNeedsOperator, addfirst.ErrOldInstanceGone)
-			c, st, _ := successorFixture(t, recoverymode.Automatic, sp, "")
-			p := &readablePlatform{foundGonePlatform: &foundGonePlatform{successorPlatform: sp}, state: tc.state, err: tc.err}
-			c.platform = p
-			id := openOn(t, c, "n1")
-			inc := mustIncident(t, st, id)
-			inc.CloudIdentity = &cloud.NodeIdentity{ProviderID: "gce://project/zone/i-n1"}
-			rec := &types.SuccessorRecord{Successor: cloud.Successor{Operation: successorOperation(inc), Instance: "i-old", Pool: "train",
-				Phase: cloud.SuccessorRequested, RequestedAt: time.Now()}, Node: successorNodeName}
-			if err := c.saveSuccessor(t.Context(), inc, rec, "successor-requested", "fixture"); err != nil {
-				t.Fatal(err)
-			}
-			if err := c.releaseSuccessor(t.Context(), inc, "cancelled"); err != nil {
-				t.Fatal(err)
-			}
-			got, entries := mustIncident(t, st, id), trail(t, st, id)
-			want := computeEngineHandover(tc, id)
-			if tc.what == "" {
-				want = oldMachineGoneHandover(got).message()
-			}
-			wantHandedOver(t, got, entries, want)
-			if _, released, _, _, _ := sp.counts(); released != 0 || p.reads != 1 {
-				t.Fatalf("released=%d after %d reads, want the successor kept after one", released, p.reads)
-			}
-		})
+		for _, node := range []string{successorNodeName, ""} {
+			t.Run(tc.name+"/new node "+node, func(t *testing.T) {
+				sp := newSuccessorPlatform()
+				sp.gce = true
+				sp.releaseErr = fmt.Errorf("%w: %w", cloud.ErrNeedsOperator, addfirst.ErrOldInstanceGone)
+				c, st, _ := successorFixture(t, recoverymode.Automatic, sp, "")
+				p := &readablePlatform{foundGonePlatform: &foundGonePlatform{successorPlatform: sp}, state: tc.state, err: tc.err}
+				c.platform = p
+				id := openOn(t, c, "n1")
+				inc := mustIncident(t, st, id)
+				inc.CloudIdentity = &cloud.NodeIdentity{ProviderID: "gce://project/zone/i-n1"}
+				rec := &types.SuccessorRecord{Successor: cloud.Successor{Operation: successorOperation(inc), Instance: "i-old", Pool: "train",
+					Phase: cloud.SuccessorRequested, RequestedAt: time.Now()}, Node: node}
+				if err := c.saveSuccessor(t.Context(), inc, rec, "successor-requested", "fixture"); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.releaseSuccessor(t.Context(), inc, "cancelled"); err != nil {
+					t.Fatal(err)
+				}
+				got, entries := mustIncident(t, st, id), trail(t, st, id)
+				want := computeEngineHandover(tc, id)
+				if tc.what == "" {
+					want = "The replacement failed after the old machine of node n1 was deleted. The new node n9 was kept, and pool train has the planned number of nodes. Check that the new node is Ready, then run " + settlementCommand(id)
+				}
+				if node == "" {
+					want = strings.Replace(want, "The new node n9 was kept", "The new machine was kept", 1)
+				}
+				wantHandedOver(t, got, entries, want)
+				if _, released, _, _, _ := sp.counts(); released != 0 || p.reads != 1 {
+					t.Fatalf("released=%d after %d reads, want the successor kept after one", released, p.reads)
+				}
+			})
+		}
 	}
 }
 

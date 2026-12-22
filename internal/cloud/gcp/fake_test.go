@@ -62,10 +62,10 @@ type fakeGKE struct {
 	// createMessages are the messages of createErrors, in the same order.
 	createMessages []string
 	deleteErr      error
-	// clusterErr and membersErr fail those reads; instanceErrs fail the
+	// clusterErr, groupErr and membersErr fail those reads; instanceErrs fail the
 	// next reads of an instance, one each, in order.
-	clusterErr, membersErr error
-	instanceErrs           []error
+	clusterErr, groupErr, membersErr error
+	instanceErrs                     []error
 	// hold leaves the next resize running, with no new member, until
 	// Deliver; lose applies the next resize and fails its answer.
 	hold, held, lose bool
@@ -161,6 +161,9 @@ func (f *fakeGKE) leave(name string) {
 }
 
 func (f *fakeGKE) Group(_ context.Context, ref groupRef) (group, error) {
+	if f.groupErr != nil {
+		return group{}, f.groupErr
+	}
 	g, err := f.group(ref)
 	if err != nil {
 		return group{}, err
