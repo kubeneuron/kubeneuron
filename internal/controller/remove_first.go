@@ -150,10 +150,14 @@ func (c *Controller) replaceRemoveFirst(ctx context.Context, inc *types.Incident
 }
 
 // endedWait is waited, the last wait of a step, when all that err tells a
-// reader is that ctx ended during a later read; an err with a reason of its
-// own stays.
+// reader is that ctx ended during a later read or cloud request; an err with a
+// reason of its own stays.
 func endedWait(ctx context.Context, err, waited error) error {
-	if waited != nil && ctx.Err() != nil && stepFailureDetail(err) == stepFailureDetail(ctx.Err()) {
+	if waited == nil || ctx.Err() == nil {
+		return err
+	}
+	ended, detail := stepFailureDetail(ctx.Err()), stepFailureDetail(err)
+	if detail == ended || strings.HasSuffix(detail, ": "+ended+cloudLogHint) {
 		return waited
 	}
 	return err

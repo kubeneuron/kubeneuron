@@ -14,6 +14,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -256,6 +257,149 @@ func TestStepReasonOfAWait(t *testing.T) {
 		t.Fatalf("detail %q, want %q", got, want)
 	}
 	requireWaitOnlyInDetail(t, err, "inc-1")
+}
+
+// atPreparePlatform runs at before each call for a successor and answers with
+// its error.
+type atPreparePlatform struct {
+	*sizedPlatform
+	at func() error
+}
+
+func (p *atPreparePlatform) PrepareSuccessor(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor) (cloud.Successor, error) {
+	if err := p.at(); err != nil {
+		return s, err
+	}
+	return p.sizedPlatform.PrepareSuccessor(ctx, pin, s)
+}
+
+// atSecondSave runs at before the second transaction.
+type atSecondSave struct {
+	store.Store
+	saves int
+	at    func()
+}
+
+func (s *atSecondSave) WithTx(ctx context.Context, fn func(store.Tx) error) error {
+	if s.saves++; s.saves == 2 {
+		s.at()
+	}
+	return s.Store.WithTx(ctx, fn)
+}
+
+// An add-first step that ends while it waits for the size of the pool names
+// the replacement it waits for in the same way.
+func TestStepReasonOfAnAddFirstWait(t *testing.T) {
+	const wait = ": node pool train waits until its size is recorded with GKE after the replacement of incident inc-1"
+	want := errPoolSizeOpen.Error() + wait
+	refusal := &removefirst.PoolRestriction{Reason: "node pool train has 3 of 4 nodes"}
+	hold := &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Reason: "The pool could not be read.", Action: "Retry later."}
+	cancelled := fmt.Errorf("list nodes: %w", context.Canceled)
+	// start is a pool whose size is open for inc-1 and inc-2 at its add-first
+	// step, with a plan that was recorded before or without one.
+	start := func(t *testing.T, planned bool) (*Controller, *sqlite.Store, *atPreparePlatform, *types.Incident) {
+		p := newSizedPlatform()
+		c, st, _ := sizedFixture(t, p, "")
+		registerSuccessorAgent(t, st, 8)
+		sizeOpen(t, st, p, "inc-1", "n2", time.Minute)
+		next := keptIncident(types.StateExecuting, cloud.SuccessorPlanned, "", "")
+		next.ID, next.Successor.Operation, next.Successor.RequestedAt = "inc-2", "", time.Time{}
+		next.Successor.Operation = successorOperation(next)
+		if !planned {
+			next.Successor = nil
+		}
+		if err := st.CreateIncident(t.Context(), next); err != nil {
+			t.Fatal(err)
+		}
+		hook := &atPreparePlatform{sizedPlatform: p, at: func() error { return nil }}
+		c.platform = hook
+		return c, st, hook, mustIncident(t, st, next.ID)
+	}
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"while the plan is recorded": {nil, want},
+		"while the plan is made":     {cancelled, want},
+		"with a refusal":             {refusal, "planning the replacement: " + refusal.Reason},
+		"with a joined refusal":      {errors.Join(context.Canceled, refusal), "planning the replacement: " + refusal.Reason},
+		"with a joined hold":         {errors.Join(context.Canceled, hold), "planning the replacement: " + hold.Message() + cloudLogHint},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, st, p, next := start(t, false)
+			ctx, end := context.WithTimeout(t.Context(), 30*time.Second)
+			defer end()
+			plans := 0
+			p.at = func() error {
+				if plans++; plans < 2 {
+					return nil
+				}
+				end()
+				return tc.err
+			}
+			err := c.awaitSuccessor(ctx, next, "platform.replace_node")
+			if got := stepFailureDetail(err); got != tc.want || plans != 2 {
+				t.Fatalf("detail %q of %v after %d plans, want %q", got, err, plans, tc.want)
+			}
+			if tc.want == want {
+				requireWaitOnlyInDetail(t, err, "inc-1")
+			}
+			if got := mustIncident(t, st, next.ID); got.Successor != nil {
+				t.Errorf("recorded during the wait: %+v", got.Successor)
+			}
+		})
+	}
+
+	t.Run("a plan recorded before", func(t *testing.T) {
+		c, st, p, next := start(t, true)
+		ctx, end := context.WithTimeout(t.Context(), 30*time.Second)
+		defer end()
+		saves := &atSecondSave{Store: st, at: end}
+		c.store = saves
+		err := c.awaitSuccessor(ctx, next, "platform.replace_node")
+		if got := stepFailureDetail(err); got != want || saves.saves != 2 {
+			t.Fatalf("detail %q of %v after %d saves, want %q", got, err, saves.saves, want)
+		}
+		requireWaitOnlyInDetail(t, err, "inc-1")
+		if requests, _, _, _, _ := p.counts(); requests != 0 || !mustIncident(t, st, next.ID).Successor.UnrequestedPlan() {
+			t.Errorf("%d nodes requested during the wait", requests)
+		}
+	})
+	// A wait that is over is not the reason of a step that ends during the
+	// request.
+	for name, planned := range map[string]bool{"requested after the plan": false, "requested for a plan recorded before": true} {
+		t.Run(name, func(t *testing.T) {
+			c, st, p, next := start(t, planned)
+			ctx, end := context.WithTimeout(t.Context(), 30*time.Second)
+			defer end()
+			p.at = func() error {
+				if rec := mustIncident(t, st, next.ID).Successor; rec == nil || rec.UnrequestedPlan() {
+					return nil
+				}
+				end()
+				return cancelled
+			}
+			recorded := mustIncident(t, st, "inc-1")
+			recorded.Successor.PoolSize = nil
+			c.store = &atSecondSave{Store: st, at: func() {
+				if err := st.UpdateIncident(ctx, recorded); err != nil {
+					t.Error(err)
+				}
+			}}
+			err := c.awaitSuccessor(ctx, next, "platform.replace_node")
+			if got, want := stepFailureDetail(err), "add-first replacement: "+failedStepResult(context.Canceled)+cloudLogHint; got != want {
+				t.Fatalf("detail %q of %v, want %q", got, err, want)
+			}
+		})
+	}
+}
+
+// A step with time left failed for the later error, not for its wait.
+func TestStepReasonOfAFailureAfterAWait(t *testing.T) {
+	later := errors.New("read the inventory")
+	if err := endedWait(t.Context(), later, errPoolSizeOpen); err != later {
+		t.Fatalf("got %v, want %v", err, later)
+	}
 }
 
 var _ platform.PlannedRemoveFirstRecycler = (*atPlanPlatform)(nil)

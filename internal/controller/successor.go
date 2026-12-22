@@ -602,16 +602,19 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident, st
 	if !ok || inc.CloudIdentity == nil {
 		return owntext.Errorf("%w: the platform cannot prepare a successor", cloud.ErrAddFirstUnavailable)
 	}
+	var planWaited error
 	for {
 		err := c.planSuccessor(ctx, inc)
 		if err == nil {
 			break
 		}
 		if !errors.Is(err, errPoolSizeOpen) || !c.pause(ctx) {
-			return fmt.Errorf("add-first replacement: %w", err)
+			return fmt.Errorf("add-first replacement: %w", endedWait(ctx, err, planWaited))
 		}
+		planWaited = err
 		c.advanceOwnPoolSize(ctx, inc)
 	}
+	var waited error // before the request
 	pin := *inc.CloudIdentity
 	timeout := recoverymode.EffectiveSuccessorTimeout(c.incidentPolicy(ctx, inc).SuccessorTimeout)
 	for {
@@ -649,14 +652,18 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident, st
 			return fmt.Errorf("add-first replacement: %s; %s was not cordoned or drained (%s)", why, inc.Target.Node, inc.Successor.Reason)
 		}
 		if err := c.advanceSuccessor(ctx, inc, plat, pin, rec, step); err != nil {
+			if !inc.Successor.UnrequestedPlan() {
+				waited = nil // the wait ended before the request
+			}
 			if successorStops(ctx, err) {
-				return err
+				return endedWait(ctx, err, waited)
 			}
 			if errors.Is(err, errPoolSizeOpen) {
 				// Nothing was requested yet; the reconcile pass records the
 				// size.
+				waited = fmt.Errorf("add-first replacement: %w", err)
 				if !c.pause(ctx) {
-					return fmt.Errorf("add-first replacement: %w", err)
+					return waited
 				}
 				continue
 			}
