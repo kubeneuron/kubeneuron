@@ -172,6 +172,10 @@ func errorKind(err error) string {
 		return errNodeStaysCordoned.Error()
 	case errors.Is(err, errUncordonUnfinished):
 		return errUncordonUnfinished.Error()
+	case errors.Is(err, errPoolNotAsPlanned):
+		return errPoolNotAsPlanned.Error()
+	case errors.Is(err, errPoolNotConfirmed):
+		return errPoolNotConfirmed.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return stepfailure.Timeout
 	case errors.Is(err, context.Canceled):

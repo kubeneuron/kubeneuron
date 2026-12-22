@@ -29,6 +29,26 @@ func groupIdentityHandover(id string) handover {
 	}
 }
 
+// changedPoolHandover does not say which machines are left: the pool changed,
+// and the group may be taking either of them out.
+func changedPoolHandover(id string) handover {
+	return handover{
+		What:    "Right before the delete of the old machine, the node pool was not as KubeNeuron planned this replacement. KubeNeuron sent no delete, for the old machine or the new one.",
+		Check:   "The controller log says what did not fit. Check the machines and the size of the node pool: each machine that is still there can be billed. Then run",
+		Command: settlementCommand(id),
+	}
+}
+
+// unconfirmedPoolHandover is changedPoolHandover for a pool that is not known
+// to have changed.
+func unconfirmedPoolHandover(id string) handover {
+	return handover{
+		What:    "Right before the delete of the old machine, KubeNeuron could not confirm that the node pool was ready for it. KubeNeuron sent no delete, for the old machine or the new one.",
+		Check:   "The controller log says why. Check the machines and the size of the node pool: each machine that is still there can be billed. Then run",
+		Command: settlementCommand(id),
+	}
+}
+
 func (h handover) message() string {
 	return strings.Join([]string{h.What, h.Check, h.Command}, " ")
 }

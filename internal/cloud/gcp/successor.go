@@ -432,7 +432,7 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 		return fmt.Errorf("gcp: reading instance group %s: %w", g.name, err)
 	}
 	if err := replaceable(s, gr, members, old.name, succ.name); err != nil {
-		return fmt.Errorf("gcp: node pool %s, operation %s: %w: %w: %w", pl.Name, s.Operation, err, cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent)
+		return fmt.Errorf("gcp: node pool %s, operation %s: %w: %w: %w: %w", pl.Name, s.Operation, err, cloud.ErrNeedsOperator, addfirst.ErrPoolNotAsPlanned, addfirst.ErrDeleteUnsent)
 	}
 	err = p.api.DeleteInstances(ctx, g, []string{old.name}, requestID("replace", s.Operation, old.name))
 	intents.TellSent(err)

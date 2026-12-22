@@ -3,17 +3,23 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
+	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -133,30 +139,131 @@ func TestAddFirstAfterAnEarlierRecordedDeleteSaysWhatIsKnownOfIt(t *testing.T) {
 
 // unsentDelete is a provider's refusal of a delete from a changed pool.
 func unsentDelete() error {
-	return fmt.Errorf("gcp: node pool train: planned member i-0secret is gone or leaving: %w: %w", cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent)
+	return fmt.Errorf("gcp: node pool train: planned member i-0secret is gone or leaving: %w: %w: %w", cloud.ErrNeedsOperator, addfirst.ErrPoolNotAsPlanned, addfirst.ErrDeleteUnsent)
+}
+
+// withNextPlaybook has the fixture's playbook escalate to one more.
+func withNextPlaybook(t *testing.T, c *Controller) {
+	t.Helper()
+	old := c.runtimeConfig(t.Context()).Engine
+	first, ok := old.Playbook("cloud-replace")
+	if !ok {
+		t.Fatal("the fixture has no playbook cloud-replace")
+	}
+	book := *first
+	book.OnFailure.EscalateTo = "after"
+	after := &playbook.Playbook{Name: "after", Target: "node", Steps: []playbook.Step{{Name: "cordon", Action: "platform.cordon"}}}
+	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{book.Name: &book, after.Name: after}, old.Policies())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetEngine(engine)
+}
+
+// changedPoolText is what an operator reads when no delete was sent because
+// the pool was not as planned.
+func changedPoolText(id string) string {
+	return "Right before the delete of the old machine, the node pool was not as KubeNeuron planned this replacement. KubeNeuron sent no delete, for the old machine or the new one. " +
+		"The controller log says what did not fit. Check the machines and the size of the node pool: each machine that is still there can be billed. Then run " +
+		types.SettlementCommand(id)
+}
+
+// unconfirmedPoolText is what an operator reads when no delete was sent and
+// the pool is not known to have changed.
+func unconfirmedPoolText(id string) string {
+	return "Right before the delete of the old machine, KubeNeuron could not confirm that the node pool was ready for it. KubeNeuron sent no delete, for the old machine or the new one. " +
+		"The controller log says why. Check the machines and the size of the node pool: each machine that is still there can be billed. Then run " +
+		types.SettlementCommand(id)
 }
 
 // A pool that lost another machine reads like one whose old instance is on
 // its way out. A delete that was not sent goes to a person at once, and the
-// incident does not say that the cloud was asked for it.
-func TestAddFirstDeleteNotSentFromAChangedPoolGoesToAPersonAtOnce(t *testing.T) {
+// incident says that none was sent, whatever playbook comes next.
+func TestAddFirstDeleteNotSentGoesToAPersonAtOnce(t *testing.T) {
+	const notRead = "gcp: operations of the pool of i-0secret not read"
+	unconfirmed := fmt.Errorf("%s: %w: %w", notRead, cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent)
+	for name, tc := range map[string]struct {
+		err    error
+		next   bool
+		text   func(string) string
+		result error
+		logged string
+	}{
+		"changed pool":                    {unsentDelete(), false, changedPoolText, errPoolNotAsPlanned, "i-0secret is gone or leaving"},
+		"changed pool, next playbook":     {unsentDelete(), true, changedPoolText, errPoolNotAsPlanned, "i-0secret is gone or leaving"},
+		"unconfirmed pool":                {unconfirmed, false, unconfirmedPoolText, errPoolNotConfirmed, notRead},
+		"unconfirmed pool, next playbook": {unconfirmed, true, unconfirmedPoolText, errPoolNotConfirmed, notRead},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sp := newSuccessorPlatform()
+			sp.replaceErr = tc.err
+			sp.observe = func() (addfirst.Observation, error) { return addfirst.Deleting, nil }
+			c, st, notifier := successorFixture(t, recoverymode.Automatic, sp, "")
+			if tc.next {
+				withNextPlaybook(t, c)
+			}
+			var log bytes.Buffer
+			c.log = slog.New(slog.NewTextHandler(&log, nil))
+			registerSuccessorAgent(t, st, 8)
+			id := openOn(t, c, "n1")
+			inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State.Halted() })
+			entries, want := trail(t, st, id), tc.text(id)
+			if s := inc.Successor; inc.State != types.StateNeedsHuman || s == nil || s.Outcome != types.SuccessorHandedOver || s.Reason != want {
+				t.Fatalf("state = %s, successor %+v; want it with a person who reads %q%s", inc.State, s, want, dump(entries))
+			}
+			if got := handedOver(entries); got != want {
+				t.Fatalf("handover %q, want %q", got, want)
+			}
+			if n := notifications(notifier, id, notify.EventNeedsHuman, want); n != 1 {
+				t.Fatalf("%d notifications saying %q, want one", n, want)
+			}
+			failed := types.FailedStepPrefix + tc.result.Error()
+			if !slices.ContainsFunc(entries, func(e *types.AuditEntry) bool { return e.Result == failed }) {
+				t.Fatalf("no entry says %q%s", failed, dump(entries))
+			}
+			cloudAnswerOnlyInTheLog(t, inc, entries)
+			if !strings.Contains(log.String(), tc.logged) {
+				t.Fatalf("the log does not say what did not fit: %s", log.String())
+			}
+			if _, released, replaced, _, _ := sp.counts(); released != 0 || replaced != 0 {
+				t.Fatalf("released=%d replaced=%d, want no delete", released, replaced)
+			}
+		})
+	}
+}
+
+// handoverRefusingStore refuses to write the end of a handed-over operation.
+type handoverRefusingStore struct{ *sqlite.Store }
+
+func (s handoverRefusingStore) WithTx(ctx context.Context, fn func(store.Tx) error) error {
+	return s.Store.WithTx(ctx, func(tx store.Tx) error { return fn(handoverRefusingTx{tx}) })
+}
+
+type handoverRefusingTx struct{ store.Tx }
+
+func (tx handoverRefusingTx) UpdateIncident(ctx context.Context, inc *types.Incident) error {
+	if inc.Successor != nil && inc.Successor.Outcome == types.SuccessorHandedOver {
+		return errors.New("store unavailable")
+	}
+	return tx.Tx.UpdateIncident(ctx, inc)
+}
+
+// A hand-over that cannot be written leaves the replacement open for the
+// reconcile pass: the incident does not move on to its next playbook.
+func TestAddFirstChangedPoolHandoverThatIsNotWrittenStaysOpen(t *testing.T) {
 	sp := newSuccessorPlatform()
 	sp.replaceErr = unsentDelete()
 	sp.observe = func() (addfirst.Observation, error) { return addfirst.Deleting, nil }
 	c, st, _ := successorFixture(t, recoverymode.Automatic, sp, "")
+	withNextPlaybook(t, c)
+	c.store = handoverRefusingStore{st}
 	registerSuccessorAgent(t, st, 8)
 	id := openOn(t, c, "n1")
-	inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State.Halted() })
-	entries := trail(t, st, id)
-	if s := inc.Successor; inc.State != types.StateNeedsHuman || s == nil || s.Outcome != types.SuccessorHandedOver {
-		t.Fatalf("state = %s, successor %+v; want it with a person%s", inc.State, s, dump(entries))
-	}
-	if got := handedOver(entries); got == "" || got == unconfirmedDeleteText(id) || strings.Contains(got, "asked") {
-		t.Fatalf("handover %q speaks of a delete that was not sent", got)
-	}
-	cloudAnswerOnlyInTheLog(t, inc, entries)
-	if _, released, replaced, _, _ := sp.counts(); released != 0 || replaced != 0 {
-		t.Fatalf("released=%d replaced=%d, want both machines kept", released, replaced)
+	inc, entries := reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
+		return inc.Successor != nil && inc.Successor.DeleteIntentAt != nil
+	})
+	if inc.State != types.StateEvaluating || inc.Playbook != "cloud-replace" || !inc.Successor.Open() || auditHas(entries, "escalate", "") {
+		t.Fatalf("state = %s, playbook %s, successor %+v; want it open in its own playbook%s", inc.State, inc.Playbook, inc.Successor, dump(entries))
 	}
 }
 

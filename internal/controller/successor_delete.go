@@ -67,6 +67,14 @@ const (
 // with its end: the incident waits while the reconcile pass confirms it.
 var errSuccessorDeletePending = errors.New("the removal of the original machine is not confirmed yet")
 
+// errPoolNotAsPlanned is a step that sent no delete because of what the pool
+// showed right before it. The machine or the sizes are not in it.
+var errPoolNotAsPlanned = errors.New("the node pool was not as planned right before the delete of the old machine, and no delete was sent")
+
+// errPoolNotConfirmed is the same step when it is not known that the pool
+// changed: the provider could not confirm that the delete was safe to send.
+var errPoolNotConfirmed = errors.New("the node pool could not be confirmed ready for the delete of the old machine, and no delete was sent")
+
 // errOldInstanceUnread is an old machine its pool no longer lists and whose
 // own state the cloud did not tell. The cloud's answer is not in it.
 var errOldInstanceUnread = errors.New("the state of the old machine, which its pool no longer lists, could not be read")
@@ -183,9 +191,9 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 		return nil, c.unsentSuccessorDelete(ctx, inc, err)
 	}
 	if errors.Is(err, addfirst.ErrDeleteUnsent) && !earlier {
-		// The pool lost a machine since the plan, which looks like a delete
-		// under way: nothing was sent, so there is none to follow.
-		return nil, c.unsentSuccessorDelete(ctx, inc, err)
+		// A pool that lost a machine since the plan looks like a delete under
+		// way: nothing was sent, so there is none to follow.
+		return nil, c.unsentDeleteFailure(ctx, inc, err)
 	}
 	if err != nil && ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		// The controller stops: the next one follows the delete from the pool.
@@ -252,6 +260,22 @@ func (c *Controller) groupIdentityFailure(ctx context.Context, inc *types.Incide
 		return errors.Join(errSuccessorDeletePending, err)
 	}
 	return keptSuccessorError{handover: h, err: mutation.ErrGroupIdentity}
+}
+
+// unsentDeleteFailure hands the replacement to an operator because of what the
+// provider read right before the delete of the old machine, which it did not
+// send, and no delete was recorded before this step: err, which can name a
+// machine or the sizes, stays in the controller log.
+func (c *Controller) unsentDeleteFailure(ctx context.Context, inc *types.Incident, err error) error {
+	c.warnSuccessor(ctx, inc, "add-first delete not sent, replacement handed to operator", err)
+	h, kind := unconfirmedPoolHandover(inc.ID), errPoolNotConfirmed
+	if errors.Is(err, addfirst.ErrPoolNotAsPlanned) {
+		h, kind = changedPoolHandover(inc.ID), errPoolNotAsPlanned
+	}
+	if serr := c.endSuccessor(ctx, inc, types.SuccessorHandedOver, h.message()); serr != nil {
+		return errors.Join(errSuccessorDeletePending, serr)
+	}
+	return keptSuccessorError{handover: h, err: kind}
 }
 
 // unsentSuccessorDelete is the step's error for a replacement that ended

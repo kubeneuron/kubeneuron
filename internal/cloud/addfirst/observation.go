@@ -44,10 +44,15 @@ func Accepted(err error) error {
 }
 
 // ErrDeleteUnsent is wrapped, with cloud.ErrNeedsOperator, by a
-// ReplaceWithSuccessor that sent no delete because the pool does not show its
-// planned members and the successor: the delete could leave it with fewer
-// nodes than before the request. It says nothing of an earlier call.
-var ErrDeleteUnsent = errors.New("the pool is not as planned; no delete was sent")
+// ReplaceWithSuccessor that sent no delete because of what it read right
+// before it. It says nothing of an earlier call. Why is not in it: a pool that
+// changed since the plan is ErrPoolNotAsPlanned as well.
+var ErrDeleteUnsent = errors.New("no delete was sent")
+
+// ErrPoolNotAsPlanned is wrapped, with ErrDeleteUnsent, when the pool does not
+// show its planned members and the successor: a delete could leave it with
+// fewer nodes than before the request.
+var ErrPoolNotAsPlanned = errors.New("the pool is not as planned")
 
 // SuccessorLeaving is the error of a ReleaseSuccessor that sent no delete
 // because the successor is already leaving its pool, or has left it and is not

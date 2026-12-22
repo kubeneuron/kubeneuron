@@ -1011,7 +1011,7 @@ func TestAddFirstReplaceSendsNoDeleteFromAChangedPool(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, cloud.ErrNeedsOperator) || !errors.Is(err, addfirst.ErrDeleteUnsent) || len(f.calls) != 0 || after != before {
+			if !errors.Is(err, cloud.ErrNeedsOperator) || !errors.Is(err, addfirst.ErrDeleteUnsent) || !errors.Is(err, addfirst.ErrPoolNotAsPlanned) || len(f.calls) != 0 || after != before {
 				t.Fatalf("replace = %v, calls %q, size %d; want needs-operator, the delete unsent and no write", err, f.calls, after)
 			}
 		})
