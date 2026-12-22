@@ -263,6 +263,9 @@ func cmdStatus() *cobra.Command {
 			_, _ = fmt.Fprintln(out, line)
 		}
 		for _, inc := range incidents {
+			if held := statusHold(c, inc); held != nil {
+				_, _ = fmt.Fprintf(out, "incident %s waits: %s\n", inc.ID, held.Result)
+			}
 			if line := types.RemoveFirstHeld(inc); line != "" {
 				_, _ = fmt.Fprintln(out, line)
 			}
@@ -1550,6 +1553,26 @@ func decidedRound(round int, decision, channel string, audit []*types.AuditEntry
 		line += "; the controller has not acted on the rejection yet"
 	}
 	return line + ". Another approve or reject is refused. To end the repair instead of waiting, run " + resolve
+}
+
+// statusHold reads the same decision and audit as incidents show, only for
+// states that can have a hold. Omit a reason if the detail is unavailable
+// or describes a different step or round than the list.
+func statusHold(c *client, inc *types.Incident) *types.AuditEntry {
+	if inc.ID == "" || (inc.State != types.StateEvaluating &&
+		(inc.State != types.StateAwaitingApproval || inc.ApprovalEpoch <= 0)) {
+		return nil
+	}
+	var d httpapi.IncidentDetail
+	if err := c.do("GET", "/api/v1/incidents/"+url.PathEscape(inc.ID), nil, &d); err != nil {
+		return nil
+	}
+	if got := d.Incident; got == nil || got.ID != inc.ID || got.State != inc.State ||
+		got.ApprovalEpoch != inc.ApprovalEpoch || got.Playbook != inc.Playbook ||
+		got.StepIndex != inc.StepIndex || got.Attempt != inc.Attempt {
+		return nil
+	}
+	return currentHold(d.Incident, d.Decision, d.Audit)
 }
 
 // currentHold is the hold recorded for the step the incident waits at: in

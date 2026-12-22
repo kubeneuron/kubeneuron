@@ -55,9 +55,8 @@ type ImpactPreviewBackend interface {
 	RecomputeImpactPreview(ctx context.Context, id, actor, idempotencyKey string) (*types.ImpactPreview, bool, error)
 }
 
-// RoundDecisionBackend is the optional extension that lets
-// the incident detail show the decision recorded on the current round and
-// the impact digest that decision row persisted.
+// RoundDecisionBackend supplies the current round's decision and impact
+// digest. For a waiting round only store.ErrNotFound means still undecided.
 type RoundDecisionBackend interface {
 	RoundDecision(ctx context.Context, id string, round int) (*types.Approval, error)
 }
@@ -1188,11 +1187,21 @@ func (s *Server) serveIncidentDetail(w http.ResponseWriter, r *http.Request, wit
 			}
 		}
 	}
-	if backend, ok := s.operator.(RoundDecisionBackend); ok && inc.ApprovalEpoch > 0 {
-		if decision, err := backend.RoundDecision(r.Context(), inc.ID, inc.ApprovalEpoch); err == nil && decision != nil {
+	if inc.ApprovalEpoch > 0 {
+		var decision *types.Approval
+		var readErr error
+		if backend, ok := s.operator.(RoundDecisionBackend); ok {
+			decision, readErr = backend.RoundDecision(r.Context(), inc.ID, inc.ApprovalEpoch)
+		}
+		switch {
+		case readErr == nil && decision != nil && decision.Decision != "":
 			detail.Decision = string(decision.Decision)
 			detail.DecisionImpactDigest = decision.ImpactDigest
 			detail.DecisionChannel = decision.Channel
+		case inc.State == types.StateAwaitingApproval && !errors.Is(readErr, store.ErrNotFound):
+			// Existing clients take an omitted decision as permission to offer a vote.
+			writeAPIError(w, "could not read the decision for this approval round", http.StatusServiceUnavailable)
+			return
 		}
 	}
 	writeJSON(w, detail)

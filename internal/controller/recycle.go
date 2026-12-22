@@ -202,6 +202,9 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 // cloudMutationFailure retains the provider cause for error classification
 // while giving the workflow a message suitable for the incident record.
 func (c *Controller) cloudMutationFailure(incident, action string, err error) error {
+	if refusal := deletePoolRefusal(err); refusal != "" {
+		return cloudMutationError{message: action + ": " + refusal, cause: err}
+	}
 	reason := errorKind(err)
 	if reason == "" {
 		reason = "cloud operation failed"

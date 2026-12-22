@@ -517,7 +517,7 @@ func (r *providerRefusal) Unwrap() []error {
 
 // holdAtAdmission records a refusal by the provider at step admission like
 // the hold before authorization, so that the incident says why its step does
-// not start. A refusal for the node's health is in the log only.
+// not start. A refusal for the node's health gets a recovery-held row instead.
 func (c *Controller) holdAtAdmission(ctx context.Context, inc *types.Incident, err error) error {
 	var refusal *providerRefusal
 	if !errors.As(err, &refusal) {

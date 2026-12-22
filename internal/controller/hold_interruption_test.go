@@ -20,13 +20,7 @@ import (
 // hold, with the text want, and the incident still kept as held.
 func requireOneInterruptionHold(t *testing.T, c *Controller, st *sqlite.Store, id, want string) {
 	t.Helper()
-	rows := holdRows(t, st, id)
-	if len(rows) != 1 {
-		t.Fatalf("rows = %+v, want one", rows)
-	}
-	if rows[0].Result != want {
-		t.Fatalf("row = %q\nwant  %q", rows[0].Result, want)
-	}
+	requireOneHoldRow(t, st, id, want)
 	trail, err := st.AuditTrail(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
@@ -84,6 +78,41 @@ func TestAnInterruptionHoldWritesOneHoldRow(t *testing.T) {
 		requireOneInterruptionHold(t, c, st, inc.ID,
 			"cordon held: incident "+first[0].ID+" of this node is open, and the cordon is left to it. This step does not start while that incident is open.")
 	})
+}
+
+// A decision ends the previous hold for readers. If the same incident still
+// owns the cordon, the first pass after approval must say so again.
+func TestAnInterruptionHoldIsWrittenAgainAfterApproval(t *testing.T) {
+	other := playbook.Policy{Name: "fell-off-bus", Class: types.ClassFellOffBus, Playbook: "cloud-replace", Mode: recoverymode.Approval}
+	c, st, plat, _ := interruptionFixture(t, interruptionEngine(t, recoverymode.Approval, nil, other), liveLimits(), 1)
+	ctx := context.Background()
+	plat.announce(spotNotice("n1", time.Time{}))
+	c.pollInterruptions(ctx)
+	inc := settle(t, c, st, interruptionIncident(t, st, "n1").ID)
+	if inc.State != types.StateAwaitingApproval {
+		t.Fatalf("state = %s, want the cordon parked", inc.State)
+	}
+	if err := c.ingest(ctx, signal(types.ClassFellOffBus, "n1", "GPU-n1")); err != nil {
+		t.Fatal(err)
+	}
+	tickHolds(t, c, st, inc.ID, 3)
+	before := types.CurrentHold(mustTrail(t, st, inc.ID))
+	if before == nil || len(holdRows(t, st, inc.ID)) != 1 {
+		t.Fatalf("want one hold before the decision, got %+v", before)
+	}
+	if err := c.DecideApproval(ctx, inc.ID, "human", "cli", types.ApprovalApproved, 0, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := types.CurrentHold(mustTrail(t, st, inc.ID)); got != nil {
+		t.Fatalf("the decision did not clear the earlier hold: %+v", got)
+	}
+	tickHolds(t, c, st, inc.ID, 3)
+	if got := types.CurrentHold(mustTrail(t, st, inc.ID)); got == nil || got.Result != before.Result || len(holdRows(t, st, inc.ID)) != 2 {
+		t.Fatalf("hold after approval = %+v, want one new row with %q", got, before.Result)
+	}
+	if got := incidentState(t, st, inc.ID).State; got != types.StateAwaitingApproval || len(plat.cordoned()) != 0 {
+		t.Fatalf("state = %s, want the approved cordon still held", got)
+	}
 }
 
 // A new notice that moves the deadline writes a new hold row once the last

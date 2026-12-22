@@ -433,6 +433,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     <div class="row1"><span class="pill" id="dState">—</span>
       <span class="grow"></span><button class="linkish" data-action="close-drawer">✕ close</button></div>
     <div class="mt-5 mono" id="dId"></div>
+    <div class="c-warn" id="dLoadError" role="status"></div>
     <div class="dactions" id="dActions"></div>
   </div>
   <div class="dbody">
@@ -457,6 +458,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 let me = {authenticated:false};
 let cache = {incidents:[], nodes:[], pause:{paused:false}, readiness:[], candidates:[], healthChecks:[], simulations:[], executionMode:"", autonomy:[], audit:[]};
 let openIncident = null;
+let drawerRequest = 0;
 let filter = sessionStorage.getItem("kn-filter") || "active";
 
 /* ---------- api ---------- */
@@ -727,9 +729,44 @@ const FILTERS = [
 function statCard(n, label, cls){
   return `<div class="stat card ${cls||""}"><div class="n">${n}</div><div class="l">${label}</div></div>`;
 }
-/* decided is the drawer's decision on the current round: a decided round
-   asks no one, so it has no Approve or Reject. The table does not read the
-   decision, so its rows keep them. */
+/* The list has no decision. Read only visible waiting rows, at most once
+   per list refresh. A decision is final for that incident and round. */
+const decidedRounds = new Map();
+// Only a successful detail read can mark this list object as pending.
+const pendingRows = new WeakMap();
+function rememberDecision(inc){
+  const epoch = Math.max(inc.approval_epoch, decidedRounds.get(inc.id) || 0);
+  decidedRounds.set(inc.id, epoch);
+  // Another list refresh may have replaced the object whose request just finished.
+  const row = cache.incidents.find(i => i.id === inc.id && i.approval_epoch <= epoch);
+  if(row) pendingRows.set(row, false);
+}
+async function loadRowApprovals(rows){
+  const waiting = rows.filter(i => i.state === "AWAITING_APPROVAL" && i.approval_epoch > 0 &&
+    !pendingRows.has(i) && (decidedRounds.get(i.id) || 0) < i.approval_epoch);
+  if(!waiting.length) return;
+  await Promise.all(waiting.map(async inc => {
+    // null marks an outstanding read. A failed drawer refresh can invalidate it.
+    pendingRows.set(inc, null);
+    try {
+      const d = await api("/api/v1/incidents/" + encodeURIComponent(inc.id));
+      const current = d.incident;
+      if(current.id !== inc.id || current.state !== inc.state || current.approval_epoch !== inc.approval_epoch) return;
+      if(d.decision){
+        rememberDecision(inc);
+        // The drawer can have rendered an earlier answer for this round.
+        if(openIncident === inc.id){
+          const button = $("dActions").querySelector("button[data-action=decide]");
+          if(button && Number(button.dataset.round) === inc.approval_epoch)
+            $("dActions").innerHTML = rowActions(current, true, d.decision) + healthCheckControl(current);
+        }
+      } else if(pendingRows.get(inc) === null && (decidedRounds.get(inc.id) || 0) < inc.approval_epoch){
+        pendingRows.set(inc, true);
+      }
+    } catch(e){ pendingRows.set(inc, false); }
+  }));
+  renderIncidents();
+}
 function rowActions(inc, help, decided){
   let out = "";
   if(inc.state === "AWAITING_APPROVAL" && !decided){
@@ -768,7 +805,8 @@ function renderIncidents(){
     return `<button class="chip ${key===filter?"on":""}" data-action="filter" data-filter="${esc(key)}">${label} · ${count}</button>`;
   }).join("");
   const rows = cache.incidents.filter(f[2]);
-  $("incHelp").classList.toggle("hide", !rows.some(inc => inc.state === "AWAITING_APPROVAL"));
+  if(location.hash === "#/incidents") loadRowApprovals(rows);
+  $("incHelp").classList.toggle("hide", !rows.some(inc => pendingRows.get(inc)));
   $("incRows").innerHTML = rows.map(inc => `<tr class="sel ${inc.id===openIncident?"selected":""}" data-action="open-incident" data-id="${esc(inc.id)}">
       <td class="mono" title="${esc(inc.id)}">${esc(inc.id.length > 42 ? inc.id.slice(0,42)+"…" : inc.id)}${inc.dry_run ? ' <span class="dimmer">dry-run</span>':''}</td>
       <td><span class="pill ${esc(inc.state)}">${esc(inc.state).replace("_"," ")}</span></td>
@@ -776,7 +814,7 @@ function renderIncidents(){
       <td class="mono">${esc(inc.target.node)}</td>
       <td>${playbookCell(inc, false)}</td>
       <td>${inc.signals_seen}</td>
-      <td class="ta-r ws-nw">${rowActions(inc)}</td></tr>`).join("")
+      <td class="ta-r ws-nw">${rowActions(inc, false, !pendingRows.get(inc))}</td></tr>`).join("")
     || `<tr><td colspan="7" class="dimmer">nothing here — the fleet is healthy</td></tr>`;
 }
 // gpuClassFor is the colour of a GPU's square: that of its active incident,
@@ -1359,6 +1397,7 @@ async function loadProviderHolds(){
   $("providerHolds").innerHTML = lines;
 }
 async function loadView(view){
+  if(view==="incidents") return renderIncidents();
   if(view==="overview") return Promise.all([loadRecoveryReport(), loadNotificationDrops(), loadGPUVisibility(), loadProviderHolds()]);
   if(view==="readiness") return loadReadiness();
   if(view==="operations") return loadOperations();
@@ -1367,7 +1406,14 @@ async function loadView(view){
 }
 
 /* ---------- drawer ---------- */
+function clearDrawerDetails(){
+  for(const key of ["dState","dLoadError","dActions","dMeta","dImpactNotice","dImpact","dLadder","dClosed","dTl"]) $(key).textContent = "";
+}
 async function openDrawer(id){
+  if(openIncident !== id){
+    clearDrawerDetails();
+    $("dId").textContent = id;
+  }
   openIncident = id;
   renderIncidents();
   $("scrim").classList.add("open"); $("drawer").classList.add("open");
@@ -1700,9 +1746,32 @@ function playbookLadder(inc, audit){
 async function renderDrawer(){
   if(!openIncident) return;
   let d;
-  try { d = await api("/api/v1/incidents/" + encodeURIComponent(openIncident)); }
-  catch(e){ return; }
+  const id = openIncident, request = ++drawerRequest;
+  const current = () => request === drawerRequest && openIncident === id;
+  try { d = await api("/api/v1/incidents/" + encodeURIComponent(id)); }
+  catch(e){
+    if(!current()) return;
+    clearDrawerDetails();
+    $("dLoadError").textContent = "Could not load the details of this incident.";
+    const row = cache.incidents.find(i => i.id === id);
+    if(row && pendingRows.has(row)){
+      pendingRows.set(row, false);
+      renderIncidents();
+    }
+    return;
+  }
+  if(!current() || d.incident.id !== id) return;
   const inc = d.incident;
+  if(inc.state === "AWAITING_APPROVAL" && !d.decision && decidedRounds.get(id) >= inc.approval_epoch){
+    // The table has already seen a decision for this round. Discard the older answer.
+    $("dActions").innerHTML = "";
+    return;
+  }
+  if(d.decision && inc.approval_epoch > 0){
+    rememberDecision(inc);
+    renderIncidents();
+  }
+  $("dLoadError").textContent = "";
   $("dState").className = "pill " + esc(inc.state);
   $("dState").textContent = inc.state.replace("_"," ");
   $("dId").textContent = inc.id;
@@ -1763,6 +1832,7 @@ async function renderDrawer(){
   if(inc.state === "AWAITING_APPROVAL" && inc.approval_epoch > 0){
     const key = inc.id + "#" + inc.approval_epoch;
     if(!impactSeen[key] || (d.impact_preview_digest && impactSeen[key].digest !== d.impact_preview_digest)) await readImpact(inc.id, inc.approval_epoch);
+    if(!current()) return;
     impactSeen[key].inc = inc; // lets the items toggle re-render without a refetch
     impactSeen[key].shown = true;
     $("dImpact").innerHTML = renderImpact(impactSeen[key].doc, inc, impactSeen[key].off, impactSeen[key].failed);

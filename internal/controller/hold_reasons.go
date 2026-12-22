@@ -222,7 +222,13 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 		return
 	}
 	since := n.params["config_reload_failed_since"]
-	key := fmt.Sprintf("%s|%d|%s|%d|%d", inc.State, inc.ApprovalEpoch, inc.Playbook, inc.StepIndex, inc.Attempt)
+	// A decision clears CurrentHold without changing the state or epoch.
+	// Even an unchanged hold needs a fresh row on the decided round.
+	var decision types.ApprovalDecision
+	if round, _ := ctx.Value(approvalRoundKey{}).(*approvalRound); round != nil && round.decision != nil {
+		decision = round.decision.Decision
+	}
+	key := fmt.Sprintf("%s|%d|%s|%d|%d|%s", inc.State, inc.ApprovalEpoch, inc.Playbook, inc.StepIndex, inc.Attempt, decision)
 	now := time.Now()
 	row, ok := c.holds.last(inc.ID)
 	if !ok {

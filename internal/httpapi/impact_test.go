@@ -5,6 +5,8 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -203,5 +205,55 @@ func TestDecisionForwardsTheImpactDigest(t *testing.T) {
 	}
 	if last := op.decisions[len(op.decisions)-1]; last != "inc-1:approved:token:alice:2:sha256:seen" {
 		t.Fatalf("decision = %q, want the digest forwarded", last)
+	}
+}
+
+type waitingDecisionOperator struct {
+	*fakeOperator
+	state types.IncidentState
+	value *types.Approval
+	err   error
+}
+
+func (o *waitingDecisionOperator) IncidentDetail(_ context.Context, id string) (*types.Incident, []*types.AuditEntry, error) {
+	return &types.Incident{ID: id, State: o.state, ApprovalEpoch: 2}, nil, nil
+}
+
+func (o *waitingDecisionOperator) RoundDecision(context.Context, string, int) (*types.Approval, error) {
+	return o.value, o.err
+}
+
+func TestIncidentDetailWhenTheDecisionCannotBeRead(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state types.IncidentState
+		value *types.Approval
+		err   error
+		want  int
+	}{
+		{"undecided", types.StateAwaitingApproval, nil, fmt.Errorf("lookup: %w", store.ErrNotFound), http.StatusOK},
+		{"failed", types.StateAwaitingApproval, nil, errors.New("private store diagnostic"), http.StatusServiceUnavailable},
+		{"missing", types.StateAwaitingApproval, nil, nil, http.StatusServiceUnavailable},
+		{"empty", types.StateAwaitingApproval, &types.Approval{}, nil, http.StatusServiceUnavailable},
+		{"no reader", types.StateAwaitingApproval, nil, nil, http.StatusServiceUnavailable},
+		{"resolved", types.StateResolved, nil, errors.New("private store diagnostic"), http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var op OperatorBackend = &waitingDecisionOperator{fakeOperator: &fakeOperator{}, state: tc.state, value: tc.value, err: tc.err}
+			if tc.name == "no reader" {
+				op = struct{ OperatorBackend }{op}
+			}
+			handler := operatorServer(op, "secret")
+			for _, suffix := range []string{"", "/diagnostics"} {
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, operatorRequest("GET", "/api/v1/incidents/inc-1"+suffix, "secret", ""))
+				if rec.Code != tc.want || strings.Contains(rec.Body.String(), "private store diagnostic") {
+					t.Errorf("%s %s %v: %d %s", tc.state, suffix, tc.err, rec.Code, rec.Body.String())
+				}
+				if tc.want == http.StatusServiceUnavailable && (rec.Header().Get("KubeNeuron-Error") != "v1" || rec.Body.String() != "could not read the decision for this approval round\n") {
+					t.Errorf("%s: unexpected response: %v %q", suffix, rec.Header(), rec.Body.String())
+				}
+			}
+		})
 	}
 }

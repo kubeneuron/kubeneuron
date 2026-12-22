@@ -157,6 +157,10 @@ func (c *Controller) advance(ctx context.Context, inc *types.Incident) error {
 	// A hold this pass meets is recorded once the pass is over, when the
 	// incident is still where the pass found it.
 	c.holds.take(inc.ID)
+	if inc.State == types.StateAwaitingApproval {
+		// Record a hold with the decision this pass reads.
+		return c.advanceAwaitingApproval(ctx, inc)
+	}
 	defer c.recordHold(ctx, inc, inc.State)
 	switch inc.State {
 	case types.StateOpen:
@@ -165,8 +169,6 @@ func (c *Controller) advance(ctx context.Context, inc *types.Incident) error {
 		return c.advanceObserving(ctx, inc)
 	case types.StateEvaluating:
 		return c.advanceEvaluating(ctx, inc)
-	case types.StateAwaitingApproval:
-		return c.advanceAwaitingApproval(ctx, inc)
 	case types.StateExecuting:
 		return c.recoverOrphanedExecution(ctx, inc)
 	case types.StateVerifying:
@@ -861,6 +863,8 @@ func (c *Controller) advanceAwaitingApproval(ctx context.Context, inc *types.Inc
 	if err != nil {
 		return err
 	}
+	ctx = withApprovalRound(ctx, round)
+	defer c.recordHold(ctx, inc, inc.State)
 	step, done, err := c.runtimeConfig(ctx).Engine.NextStep(inc)
 	// A rejection, or a deadline that passed with no decision, ends the
 	// round whatever holds the step: a hold keeps a step from starting, not
@@ -868,7 +872,7 @@ func (c *Controller) advanceAwaitingApproval(ctx context.Context, inc *types.Inc
 	if err != nil || done || round.ended(inc, c.runtimeConfig(ctx).ApprovalTTL) {
 		return c.resumeApprovalRound(ctx, inc, round)
 	}
-	return c.authorizeAndStartStep(withApprovalRound(ctx, round), inc, step)
+	return c.authorizeAndStartStep(ctx, inc, step)
 }
 
 // approvalRound is the decision of an incident's current approval round as

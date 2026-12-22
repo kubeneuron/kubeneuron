@@ -1282,3 +1282,59 @@ func TestClosedIncidentCommands(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusNamesIncidentsAndTheirCurrentHolds(t *testing.T) {
+	var incidents []*types.Incident
+	details := map[string]httpapi.IncidentDetail{}
+	for _, id := range []string{"evaluating", "approved", "withdrawn", "pending", "rejected", "old", "changed", "unavailable", "executing"} {
+		inc := &types.Incident{ID: id, State: types.StateAwaitingApproval, ApprovalEpoch: 2}
+		d := httpapi.IncidentDetail{Incident: inc, Audit: []*types.AuditEntry{{Action: "recovery-held", Result: "reason for " + id}}}
+		switch id {
+		case "approved", "withdrawn", "rejected":
+			d.Decision = id
+		case "old":
+			d.Decision = "approved"
+			d.Audit = append(d.Audit, &types.AuditEntry{Action: "approval-approved"})
+		case "changed":
+			d.Incident = &types.Incident{ID: id, State: types.StateAwaitingApproval, ApprovalEpoch: 3}
+			d.Decision = "approved"
+		case "evaluating":
+			inc.State = types.StateEvaluating
+		case "executing":
+			inc.State = types.StateExecuting
+		}
+		incidents = append(incidents, inc)
+		details[id] = d
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/incidents":
+			_ = json.NewEncoder(w).Encode(incidents)
+		case "/api/v1/pause":
+			_ = json.NewEncoder(w).Encode(map[string]bool{"paused": false})
+		case "/api/v1/incidents/executing":
+			t.Error("read detail for an executing incident")
+		case "/api/v1/incidents/unavailable":
+			http.NotFound(w, r)
+		default:
+			if d, ok := details[strings.TrimPrefix(r.URL.Path, "/api/v1/incidents/")]; ok {
+				_ = json.NewEncoder(w).Encode(d)
+				return
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	out, err := runCommand(t, server.URL, "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out, " waits: ") != 3 {
+		t.Fatalf("want only three current holds, got %s", out)
+	}
+	for _, id := range []string{"evaluating", "approved", "withdrawn"} {
+		if !strings.Contains(out, "incident "+id+" waits: reason for "+id+"\n") {
+			t.Errorf("missing hold for %s in %s", id, out)
+		}
+	}
+}

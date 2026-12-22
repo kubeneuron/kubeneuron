@@ -47,6 +47,23 @@ type poolHeldError struct{ msg string }
 func (e *poolHeldError) Error() string        { return e.msg }
 func (e *poolHeldError) Is(target error) bool { return target == errPoolHeldForOperator }
 
+const unknownDeletePoolReason = "the node pool could not be identified, so KubeNeuron did not send the delete. Check the node's pool membership and pool label before trying another replacement"
+
+var errUnknownDeletePool = errors.New(unknownDeletePoolReason)
+
+// deletePoolRefusal returns only the controller's reason for refusing the
+// intent. A provider can wrap that refusal with its own diagnostic.
+func deletePoolRefusal(err error) string {
+	var held *poolHeldError
+	switch {
+	case errors.As(err, &held):
+		return held.msg
+	case errors.Is(err, errUnknownDeletePool):
+		return unknownDeletePoolReason
+	}
+	return ""
+}
+
 // replaceRemoveFirst replaces the pinned node through a plan when the
 // provider needs one. handled is false when it does not: the caller replaces
 // by deleting only.
@@ -151,7 +168,10 @@ func (c *Controller) claimDeleteIntent(ctx context.Context, inc *types.Incident,
 	if err := pin.Validate(); err != nil {
 		return err
 	}
-	if pool == "" || machine == "" {
+	if pool == "" {
+		return errUnknownDeletePool
+	}
+	if machine == "" {
 		return errors.New("remove-first delete requires a known pool and machine")
 	}
 	rec := &types.RemoveFirstRecord{

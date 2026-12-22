@@ -5,12 +5,14 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
+	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -21,11 +23,12 @@ import (
 type readbackPlatform struct {
 	*plannedPlatform
 
-	rmu     sync.Mutex
-	state   removefirst.Observation
-	readErr error
-	reads   int
-	sent    int
+	rmu          sync.Mutex
+	state        removefirst.Observation
+	readErr      error
+	reads        int
+	sent         int
+	poolFromNode bool
 }
 
 func (p *readbackPlatform) PlanRemoveFirst(context.Context, cloud.NodeIdentity, string) (cloud.RemoveFirstPlan, error) {
@@ -35,7 +38,11 @@ func (p *readbackPlatform) PlanRemoveFirst(context.Context, cloud.NodeIdentity, 
 func (p *readbackPlatform) SupportsDeleteIntent() bool { return true }
 
 func (p *readbackPlatform) ReplacePinnedNodeWithIntent(_ context.Context, pin cloud.NodeIdentity, record func(string, string, string) error) (string, error) {
-	if err := record("gpu", pin.InstanceID, ""); err != nil {
+	pool := "gpu"
+	if p.poolFromNode {
+		pool = ""
+	}
+	if err := record(pool, pin.InstanceID, ""); err != nil {
 		return "", err
 	}
 	p.rmu.Lock()
@@ -209,5 +216,98 @@ func TestARemoveFirstReplaceWaitStoppedByTheControllerSaysSo(t *testing.T) {
 	_, err := c.recycleNodeStep(ctx, mustIncident(t, st, id), true)
 	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// AWS supplies no pool to the delete callback. The controller reads it from
+// the pinned node's labels. Azure supplies the pool with the machine.
+func TestAPoolHeldAfterTheCordonRefusesTheDeleteIntent(t *testing.T) {
+	for _, provider := range []string{"aws", "azure"} {
+		t.Run(provider, func(t *testing.T) {
+			ctx := t.Context()
+			c, st, p, id := readbackFixture(t, removefirst.Deleted)
+			next := mustIncident(t, st, id)
+			held := mustIncident(t, st, openOn(t, c, "n3"))
+			if provider == "aws" {
+				p.poolFromNode = true
+				p.labels = map[string]string{"eks.amazonaws.com/nodegroup": "gpu"}
+			} else {
+				p.labels = map[string]string{"kubernetes.azure.com/agentpool": "gpu"}
+			}
+			for _, inc := range []*types.Incident{next, held} {
+				inc.CloudIdentity.ProviderID = provider + ":///zone/" + inc.CloudIdentity.InstanceID
+				inc.State = types.StateExecuting
+				if err := st.UpdateIncident(ctx, inc); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.appendAudit(ctx, next, "system", "cordon", auditStepStartResult("platform.cordon")); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.CordonForOwner(ctx, next.Target.Node, next.ID, "replacement"); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.claimDeleteIntent(ctx, held, *held.CloudIdentity, "gpu", held.CloudIdentity.InstanceID, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.parkRemoveFirst(ctx, held, "machine removal unconfirmed"); err != nil {
+				t.Fatal(err)
+			}
+			if rec := mustIncident(t, st, held.ID).RemoveFirst; rec == nil || rec.Version != 1 || rec.Outcome != types.RemoveFirstNeedsOperator {
+				t.Fatalf("want version 1 delete left for an operator, got %+v", rec)
+			}
+			if hold, notice := c.removeFirstHold(ctx, next, &playbook.Step{Action: "platform.replace_node"}); hold != "" || notice != "" {
+				t.Fatalf("unexpected hold after cordon: %q, %q", hold, notice)
+			}
+			_, err := c.recycleNodeStep(ctx, next, true)
+			want := "node pool gpu waits for an operator after incident " + held.ID + " (operation " + held.RemoveFirst.Operation + "): " +
+				"check the pool's size, set it back if it is short, and run " + settlementCommand(held.ID) + "; this repair is refused until then"
+			if !errors.Is(err, errPoolHeldForOperator) || failedStepResult(err) != want || err.Error() != "platform.replace_node: "+want {
+				t.Fatalf("want refusal naming the unsettled incident and command, got %v (audit %q)", err, failedStepResult(err))
+			}
+			requireDeleteRefusalText(t, c, next, err, want)
+			if reads, sent := p.counts(); reads+sent != 0 || mustIncident(t, st, id).RemoveFirst != nil || auditHas(trail(t, st, id), deleteIntentAction, "") {
+				t.Fatalf("refused intent: %d reads, %d deletes%s", reads, sent, dump(trail(t, st, id)))
+			}
+			if _, _, err := c.ResolveSettledCloudOperation(ctx, held.ID, "operator", "checked the pool", 0, "settle"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.recycleNodeStep(ctx, next, true); err != nil {
+				t.Fatal(err)
+			}
+			if reads, sent := p.counts(); reads != 1 || sent != 1 {
+				t.Fatalf("after settlement: %d reads, %d deletes, want one of each", reads, sent)
+			}
+		})
+	}
+}
+
+func TestAWSDeleteWithoutAKnownPoolIsNotSent(t *testing.T) {
+	c, st, p, id := readbackFixture(t, removefirst.Deleted)
+	p.poolFromNode = true
+	p.labels = nil
+	_, err := c.recycleNodeStep(t.Context(), mustIncident(t, st, id), true)
+	const want = "the node pool could not be identified, so KubeNeuron did not send the delete. Check the node's pool membership and pool label before trying another replacement"
+	if err == nil || err.Error() != "platform.replace_node: "+want || failedStepResult(err) != want {
+		t.Fatalf("want refusal for unknown pool, got %v (audit %q)", err, failedStepResult(err))
+	}
+	requireDeleteRefusalText(t, c, mustIncident(t, st, id), err, want)
+	if reads, sent := p.counts(); reads+sent != 0 || mustIncident(t, st, id).RemoveFirst != nil || auditHas(trail(t, st, id), deleteIntentAction, "") {
+		t.Fatalf("unnamed pool: %d reads, %d deletes%s", reads, sent, dump(trail(t, st, id)))
+	}
+}
+
+// Both an escalation and the last handover carry the controller's refusal.
+// Neither includes a diagnostic a provider wrapped around it.
+func requireDeleteRefusalText(t *testing.T, c *Controller, inc *types.Incident, err error, want string) {
+	t.Helper()
+	wrapped := fmt.Errorf("diagnostic from provider: %w", err)
+	reason := errorFailure("step replace failed", wrapped, "")
+	if got := reason.said; got != "step replace failed: "+want {
+		t.Fatalf("channel refusal = %q", got)
+	}
+	h := c.ladderEnd(t.Context(), inc, reason, handover{What: "No next playbook.", Command: resolveCommand(inc.ID)})
+	if h.What != "No next playbook. The replacement was refused because "+want+"." || h.Command != resolveCommand(inc.ID) {
+		t.Fatalf("handover = %q", h.message())
 	}
 }

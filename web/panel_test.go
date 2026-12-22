@@ -594,7 +594,7 @@ func TestPanelApprovalHelpIsInTheDrawerAndOnceAboveTheTable(t *testing.T) {
 	if !strings.Contains(page, `$("dActions").innerHTML = rowActions(inc, true, d.decision) + healthCheckControl(inc);`) {
 		t.Error("the drawer does not ask rowActions for the help")
 	}
-	if !strings.Contains(page, `<td class="ta-r ws-nw">${rowActions(inc)}</td>`) {
+	if !strings.Contains(page, `<td class="ta-r ws-nw">${rowActions(inc, false, !pendingRows.get(inc))}</td>`) {
 		t.Error("the table rows do not build their actions without the help")
 	}
 	if !regexp.MustCompile(`<p id="incHelp"[^>]*>` + regexp.QuoteMeta(help) + `</p>`).MatchString(page) {
@@ -2009,5 +2009,141 @@ process.stdout.write(JSON.stringify({
 	}
 	if b, _ := got["binding"].(string); strings.Contains(b, "Waits") || strings.Contains(b, "after") {
 		t.Fatalf("the withdrawn decision repeats the hold: %s", b)
+	}
+}
+
+// The table reads the visible approval rounds. A recorded decision cannot
+// change in that round, but the same incident may ask again in another.
+func TestPanelTableOffersOnlyPendingRounds(t *testing.T) {
+	var got struct {
+		Rows  map[string]string
+		Reads []string
+		Next  string
+	}
+	panelScript(t, []string{"rememberDecision", "loadRowApprovals", "rowActions"}, `
+const decidedRounds = new Map(), pendingRows = new WeakMap(), renderIncidents = () => {};
+const reads = [], rows = {}, cache = {incidents:[]}, openIncident = null;
+let epoch = 2;
+const make = id => ({id, state: id === "executing" ? "EXECUTING" : "AWAITING_APPROVAL", approval_epoch: 2});
+const api = async path => {
+  const id = path.split("/").pop();
+  reads.push(id);
+  if(id === "unavailable") throw new Error();
+  const incident = make(id);
+  incident.approval_epoch = id === "changed" ? 3 : epoch;
+  return {incident, decision: ["approved","rejected","withdrawn"].includes(id) && incident.approval_epoch === 2 ? id : ""};
+};
+const actions = inc => rowActions(inc, false, !pendingRows.get(inc));
+(async () => {
+  const cases = ["approved", "rejected", "withdrawn", "pending", "changed", "unavailable", "executing"].map(make);
+  for(const inc of cases) Object.freeze(inc);
+  await loadRowApprovals(cases);
+  for(const inc of cases) rows[inc.id] = actions(inc);
+  await loadRowApprovals([make("approved"), make("pending")]);
+  epoch = 3;
+  const next = {...make("approved"), approval_epoch: epoch};
+  await loadRowApprovals([next]);
+  process.stdout.write(JSON.stringify({rows, reads, next:actions(next)}));
+})();
+`, nil, &got)
+	for id, actions := range got.Rows {
+		for _, verb := range []string{"Approve", "Reject"} {
+			if strings.Contains(actions, ">"+verb+"</button>") != (id == "pending") {
+				t.Errorf("%s: %s", id, actions)
+			}
+		}
+		if !strings.Contains(actions, ">Resolve</button>") {
+			t.Errorf("%s: missing Resolve in %s", id, actions)
+		}
+	}
+	if !reflect.DeepEqual(got.Reads, []string{"approved", "rejected", "withdrawn", "pending", "changed", "unavailable", "pending", "approved"}) || !strings.Contains(got.Next, `data-round="3"`) {
+		t.Fatalf("reads %v, next round %s", got.Reads, got.Next)
+	}
+}
+
+func TestPanelDrawerDropsStaleApprovalActions(t *testing.T) {
+	var got []string
+	panelScript(t, []string{"clearDrawerDetails", "renderDrawer", "rememberDecision", "loadRowApprovals"}, `
+let openIncident = "fixture", drawerRequest = 0;
+const calls = [];
+const api = () => new Promise((resolve, reject) => calls.push({resolve,reject}));
+const elements = {};
+const $ = key => elements[key] ??= {innerHTML:"", set textContent(text){this.innerHTML=text}};
+const actions = $("dActions");
+actions.innerHTML = "Approve Reject";
+$("dTl").innerHTML = "old timeline";
+const row = {id:"fixture",state:"AWAITING_APPROVAL",approval_epoch:2};
+const cache = {incidents:[row]}, decidedRounds = new Map(), pendingRows = new WeakMap(), renderIncidents = () => {};
+(async () => {
+  const old = renderDrawer();
+  const latest = renderDrawer();
+  calls[1].reject(new Error("failed"));
+  await latest;
+  const results = [actions.innerHTML, $("dLoadError").innerHTML, $("dTl").innerHTML];
+  calls[0].resolve({incident:{id:"fixture",state:"AWAITING_APPROVAL",approval_epoch:2}});
+  await old;
+  results.push(actions.innerHTML, $("dLoadError").innerHTML);
+  actions.innerHTML = "Approve Reject";
+  const pending = renderDrawer();
+  decidedRounds.set("fixture", 2);
+  calls[2].resolve({incident:{id:"fixture",state:"AWAITING_APPROVAL",approval_epoch:2}});
+  await pending;
+  results.push(actions.innerHTML);
+  const closed = renderDrawer();
+  openIncident = null;
+  actions.innerHTML = "other";
+  calls[3].reject(new Error("closed"));
+  await closed;
+  results.push(actions.innerHTML);
+  openIncident = row.id;
+  decidedRounds.clear();
+  const table = loadRowApprovals([row]);
+  const failed = renderDrawer();
+  calls[5].reject(new Error("failed"));
+  await failed;
+  calls[4].resolve({incident:row});
+  await table;
+  results.push(String(pendingRows.get(row)));
+  pendingRows.set(row,true);
+  const refresh = renderDrawer();
+  calls[6].reject(new Error("offline"));
+  await refresh;
+  results.push(String(pendingRows.get(row)));
+  process.stdout.write(JSON.stringify(results));
+})();
+`, nil, &got)
+	const message = "Could not load the details of this incident."
+	if !reflect.DeepEqual(got, []string{"", message, "", "", message, "", "other", "false", "false"}) {
+		t.Fatalf("stale actions after failed read, obsolete answer or close: %v", got)
+	}
+}
+
+func TestPanelLateTableDecisionDisablesBothViews(t *testing.T) {
+	var got []string
+	panelScript(t, []string{"rememberDecision", "loadRowApprovals", "rowActions", "healthCheckControl"}, `
+const earlier = {id:"fixture",state:"AWAITING_APPROVAL",approval_epoch:2};
+const visible = {...earlier};
+const cache = {incidents:[visible]}, decidedRounds = new Map(), pendingRows = new WeakMap();
+const openIncident = earlier.id, renderIncidents = () => {};
+const actions = {innerHTML:rowActions(visible, true),querySelector:() => ({dataset:{round:"2"}})};
+const $ = id => actions;
+let finish;
+const api = () => new Promise(resolve => {finish=resolve});
+(async () => {
+  const response = loadRowApprovals([earlier]);
+  // Both a newer list object and the open drawer already showed the pending round.
+  pendingRows.set(visible, true);
+  finish({incident:earlier, decision:"approved"});
+  await response;
+  process.stdout.write(JSON.stringify([actions.innerHTML, rowActions(visible, false, !pendingRows.get(visible))]));
+})();
+`, nil, &got)
+	if len(got) != 2 {
+		t.Fatalf("actions %v", got)
+	}
+	for _, actions := range got {
+		if strings.Contains(actions, "Approve") || strings.Contains(actions, "Reject") || !strings.Contains(actions, ">Resolve</button>") {
+			t.Errorf("stale or missing actions after the decision arrived: %s", actions)
+		}
 	}
 }

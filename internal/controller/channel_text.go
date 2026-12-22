@@ -55,7 +55,9 @@ func errorFailure(what string, err error, machine string) failure {
 	}
 	f := failure{said: said, auditDetail: what + ": " + stepFailureDetail(err)}
 	var outcome *mutation.Failure
-	if errors.As(err, &outcome) {
+	if refusal := deletePoolRefusal(err); refusal != "" {
+		f.mutationOutcome = "The replacement was refused because " + refusal
+	} else if errors.As(err, &outcome) {
 		f.mutationOutcome = mutationReason(outcome)
 	}
 	var failed cloudMutationError
@@ -132,6 +134,9 @@ func stepDoneMessage(step string, reported bool, id string) string {
 // errorKind is a sentence for the kind of err that the channels may carry, or
 // "" when err is of no kind KubeNeuron knows.
 func errorKind(err error) string {
+	if refusal := deletePoolRefusal(err); refusal != "" {
+		return refusal
+	}
 	var outcome *mutation.Failure
 	var hold *cloud.RecoveryHold
 	switch {

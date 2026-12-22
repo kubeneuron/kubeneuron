@@ -161,6 +161,12 @@ async function fetch(path, opts) {
   }
   const value = JSON.parse(JSON.stringify(fixtures.routes[found.key]));
   const keep = new Set(fixtures.keepAbsolute || []);
+  // The drawer accepts only the incident it requested. Echo the hostile
+  // list ID here so both routes represent the same incident.
+  if (found.key === "GET /api/v1/incidents/{id}") {
+    value.incident.id = decodeURIComponent(path.split("?")[0].split("/").pop());
+    keep.add(found.pattern + ".incident.id");
+  }
   return {
     ok: true, status: 200, headers: {get: () => null}, text: async () => "",
     json: async () => hostile(value, found.key.split(" ")[1], keep),
