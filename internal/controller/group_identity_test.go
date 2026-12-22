@@ -9,6 +9,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -17,6 +18,8 @@ type inconsistentGroup struct {
 	*crashingCloud
 	phase string
 }
+
+var _ platform.SuccessorDeleteRecorder = inconsistentGroup{}
 
 func (p inconsistentGroup) ObserveSuccessorReplacement(context.Context, cloud.Successor) (addfirst.Observation, error) {
 	if p.phase == "finish" {
@@ -28,8 +31,8 @@ func (p inconsistentGroup) ObserveSuccessorReplacement(context.Context, cloud.Su
 	return addfirst.Unknown, fmt.Errorf("private-project: %w", mutation.ErrGroupIdentity)
 }
 
-func (inconsistentGroup) FinishSuccessorReplacement(context.Context, cloud.Successor) error {
-	return fmt.Errorf("private-project: %w", mutation.ErrGroupIdentity)
+func (inconsistentGroup) FinishSuccessorReplacement(context.Context, cloud.Successor) (bool, error) {
+	return false, fmt.Errorf("private-project: %w", mutation.ErrGroupIdentity)
 }
 
 func (p inconsistentGroup) ReplacePinnedNodeWithSuccessorIntent(_ context.Context, _ cloud.NodeIdentity, _ cloud.Successor, record func() error) error {
