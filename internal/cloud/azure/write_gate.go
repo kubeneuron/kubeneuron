@@ -106,7 +106,7 @@ func (p writePlan) checkWrite(step poolStep, pl pool, live []machine) error {
 		return cloud.ErrNeedsOperator
 	}
 	add := p.token != ""
-	if p.Autoscaling && (add || step != deleteOriginal) {
+	if p.Autoscaling && (add || (step != deleteOriginal && step != observedReplacement)) {
 		return cloud.ErrNeedsOperator
 	}
 	if pl.deallocates() && (step == growPool || step == deleteOriginal || step == deleteSuccessor) {

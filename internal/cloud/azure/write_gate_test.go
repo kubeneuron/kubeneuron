@@ -162,3 +162,31 @@ func TestAKSDeferredSettlementRequiresRecordedMembers(t *testing.T) {
 		}
 	})
 }
+
+func TestAKSAutoscaledSettlement(t *testing.T) {
+	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
+		for _, name := range []string{"gone", "back", "swapped", "new tag", "short list"} {
+			t.Run(name, func(t *testing.T) {
+				f := newFake(2)
+				f.autoscaling = true
+				old, other := f.machines[0], f.machines[1]
+				g := removefirst.Grow{Machine: old.Name, Pool: testPool, Before: 2, Snapshot: membership{Autoscaling: true, Original: f.machines}.encode()}
+				f.count, f.machines = 1, []machine{other}
+				switch name {
+				case "back":
+					f.count, f.machines = 2, []machine{old, other}
+				case "swapped":
+					f.machines[0].ResourceID = old.ResourceID
+				case "new tag":
+					f.tags[successorTag] = "other:2"
+				case "short list":
+					f.count = 2
+				}
+				result, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, g)
+				if result.Confirmed != (name == "gone") || (name != "gone" && !errors.Is(err, cloud.ErrNeedsOperator)) || (name == "gone" && err != nil) || len(f.calls) != 0 {
+					t.Fatalf("settlement=%+v err=%v writes=%v", result, err, f.calls)
+				}
+			})
+		}
+	})
+}

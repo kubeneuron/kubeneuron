@@ -146,7 +146,8 @@ func (p *Provider) ObserveRemoveFirstGrow(ctx context.Context, g removefirst.Gro
 	return obs, nil
 }
 
-// SettleGrownPool finishes a fixed-size pool grown for machine once the
+// SettleGrownPool checks an autoscaled pool without writing to it.
+// For a fixed-size pool grown for machine it finishes once the
 // machine is gone: the replacing tag is dropped when the pool is back to the
 // size the tag recorded. A missing tag can follow a lost clear response.
 // Verify the complete saved membership before accepting that outcome.
@@ -160,11 +161,6 @@ func (p *Provider) SettleGrownPool(ctx context.Context, poolName, machineName, i
 		return res, targetError(cloud.ErrNeedsOperator)
 	}
 	plan := removePlan(g, instanceID)
-	if plan.Autoscaling && pl.Autoscaling && g.Marker == "" {
-		// The caller confirmed the deletion. This pool was never grown.
-		res.Confirmed = true
-		return res, nil
-	}
 	if _, present := pl.Tags[replacingTag]; !present {
 		members, err := p.api.Machines(ctx, poolName)
 		if err != nil {
