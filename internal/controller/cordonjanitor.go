@@ -105,7 +105,7 @@ func incidentFromCordonReason(reason string) (string, bool) {
 //
 // It reports false when it could not list the cordoned nodes, so store
 // retention does not take that pass as having seen them.
-func (c *Controller) reconcileListedCordons(ctx context.Context, pending map[releaseHold]*holdFailures) bool {
+func (c *Controller) reconcileListedCordons(ctx context.Context, pending failureCounts) bool {
 	janitor, ok := c.platform.(platform.CordonJanitor)
 	if !ok {
 		return true
@@ -500,11 +500,16 @@ func (c *Controller) releaseHoldsUncordonedByHand(ctx context.Context) {
 	if !ok {
 		return
 	}
+	pending := c.failedReleases.pendingRefusals(droppedHoldsKey)
 	nodes, err := releaser.UncordonedByHand(ctx)
 	if err != nil {
 		c.log.Warn("listing uncordoned nodes that keep KubeNeuron holds failed, will retry", "err", err)
 		return
 	}
+	for _, node := range nodes {
+		delete(pending, releaseHold{node.Name, droppedHoldsKey})
+	}
+	c.failedReleases.forgetMissingRefusals(droppedHoldsKey, pending)
 	for _, node := range nodes {
 		var ended []string
 		for _, owner := range node.Holds() {
@@ -949,32 +954,47 @@ func (c *Controller) recordUncordonFailed(ctx context.Context, node string, inc 
 	})
 }
 
-// The janitor counts each abandoned hold until release or disappearance
-// from a successful listing. Sharing the fixed-size table with other
-// failures can erase every count on every pass through a large fleet.
+// A listing can retire only the counts for the work it enumerates.
+// Keep abandoned holds separate: they count every failure, whereas the
+// five other cleanup paths count only refusals.
 type failedReleases struct {
-	mu    sync.Mutex
-	n     map[string]int
-	holds map[releaseHold]*holdFailures
+	mu       sync.Mutex
+	holds    failureCounts
+	refusals map[string]failureCounts
 }
 
 type releaseHold struct{ node, owner string }
 
 type holdFailures struct{ count int }
 
+type failureCounts map[releaseHold]*holdFailures
+
+// Replace the entry on every increment. If work starts again while a
+// listing is in flight, even a new count of one survives the older list.
+func (counts failureCounts) increment(key releaseHold) int {
+	next := &holdFailures{count: 1}
+	if prev := counts[key]; prev != nil {
+		next.count += prev.count
+	}
+	counts[key] = next
+	return next.count
+}
+
+func (counts failureCounts) forgetMissing(missing failureCounts) {
+	for key, last := range missing {
+		if counts[key] == last {
+			delete(counts, key)
+		}
+	}
+}
+
 func (f *failedReleases) failedHold(node, owner string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.holds == nil {
-		f.holds = make(map[releaseHold]*holdFailures)
+		f.holds = make(failureCounts)
 	}
-	key := releaseHold{node, owner}
-	next := &holdFailures{count: 1}
-	if prev := f.holds[key]; prev != nil {
-		next.count += prev.count
-	}
-	f.holds[key] = next
-	return next.count
+	return f.holds.increment(releaseHold{node, owner})
 }
 
 func (f *failedReleases) released(node, owner string) {
@@ -983,45 +1003,68 @@ func (f *failedReleases) released(node, owner string) {
 	delete(f.holds, releaseHold{node, owner})
 }
 
-// Take a snapshot before listing. A release at hand-over can fail while
-// the list is in flight. Each failure replaces its entry so even a new
-// count of one for the same key survives an older listing.
-func (f *failedReleases) pendingHolds() map[releaseHold]*holdFailures {
+func (f *failedReleases) pendingHolds() failureCounts {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return maps.Clone(f.holds)
 }
 
-func (f *failedReleases) forgetMissingHolds(missing map[releaseHold]*holdFailures) {
+func (f *failedReleases) forgetMissingHolds(missing failureCounts) {
 	if len(missing) == 0 {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for key, last := range missing {
-		if f.holds[key] == last {
-			delete(f.holds, key)
-		}
-	}
+	f.holds.forgetMissing(missing)
 }
 
-const failedReleasesCapacity = 4096
+// An interruption has a different owner per incident. One list of open
+// interruptions covers them all, including several on the same node.
+func refusalGroup(owner string) string {
+	if strings.HasPrefix(owner, endedInterruptionRefusals) {
+		return endedInterruptionRefusals
+	}
+	return owner
+}
 
 func (f *failedReleases) add(node, owner string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	key := node + "/" + owner
-	if f.n == nil || (len(f.n) >= failedReleasesCapacity && f.n[key] == 0) {
-		f.n = map[string]int{}
+	if f.refusals == nil {
+		f.refusals = make(map[string]failureCounts)
 	}
-	f.n[key]++
-	return f.n[key]
+	group := refusalGroup(owner)
+	if f.refusals[group] == nil {
+		f.refusals[group] = make(failureCounts)
+	}
+	return f.refusals[group].increment(releaseHold{node, owner})
 }
 
 func (f *failedReleases) reset(node, owner string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	delete(f.n, node+"/"+owner)
+	delete(f.refusals[refusalGroup(owner)], releaseHold{node, owner})
+}
+
+// Take the candidates before a read. Only a complete pass can establish
+// absence. A skipped item still belongs to the list, even if no write ran.
+func (f *failedReleases) pendingRefusals(group string) failureCounts {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.refusals[group])
+}
+
+func (f *failedReleases) forgetMissingRefusals(group string, missing failureCounts) {
+	if len(missing) == 0 {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	counts := f.refusals[group]
+	counts.forgetMissing(missing)
+	if len(counts) == 0 {
+		delete(f.refusals, group)
+	}
 }
 
 // reportStuckCordon tells an operator once that a node is out of service.

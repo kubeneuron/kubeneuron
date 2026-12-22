@@ -271,6 +271,23 @@ func (p *Platform) ForgetDegradedTaintUnknown(ctx context.Context, node string) 
 	return err
 }
 
+// SnapshotStaleDegradedRecords lists the nodes eligible for record cleanup
+// in this pass, including any the sweep did not reach before a write failed.
+// It reports false if the janitor did not pin a node list.
+func (p *Platform) SnapshotStaleDegradedRecords(ctx context.Context) ([]string, bool) {
+	nodes, ok := ctx.Value(janitorSnapshotKey{}).([]*corev1.Node)
+	if !ok {
+		return nil, false
+	}
+	var stale []string
+	for _, node := range nodes {
+		if staleDegradedRecords(node) {
+			stale = append(stale, node.Name)
+		}
+	}
+	return stale, true
+}
+
 // ClearDegradedTaintRecords implements platform.DegradedTaintOwnership.
 func (p *Platform) ClearDegradedTaintRecords(ctx context.Context) ([]string, error) {
 	nodes, err := p.listNodesForJanitor(ctx)

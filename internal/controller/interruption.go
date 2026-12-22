@@ -269,11 +269,16 @@ func (c *Controller) pollInterruptions(ctx context.Context) {
 			ack(n)
 		}
 	}
+	pending := c.failedReleases.pendingRefusals(endedInterruptionRefusals)
 	incidents, err := c.openInterruptionIncidents(ctx)
 	if err != nil {
 		c.log.Warn("could not list the open cloud-interruption incidents", "err", err)
 		return
 	}
+	for _, inc := range incidents {
+		delete(pending, releaseHold{inc.Target.Node, endedInterruptionRefusals + inc.ID})
+	}
+	c.failedReleases.forgetMissingRefusals(endedInterruptionRefusals, pending)
 	c.endInterruptions(ctx, incidents, current, displaced)
 	c.observeInterruptionWarnings(ctx, incidents)
 }
@@ -1275,7 +1280,7 @@ const interruptionKeptAction = "interruption-kept"
 // cordon of an interruption that ended: the incident stays open and the next
 // pass tries again.
 //
-// As for a resolved incident's hold, the API server's answer is logged once
+// The API server's answer is logged once
 // per node and incident when the API refused the release, and on every pass
 // otherwise. Only a refusal counts: after abandonedReleaseNoticeAfter refused
 // passes in a row an operator is told, once per controller start or change of

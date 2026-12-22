@@ -276,20 +276,46 @@ func (c *Controller) clearDegradedTaintRecords(ctx context.Context) {
 	if ownership == nil {
 		return
 	}
+	pending := c.failedReleases.pendingRefusals(degradedRecordsKey)
 	cleared, err := ownership.ClearDegradedTaintRecords(ctx)
 	for _, node := range cleared {
 		c.log.Info("cleared the record of a degraded taint removed by hand", "node", node)
 		c.failedReleases.reset(node, degradedRecordsKey)
 		c.forgetCordonReported(degradedRecordsKeptAction+"/"+node, "")
 	}
+	// The platform continues past named refusals but can stop on any
+	// other error. A partial pass alone cannot establish absence.
+	complete := true
 	for _, err := range joinedErrors(err) {
+		if r, ok := err.(platform.NodeChangeRefused); !ok || r.Node == "" {
+			complete = false
+		}
 		var refused platform.NodeChangeRefused
 		if errors.As(err, &refused) {
+			delete(pending, releaseHold{refused.Node, degradedRecordsKey})
 			c.clearingDegradedRecordsRefused(ctx, refused.Node, refused.Err)
 			continue
 		}
 		c.log.Warn("clearing the records of degraded taints removed by hand failed, will retry", "err", err)
 	}
+	if !complete && len(pending) > 0 {
+		// A write can stop the sweep before it reaches a node. Only
+		// forget missing records if we have the full list for this pass.
+		snapshot, ok := ownership.(interface {
+			SnapshotStaleDegradedRecords(context.Context) ([]string, bool)
+		})
+		if !ok {
+			return
+		}
+		stale, ok := snapshot.SnapshotStaleDegradedRecords(ctx)
+		if !ok {
+			return
+		}
+		for _, node := range stale {
+			delete(pending, releaseHold{node, degradedRecordsKey})
+		}
+	}
+	c.failedReleases.forgetMissingRefusals(degradedRecordsKey, pending)
 }
 
 // degradedRecordsKeptAction keys the in-memory record of the notice about a

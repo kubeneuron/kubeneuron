@@ -1306,11 +1306,16 @@ func runningWork(workloads []platform.Workload) string {
 // waits for its replace step is followed from the pool once someone else
 // removed that node (followKeptSuccessor).
 func (c *Controller) sweepSuccessors(ctx context.Context) {
+	pending := c.failedReleases.pendingRefusals(successorSweepRefusals)
 	open, err := c.store.ListIncidents(ctx, store.IncidentFilter{OpenSuccessor: true})
 	if err != nil {
 		c.log.Error("listing open successor operations failed", "err", stepLogError(err))
 		return
 	}
+	for _, inc := range open {
+		delete(pending, releaseHold{inc.ID, successorSweepRefusals})
+	}
+	c.failedReleases.forgetMissingRefusals(successorSweepRefusals, pending)
 	c.forgetEndedHandovers(open)
 	for _, inc := range open {
 		if c.isInFlight(inc.ID) {

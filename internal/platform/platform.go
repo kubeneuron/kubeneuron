@@ -588,7 +588,9 @@ type DegradedTaintOwnership interface {
 	ForgetDegradedTaintUnknown(ctx context.Context, node string) error
 	// ClearDegradedTaintRecords removes the owner and unknown records from
 	// nodes that no longer carry the taint, such as after a human removed a
-	// kept one. It reports the nodes it cleaned.
+	// kept one. It reports the nodes it cleaned. A completed pass returns
+	// nil or only NodeChangeRefused values naming the affected nodes,
+	// joined when needed. Any other error can mean the pass stopped early.
 	ClearDegradedTaintRecords(ctx context.Context) ([]string, error)
 }
 

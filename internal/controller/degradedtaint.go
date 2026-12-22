@@ -211,11 +211,16 @@ func (c *Controller) reconcileTaintSnapshot(ctx context.Context, recorded map[st
 		return true
 	}
 	c.clearDegradedTaintRecords(ctx)
+	pending := c.failedReleases.pendingRefusals(degradedTaintRemovalKey)
 	marked, err := tainter.DegradedTaintedNodes(ctx)
 	if err != nil {
 		c.log.Warn("listing degraded-tainted nodes failed, will retry", "err", err)
 		return false
 	}
+	for _, node := range marked {
+		delete(pending, releaseHold{node, degradedTaintRemovalKey})
+	}
+	c.failedReleases.forgetMissingRefusals(degradedTaintRemovalKey, pending)
 	policy := c.degradedTaintPolicy(ctx)
 	// Disabled is not "do nothing": a switch turned back off (or an
 	// installation downgraded to a configuration without the key) must take its

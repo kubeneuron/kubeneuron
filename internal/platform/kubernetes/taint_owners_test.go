@@ -183,3 +183,25 @@ func TestForgetDegradedTaintUnknown(t *testing.T) {
 		t.Fatal("the mark was not forgotten, so the next pass cannot report again")
 	}
 }
+
+func TestSnapshotStaleDegradedRecordsUsesOnlyTheJanitorList(t *testing.T) {
+	client, p := ownedTaintClient(t,
+		withDegradedRecords(taintedNode("n1"), []string{"inc-1"}, false),
+		withDegradedRecords(taintedNode("n2"), nil, true),
+		withDegradedRecords(taintedNode("active", degradedTaint), nil, true),
+		taintedNode("none"))
+	ctx := t.Context()
+	if _, ok := p.SnapshotStaleDegradedRecords(ctx); ok {
+		t.Fatal("reported stale records without a node snapshot")
+	}
+	ctx, err := p.WithJanitorNodeSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.ClearActions()
+	names, ok := p.SnapshotStaleDegradedRecords(ctx)
+	slices.Sort(names)
+	if !ok || !slices.Equal(names, []string{"n1", "n2"}) || len(client.Actions()) != 0 {
+		t.Fatalf("got %v, snapshot present %t, additional API calls %d", names, ok, len(client.Actions()))
+	}
+}
