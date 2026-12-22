@@ -1081,6 +1081,14 @@ type SuccessorDeleteIntents interface {
 	ReplacePinnedNodeWithSuccessorIntents(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor, record func() error, intents addfirst.Intents) error
 }
 
+// PinnedInstanceReader is a SuccessorDeleteRecorder that can read the pinned
+// instance itself once its pool no longer lists it (see
+// addfirst.InstanceReader). A provider that does not read it answers
+// addfirst.NotRead.
+type PinnedInstanceReader interface {
+	PinnedInstanceState(ctx context.Context, s cloud.Successor) (addfirst.InstanceState, error)
+}
+
 // PoolNodeLister lists the Kubernetes nodes of a node pool: after a
 // remove-first replacement the provider names no new instance, so the node
 // that took the old one's place is looked for among the pool's members.

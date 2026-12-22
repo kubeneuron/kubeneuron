@@ -59,9 +59,9 @@ func (p *managedProvider) ReplaceWithSuccessor(ctx context.Context, s cloud.Succ
 // ReplaceWithSuccessorIntents is ReplaceWithSuccessor that tells
 // intents.Found GroupUnlisted when the group already lists the successor in
 // place of the pinned instance and no terminate is sent: an instance can
-// leave its group and still run, so that is not taken as gone. A terminate
-// answered with access denied is told TerminateDenied, with the error
-// returned as before.
+// leave its group and still run, so that is not taken as gone (see
+// PinnedInstanceState). A terminate answered with access denied is told
+// TerminateDenied, with the error returned as before.
 func (p *managedProvider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Successor, intents addfirst.Intents) error {
 	if s.Phase == cloud.SuccessorCreated {
 		group, err := p.successorGroup(ctx, s)
@@ -116,7 +116,7 @@ func (p *managedProvider) releaseCreatedSuccessor(ctx context.Context, s cloud.S
 		}
 		switch replacementObservation(s, group) {
 		case addfirst.Settled:
-			return fmt.Errorf("%w: %w: pinned instance %s was terminated, and successor %s serves in its place", cloud.ErrNeedsOperator, addfirst.ErrOldInstanceGone, s.Instance, s.ProviderID)
+			return fmt.Errorf("%w: %w: the group no longer lists pinned instance %s, and successor %s serves in its place", cloud.ErrNeedsOperator, addfirst.ErrOldInstanceGone, s.Instance, s.ProviderID)
 		case addfirst.Deleting:
 			return fmt.Errorf("%w: pinned instance %s is terminating, and successor %s stays", cloud.ErrNeedsOperator, s.Instance, s.ProviderID)
 		}

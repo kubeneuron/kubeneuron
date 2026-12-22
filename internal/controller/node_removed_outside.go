@@ -383,7 +383,9 @@ func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Inciden
 			c.endWithKeptSuccessor(ctx, inc)
 			return
 		}
-		if overdue {
+		if h, ok := oldInstanceHandover(inc, err, overdue); ok {
+			err = c.handOverSuccessorCleanup(ctx, inc, h)
+		} else if overdue {
 			c.warnSuccessor(ctx, inc, "closing an add-first replacement whose original machine is gone failed", err)
 			err = c.handOverSuccessorCleanup(ctx, inc, keptSuccessorNotClosedHandover(inc))
 		}

@@ -26,7 +26,9 @@ import (
 // the replacement once the instance is gone, waits while it goes, sends the
 // delete again as a new mutation once the pool has shown it untouched for a
 // while, and leaves the replacement to an operator past removeFirstDeadline.
-// A provider that cannot read its pool leaves it to an operator then.
+// A provider that cannot read its pool leaves it to an operator then. Where an
+// instance can leave its pool and still run, the replacement ends only once
+// the cloud shows the instance itself terminated (checkOldInstance).
 
 const successorDeleteIntentAction = "add-first-delete-intent"
 
@@ -56,6 +58,64 @@ var foundTexts = map[addfirst.Finding]string{
 // errSuccessorDeletePending is a step whose recorded delete did not answer
 // with its end: the incident waits while the reconcile pass confirms it.
 var errSuccessorDeletePending = errors.New("the removal of the original machine is not confirmed yet")
+
+// errOldInstanceUnread is an old machine its pool no longer lists and whose
+// own state the cloud did not tell. The cloud's answer is not in it.
+var errOldInstanceUnread = errors.New("the state of the old machine, which its pool no longer lists, could not be read")
+
+// oldInstanceRemains is the error of a replacement whose old machine left its
+// pool and is not terminated.
+type oldInstanceRemains struct{ state addfirst.InstanceState }
+
+func (e oldInstanceRemains) Error() string {
+	return "the pool no longer lists the old machine, and it is not terminated: it is " + string(e.state)
+}
+
+// checkOldInstance returns nil once the old machine, which its pool no longer
+// lists, is terminated, or when the provider reads only the pool. Otherwise
+// it returns oldInstanceRemains or errOldInstanceUnread.
+func (c *Controller) checkOldInstance(ctx context.Context, inc *types.Incident) error {
+	reader, ok := c.platform.(platform.PinnedInstanceReader)
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
+	defer cancel()
+	state, err := reader.PinnedInstanceState(ctx, inc.Successor.Successor)
+	if err != nil {
+		return errOldInstanceUnread
+	}
+	if state.Remains() {
+		return oldInstanceRemains{state}
+	}
+	return nil
+}
+
+// oldInstanceHandover is the hand-over for err of a replacement that is
+// otherwise done, or false while it is to be tried again: an old machine that
+// is not terminated is left to an operator at once, one that cannot be read
+// only when overdue.
+func oldInstanceHandover(inc *types.Incident, err error, overdue bool) (handover, bool) {
+	rec := inc.Successor
+	var remains oldInstanceRemains
+	var what string
+	switch {
+	case errors.As(err, &remains):
+		what = fmt.Sprintf("Pool %s no longer lists the old machine of node %s, but the machine is not terminated: the cloud provider shows it as %s.", rec.Pool, inc.Target.Node, remains.state)
+		if remains.state == addfirst.OtherState {
+			what = fmt.Sprintf("Pool %s no longer lists the old machine of node %s, but the cloud provider does not show the machine as terminated.", rec.Pool, inc.Target.Node)
+		}
+	case overdue && errors.Is(err, errOldInstanceUnread):
+		what = fmt.Sprintf("Pool %s no longer lists the old machine of node %s, and KubeNeuron could not read from the cloud provider whether the machine is terminated.", rec.Pool, inc.Target.Node)
+	default:
+		return handover{}, false
+	}
+	return handover{
+		What:    what + fmt.Sprintf(" It may still be running and billed. The new node %s was kept.", rec.Node),
+		Check:   "Find the old machine with your cloud provider, and terminate it if nothing needs it. Then run",
+		Command: settlementCommand(inc.ID),
+	}, true
+}
 
 // replaceRecordingDelete is the step's replacement through a platform that
 // records the delete first. Once it is recorded, the step ends only with
@@ -96,6 +156,13 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 	defer cancel()
 	done := okResult(inc, fmt.Sprintf("removed the instance behind %s; successor %s took over (operation %s)", pin.Node, rec.Node, rec.Operation))
 	if err == nil {
+		if found != 0 {
+			// Nothing was deleted: the reconcile pass ends the replacement,
+			// or leaves it to an operator, when this does not.
+			if err := c.checkOldInstance(ctx, inc); err != nil {
+				return nil, fmt.Errorf("platform.replace_node: %w: %w", errSuccessorDeletePending, err)
+			}
+		}
 		if err := c.endSuccessor(ctx, inc, types.SuccessorReplaced, ""); err != nil {
 			return nil, fmt.Errorf("recording the replacement of %s: %w: %w", pin.Node, errSuccessorDeletePending, err)
 		}
@@ -185,11 +252,15 @@ func (c *Controller) observeSuccessorDelete(ctx context.Context, inc *types.Inci
 
 // finishSuccessorDelete ends a replacement whose pinned instance the pool
 // shows gone: the provider closes the operation, on AKS by dropping the
-// pool's tag, and the successor serves in the old node's place.
+// pool's tag, and the successor serves in the old node's place. It ends
+// nothing while checkOldInstance does not find that instance terminated.
 func (c *Controller) finishSuccessorDelete(ctx context.Context, inc *types.Incident) error {
 	plat, ok := c.platform.(platform.SuccessorDeleteRecorder)
 	if !ok {
 		return errors.New("the platform cannot close an add-first replacement")
+	}
+	if err := c.checkOldInstance(ctx, inc); err != nil {
+		return err
 	}
 	callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	_, err := plat.FinishSuccessorReplacement(callCtx, inc.Successor.Successor)
@@ -236,6 +307,9 @@ func (c *Controller) followSuccessorDelete(ctx context.Context, inc *types.Incid
 		ferr := c.finishSuccessorDelete(ctx, inc)
 		if errors.Is(ferr, mutation.ErrGroupIdentity) {
 			return c.handOverSuccessorCleanup(ctx, inc, groupIdentityHandover(inc.ID))
+		}
+		if h, ok := oldInstanceHandover(inc, ferr, overdue); ok {
+			return c.handOverSuccessorCleanup(ctx, inc, h)
 		}
 		if ferr == nil || !overdue {
 			return ferr
@@ -306,7 +380,19 @@ func (c *Controller) repeatSuccessorDelete(ctx context.Context, inc *types.Incid
 		}
 		return false, nil
 	}
-	if err := plat.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, rec.Successor, func() error { return c.claimSuccessorDelete(ctx, inc, pin) }); err != nil {
+	record := func() error { return c.claimSuccessorDelete(ctx, inc, pin) }
+	found := addfirst.Finding(0)
+	if withIntents, ok := plat.(platform.SuccessorDeleteIntents); ok {
+		err = withIntents.ReplacePinnedNodeWithSuccessorIntents(ctx, pin, rec.Successor, record,
+			addfirst.Intents{Found: func(f addfirst.Finding) { found = f }})
+	} else {
+		err = plat.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, rec.Successor, record)
+	}
+	if err == nil && found != 0 {
+		// The instance left the pool since it was read.
+		err = c.checkOldInstance(ctx, inc)
+	}
+	if err != nil {
 		if errors.Is(err, mutation.ErrGroupIdentity) {
 			return true, c.handOverSuccessorCleanup(ctx, inc, groupIdentityHandover(inc.ID))
 		}

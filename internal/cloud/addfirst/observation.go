@@ -13,9 +13,10 @@ import (
 )
 
 // ErrOldInstanceGone is wrapped, with cloud.ErrNeedsOperator, by a
-// ReleaseSuccessor that finds the pinned instance deleted and the successor
-// serving in its place, with the pool at its size before the request: the
-// replacement is done, so the successor stays.
+// ReleaseSuccessor that finds the pinned instance gone from its pool and the
+// successor serving in its place, with the pool at its size before the
+// request, so the successor stays. Where an instance can leave its pool and
+// still run, this does not say that it is terminated (see InstanceReader).
 var ErrOldInstanceGone = errors.New("the pinned instance is gone, and its successor serves in its place")
 
 // Observation is what the cloud shows of the delete of a created successor's
@@ -47,6 +48,35 @@ const (
 // gone already. A provider without it leaves such a delete unconfirmed.
 type Observer interface {
 	ObserveSuccessorReplacement(ctx context.Context, s cloud.Successor) (Observation, error)
+}
+
+// InstanceState is what the cloud shows of a pinned instance that its pool
+// no longer lists.
+type InstanceState string
+
+const (
+	// NotRead: the provider does not read the instance apart from its pool.
+	NotRead InstanceState = ""
+	// Terminated: the cloud is deleting the instance, has deleted it, or
+	// knows no instance of that ID.
+	Terminated InstanceState = "terminated"
+	// The states of an instance that is not terminated: it can still run and
+	// be billed.
+	Pending    InstanceState = "pending"
+	Running    InstanceState = "running"
+	Stopping   InstanceState = "stopping"
+	Stopped    InstanceState = "stopped"
+	OtherState InstanceState = "in an unknown state"
+)
+
+// Remains reports whether the instance was read and is not terminated.
+func (s InstanceState) Remains() bool { return s != NotRead && s != Terminated }
+
+// InstanceReader is implemented by a cloud.SuccessorProvider whose pool can
+// stop listing an instance that still runs. It reads the pinned instance
+// itself, without changing anything.
+type InstanceReader interface {
+	PinnedInstanceState(ctx context.Context, s cloud.Successor) (InstanceState, error)
 }
 
 // Finding is what an add-first delete found of the pinned instance when it

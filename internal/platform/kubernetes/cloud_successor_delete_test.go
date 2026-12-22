@@ -129,6 +129,37 @@ func TestSuccessorDeleteIsReadAndClosedFromThePool(t *testing.T) {
 	}
 }
 
+// readingRecycler is successorRecycler that reads the pinned instance.
+type readingRecycler struct {
+	successorRecycler
+	state addfirst.InstanceState
+	err   error
+}
+
+func (r *readingRecycler) PinnedInstanceState(context.Context, cloud.Successor) (addfirst.InstanceState, error) {
+	return r.state, r.err
+}
+
+// The state of the pinned instance is the provider's answer; one that does
+// not read the instance says so, and that is not an error.
+func TestPinnedInstanceStateIsTheProvidersAnswer(t *testing.T) {
+	unread := errors.New("denied")
+	for _, tc := range []struct {
+		recycler platform.InstanceRecycler
+		want     addfirst.InstanceState
+		err      error
+	}{
+		{&successorRecycler{}, addfirst.NotRead, nil},
+		{&readingRecycler{state: addfirst.Running}, addfirst.Running, nil},
+		{&readingRecycler{err: unread}, addfirst.NotRead, unread},
+	} {
+		p := &Platform{client: fake.NewSimpleClientset(), recycler: tc.recycler}
+		if got, err := p.PinnedInstanceState(t.Context(), createdSuccessor()); got != tc.want || !errors.Is(err, tc.err) {
+			t.Fatalf("%T: %q, %v; want %q, %v", tc.recycler, got, err, tc.want, tc.err)
+		}
+	}
+}
+
 // goneRecycler is successorRecycler that finds the pinned instance gone.
 type goneRecycler struct{ successorRecycler }
 

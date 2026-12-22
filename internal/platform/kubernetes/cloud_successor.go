@@ -23,6 +23,7 @@ var (
 	_ platform.SuccessorNodeRecycler   = (*Platform)(nil)
 	_ platform.SuccessorDeleteRecorder = (*Platform)(nil)
 	_ platform.SuccessorDeleteIntents  = (*Platform)(nil)
+	_ platform.PinnedInstanceReader    = (*Platform)(nil)
 	_ platform.PoolNodeLister          = (*Platform)(nil)
 )
 
@@ -322,6 +323,16 @@ func (p *Platform) ObserveSuccessorReplacement(ctx context.Context, s cloud.Succ
 		return addfirst.Unknown, nil
 	}
 	return observer.ObserveSuccessorReplacement(ctx, s)
+}
+
+// PinnedInstanceState asks a provider that reads the pinned instance apart
+// from its pool.
+func (p *Platform) PinnedInstanceState(ctx context.Context, s cloud.Successor) (addfirst.InstanceState, error) {
+	reader, ok := p.recycler.(addfirst.InstanceReader)
+	if !ok {
+		return addfirst.NotRead, nil
+	}
+	return reader.PinnedInstanceState(ctx, s)
 }
 
 // FinishSuccessorReplacement reads the pool again and lets the provider

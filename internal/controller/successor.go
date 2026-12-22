@@ -969,6 +969,11 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 		h := unconfirmedSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID)
 		if errors.Is(err, addfirst.ErrOldInstanceGone) {
 			h = oldMachineGoneHandover(inc)
+			// Gone from its pool: an operator is told at once when the
+			// machine itself is not terminated, or could not be read.
+			if specific, ok := oldInstanceHandover(inc, c.checkOldInstance(ctx, inc), true); ok {
+				h = specific
+			}
 		}
 		if err := c.handOverSuccessorCleanup(ctx, inc, h); err != nil {
 			return err

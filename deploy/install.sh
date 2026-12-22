@@ -547,7 +547,7 @@ if ((UNINSTALL)); then
 				[.unfinished[].records[].kind] as $kinds |
 				"These incidents have a cloud replacement in progress or waiting for the operator: " + ($list | join(", ")) +
 				". This uninstall leaves their cloud changes without a record." +
-				(if any($kinds[]; . == "add-first") then " After add-first the pool can still have the successor, an extra node that is billed, and on AKS the kubeneuron-successor tag." else "" end) +
+				(if any($kinds[]; . == "add-first") then " After add-first the pool can still have the successor, an extra node that is billed, and on AKS the kubeneuron-successor tag. On AWS the old machine can also still be running and billed when its Auto Scaling group no longer lists it." else "" end) +
 				(if any($kinds[]; . == "remove-first") then " After remove-first the pool can be a node larger or smaller than before, and on AKS keep the kubeneuron-replacing tag." else "" end) +
 				" Check each of these pools with your cloud provider, as described in step 1 of \"Remove an installation and keep its data\" in docs/uninstall.md."' <<<"$incident_check")"
 		fi

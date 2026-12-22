@@ -50,6 +50,9 @@ kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE
    second command. Check the machines, pool size and tags with the provider.
    On AKS, check both `kubeneuron-replacing` and `kubeneuron-successor`. The
    latter marks an add-first successor for which the pool has grown by one node.
+   On AWS, when the hand-over of an add-first replacement says that the old
+   machine may still be running, find it in EC2 and terminate it if nothing
+   needs it.
    Once you verify that the operation completed or was canceled, run the printed
    command with your findings:
    `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you found>"`.

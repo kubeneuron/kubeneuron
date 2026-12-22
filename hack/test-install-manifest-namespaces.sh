@@ -280,6 +280,18 @@ kubectl uncordon rebooted
 kubectl taint nodes rebooted kubeneuron.io/degraded-
 kubectl uncordon restored
 kubectl taint nodes restored kubeneuron.io/degraded-" ]]
+# A replacement left to the operator is not one that deleted its machine: the
+# uninstall stops for it, and past the check it names the incident and prints
+# the commands for the Node.
+jq '. + [{id:"inc-56", cloud_identity:{node:"detached", node_uid:"u-detached", provider_id:"p-detached", instance_id:"i-detached", boot_id:"b-detached"}, successor:{pool:"gpu", outcome:"needs-operator"}}]' "$INCIDENT_LIST" >"$tmp/detached-incidents"
+jq '.items += [.items[] | select(.metadata.name == "drained") | .metadata.name = "detached" | .metadata.uid = "u-detached" | .spec.providerID = "p-detached" | .status.nodeInfo.bootID = "b-detached"]' "$tmp/replaced-nodes" >"$tmp/detached-nodes"
+if INCIDENT_LIST="$tmp/detached-incidents" NODE_LIST="$tmp/detached-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall >"$tmp/detached" 2>&1; then exit 1; fi
+grep -Fq 'waiting for the operator: inc-56.' "$tmp/detached"
+INCIDENT_LIST="$tmp/detached-incidents" NODE_LIST="$tmp/detached-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check >"$tmp/detached" 2>"$tmp/detached.err"
+grep -Fq 'waiting for the operator: inc-56 (add-first, pool gpu).' "$tmp/detached.err"
+grep -Fq 'On AWS the old machine can also still be running and billed when its Auto Scaling group no longer lists it.' "$tmp/detached.err"
+grep -Fq 'on their own: gone (incident inc-50), drained (incident inc-53), resized (incident inc-54). If' "$tmp/detached"
+grep -Fxq 'kubectl uncordon detached' "$tmp/detached"
 
 # The runs below find no open incident.
 echo '[]' >"$INCIDENT_LIST"
