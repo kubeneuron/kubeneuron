@@ -1108,6 +1108,41 @@ func TestQueuedRemoveFirstHandoverIsHeldAgainstItsRecord(t *testing.T) {
 	}
 }
 
+// A store that keeps no notices sends the hand-over once, and a channel's queue
+// holds that copy against the record as well.
+func TestQueuedRemoveFirstHandoverThatIsNotStoredIsHeldAgainstItsRecord(t *testing.T) {
+	for _, settled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("settled=%t", settled), func(t *testing.T) {
+			r, st, _, id := endedRemoval(t)
+			slow := &recordingNotifier{}
+			queue := notify.NewAsync(slow, r.log)
+			r.notifier = notify.Multi{queue}
+			r.store = noticelessStore{st}
+			r.sweepRemoveFirst(t.Context())
+			if got := mustIncident(t, st, id); got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator {
+				t.Fatalf("record %+v, want it left for an operator", got.RemoveFirst)
+			}
+			want := []notify.EventKind{notify.EventRemoveFirstHandover}
+			if settled {
+				want = nil
+				if _, _, err := r.ResolveSettledCloudOperation(t.Context(), id, "alice", "machine checked", 0, "settle"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			drainQueue(t, queue, slow)
+			var got []notify.EventKind
+			for _, kind := range slow.kinds() {
+				if kind == notify.EventRemoveFirstHandover {
+					got = append(got, kind)
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the channel sent %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // An incident that cannot be read says nothing about its notice, so the queue
 // asks again; one that is no longer stored has nothing left to settle.
 func TestQueuedRemoveFirstHandoverOfAnIncidentThatIsNotRead(t *testing.T) {

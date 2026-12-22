@@ -110,7 +110,7 @@ func (c *Controller) addNoticeAlone(ctx context.Context, inc *types.Incident, la
 func (c *Controller) sendNotice(ctx context.Context, n *storedNotice) error {
 	ps, ok := c.store.(store.PendingNoticeStore)
 	if n.id == 0 || !ok {
-		return c.notify(ctx, n.ev)
+		return c.notify(ctx, c.checkedInQueue(n.ev, n.incidentID, n.key))
 	}
 	older, err := ps.OlderPendingNotice(ctx, n.incidentID, n.id)
 	if err != nil {
@@ -198,9 +198,7 @@ func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeSt
 		returned bool
 		next     bool
 	)
-	if ev.Kind == notify.EventRemoveFirstHandover {
-		ev.Dropped = func(ctx context.Context) (bool, error) { return c.handoverNoticeDropped(ctx, incident, key) }
-	}
+	ev = c.checkedInQueue(ev, incident, key)
 	ev.Delivered = func(channel string) {
 		once.Do(func() {
 			c.dropNotice(ps, id, key, incident, ev.Kind, channel)

@@ -113,6 +113,16 @@ func (c *Controller) handoverNoticeDropped(ctx context.Context, incident, key st
 	return !removeFirstHandoverWaits(inc, key) || inc.RemoveFirst.NoticeState == types.RemoveFirstNoticeExpired, nil
 }
 
+// checkedInQueue returns ev, which a channel's queue then holds against
+// incident's record before it sends, if ev is a hand-over notice. key is its
+// key, whether or not the store keeps the notice.
+func (c *Controller) checkedInQueue(ev notify.NotifyEvent, incident, key string) notify.NotifyEvent {
+	if ev.Kind == notify.EventRemoveFirstHandover {
+		ev.Dropped = func(ctx context.Context) (bool, error) { return c.handoverNoticeDropped(ctx, incident, key) }
+	}
+	return ev
+}
+
 // endRemoveFirstNotice records on incident id's remove-first record, with an
 // audit row, that its notice with key no longer waits. A record that another
 // attempt has replaced, or whose notice has ended, is left as it is.

@@ -211,6 +211,42 @@ func TestALongDedupKeyIsSentAsItsDigest(t *testing.T) {
 	}
 }
 
+// The keys that name a replacement's operation reach PagerDuty's limit with a
+// node name of 80 characters, for the longest built-in fault class.
+func TestAnOperationKeyIsADigestFromANodeNameOf80Characters(t *testing.T) {
+	for _, length := range []int{79, 80} {
+		node := strings.Repeat("n", length)
+		id := string(types.ClassAcceleratorUnallocatable) + "-" + node + "-0123abcd"
+		op := id + "-a0"
+		for _, tc := range []struct {
+			kind   notify.EventKind
+			prefix string
+			inc    types.Incident
+		}{
+			{notify.EventPoolSizeNotRecorded, "pool-size-not-recorded/",
+				types.Incident{Successor: &types.SuccessorRecord{Successor: cloud.Successor{Operation: op}}}},
+			{notify.EventRemoveFirstHandover, "remove-first-handover/",
+				types.Incident{RemoveFirst: &types.RemoveFirstRecord{RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: op}}}},
+		} {
+			tc.inc.ID, tc.inc.Target = id, types.Target{Node: node}
+			n, got, done := capture(t)
+			err := n.Notify(context.Background(), notify.NotifyEvent{Kind: tc.kind, Incident: &tc.inc})
+			done()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tc.prefix + id + "/" + op
+			if length == 80 {
+				sum := sha256.Sum256([]byte(want))
+				want = "sha256:" + hex.EncodeToString(sum[:])
+			}
+			if got.DedupKey != want {
+				t.Errorf("%s, node of %d characters: key %q, want %q", tc.kind, length, got.DedupKey, want)
+			}
+		}
+	}
+}
+
 func TestStoreOlderNoticePages(t *testing.T) {
 	n, got, done := capture(t)
 	defer done()
