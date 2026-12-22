@@ -167,6 +167,9 @@ func (r *goneRecycler) ReplaceWithSuccessorIntents(_ context.Context, _ cloud.Su
 	if intents.Found != nil {
 		intents.Found(addfirst.InstanceGroupUnlisted)
 	}
+	if intents.Sent != nil {
+		intents.Sent()
+	}
 	return nil
 }
 
@@ -191,16 +194,16 @@ func TestSuccessorDeleteIntentsReachTheProvider(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		recorded, told, toldBeforeRecord := false, false, false
+		recorded, told, sent, toldBeforeRecord := false, false, false, false
 		err = p.ReplacePinnedNodeWithSuccessorIntents(ctx, ref.Identity, createdSuccessor(), func() error {
 			recorded = true
-			toldBeforeRecord = told
+			toldBeforeRecord = told || sent
 			return nil
-		}, addfirst.Intents{Found: func(addfirst.Finding) { told = true }})
+		}, addfirst.Intents{Found: func(addfirst.Finding) { told = true }, Sent: func() { sent = true }})
 		// The provider with intents finds the instance gone and deletes
 		// nothing; the one without deletes it.
-		if err != nil || !recorded || toldBeforeRecord || told != withIntents || (base.replaced == 0) != withIntents {
-			t.Fatalf("intents %v: err=%v recorded=%v told=%v (before the record %v) deletes=%d", withIntents, err, recorded, told, toldBeforeRecord, base.replaced)
+		if err != nil || !recorded || toldBeforeRecord || told != withIntents || sent != withIntents || (base.replaced == 0) != withIntents {
+			t.Fatalf("intents %v: err=%v recorded=%v told=%v sent=%v (before the record %v) deletes=%d", withIntents, err, recorded, told, sent, toldBeforeRecord, base.replaced)
 		}
 	}
 }

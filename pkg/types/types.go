@@ -551,6 +551,10 @@ type SuccessorRecord struct {
 	// the pool, not from the pinned node.
 	DeleteIntentAt *time.Time `json:"delete_intent_at,omitempty"`
 	DeleteActionID string     `json:"delete_action_id,omitempty"`
+	// DeleteSentAt is when the cloud was first seen to have accepted that
+	// delete. Without it a recorded delete may not have been sent, may have
+	// been refused, or its answer was lost.
+	DeleteSentAt *time.Time `json:"delete_sent_at,omitempty"`
 	// CleanupFailedAt is when removing the successor of an abandoned
 	// replacement first failed in a way that is tried again. The limit after
 	// which an operator gets it runs from here, across restarts.
@@ -640,6 +644,10 @@ func (s *SuccessorRecord) Clone() *SuccessorRecord {
 	if s.DeleteIntentAt != nil {
 		t := *s.DeleteIntentAt
 		c.DeleteIntentAt = &t
+	}
+	if s.DeleteSentAt != nil {
+		t := *s.DeleteSentAt
+		c.DeleteSentAt = &t
 	}
 	if s.CleanupFailedAt != nil {
 		t := *s.CleanupFailedAt

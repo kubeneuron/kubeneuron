@@ -15,13 +15,16 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 )
 
 // Only Compute Engine's answer to the delete request itself can refuse it,
 // and then only a 4xx other than a timeout: the request was not accepted.
 // An operation that ends in an error, a 5xx, a timeout or a lost connection
-// leaves open whether the delete runs. A refusal reads as the answer.
+// leaves open whether the delete runs. A refusal reads as the answer. An
+// operation that ends in an error, or is not read, is a delete that was
+// accepted all the same.
 func TestDeleteInstancesRefusesOnlyTheRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -79,10 +82,16 @@ func TestDeleteInstancesRefusesOnlyTheRequest(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || errors.Is(err, removefirst.ErrRefused) != tc.refused {
-				t.Fatalf("err = %v; want refused %t", err, tc.refused)
+			if accepted := tc.answer == http.StatusOK; err == nil || errors.Is(err, removefirst.ErrRefused) != tc.refused || errors.Is(err, addfirst.ErrAccepted) != accepted {
+				t.Fatalf("err = %v; want refused %t, accepted %t", err, tc.refused, accepted)
+			}
+			if strings.Contains(err.Error(), addfirst.ErrAccepted.Error()) {
+				t.Fatalf("err = %v; want the operation's error, as it reads", err)
 			}
 			var answer *googleapi.Error
+			if tc.failed != 0 && (!errors.As(err, &answer) || answer.Code != tc.failed) {
+				t.Fatalf("err = %v; want the operation's own error in it", err)
+			}
 			if tc.refused && (!errors.As(err, &answer) || answer.Code != tc.answer || !strings.Contains(err.Error(), fmt.Sprintf("answer %d", tc.answer)) || strings.Contains(err.Error(), removefirst.ErrRefused.Error())) {
 				t.Fatalf("err = %v; want the answer, as it reads", err)
 			}

@@ -79,6 +79,7 @@ func (p *managedProvider) ReplaceWithSuccessorIntents(ctx context.Context, s clo
 		return err
 	}
 	err := terminatePinned(ctx, p.terminator, s.Instance)
+	intents.TellSent(err)
 	if accessDenied(err) && intents.Found != nil {
 		// The caller reads from the group whether the replacement is done
 		// all the same: a denied terminate is told so it is not called removed.

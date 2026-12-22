@@ -434,7 +434,9 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 	if err := replaceable(s, gr, members, old.name, succ.name); err != nil {
 		return fmt.Errorf("gcp: node pool %s, operation %s: %w: %w: %w", pl.Name, s.Operation, err, cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent)
 	}
-	if err := p.api.DeleteInstances(ctx, g, []string{old.name}, requestID("replace", s.Operation, old.name)); err != nil {
+	err = p.api.DeleteInstances(ctx, g, []string{old.name}, requestID("replace", s.Operation, old.name))
+	intents.TellSent(err)
+	if err != nil {
 		// The caller reads from the group whether the replacement is done
 		// all the same: a refused delete is told so it is not called removed.
 		if errors.Is(err, removefirst.ErrRefused) && intents.Found != nil {

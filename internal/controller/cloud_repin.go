@@ -189,26 +189,26 @@ func (c *Controller) replacedByThisStep(ctx context.Context, inc *types.Incident
 	return trail[i], done, nil
 }
 
-// replaceUnknownHandover hands over a replacement the cloud was asked for
-// whose result was not recorded: it may have run, so it is not asked again.
+// replaceUnknownHandover hands over a replacement that was recorded
+// before the cloud was asked and has no recorded result: it may have run, so it is not asked again.
 func replaceUnknownHandover(inc *types.Incident, step *playbook.Step, requested *types.AuditEntry) handover {
 	return handover{
-		What: fmt.Sprintf("KubeNeuron asked the cloud to replace instance %s behind node %s in step %s, but the result was not recorded. The replacement may have run, so KubeNeuron does not ask for it again.",
+		What: fmt.Sprintf("KubeNeuron was about to ask the cloud to replace instance %s behind node %s in step %s, and it has no record of a result. The replacement may have run, so KubeNeuron does not ask for it again.",
 			requested.Params["instance_id"], inc.Target.Node, step.Name),
 		Check:       "Check in the cloud provider whether the instance was removed and whether a new node joined the pool. After you handle it, run",
 		Command:     resolveCommand(inc.ID),
-		auditParams: map[string]string{"cause": "replacement requested without a recorded result", "action_id": requested.Params["action_id"]},
+		auditParams: map[string]string{"cause": "replacement recorded before the request, without a recorded result", "action_id": requested.Params["action_id"]},
 	}
 }
 
-// recycleUnknownHandover hands over a recycle the cloud was asked for whose
-// result was not recorded: it may have run, so it is not asked again.
+// recycleUnknownHandover hands over a recycle that was recorded before
+// the cloud was asked and has no recorded result: it may have run, so it is not asked again.
 func recycleUnknownHandover(inc *types.Incident, step *playbook.Step, requested *types.AuditEntry) handover {
 	return handover{
-		What: fmt.Sprintf("KubeNeuron asked the cloud to recycle instance %s behind node %s in step %s, but the result was not recorded. The recycle may have run, so KubeNeuron does not ask for it again.",
+		What: fmt.Sprintf("KubeNeuron was about to ask the cloud to recycle instance %s behind node %s in step %s, and it has no record of a result. The recycle may have run, so KubeNeuron does not ask for it again.",
 			requested.Params["instance_id"], inc.Target.Node, step.Name),
 		Check:       "Check in the cloud provider whether the machine was recreated and whether the node is Ready. After you handle it, run",
 		Command:     resolveCommand(inc.ID),
-		auditParams: map[string]string{"cause": "recycle requested without a recorded result", "action_id": requested.Params["action_id"]},
+		auditParams: map[string]string{"cause": "recycle recorded before the request, without a recorded result", "action_id": requested.Params["action_id"]},
 	}
 }

@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
@@ -27,7 +29,11 @@ var _ platform.SuccessorDeleteIntents = (*foundGonePlatform)(nil)
 
 func (p *foundGonePlatform) ReplacePinnedNodeWithSuccessorIntents(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor, record func() error, intents addfirst.Intents) error {
 	if p.found == 0 {
-		return p.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, s, record)
+		err := p.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, s, record)
+		if err == nil {
+			intents.Sent()
+		}
+		return err
 	}
 	if err := record(); err != nil {
 		return err
@@ -85,9 +91,10 @@ func TestAddFirstOfAnInstanceAlreadyGone(t *testing.T) {
 
 // A delete recorded before the call may have been sent: a later call that
 // finds the instance unlisted, or whose delete is refused while the group
-// shows the replacement done, still says removed, not that KubeNeuron
-// deleted nothing.
-func TestAddFirstAfterAnEarlierRecordedDeleteSaysRemoved(t *testing.T) {
+// shows the replacement done, does not say that KubeNeuron deleted nothing.
+// It says removed when the cloud accepted the earlier delete, and otherwise
+// that KubeNeuron has no confirmation of it.
+func TestAddFirstAfterAnEarlierRecordedDeleteSaysWhatIsKnownOfIt(t *testing.T) {
 	sp := newSuccessorPlatform()
 	sp.replaceErr = errors.New("no answer")
 	sp.observe = func() (addfirst.Observation, error) { return addfirst.Unknown, nil }
@@ -99,13 +106,20 @@ func TestAddFirstAfterAnEarlierRecordedDeleteSaysRemoved(t *testing.T) {
 	})
 	inc.Attempt++
 	pin := cloud.NodeIdentity{Node: "n1", InstanceID: inc.Successor.Instance}
-	for _, found := range allFindings[1:] {
+	accepted := time.Now().UTC()
+	for i, found := range slices.Concat(allFindings[1:], allFindings[1:]) {
+		inc.Successor.DeleteSentAt = nil
+		want := "the instance behind n1 is gone from its pool, and KubeNeuron has no confirmation that its own delete removed it; successor " + successorNodeName + " took over"
+		if i >= len(allFindings)-1 {
+			inc.Successor.DeleteSentAt = &accepted
+			want = "removed the instance behind n1; successor " + successorNodeName + " took over"
+		}
 		run := inc.Clone()
 		res, err := c.replaceRecordingDelete(t.Context(), run, &foundGonePlatform{successorPlatform: sp, found: found}, pin)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "removed the instance behind n1; successor " + successorNodeName + " took over"; !strings.HasPrefix(res.Output, want) {
+		if !strings.HasPrefix(res.Output, want) {
 			t.Fatalf("%v: result %q, want %q", found, res.Output, want)
 		}
 		// Ended replaced: the next finding starts again from the open record.

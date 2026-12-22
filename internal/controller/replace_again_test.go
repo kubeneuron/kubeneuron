@@ -155,7 +155,7 @@ func TestReplaceRequestedWithoutResultGoesToAPerson(t *testing.T) {
 	if got.State != types.StateNeedsHuman || p.count() != 0 {
 		t.Fatalf("state=%s, replacements=%d, want NEEDS_HUMAN and none%s", got.State, p.count(), dump(entries))
 	}
-	if !auditHas(entries, "quarantine", "KubeNeuron asked the cloud to replace instance i-old behind node node-a in step replace, but the result was not recorded. The replacement may have run") {
+	if !auditHas(entries, "quarantine", "KubeNeuron was about to ask the cloud to replace instance i-old behind node node-a in step replace, and it has no record of a result. The replacement may have run") {
 		t.Fatalf("no handover saying the replacement may have run%s", dump(entries))
 	}
 	if auditHas(entries, "replace", "step requires human approval") {

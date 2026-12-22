@@ -15,6 +15,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	aks "github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/containerservice/armcontainerservice/v9"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 )
 
@@ -191,7 +192,7 @@ func (a *sdkAPI) DeleteMachines(ctx context.Context, poolName string, names []st
 		return refused(err)
 	}
 	_, err = poller.PollUntilDone(ctx, &runtime.PollUntilDoneOptions{Frequency: a.pollFrequency})
-	return err
+	return addfirst.Accepted(err)
 }
 
 func (a *sdkAPI) Permissions(ctx context.Context, scope string) ([]permission, error) {

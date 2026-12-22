@@ -228,7 +228,7 @@ func TestRecycleRequestedWithoutResultGoesToAPerson(t *testing.T) {
 	if p.recycles != 0 {
 		t.Fatalf("recycles = %d, want none%s", p.recycles, dump(entries))
 	}
-	if !auditHas(entries, "quarantine", "KubeNeuron asked the cloud to recycle instance i-old behind node node-a in step recycle, but the result was not recorded.") {
+	if !auditHas(entries, "quarantine", "KubeNeuron was about to ask the cloud to recycle instance i-old behind node node-a in step recycle, and it has no record of a result. The recycle may have run") {
 		t.Fatalf("no handover saying the recycle may have run%s", dump(entries))
 	}
 	if auditHas(entries, "recycle", "step requires human approval") {

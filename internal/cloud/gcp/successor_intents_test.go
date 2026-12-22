@@ -18,7 +18,8 @@ import (
 // no longer lists the pinned instance when no delete is sent, whatever
 // Compute Engine has; that Compute Engine refused the delete, which still
 // fails the call as before. A delete that runs, or one that fails otherwise,
-// tells nothing.
+// tells nothing of that. It tells of a delete that Compute Engine accepted,
+// and of no other.
 func TestAddFirstReplaceTellsAnInstanceGoneBeforeItsDelete(t *testing.T) {
 	old := testName(testZone, 1)
 	drop := func(f *fakeGKE, deleted bool) {
@@ -34,8 +35,9 @@ func TestAddFirstReplaceTellsAnInstanceGoneBeforeItsDelete(t *testing.T) {
 		deletes int
 		ok      bool
 		found   addfirst.Finding
+		sent    bool
 	}{
-		{name: "deleted by this call", deletes: 1, ok: true},
+		{name: "deleted by this call", deletes: 1, ok: true, sent: true},
 		{name: "gone before the call", before: func(f *fakeGKE) { drop(f, true) }, ok: true, found: addfirst.InstanceGroupUnlisted},
 		{name: "left the group, still in Compute Engine", before: func(f *fakeGKE) { drop(f, false) }, ok: true, found: addfirst.InstanceGroupUnlisted},
 		{name: "refused, gone meanwhile", before: func(f *fakeGKE) {
@@ -46,6 +48,13 @@ func TestAddFirstReplaceTellsAnInstanceGoneBeforeItsDelete(t *testing.T) {
 		{name: "unanswered", before: func(f *fakeGKE) {
 			f.deleteErr = refused(&googleapi.Error{Code: http.StatusServiceUnavailable, Message: "backend error"})
 		}, deletes: 1},
+		{name: "accepted, its operation failed", before: func(f *fakeGKE) {
+			f.deleteErr = addfirst.Accepted(&googleapi.Error{Code: http.StatusServiceUnavailable, Message: "backend error"})
+		}, deletes: 1, sent: true},
+		{name: "another machine left the group", before: func(f *fakeGKE) {
+			f.groups[0].members = slices.DeleteFunc(f.groups[0].members, func(m member) bool { return m.Name == testName(testZone, 2) })
+			f.groups[0].target--
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeGKE(3)
@@ -56,12 +65,13 @@ func TestAddFirstReplaceTellsAnInstanceGoneBeforeItsDelete(t *testing.T) {
 				tc.before(f)
 			}
 			var found addfirst.Finding
-			err := p.ReplaceWithSuccessorIntents(t.Context(), s, addfirst.Intents{Found: func(f addfirst.Finding) { found = f }})
+			sent := false
+			err := p.ReplaceWithSuccessorIntents(t.Context(), s, addfirst.Intents{Found: func(f addfirst.Finding) { found = f }, Sent: func() { sent = true }})
 			if (err == nil) != tc.ok || (err != nil && !errors.Is(err, cloud.ErrNeedsOperator)) {
 				t.Fatalf("replace = %v, want ok=%v or needs-operator", err, tc.ok)
 			}
-			if len(f.calls) != tc.deletes || found != tc.found {
-				t.Fatalf("calls=%q found=%d, want %d deletes found=%d", f.calls, found, tc.deletes, tc.found)
+			if len(f.calls) != tc.deletes || found != tc.found || sent != tc.sent {
+				t.Fatalf("calls=%q found=%d sent=%t, want %d deletes found=%d sent=%t", f.calls, found, sent, tc.deletes, tc.found, tc.sent)
 			}
 		})
 	}

@@ -148,7 +148,14 @@ func resolvedReplaced(t *testing.T, h *honestCloud, inc *types.Incident, entries
 	}
 }
 
+// unconfirmedDeleteText is the handover of a recorded delete of which
+// KubeNeuron does not know that the cloud accepted it.
 func unconfirmedDeleteText(id string) string {
+	return `KubeNeuron was about to ask the cloud to delete the old machine of node n1. It has no confirmation that the cloud accepted a delete request, and it could not confirm in 1 hour whether the machine was deleted. The new node n9 was kept. Check that pool train has the machines you expect, then run kubeneuronctl resolve ` + id + ` --cloud-operation-settled --reason "<what you found>"`
+}
+
+// acceptedDeleteText is the handover of a delete the cloud accepted.
+func acceptedDeleteText(id string) string {
 	return `The controller asked the cloud to delete the old machine of node n1 and could not confirm in 1 hour whether it was deleted. The new node n9 was kept. Check that pool train has the machines you expect, then run kubeneuronctl resolve ` + id + ` --cloud-operation-settled --reason "<what you found>"`
 }
 

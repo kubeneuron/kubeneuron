@@ -183,20 +183,23 @@ func TestPlatformHoldsWhileThePoolOrTheGroupActs(t *testing.T) {
 }
 
 // A pool that changes while the delete of the old instance is being recorded,
-// after the platform found the instance replaceable: no delete is sent.
+// after the platform found the instance replaceable, or that is not read after
+// the record: no delete is sent, and none is told as sent.
 func TestPlatformAddFirstPoolChangesWhileTheDeleteIsRecorded(t *testing.T) {
 	for name, tc := range map[string]struct {
 		member int
 		action string
 		target int32
+		unread bool
 		calls  int
 	}{
-		"nothing":                  {1, "NONE", 4, 1},
-		"old instance deleted":     {1, "DELETING", 3, 0},
-		"old instance abandoned":   {1, "ABANDONING", 3, 0},
-		"other instance deleted":   {2, "DELETING", 3, 0},
-		"successor being stopped":  {3, "STOPPING", 4, 0},
-		"successor being replaced": {3, "RECREATING", 4, 0},
+		"nothing":                                {1, "NONE", 4, false, 1},
+		"old instance deleted":                   {1, "DELETING", 3, false, 0},
+		"old instance abandoned":                 {1, "ABANDONING", 3, false, 0},
+		"other instance deleted":                 {2, "DELETING", 3, false, 0},
+		"successor being stopped":                {3, "STOPPING", 4, false, 0},
+		"successor being replaced":               {3, "RECREATING", 4, false, 0},
+		"other instance deleted, group not read": {2, "DELETING", 3, true, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeGKE(3)
@@ -208,16 +211,19 @@ func TestPlatformAddFirstPoolChangesWhileTheDeleteIsRecorded(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.calls = nil
-			recorded := 0
+			recorded, sent := 0, 0
 			err = plat.ReplacePinnedNodeWithSuccessorIntents(t.Context(), ref.Identity, s, func() error {
 				recorded++
 				g := f.groups[0]
 				i := slices.IndexFunc(g.members, func(m member) bool { return m.Name == testName(testZone, tc.member) })
 				g.members[i].Action, g.target = tc.action, tc.target
+				if tc.unread {
+					f.groupErr = errors.New("backend error")
+				}
 				return nil
-			}, addfirst.Intents{})
-			if recorded != 1 || len(f.calls) != tc.calls || (err == nil) != (tc.calls == 1) || errors.Is(err, addfirst.ErrDeleteUnsent) != (tc.calls == 0) {
-				t.Fatalf("%v, recorded %d, calls %q; want %d", err, recorded, f.calls, tc.calls)
+			}, addfirst.Intents{Sent: func() { sent++ }})
+			if recorded != 1 || len(f.calls) != tc.calls || sent != tc.calls || (err == nil) != (tc.calls == 1) || errors.Is(err, addfirst.ErrDeleteUnsent) != (tc.calls == 0 && !tc.unread) {
+				t.Fatalf("%v, recorded %d, told sent %d, calls %q; want %d", err, recorded, sent, f.calls, tc.calls)
 			}
 		})
 	}

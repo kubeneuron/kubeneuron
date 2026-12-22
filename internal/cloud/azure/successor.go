@@ -394,7 +394,9 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 		if err := addPlan(s).checkWrite(deleteOriginal, pl, machines); err != nil {
 			return err
 		}
-		if err := p.api.DeleteMachines(ctx, t.pool, []string{t.machine}); err != nil {
+		err = p.api.DeleteMachines(ctx, t.pool, []string{t.machine})
+		intents.TellSent(err)
+		if err != nil {
 			// The caller reads from the pool whether the replacement is done
 			// all the same: a refused delete is told so it is not called removed.
 			if errors.Is(err, removefirst.ErrRefused) && intents.Found != nil {

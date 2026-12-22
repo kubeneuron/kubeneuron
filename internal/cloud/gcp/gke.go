@@ -23,6 +23,7 @@ import (
 	"google.golang.org/api/iterator"
 	"google.golang.org/grpc/codes"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/capacityreason"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/cloudid"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
@@ -373,7 +374,7 @@ func (a *sdkAPI) DeleteInstances(ctx context.Context, g groupRef, names []string
 	if err != nil {
 		return refused(err)
 	}
-	return op.Wait(ctx)
+	return addfirst.Accepted(op.Wait(ctx))
 }
 
 // refusal is the answer to a request Compute Engine did not accept. It reads

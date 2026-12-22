@@ -105,18 +105,19 @@ func TestObserveSuccessor(t *testing.T) {
 	if err := p.ReplaceWithSuccessor(t.Context(), foreign); !errors.Is(err, cloud.ErrNeedsOperator) || terminator.calls != 0 {
 		t.Fatalf("foreign successor: err=%v calls=%d", err, terminator.calls)
 	}
-	unlisted := false
+	unlisted, sent := false, false
 	intents := addfirst.Intents{Found: func(f addfirst.Finding) {
 		if f != addfirst.GroupUnlisted {
 			t.Fatalf("found %d", f)
 		}
 		unlisted = true
-	}}
-	if err := p.ReplaceWithSuccessorIntents(t.Context(), got, intents); err != nil || terminator.calls != 1 || unlisted {
-		t.Fatalf("confirmed successor: err=%v calls=%d unlisted=%v", err, terminator.calls, unlisted)
+	}, Sent: func() { sent = true }}
+	if err := p.ReplaceWithSuccessorIntents(t.Context(), got, intents); err != nil || terminator.calls != 1 || unlisted || !sent {
+		t.Fatalf("confirmed successor: err=%v calls=%d unlisted=%v sent=%v", err, terminator.calls, unlisted, sent)
 	}
 	// A terminate answered with access denied is told with the call's
-	// error; one that fails otherwise tells nothing.
+	// error; one that fails otherwise tells nothing. None of them is told as
+	// sent.
 	for _, tc := range []struct {
 		err   error
 		found addfirst.Finding
@@ -128,9 +129,10 @@ func TestObserveSuccessor(t *testing.T) {
 	} {
 		terminator.calls, terminator.err = 0, tc.err
 		var found addfirst.Finding
-		err := p.ReplaceWithSuccessorIntents(t.Context(), got, addfirst.Intents{Found: func(f addfirst.Finding) { found = f }})
-		if !errors.Is(err, cloud.ErrNeedsOperator) || terminator.calls != 1 || found != tc.found {
-			t.Fatalf("%v: err=%v calls=%d found=%d, want %d", tc.err, err, terminator.calls, found, tc.found)
+		sent := false
+		err := p.ReplaceWithSuccessorIntents(t.Context(), got, addfirst.Intents{Found: func(f addfirst.Finding) { found = f }, Sent: func() { sent = true }})
+		if !errors.Is(err, cloud.ErrNeedsOperator) || terminator.calls != 1 || found != tc.found || sent {
+			t.Fatalf("%v: err=%v calls=%d found=%d sent=%v, want %d and not sent", tc.err, err, terminator.calls, found, sent, tc.found)
 		}
 	}
 	terminator.err = nil

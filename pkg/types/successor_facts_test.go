@@ -34,6 +34,17 @@ func TestSuccessorLineSaysWhenNoNodeCame(t *testing.T) {
 	}
 }
 
+func TestSuccessorCloneKeepsItsOwnDeleteTimes(t *testing.T) {
+	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	intent, sent := first, first
+	rec := &SuccessorRecord{DeleteIntentAt: &intent, DeleteSentAt: &sent}
+	c := rec.Clone()
+	intent, sent = intent.Add(time.Hour), sent.Add(time.Hour)
+	if c.DeleteIntentAt == nil || !c.DeleteIntentAt.Equal(first) || c.DeleteSentAt == nil || !c.DeleteSentAt.Equal(first) {
+		t.Fatalf("clone's delete times = %v, %v after a change to the original, want %v", c.DeleteIntentAt, c.DeleteSentAt, first)
+	}
+}
+
 func TestSuccessorCloneKeepsItsOwnCleanupClock(t *testing.T) {
 	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	since := first

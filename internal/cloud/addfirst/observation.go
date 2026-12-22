@@ -24,6 +24,25 @@ var ErrOldInstanceGone = errors.New("the pinned instance is gone, and its succes
 // instance does that was abandoned by its group: it can still be billed.
 var ErrSuccessorRemains = errors.New("the successor left its pool, and its machine is not deleted")
 
+// ErrAccepted denotes a delete request that the cloud accepted and whose end
+// is not known, or failed: the request was sent, unlike after any other error.
+var ErrAccepted = errors.New("delete request accepted; its end is not confirmed")
+
+// accepted reads as the error of the wait, and is ErrAccepted as well.
+type accepted struct{ err error }
+
+func (a accepted) Error() string   { return a.err.Error() }
+func (a accepted) Unwrap() []error { return []error{ErrAccepted, a.err} }
+
+// Accepted marks err, the outcome of waiting for a delete that the cloud
+// accepted. It is nil for nil.
+func Accepted(err error) error {
+	if err == nil {
+		return nil
+	}
+	return accepted{err}
+}
+
 // ErrDeleteUnsent is wrapped, with cloud.ErrNeedsOperator, by a
 // ReplaceWithSuccessor that sent no delete because the pool does not show its
 // planned members and the successor: the delete could leave it with fewer
@@ -157,6 +176,17 @@ type Intents struct {
 	// nil after it removed nothing tells it; a refused delete is told with
 	// the call's error.
 	Found func(Finding)
+	// Sent runs, when set, once the cloud has accepted the call's delete, also
+	// when the call then fails. It does not run for a delete that was not
+	// sent, that was refused or whose answer was lost.
+	Sent func()
+}
+
+// TellSent runs Sent, when set, for the answer err to a delete.
+func (i Intents) TellSent(err error) {
+	if i.Sent != nil && (err == nil || errors.Is(err, ErrAccepted)) {
+		i.Sent()
+	}
 }
 
 // IntentsReplacer is implemented by a cloud.SuccessorProvider that tells the

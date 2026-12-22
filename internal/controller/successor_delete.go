@@ -55,6 +55,14 @@ var foundTexts = map[addfirst.Finding]string{
 	addfirst.MachineDeleteRefused:  "Azure refused the delete of the machine for the instance behind %s, and the node pool lists no machine for it; successor %s took over (operation %s)",
 }
 
+// The step results of an add-first delete that was recorded and whose
+// instance is gone: after a delete the cloud accepted, and after one of which
+// KubeNeuron does not know that it was sent or accepted.
+const (
+	removedText         = "removed the instance behind %s; successor %s took over (operation %s)"
+	goneUnconfirmedText = "the instance behind %s is gone from its pool, and KubeNeuron has no confirmation that its own delete removed it; successor %s took over (operation %s)"
+)
+
 // errSuccessorDeletePending is a step whose recorded delete did not answer
 // with its end: the incident waits while the reconcile pass confirms it.
 var errSuccessorDeletePending = errors.New("the removal of the original machine is not confirmed yet")
@@ -146,7 +154,7 @@ func oldInstanceHandover(inc *types.Incident, err error, overdue bool) (handover
 // what the pool confirms.
 func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Incident, plat platform.SuccessorDeleteRecorder, pin cloud.NodeIdentity) (*types.ActionResult, error) {
 	rec := inc.Successor
-	recorded, found := false, addfirst.Finding(0)
+	recorded, sent, found := false, false, addfirst.Finding(0)
 	// A delete recorded before this call may have been sent: what the
 	// provider finds now does not show that KubeNeuron deleted nothing.
 	earlier := rec.DeleteIntentAt != nil
@@ -160,9 +168,13 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 	var err error
 	if withIntents, ok := plat.(platform.SuccessorDeleteIntents); ok {
 		err = withIntents.ReplacePinnedNodeWithSuccessorIntents(ctx, pin, rec.Successor, record,
-			addfirst.Intents{Found: func(f addfirst.Finding) { found = f }})
+			addfirst.Intents{Found: func(f addfirst.Finding) { found = f }, Sent: func() { sent = true }})
 	} else {
 		err = plat.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, rec.Successor, record)
+		sent = err == nil
+	}
+	if sent {
+		c.recordDeleteSent(ctx, inc)
 	}
 	if errors.Is(err, mutation.ErrGroupIdentity) {
 		return nil, c.groupIdentityFailure(ctx, inc)
@@ -183,7 +195,11 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 	// bounded as the reconcile pass bounds its own.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), successorSweepTimeout)
 	defer cancel()
-	done := okResult(inc, fmt.Sprintf("removed the instance behind %s; successor %s took over (operation %s)", pin.Node, rec.Node, rec.Operation))
+	text := removedText
+	if inc.Successor.DeleteSentAt == nil {
+		text = goneUnconfirmedText
+	}
+	done := okResult(inc, fmt.Sprintf(text, pin.Node, rec.Node, rec.Operation))
 	if err == nil {
 		if found != 0 {
 			// Nothing was deleted: the reconcile pass ends the replacement,
@@ -265,7 +281,42 @@ func (c *Controller) claimSuccessorDelete(ctx context.Context, inc *types.Incide
 		rec.DeleteIntentAt = &now
 	}
 	return c.saveSuccessor(ctx, inc, rec, successorDeleteIntentAction,
-		fmt.Sprintf("Deleting the old machine %s of node %s. %s stays in the pool", pin.InstanceID, pin.Node, keptMachine(rec)))
+		fmt.Sprintf("KubeNeuron is about to ask the cloud to delete the old machine %s of node %s. %s stays in the pool", pin.InstanceID, pin.Node, keptMachine(rec)))
+}
+
+// recordDeleteSent notes on the open operation that the cloud accepted its
+// delete, also while the step or the controller ends. It is best effort: an
+// operation without the note is worded as one whose delete is not confirmed.
+func (c *Controller) recordDeleteSent(ctx context.Context, inc *types.Incident) {
+	if inc.Successor.DeleteSentAt != nil {
+		return
+	}
+	now := time.Now().UTC()
+	// The save that ends the operation writes it too.
+	inc.Successor.DeleteSentAt = &now
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), successorSweepTimeout)
+	defer cancel()
+	var saved *types.Incident
+	err := c.store.WithTx(ctx, func(tx store.Tx) error {
+		fresh, err := tx.GetIncident(ctx, inc.ID)
+		if err != nil {
+			return err
+		}
+		if !fresh.Successor.Open() || fresh.Successor.Operation != inc.Successor.Operation || fresh.Successor.DeleteSentAt != nil {
+			return nil
+		}
+		fresh.Successor.DeleteSentAt = &now
+		fresh.UpdatedAt = now
+		saved = fresh
+		return tx.UpdateIncident(ctx, fresh)
+	})
+	if err != nil {
+		c.warnSuccessor(ctx, inc, "recording that the cloud accepted an add-first delete failed", err)
+		return
+	}
+	if saved != nil {
+		inc.Version, inc.UpdatedAt = saved.Version, saved.UpdatedAt
+	}
 }
 
 // observeSuccessorDelete asks the provider how far the recorded delete got.
@@ -410,12 +461,16 @@ func (c *Controller) repeatSuccessorDelete(ctx context.Context, inc *types.Incid
 		return false, nil
 	}
 	record := func() error { return c.claimSuccessorDelete(ctx, inc, pin) }
-	found := addfirst.Finding(0)
+	sent, found := false, addfirst.Finding(0)
 	if withIntents, ok := plat.(platform.SuccessorDeleteIntents); ok {
 		err = withIntents.ReplacePinnedNodeWithSuccessorIntents(ctx, pin, rec.Successor, record,
-			addfirst.Intents{Found: func(f addfirst.Finding) { found = f }})
+			addfirst.Intents{Found: func(f addfirst.Finding) { found = f }, Sent: func() { sent = true }})
 	} else {
 		err = plat.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, rec.Successor, record)
+		sent = err == nil
+	}
+	if sent {
+		c.recordDeleteSent(ctx, inc)
 	}
 	if err == nil && found != 0 {
 		// The instance left the pool since it was read.
@@ -441,11 +496,16 @@ func aksRemovalHandover(inc *types.Incident, reason string) handover {
 }
 
 // unconfirmedDeleteHandover is a recorded delete the pool did not show done
-// within removeFirstDeadline.
+// within removeFirstDeadline. It says that the cloud was asked only when the
+// cloud is known to have accepted the delete.
 func unconfirmedDeleteHandover(inc *types.Incident) handover {
 	rec := inc.Successor
+	what := "KubeNeuron was about to ask the cloud to delete the old machine of node %s. It has no confirmation that the cloud accepted a delete request, and it could not confirm in 1 hour whether the machine was deleted. %s was kept."
+	if rec.DeleteSentAt != nil {
+		what = "The controller asked the cloud to delete the old machine of node %s and could not confirm in 1 hour whether it was deleted. %s was kept."
+	}
 	return handover{
-		What:    fmt.Sprintf("The controller asked the cloud to delete the old machine of node %s and could not confirm in 1 hour whether it was deleted. %s was kept.", inc.Target.Node, keptMachine(rec)),
+		What:    fmt.Sprintf(what, inc.Target.Node, keptMachine(rec)),
 		Check:   fmt.Sprintf("Check that pool %s has the machines you expect, then run", rec.Pool),
 		Command: settlementCommand(inc.ID),
 	}
