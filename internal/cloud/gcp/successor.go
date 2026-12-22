@@ -209,6 +209,9 @@ func (p *Provider) settleSuccessor(ctx context.Context, s cloud.Successor) (clou
 		return s, fmt.Errorf("gcp: node pool %s has %d members that were not there at the plan of operation %s, not one: %w", pl.Name, len(added), s.Operation, cloud.ErrNeedsOperator)
 	}
 	m := added[0]
+	if name := s.State[stateLeaving]; name != "" && m.Name != name {
+		return s, fmt.Errorf("gcp: node pool %s has new member %s, and operation %s had %s, which was leaving: %w", pl.Name, m.Name, s.Operation, name, cloud.ErrNeedsOperator)
+	}
 	if index := slices.IndexFunc(m.Errors, capacityCode); index >= 0 {
 		failure := &capacityreason.Failure{Reason: CapacityReason(m.Errors[index]), Cause: fmt.Errorf("gcp: node pool %s could not create instance %s (%s)", pl.Name, m.Name, strings.Join(m.Errors, ", "))}
 		if failure.Reason == capacityreason.Quota && index < len(m.Messages) {
@@ -228,7 +231,9 @@ func (p *Provider) settleSuccessor(ctx context.Context, s cloud.Successor) (clou
 // the operation's own new member is deleted, by name. A read that fails is
 // returned as it is, to be tried again. Of an operation that may have reached
 // GKE, nil needs a read that shows every planned member in the pool and
-// staying.
+// staying. A new member that may have run is deleted only as a created
+// successor, whose Node the caller has checked: found earlier than that, it is
+// returned in an addfirst.SuccessorUnchecked.
 func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) error {
 	if s.UnrequestedPlan() {
 		return nil
@@ -257,6 +262,10 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	if err != nil && !notOurs {
 		return err
 	}
+	name, err := successorName(s, g)
+	if err != nil {
+		return fmt.Errorf("gcp: operation %s: %w: %w", s.Operation, err, cloud.ErrNeedsOperator)
+	}
 	if s.Phase == cloud.SuccessorCreated {
 		// Once the pinned instance is gone, or going, the successor is what
 		// is left in its place: deleting it too would leave the pool short.
@@ -282,10 +291,6 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	if err != nil {
 		return err
 	}
-	name, err := p.successorName(s)
-	if err != nil {
-		return fmt.Errorf("gcp: operation %s: %w: %w", s.Operation, err, cloud.ErrNeedsOperator)
-	}
 	switch len(added) {
 	case 0:
 	case 1:
@@ -303,6 +308,10 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 		if gone {
 			s.State = withState(s.State, stateLeaving, m.Name)
 			return &addfirst.SuccessorLeaving{Successor: s, Cause: fmt.Errorf("gcp: successor %s is already leaving node pool %s (%s); waiting", m.Name, pl.Name, m.Action)}
+		}
+		if s.Phase != cloud.SuccessorCreated && !neverRan(m) {
+			s.Phase, s.ProviderID, s.State = cloud.SuccessorCreated, g.instance(m.Name).providerID(), withState(s.State, stateOperation, mine)
+			return &addfirst.SuccessorUnchecked{Successor: s}
 		}
 		if err := p.api.DeleteInstances(ctx, g, []string{m.Name}, requestID("release", s.Operation, m.Name)); err != nil {
 			return &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting successor %s from node pool %s: the result is unknown", m.Name, pl.Name), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
@@ -338,14 +347,25 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	return fmt.Errorf("gcp: successor %s left node pool %s and is %s: %w: %w", name, pl.Name, state, cloud.ErrNeedsOperator, addfirst.ErrSuccessorRemains)
 }
 
-// successorName is the name of the operation's new member, or "" when none
-// was identified: the created one, or one that a release found leaving.
-func (p *Provider) successorName(s cloud.Successor) (string, error) {
+// successorName is the name of the operation's new member in g, or "" when
+// none was identified: the created one, or one that a release found leaving.
+// It is an error when the two differ, or when the created one is not of g's
+// project and zone.
+func successorName(s cloud.Successor, g groupRef) (string, error) {
+	left := s.State[stateLeaving]
 	if s.Phase != cloud.SuccessorCreated {
-		return s.State[stateLeaving], nil
+		return left, nil
 	}
 	in, err := parseInstance(s.ProviderID)
-	return in.name, err
+	switch {
+	case err != nil:
+		return "", err
+	case in != g.instance(in.name):
+		return "", fmt.Errorf("successor %s is not of instance group %s in %s/%s", s.ProviderID, g.name, g.project, g.zone)
+	case left != "" && left != in.name:
+		return "", fmt.Errorf("successor %s is not %s, which was leaving", s.ProviderID, left)
+	}
+	return in.name, nil
 }
 
 // ReplaceWithSuccessor deletes the pinned instance once its successor of the
@@ -512,6 +532,16 @@ func plannedStay(s cloud.Successor, members []member) error {
 
 // leaving is a member that its group is deleting or abandoning.
 func leaving(m member) bool { return m.Action == "DELETING" || m.Action == "ABANDONING" }
+
+// neverRan is a member whose machine is still being created and has not
+// started: no kubelet can have registered a Node from it.
+func neverRan(m member) bool {
+	switch m.Status {
+	case "", "PENDING", "PROVISIONING", "STAGING":
+		return m.Action == "CREATING" || m.Action == "CREATING_WITHOUT_RETRIES"
+	}
+	return false
+}
 
 // memberNames lists member names, sorted.
 func memberNames(members []member) []string {

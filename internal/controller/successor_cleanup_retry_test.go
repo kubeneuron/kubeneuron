@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
@@ -29,6 +30,25 @@ type releasingPlatform struct {
 	asked   []cloud.Successor
 	// hang holds a release until its context ends.
 	hang bool
+	// workloadErrs: transient failures before the workloads are listed.
+	workloadErrs int
+	// unlisted: a poll of the request does not see the new machine yet.
+	unlisted bool
+}
+
+func (p *releasingPlatform) PrepareSuccessor(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor) (cloud.Successor, error) {
+	if p.unlisted {
+		return s, nil
+	}
+	return p.successorPlatform.PrepareSuccessor(ctx, pin, s)
+}
+
+func (p *releasingPlatform) NodeWorkloads(ctx context.Context, node string) ([]platform.Workload, error) {
+	if p.workloadErrs > 0 {
+		p.workloadErrs--
+		return nil, errors.New("the Pod list timed out")
+	}
+	return p.successorPlatform.NodeWorkloads(ctx, node)
 }
 
 func (p *releasingPlatform) ReleaseSuccessor(ctx context.Context, s cloud.Successor) error {
@@ -254,6 +274,125 @@ func TestCancelledRequestOnGKEThatCannotBePolledHasTheLimit(t *testing.T) {
 	inc, err = release(t, c, st, id)
 	if err != nil || inc.Successor.Outcome != types.SuccessorHandedOver || len(p.asked) != 0 {
 		t.Fatalf("release = %v, successor %+v, %d releases; want it with an operator", err, inc.Successor, len(p.asked))
+	}
+}
+
+// firstSeen is a release that is the first to see the new machine.
+func firstSeen(s cloud.Successor) error {
+	s.Phase, s.ProviderID = cloud.SuccessorCreated, "aws:///zone/i-"+successorNodeName
+	return &addfirst.SuccessorUnchecked{Successor: s}
+}
+
+// unseen takes the incident's successor back to before a poll identified it.
+func unseen(t *testing.T, c *Controller, st *sqlite.Store, id string, phase cloud.SuccessorPhase) {
+	t.Helper()
+	inc := mustIncident(t, st, id)
+	rec := inc.Successor.Clone()
+	rec.Phase, rec.ProviderID, rec.Node = phase, "", ""
+	if err := c.saveSuccessor(t.Context(), inc, rec, "fixture", string(phase)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A machine that the release is the first to see, because the answer to the
+// request was lost or because it appeared after the last poll, has its node
+// checked for work like any other before it is removed.
+func TestCancelledReplacementChecksAMachineThatTheReleaseFound(t *testing.T) {
+	for _, phase := range []cloud.SuccessorPhase{cloud.SuccessorPlanned, cloud.SuccessorRequested} {
+		for name, tc := range map[string]struct {
+			change  func(*releasingPlatform)
+			outcome string
+			reason  string
+		}{
+			"idle":    {func(*releasingPlatform) {}, types.SuccessorReleased, ""},
+			"no node": {func(p *releasingPlatform) { p.created = time.Time{} }, types.SuccessorReleased, ""},
+			"at work": {func(p *releasingPlatform) { p.successorWorkload = true }, types.SuccessorHandedOver, "is running"},
+		} {
+			t.Run(string(phase)+"/"+name, func(t *testing.T) {
+				c, st, p, id := abandonedReplacement(t, true, firstSeen)
+				unseen(t, c, st, id, phase)
+				p.unlisted = true
+				tc.change(p)
+				inc, err := release(t, c, st, id)
+				if err != nil || inc.Successor.Outcome != tc.outcome || !strings.Contains(inc.Successor.Reason, tc.reason) {
+					t.Fatalf("release = %v, successor %+v; want %s", err, inc.Successor, tc.outcome)
+				}
+				want := 0
+				if tc.outcome == types.SuccessorReleased {
+					want = 1
+				}
+				if len(p.released) != want || want == 1 && (p.released[0].Phase != cloud.SuccessorCreated || p.released[0].ProviderID == "") {
+					t.Fatalf("released %+v, want %d created successors", p.released, want)
+				}
+				if held := p.cordonedNode(successorNodeName); held != (name == "idle") {
+					t.Fatalf("the new node cordoned: %t", held)
+				}
+				if inc.Successor.Phase != cloud.SuccessorCreated || inc.Successor.ProviderID == "" {
+					t.Fatalf("successor %+v, want the machine recorded", inc.Successor)
+				}
+			})
+		}
+	}
+}
+
+// A machine that the release returns for another operation, or without its
+// identity, is not removed.
+func TestCancelledReplacementKeepsAMachineWithoutItsIdentity(t *testing.T) {
+	for name, change := range map[string]func(*cloud.Successor){
+		"another operation": func(s *cloud.Successor) { s.Operation = "other" },
+		"another instance":  func(s *cloud.Successor) { s.Instance = "i-other" },
+		"another pool":      func(s *cloud.Successor) { s.Pool = "other" },
+		"not created":       func(s *cloud.Successor) { s.Phase = cloud.SuccessorRequested },
+		"no provider ID":    func(s *cloud.Successor) { s.ProviderID = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, st, p, id := abandonedReplacement(t, true, func(s cloud.Successor) error {
+				var found *addfirst.SuccessorUnchecked
+				errors.As(firstSeen(s), &found)
+				change(&found.Successor)
+				return found
+			})
+			unseen(t, c, st, id, cloud.SuccessorRequested)
+			p.unlisted = true
+			inc, err := release(t, c, st, id)
+			if err != nil || inc.Successor.Outcome != types.SuccessorHandedOver || len(p.released) != 0 ||
+				inc.Successor.Reason != unidentifiedSuccessorHandover("n1", "train", id).message() {
+				t.Fatalf("release = %v, successor %+v, released %+v; want it with an operator", err, inc.Successor, p.released)
+			}
+		})
+	}
+}
+
+// While the new node or its workloads cannot be read, nothing is removed. On
+// GKE an operator gets it at the limit, the hold on the node released.
+func TestCancelledReplacementWithoutTheWorkloadCheckRemovesNothing(t *testing.T) {
+	for name, fail := range map[string]func(p *releasingPlatform, n int){
+		"node":      func(p *releasingPlatform, n int) { p.nodeErrs = n },
+		"workloads": func(p *releasingPlatform, n int) { p.workloadErrs = n },
+	} {
+		for _, gce := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, gce=%t", name, gce), func(t *testing.T) {
+				c, st, p, id := abandonedReplacement(t, gce)
+				fail(p, 2)
+				inc, err := release(t, c, st, id)
+				if err == nil || !inc.Successor.Open() || (inc.Successor.CleanupFailedAt != nil) != gce {
+					t.Fatalf("release = %v, successor %+v; want it open", err, inc.Successor)
+				}
+				overdueNow(t)
+				inc, err = release(t, c, st, id)
+				if gce {
+					if err != nil || inc.Successor.Outcome != types.SuccessorHandedOver || p.cordonedNode(successorNodeName) ||
+						inc.Successor.Reason != unconfirmedSuccessorHandover("n1", "train", id).message() {
+						t.Fatalf("release = %v, successor %+v; want it with an operator", err, inc.Successor)
+					}
+				} else if err == nil || !inc.Successor.Open() {
+					t.Fatalf("release = %v, successor %+v; want it open", err, inc.Successor)
+				}
+				if len(p.asked) != 0 {
+					t.Fatalf("%d releases, want none", len(p.asked))
+				}
+			})
+		}
 	}
 }
 

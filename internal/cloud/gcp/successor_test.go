@@ -4,6 +4,7 @@ package gcp
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -285,7 +286,8 @@ func TestAddFirstReleaseDeletesOnlyTheSuccessor(t *testing.T) {
 // before, keeps all its planned members. In any other pool the new member may
 // be what is left in the place of one that went, so it stays, and a person is
 // asked. A read that failed, or a new member that is leaving already, is tried
-// again: neither is a delete, nor a success, nor a reason to call anyone.
+// again: neither is a delete, nor a success, nor a reason to call anyone. A
+// member that no poll identified yet is returned, not deleted.
 func TestAddFirstReleaseKeepsTheSuccessorUnlessThePoolIsWhole(t *testing.T) {
 	old, other, added := testName(testZone, 1), testName(testZone, 2), testName(testZone, 3)
 	action := func(name, action string) func(*fakeGKE) {
@@ -344,14 +346,16 @@ func TestAddFirstReleaseKeepsTheSuccessorUnlessThePoolIsWhole(t *testing.T) {
 				}
 				tc.change(f)
 				f.calls = nil
-				size := f.groups[0].target
+				size, answer := f.groups[0].target, tc.want
 				var want []string
-				if tc.deletes {
+				if tc.deletes && phase == cloud.SuccessorRequested {
+					answer = "unchecked"
+				} else if tc.deletes {
 					want, size = []string{"delete " + testZone + " " + added}, 3
 				}
 				err := p.ReleaseSuccessor(t.Context(), s)
-				if got := releaseAnswer(err); got != tc.want {
-					t.Fatalf("release = %v (%s), want %s", err, got, tc.want)
+				if got := releaseAnswer(err); got != answer {
+					t.Fatalf("release = %v (%s), want %s", err, got, answer)
 				}
 				if !slices.Equal(f.calls, want) || f.groups[0].target != size {
 					t.Fatalf("calls %q at size %d, want %q at %d", f.calls, f.groups[0].target, want, size)
@@ -364,9 +368,12 @@ func TestAddFirstReleaseKeepsTheSuccessorUnlessThePoolIsWhole(t *testing.T) {
 // releaseAnswer is what a release asks of its caller.
 func releaseAnswer(err error) string {
 	var leaving *addfirst.SuccessorLeaving
+	var unchecked *addfirst.SuccessorUnchecked
 	switch {
 	case err == nil:
 		return "done"
+	case errors.As(err, &unchecked) && !errors.Is(err, cloud.ErrNeedsOperator):
+		return "unchecked"
 	case errors.Is(err, addfirst.ErrSuccessorRemains) && errors.Is(err, cloud.ErrNeedsOperator):
 		return "remains"
 	case errors.Is(err, cloud.ErrNeedsOperator):
@@ -458,7 +465,7 @@ func TestAddFirstReleaseAfterALostGrowthChecksThePool(t *testing.T) {
 		want   string
 		writes int
 	}{
-		"whole":                      {func(*fakeGKE) {}, "done", 1},
+		"whole":                      {func(*fakeGKE) {}, "unchecked", 0},
 		"another gone":               {func(f *fakeGKE) { f.leave(other) }, "operator", 0},
 		"another gone, size not yet": {func(f *fakeGKE) { f.leave(other); f.groups[0].target = 4 }, "operator", 0},
 		"old one gone":               {func(f *fakeGKE) { f.leave(old) }, "operator", 0},
@@ -482,6 +489,151 @@ func TestAddFirstReleaseAfterALostGrowthChecksThePool(t *testing.T) {
 				t.Fatalf("release = %v, calls %q; want %s after %d writes", err, f.calls, tc.want, tc.writes)
 			}
 		})
+	}
+}
+
+// A new member that the release is the first to see may run work already, so
+// the release returns it as the created successor and deletes nothing. Asked
+// again with that successor, it deletes it.
+func TestAddFirstReleaseReturnsASuccessorThatNobodyChecked(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lost    bool
+		member  member // Action and Status of the new member
+		deletes bool   // at once
+	}{
+		"answer lost, running":           {true, member{Action: "NONE", Status: "RUNNING"}, false},
+		"requested, running":             {false, member{Action: "NONE", Status: "RUNNING"}, false},
+		"requested, being verified":      {false, member{Action: "VERIFYING", Status: "RUNNING"}, false},
+		"requested, created and running": {false, member{Action: "CREATING", Status: "RUNNING"}, false},
+		"requested, recreated":           {false, member{Action: "RECREATING", Status: "STAGING"}, false},
+		"requested, status unknown":      {false, member{Action: "NONE"}, false},
+		"requested, stopped":             {false, member{Action: "NONE", Status: "TERMINATED"}, false},
+		"answer lost, no machine yet":    {true, member{Action: "CREATING"}, true},
+		"requested, no machine yet":      {false, member{Action: "CREATING"}, true},
+		"requested, pending":             {false, member{Action: "CREATING", Status: "PENDING"}, true},
+		"requested, provisioning":        {false, member{Action: "CREATING", Status: "PROVISIONING"}, true},
+		"requested, staging, one try":    {false, member{Action: "CREATING_WITHOUT_RETRIES", Status: "STAGING"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3)
+			p := testProvider(f)
+			s := prepare(t, p, newOperation(), cloud.SuccessorPlanned)
+			if tc.lost {
+				s.RequestedAt = f.now
+				f.LoseNextAnswer()
+				if _, err := p.PrepareSuccessor(t.Context(), s); err == nil {
+					t.Fatal("the lost answer reported no error")
+				}
+			} else {
+				s = prepare(t, p, s, cloud.SuccessorRequested)
+			}
+			m := &f.groups[0].members[3]
+			m.Action, m.Status = tc.member.Action, tc.member.Status
+			f.calls = nil
+			want := []string{"delete " + testZone + " " + testName(testZone, 3)}
+			err := testProvider(f).ReleaseSuccessor(t.Context(), s)
+			if tc.deletes {
+				if err != nil || !slices.Equal(f.calls, want) {
+					t.Fatalf("release = %v, calls %q; want %q", err, f.calls, want)
+				}
+				return
+			}
+			var found *addfirst.SuccessorUnchecked
+			if !errors.As(err, &found) || errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 {
+				t.Fatalf("release = %v, calls %q; want the unchecked successor and no write", err, f.calls)
+			}
+			next := found.Successor
+			if next.Phase != cloud.SuccessorCreated || next.ProviderID != "gce://"+f.groups[0].ref.project+"/"+testZone+"/"+testName(testZone, 3) ||
+				next.Operation != s.Operation || next.Instance != s.Instance || next.Pool != s.Pool || next.State[stateMembers] != s.State[stateMembers] || next.State[stateOperation] == "" {
+				t.Fatalf("successor %+v of %+v", next, s)
+			}
+			if err := testProvider(f).ReleaseSuccessor(t.Context(), next); err != nil || !slices.Equal(f.calls, want) || f.groups[0].target != 3 {
+				t.Fatalf("release = %v, calls %q at size %d; want %q", err, f.calls, f.groups[0].target, want)
+			}
+		})
+	}
+}
+
+// The successor that was leaving is the only one that this operation can have
+// added: another member that takes its place is neither promoted nor deleted.
+func TestAddFirstKeepsTheMemberThatFollowsALeavingSuccessor(t *testing.T) {
+	added := testName(testZone, 3)
+	for name, tc := range map[string]struct {
+		created, poll bool
+		next          func(*fakeGKE)
+		want          string
+	}{
+		"requested, polled again":     {false, true, func(f *fakeGKE) { f.groups[0].target = 4; f.groups[0].grow(4, nil) }, "operator"},
+		"requested, not polled again": {false, false, func(f *fakeGKE) { f.groups[0].target = 4; f.groups[0].grow(4, nil) }, "operator"},
+		"created":                     {true, false, func(f *fakeGKE) { f.groups[0].target = 4; f.groups[0].grow(4, nil) }, "operator"},
+		"deleted":                     {false, true, func(f *fakeGKE) { f.deleted = append(f.deleted, added) }, "done"},
+		"abandoned":                   {false, true, func(*fakeGKE) {}, "remains"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3)
+			p := testProvider(f)
+			s := prepare(t, p, prepare(t, p, newOperation(), cloud.SuccessorPlanned), cloud.SuccessorRequested)
+			if tc.created {
+				s = prepare(t, p, s, cloud.SuccessorCreated)
+			}
+			f.groups[0].members[3].Action = "ABANDONING"
+			var leaving *addfirst.SuccessorLeaving
+			if err := p.ReleaseSuccessor(t.Context(), s); !errors.As(err, &leaving) {
+				t.Fatalf("release = %v, want the leaving successor", err)
+			}
+			s = leaving.Successor
+			f.leave(added)
+			tc.next(f)
+			f.calls = nil
+			p = testProvider(f)
+			if tc.poll {
+				next, err := p.PrepareSuccessor(t.Context(), s)
+				if next.Phase == cloud.SuccessorCreated || tc.want == "operator" && !errors.Is(err, cloud.ErrNeedsOperator) {
+					t.Fatalf("poll = %+v, %v; want no created successor", next, err)
+				}
+			}
+			if err := p.ReleaseSuccessor(t.Context(), s); releaseAnswer(err) != tc.want || len(f.calls) != 0 {
+				t.Fatalf("release = %v (%s), calls %q; want %s and no write", err, releaseAnswer(err), f.calls, tc.want)
+			}
+		})
+	}
+}
+
+// A created successor is deleted, or taken for gone, only under the whole
+// provider ID that was saved: its project, zone and name.
+func TestAddFirstReleaseComparesTheWholeProviderID(t *testing.T) {
+	added := testName(testZone, 3)
+	for name, change := range map[string]func(*instance, *cloud.Successor){
+		"project": func(in *instance, _ *cloud.Successor) { in.project = "other-project" },
+		"zone":    func(in *instance, _ *cloud.Successor) { in.zone = "us-central1-b" },
+		"name":    func(in *instance, _ *cloud.Successor) { in.name = "other-machine" },
+		"leaving": func(_ *instance, s *cloud.Successor) { s.State = withState(s.State, stateLeaving, "other-machine") },
+	} {
+		for _, gone := range []bool{false, true} {
+			if gone && name == "name" {
+				continue // nothing in the pool tells the names apart
+			}
+			t.Run(fmt.Sprintf("%s, gone %t", name, gone), func(t *testing.T) {
+				f := newFakeGKE(3)
+				p := testProvider(f)
+				s := created(t, p)
+				in, err := parseInstance(s.ProviderID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				change(&in, &s)
+				s.ProviderID = in.providerID()
+				if gone {
+					f.leave(added)
+					f.deleted = append(f.deleted, added)
+				}
+				f.calls = nil
+				size := f.groups[0].target
+				if err := p.ReleaseSuccessor(t.Context(), s); releaseAnswer(err) != "operator" || len(f.calls) != 0 || f.groups[0].target != size {
+					t.Fatalf("release = %v, calls %q; want needs-operator and no write", err, f.calls)
+				}
+			})
+		}
 	}
 }
 

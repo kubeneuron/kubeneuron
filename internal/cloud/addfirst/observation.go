@@ -36,6 +36,18 @@ type SuccessorLeaving struct {
 func (e *SuccessorLeaving) Error() string { return e.Cause.Error() }
 func (e *SuccessorLeaving) Unwrap() error { return e.Cause }
 
+// SuccessorUnchecked is the error of a ReleaseSuccessor that sent no delete
+// because it found the machine of a request whose successor the caller had not
+// yet identified: a Node can run on it, with work. Successor is the created
+// successor. The caller stores it, checks its Node and asks again.
+type SuccessorUnchecked struct {
+	Successor cloud.Successor
+}
+
+func (e *SuccessorUnchecked) Error() string {
+	return "the successor was not checked for running work; nothing was deleted"
+}
+
 // Observation is what the cloud shows of the delete of a created successor's
 // pinned instance.
 type Observation string

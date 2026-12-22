@@ -920,7 +920,7 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 		// through the same persisted identity and workload checks as any other.
 		next, err := plat.PrepareSuccessor(ctx, *inc.CloudIdentity, rec.Successor)
 		if err == nil {
-			if next.Operation != rec.Operation || next.Instance != rec.Instance || next.Pool != rec.Pool ||
+			if !sameSuccessor(next, rec.Successor) ||
 				(next.Phase != cloud.SuccessorRequested && next.Phase != cloud.SuccessorCreated) ||
 				(next.Phase == cloud.SuccessorCreated && next.ProviderID == "") {
 				return c.handOverSuccessorCleanup(ctx, inc, unidentifiedSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID))
@@ -942,7 +942,7 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 	if rec.Phase == cloud.SuccessorCreated {
 		node, err := plat.SuccessorNode(ctx, rec.ProviderID)
 		if err != nil {
-			return err
+			return c.successorCleanupFailed(ctx, inc, "", err)
 		}
 		if node.Found {
 			if err := c.platform.CordonForOwner(ctx, node.Name, owner, "kubeneuron: removing an unused replacement"); err != nil {
@@ -951,7 +951,7 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 			cordoned = node.Name
 			workloads, err := c.platform.NodeWorkloads(ctx, node.Name)
 			if err != nil {
-				return err
+				return c.successorCleanupFailed(ctx, inc, cordoned, err)
 			}
 			if busy := runningWork(workloads); busy != "" {
 				if _, _, err := c.platform.ReleaseCordonOwners(ctx, node.Name, []string{owner}); err != nil {
@@ -963,6 +963,20 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 		}
 	}
 	err := plat.ReleaseSuccessor(ctx, rec.Successor)
+	var found *addfirst.SuccessorUnchecked
+	if rec.Phase != cloud.SuccessorCreated && errors.As(err, &found) {
+		// The release was the first to see the machine: it is stored like one
+		// that a poll identified, and its node checked before it is removed.
+		next := found.Successor
+		if !sameSuccessor(next, rec.Successor) || next.Phase != cloud.SuccessorCreated || next.ProviderID == "" {
+			return c.handOverSuccessorCleanup(ctx, inc, unidentifiedSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID))
+		}
+		rec.Successor = next
+		if err := c.saveSuccessor(ctx, inc, rec, "successor-created", "identified successor before cleanup: "+next.ProviderID); err != nil {
+			return err
+		}
+		return c.releaseSuccessor(ctx, inc, why)
+	}
 	if errors.Is(err, cloud.ErrNeedsOperator) {
 		c.warnSuccessor(ctx, inc, "removing a successor needs an operator", err)
 		// Persist the handover before touching the cordon. After a restart
@@ -993,6 +1007,12 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 		return c.endSuccessor(ctx, inc, types.SuccessorReleased, why)
 	}
 	return c.endSuccessor(ctx, inc, types.SuccessorNotCreated, why)
+}
+
+// sameSuccessor reports whether a and b are the same operation on the same
+// instance and pool.
+func sameSuccessor(a, b cloud.Successor) bool {
+	return a.Operation == b.Operation && a.Instance == b.Instance && a.Pool == b.Pool
 }
 
 // successorCleanupFailed returns err, which is tried again on the next pass,
