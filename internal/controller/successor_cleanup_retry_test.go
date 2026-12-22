@@ -429,3 +429,42 @@ func TestCancelledReplacementElsewhereRetriesWithoutALimit(t *testing.T) {
 		}
 	}
 }
+
+func TestCancelledReplacementOnGKEWithoutAMachineName(t *testing.T) {
+	for _, ended := range []bool{true, false} {
+		t.Run(fmt.Sprintf("ended_%t", ended), func(t *testing.T) {
+			c, st, p, id := abandonedReplacement(t, true, func(cloud.Successor) error {
+				return fmt.Errorf("i-0secret UnauthorizedOperation: %w: %w", cloud.ErrNeedsOperator, addfirst.ErrSuccessorUnidentified)
+			})
+			p.unlisted = true
+			inc := mustIncident(t, st, id)
+			inc.Successor.Phase = cloud.SuccessorRequested
+			inc.Successor.ProviderID, inc.Successor.Node = "", ""
+			if ended {
+				inc.State = types.StateResolved
+			}
+			if err := st.UpdateIncident(t.Context(), inc); err != nil {
+				t.Fatal(err)
+			}
+			inc, err := release(t, c, st, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := inc.Successor
+			if s.Outcome != types.SuccessorHandedOver || s.NoticePending() != ended || !strings.Contains(s.Reason, "outside the pool") || !strings.Contains(s.Reason, settlementCommand(id)) {
+				t.Fatalf("successor %+v", s)
+			}
+			if ended {
+				if inc.State != types.StateResolved || !strings.Contains(s.Notice, "outside the pool") || strings.Contains(s.Notice, "i-0secret") || strings.Contains(s.Notice, "UnauthorizedOperation") {
+					t.Fatalf("state %s notice %q", inc.State, s.Notice)
+				}
+			} else if inc.State != types.StateNeedsHuman {
+				t.Fatalf("state %s", inc.State)
+			}
+			cloudAnswerOnlyInTheLog(t, inc, trail(t, st, id))
+			if _, err := release(t, c, st, id); err != nil || len(p.asked) != 1 {
+				t.Fatalf("repeat cleanup %v, calls %d", err, len(p.asked))
+			}
+		})
+	}
+}

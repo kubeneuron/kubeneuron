@@ -195,7 +195,8 @@ func TestAddFirstWithoutCapacityDeletesOnlyTheNewMember(t *testing.T) {
 		t.Fatalf("calls=%q target=%d", f.calls, f.groups[0].target)
 	}
 	f.calls = nil
-	if err := p.ReleaseSuccessor(t.Context(), s); err != nil || len(f.calls) != 0 {
+	// A restart before the outcome was saved has no name to check.
+	if err := p.ReleaseSuccessor(t.Context(), s); !errors.Is(err, addfirst.ErrSuccessorUnidentified) || len(f.calls) != 0 {
 		t.Fatalf("second release: %v, calls %q", err, f.calls)
 	}
 }
@@ -249,7 +250,8 @@ func TestAddFirstFailedResizeIsCapacity(t *testing.T) {
 		t.Fatalf("settle = %v, want capacity", err)
 	}
 	f.calls = nil
-	if err := p.ReleaseSuccessor(t.Context(), s); err != nil || len(f.calls) != 0 {
+	// The failure gives no name to check outside the pool.
+	if err := p.ReleaseSuccessor(t.Context(), s); !errors.Is(err, addfirst.ErrSuccessorUnidentified) || len(f.calls) != 0 {
 		t.Fatalf("release = %v, calls %q", err, f.calls)
 	}
 }
@@ -544,7 +546,7 @@ func TestAddFirstReleaseAfterALostGrowthChecksThePool(t *testing.T) {
 		"new one and another gone":   {func(f *fakeGKE) { f.leave(added); f.leave(other) }, "operator", 0},
 		"size set back":              {func(f *fakeGKE) { f.groups[0].target = 3 }, "operator", 0},
 		"new one being deleted":      {func(f *fakeGKE) { f.groups[0].members[3].Action = "DELETING"; f.groups[0].target = 3 }, "leaving", 0},
-		"new one gone":               {func(f *fakeGKE) { f.leave(added) }, "done", 0},
+		"new one gone":               {func(f *fakeGKE) { f.leave(added) }, "operator", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeGKE(3)
@@ -709,15 +711,19 @@ func TestAddFirstReleaseComparesTheWholeProviderID(t *testing.T) {
 	}
 }
 
-// Nothing of the operation reached GKE, and still the release is done only
-// when the pool shows every planned member.
+// A resize known to precede the request is different from no history:
+// in the latter case the request may have reached GKE.
 func TestAddFirstReleaseWithoutAGrowthStillChecksThePool(t *testing.T) {
 	for name, early := range map[string]bool{"no resize": false, "someone else's earlier resize": true} {
+		unchanged := "operator"
+		if early {
+			unchanged = "done"
+		}
 		for _, tc := range []struct {
 			change func(*fakeGKE)
 			want   string
 		}{
-			{func(*fakeGKE) {}, "done"},
+			{func(*fakeGKE) {}, unchanged},
 			{func(f *fakeGKE) { f.leave(testName(testZone, 2)) }, "operator"},
 			{func(f *fakeGKE) { f.groups[0].members[2].Action = "ABANDONING" }, "operator"},
 		} {
@@ -765,8 +771,8 @@ func TestAddFirstReleaseOfAnUnlistedGrowthNeedsAnOperator(t *testing.T) {
 }
 
 // The request's own resize is saved, GKE no longer lists it and no new member
-// was ever seen: whether it brought one is not known, so the release waits.
-func TestAddFirstReleaseWaitsWhenItsResizeIsGoneAndNoMemberWasSeen(t *testing.T) {
+// was ever seen. A retry cannot bring that history back.
+func TestAddFirstReleaseHandsOverWhenItsResizeIsGoneAndNoMemberWasSeen(t *testing.T) {
 	f := newFakeGKE(3)
 	p := testProvider(f)
 	s := prepare(t, p, prepare(t, p, newOperation(), cloud.SuccessorPlanned), cloud.SuccessorRequested)
@@ -774,8 +780,8 @@ func TestAddFirstReleaseWaitsWhenItsResizeIsGoneAndNoMemberWasSeen(t *testing.T)
 	f.groups[0].target = 3
 	f.ops, f.calls = nil, nil
 	err := testProvider(f).ReleaseSuccessor(t.Context(), s)
-	if !errors.Is(err, errNoOperation) || errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 {
-		t.Fatalf("release = %v, calls %q; want to try again and no write", err, f.calls)
+	if !errors.Is(err, addfirst.ErrSuccessorUnidentified) || !errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 {
+		t.Fatalf("release = %v, calls %q; want handover and no write", err, f.calls)
 	}
 }
 

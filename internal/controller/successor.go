@@ -1089,6 +1089,12 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 			if specific, ok := oldInstanceHandover(inc, c.checkOldInstance(ctx, inc), true); ok {
 				h = specific
 			}
+		} else if errors.Is(err, addfirst.ErrSuccessorUnidentified) {
+			h = handover{
+				What:    "KubeNeuron planned to add a replacement machine but could not identify one. The pool is back at its planned size. A machine outside the pool can still be running and billed.",
+				Check:   "Look with your cloud provider for a machine that was created for this pool and is not in it, and delete it if nothing needs it. Then run",
+				Command: settlementCommand(inc.ID),
+			}
 		} else if errors.Is(err, addfirst.ErrSuccessorRemains) {
 			h = remainingSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID)
 		}

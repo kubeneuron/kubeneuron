@@ -236,7 +236,8 @@ func (p *Provider) settleSuccessor(ctx context.Context, s cloud.Successor) (clou
 // the operation's own new member is deleted, by name. A read that fails is
 // returned as it is, to be tried again. Of an operation that may have reached
 // GKE, nil needs a read that shows every planned member in the pool and
-// staying. A new member once found leaving is followed by its name, whether
+// staying. Without a saved name, an apparently restored group cannot rule
+// out abandonment. A member found leaving is followed by its name, whether
 // or not GKE still lists the resize that brought it, and nil needs its
 // machine to be gone. A new member that may have run is deleted only as a
 // created successor, whose Node the caller has checked: found earlier than
@@ -265,6 +266,11 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 		return &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: err}
 	}
 	mine, err := p.ownResize(s, ops)
+	// A resize with no start time blocks growth but is not evidence
+	// that someone else changed the pool before the request.
+	if errors.Is(err, errUndatedResize) {
+		err = nil
+	}
 	notOurs := errors.Is(err, cloud.ErrAddFirstUnavailable)
 	if err != nil && !notOurs {
 		return err
@@ -300,8 +306,6 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 		return nil // the request found the pool resized, and sent nothing
 	case gr.TargetSize != size || len(members) != int(size):
 		return fmt.Errorf("gcp: node pool %s has %d members at size %d, planned %d, and GKE lists no resize of operation %s: %w", pl.Name, len(members), gr.TargetSize, size, s.Operation, cloud.ErrNeedsOperator)
-	default:
-		return nil // nothing of this operation reached GKE
 	}
 	added, err := addedMembers(s, members)
 	if err != nil {
@@ -340,19 +344,21 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	if mine != "" {
 		op, err := p.api.Operation(ctx, mine)
 		switch {
-		case errors.Is(err, errNoOperation) && name != "":
-			// GKE no longer keeps the resize, and it had brought its member.
+		case errors.Is(err, errNoOperation):
+			// The group and any saved name are all we have left.
 		case err != nil:
 			return fmt.Errorf("gcp: reading GKE operation %s: %w", mine, err)
 		case op.Status != opDone:
 			return fmt.Errorf("gcp: GKE operation %s that grew node pool %s is not done, and no new member is listed yet: %w", mine, pl.Name, cloud.ErrNeedsOperator)
 		}
 	}
-	if int(gr.TargetSize) != len(members) {
+	if gr.TargetSize != size || int(gr.TargetSize) != len(members) {
 		return fmt.Errorf("gcp: instance group %s is at size %d with %d members; a member may still come: %w", g.name, gr.TargetSize, len(members), cloud.ErrNeedsOperator)
 	}
 	if name == "" {
-		return nil // no member was seen, or an earlier release deleted it
+		// Neither the original size nor a missing resize proves that a
+		// machine was never added and then abandoned outside the group.
+		return fmt.Errorf("gcp: %w: %w", cloud.ErrNeedsOperator, addfirst.ErrSuccessorUnidentified)
 	}
 	// A member that was abandoned leaves the list too, and still runs.
 	state, err := p.instanceState(ctx, g.instance(name))
@@ -529,6 +535,8 @@ func (p *Provider) resizes(ops []operation, pool string) []string {
 	return names
 }
 
+var errUndatedResize = errors.New("the resize has no start time")
+
 // ownResize finds the resize this operation's request started: one the plan
 // had not seen and that started after the request. More than one cannot be
 // told apart. The size it set is for the caller to compare: the group's own
@@ -554,8 +562,13 @@ func (p *Provider) ownResize(s cloud.Successor, ops []operation) (string, error)
 	// Ours only if it started after the request went out (the caller records
 	// the time first; a minute for the clocks). A resize someone made while
 	// the step waited for approval is not.
-	if !s.RequestedAt.IsZero() && (op.Start.IsZero() || op.Start.Before(s.RequestedAt.Add(-clockSkew))) {
-		return "", resizedSincePlan(s, op.Name)
+	if !s.RequestedAt.IsZero() {
+		if op.Start.IsZero() {
+			return "", fmt.Errorf("%w: %w", resizedSincePlan(s, op.Name), errUndatedResize)
+		}
+		if op.Start.Before(s.RequestedAt.Add(-clockSkew)) {
+			return "", resizedSincePlan(s, op.Name)
+		}
 	}
 	return op.Name, nil
 }
