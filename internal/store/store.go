@@ -44,6 +44,9 @@ var (
 	// successful completion: another worker may have reclaimed the event after
 	// its lease expired.
 	ErrEventLeaseLost = errors.New("store: event lease lost")
+	// ErrRegistrationChanged prevents a heartbeat from overwriting another
+	// Node's registration before the controller has confirmed the new UID.
+	ErrRegistrationChanged = errors.New("store: node registration changed")
 	// ErrStaleAcceleratorReport is returned when a report would replace a
 	// newer report for the same node and accelerator vendor, or when a
 	// different report claims the same observation timestamp. Callers must
@@ -363,6 +366,9 @@ type Store interface {
 	// UpsertAgentRegistration persists only agent-owned inventory fields. On an
 	// existing node it must preserve controller-managed inventory and state.
 	UpsertAgentRegistration(ctx context.Context, n *types.Node) error
+	// ReplaceAgentRegistration saves the previous registration's GPU count
+	// and replaces it only if the confirmed predecessor still owns the row.
+	ReplaceAgentRegistration(ctx context.Context, oldUID string, n *types.Node) error
 	// UpsertKubernetesInventory records a node read from its Kubernetes Node
 	// object: its UID and Devices, with InventoryKubernetes as the source. A
 	// node whose agent has registered is left untouched: the agent is the

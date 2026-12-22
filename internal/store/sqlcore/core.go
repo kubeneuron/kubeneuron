@@ -1241,6 +1241,10 @@ func (q *Queries) UpsertNode(ctx context.Context, n *types.Node) error {
 }
 
 func (q *Queries) UpsertAgentRegistration(ctx context.Context, n *types.Node) error {
+	return q.registerAgent(ctx, n, "")
+}
+
+func (q *Queries) registerAgent(ctx context.Context, n *types.Node, oldUID string) error {
 	gpus, _ := json.Marshal(n.GPUs)
 	var lastSeen any
 	if !n.AgentLastSeen.IsZero() {
@@ -1252,7 +1256,7 @@ func (q *Queries) UpsertAgentRegistration(ctx context.Context, n *types.Node) er
 	// stale-authority bug. '' (unknown) overwrites too, by design.
 	// The agent takes over a node first read from Kubernetes: its devices
 	// were the Node object's view and are dropped.
-	_, err := q.db.ExecContext(ctx, `
+	res, err := q.db.ExecContext(ctx, `
 		INSERT INTO nodes (name, node_uid, platform, gpus, boot_id, agent_last_seen, agent_arming, inventory_source)
 		VALUES (?, ?, 'agent', ?, ?, ?, ?, 'agent')
 		ON CONFLICT(name) DO UPDATE SET
@@ -1262,9 +1266,50 @@ func (q *Queries) UpsertAgentRegistration(ctx context.Context, n *types.Node) er
 			gpus=excluded.gpus, boot_id=excluded.boot_id,
 			agent_last_seen=excluded.agent_last_seen,
 			agent_arming=excluded.agent_arming,
-			inventory_source='agent', devices='[]'`,
-		n.Name, n.UID, string(gpus), n.BootID, lastSeen, string(n.AgentArming))
-	return err
+			inventory_source='agent', devices='[]'
+		WHERE nodes.agent_last_seen IS NULL OR nodes.deleted_at IS NOT NULL
+		   OR excluded.node_uid='' OR nodes.node_uid=excluded.node_uid OR nodes.node_uid=?`,
+		n.Name, n.UID, string(gpus), n.BootID, lastSeen, string(n.AgentArming), oldUID)
+	if err != nil {
+		return err
+	}
+	if rows, err := res.RowsAffected(); err != nil {
+		return err
+	} else if rows == 0 {
+		return store.ErrRegistrationChanged
+	}
+	return nil
+}
+
+// ReplaceAgentRegistration is for a new Node that registers before the
+// inventory sweep marks the previous one. A concurrent registration must
+// neither donate its GPU count nor be overwritten by a stale confirmation.
+func (c *Core) ReplaceAgentRegistration(ctx context.Context, oldUID string, n *types.Node) error {
+	if oldUID == "" || n.UID == "" || oldUID == n.UID {
+		return store.ErrRegistrationChanged
+	}
+	tx, err := c.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	db := c.wrap(tx)
+	var raw string
+	err = db.QueryRowContext(ctx, `SELECT gpus FROM nodes
+		WHERE name=? AND node_uid=? AND agent_last_seen IS NOT NULL`+c.RowLock, n.Name, oldUID).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return store.ErrRegistrationChanged
+	}
+	if err != nil {
+		return err
+	}
+	if err := c.saveNodeGPUs(ctx, db, n.Name, oldUID, raw); err != nil {
+		return err
+	}
+	if err := c.txQueries(tx).registerAgent(ctx, n, oldUID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (q *Queries) UpsertKubernetesInventory(ctx context.Context, n *types.Node) error {
@@ -1385,21 +1430,28 @@ func (c *Core) changeGoneNode(ctx context.Context, name, uid, statement string, 
 	} else if err != nil {
 		return false, err
 	}
-	var gpus []types.GPUInfo
-	if err := json.Unmarshal([]byte(raw), &gpus); err != nil {
-		return false, err
-	}
-	if _, err := db.ExecContext(ctx, `UPDATE incidents SET deleted_node_gpus=?
-		WHERE node=? AND repair_node_uid IN ('',?)
-		  AND COALESCE(`+c.CloudNodeUID+`,'') IN ('',?)
-		  AND deleted_node_gpus IS NULL AND accelerators IN ('null','[]','')
-		  AND gpu_uuid='' AND pci_addr=''`, len(gpus), name, uid, uid); err != nil {
+	if err := c.saveNodeGPUs(ctx, db, name, uid, raw); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func (c *Core) saveNodeGPUs(ctx context.Context, db DBTX, name, uid, raw string) error {
+	var gpus []types.GPUInfo
+	if err := json.Unmarshal([]byte(raw), &gpus); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE incidents SET deleted_node_gpus=?
+		WHERE node=? AND repair_node_uid IN ('',?)
+		  AND COALESCE(`+c.CloudNodeUID+`,'') IN ('',?)
+		  AND deleted_node_gpus IS NULL AND accelerators IN ('null','[]','')
+		  AND gpu_uuid='' AND pci_addr=''`, len(gpus), name, uid, uid); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (q *Queries) GetNode(ctx context.Context, name string) (*types.Node, error) {

@@ -782,12 +782,41 @@ func (c *Controller) RegisterNode(r *http.Request, registration types.AgentRegis
 			n.AgentArming = types.AgentArmingUnarmed
 		}
 	}
-	if err := c.store.UpsertAgentRegistration(r.Context(), n); err != nil {
+	if err := c.registerAgent(r.Context(), n); err != nil {
 		c.log.Error("node registration failed", "err", err, "node", n.Name)
 		return types.AgentArmingUnknown, err
 	}
 	c.notifyInventory()
 	return c.servedArming(r.Context(), registration.Name), nil
+}
+
+// A heartbeat normally needs only the upsert. Do not replace an active
+// registration on the strength of a delayed request for a different UID.
+func (c *Controller) registerAgent(ctx context.Context, n *types.Node) error {
+	if err := c.store.UpsertAgentRegistration(ctx, n); !errors.Is(err, store.ErrRegistrationChanged) {
+		return err
+	}
+	old, err := c.store.GetNode(ctx, n.Name)
+	if err != nil {
+		return err
+	}
+	live, ok := c.platform.(liveNodeUIDReader)
+	if !ok {
+		return store.ErrRegistrationChanged
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	uid, found, err := live.LiveNodeUID(readCtx, n.Name)
+	if err != nil {
+		return err
+	}
+	if !found || uid != n.UID {
+		return store.ErrRegistrationChanged
+	}
+	if old.UID == n.UID {
+		return c.store.UpsertAgentRegistration(ctx, n)
+	}
+	return c.store.ReplaceAgentRegistration(ctx, old.UID, n)
 }
 
 // servedArming answers whether one node's agent should arm its destructive
@@ -1019,6 +1048,10 @@ type signalNode struct {
 	read bool
 	// identity is the Node the read found, nil when it found none or failed.
 	identity *cloud.NodeIdentity
+	// uid identifies the Node even when it has no usable cloud identity.
+	uid string
+	// absent prevents a retained registration overriding a direct NotFound.
+	absent bool
 	// outOfService says the Node found is not Ready or is being deleted, as
 	// the Node of a machine the cloud removed is until it is gone.
 	outOfService bool
@@ -1077,7 +1110,7 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 		if owner != nil {
 			return c.recordReplacedNodeSignal(ctx, tx, owner, sig, node, false, "")
 		}
-		opened, notice, err := c.openIncidentTx(ctx, tx, sig, node.identity, "")
+		opened, notice, err := c.openIncidentTx(ctx, tx, sig, node, "")
 		return ingestOutcome{opened: opened, notice: notice}, err
 	case err != nil:
 		return ingestOutcome{}, err
@@ -1219,7 +1252,7 @@ type ingestOutcome struct {
 	removingNotice *storedNotice
 }
 
-func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.Signal, identity *cloud.NodeIdentity, replacement string) (*types.Incident, int64, error) {
+func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.Signal, observed signalNode, replacement string) (*types.Incident, int64, error) {
 	now := time.Now()
 	dryRun := true
 	if limits := c.runtimeConfig(ctx).SafetyLimits; limits != nil {
@@ -1227,7 +1260,8 @@ func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.
 	}
 	inc := &types.Incident{
 		ID:             incidentID(sig, now),
-		CloudIdentity:  identity,
+		CloudIdentity:  observed.identity,
+		RepairNodeUID:  observed.uid,
 		Target:         sig.Target,
 		Class:          sig.Class,
 		State:          types.StateOpen,
@@ -1260,10 +1294,18 @@ func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, 0, err
 	}
-	if node != nil {
+	// Keep the last known UID even if the Node was gone at opening.
+	// Otherwise a later registration can verify this incident by name
+	// alone. A retained registration still identifies the old Node.
+	if node != nil && inc.RepairNodeUID == "" {
 		inc.RepairNodeUID = node.UID
 	}
-	inc.Accelerators = incidentAccelerators(node, inc)
+	// The fallback above does not establish which devices were present.
+	_, liveReader := c.platform.(liveNodeUIDReader)
+	if node != nil && node.DeletedAt == nil && !observed.absent &&
+		(observed.uid != "" || !liveReader) && matchesIncidentInventory(inc, node) {
+		inc.Accelerators = incidentAccelerators(node, inc)
+	}
 	if err := tx.CreateIncident(ctx, inc); err != nil {
 		return nil, 0, err
 	}
@@ -1414,19 +1456,50 @@ func (c *Controller) captureCloudIdentity(ctx context.Context, sig types.Signal,
 			return signalNode{}
 		}
 	}
+	// Take the registration snapshot first. The guarded mark below cannot
+	// retire a registration that arrived while the API read was in flight.
+	old, _ := c.store.GetNode(ctx, sig.Target.Node)
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	node := c.readSignalNode(readCtx, sig.Target.Node)
+	if node.identity != nil {
+		node.uid = node.identity.NodeUID
+	} else if node.deleted {
+		node.absent = true
+	} else if live, ok := c.platform.(liveNodeUIDReader); ok {
+		if uid, found, err := live.LiveNodeUID(readCtx, sig.Target.Node); err == nil {
+			node.absent = !found
+			if found {
+				node.uid = uid
+			}
+		}
+	}
+	if node.uid != "" && old != nil && !old.AgentLastSeen.IsZero() && !old.Paused &&
+		old.DeletedAt == nil && old.UID != "" && old.UID != node.uid {
+		if err := c.store.MarkAgentNodeDeleted(ctx, old.Name, old.UID, time.Now().UTC()); err != nil {
+			c.log.Warn("could not mark a vanished agent node", "node", old.Name, "err", err)
+		}
+	}
+	if node.uid == "" && !node.absent {
+		// Only a synced inventory publishes UIDs. A cached value is enough
+		// to pin the incident, never to retire a registration.
+		node.uid = c.inventory.nodeUIDs()[sig.Target.Node]
+	}
+	return node
+}
+
+func (c *Controller) readSignalNode(readCtx context.Context, name string) signalNode {
 	observer, ok := c.platform.(platform.CloudNodeObserver)
 	if !ok {
 		return signalNode{read: true}
 	}
-	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
 	var ref cloud.NodeRef
 	var deleting bool
 	var err error
 	if d, ok := observer.(platform.NodeDeletionObserver); ok {
-		ref, deleting, err = d.CloudNodeDeleting(readCtx, sig.Target.Node)
+		ref, deleting, err = d.CloudNodeDeleting(readCtx, name)
 	} else {
-		ref, err = observer.CloudNode(readCtx, sig.Target.Node)
+		ref, err = observer.CloudNode(readCtx, name)
 	}
 	if err != nil {
 		return signalNode{read: true, deleted: errors.Is(err, platform.ErrNodeNotFound)}

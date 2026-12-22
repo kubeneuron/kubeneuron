@@ -962,12 +962,13 @@ func TestNodesAndDiscoveryUseCurrentIdentities(t *testing.T) {
 }
 
 func TestInventorySummaryDropsDeletedRegistrations(t *testing.T) {
-	c, st := newIngestTestController(t)
+	c, _ := newIngestTestController(t)
 	p := &inventoryPlatform{}
 	c.platform = p
 	register := func(uid string) {
 		t.Helper()
-		if err := st.UpsertAgentRegistration(t.Context(), &types.Node{Name: "worker", UID: uid, AgentLastSeen: time.Now(), GPUs: []types.GPUInfo{{UUID: "gpu"}}}); err != nil {
+		c.platform = &liveRepairInventory{inventoryPlatform: p, uid: uid}
+		if err := c.registerAgent(t.Context(), &types.Node{Name: "worker", UID: uid, AgentLastSeen: time.Now(), GPUs: []types.GPUInfo{{UUID: "gpu"}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1004,7 +1005,8 @@ func TestInventoryRecordsTheLabelsOfTheAgentsNode(t *testing.T) {
 	gpus := []types.GPUInfo{{Index: 0, UUID: "GPU-0"}}
 	register := func(uid string) {
 		t.Helper()
-		if err := st.UpsertAgentRegistration(ctx, &types.Node{Name: "gpu-1", UID: uid, GPUs: gpus, AgentLastSeen: time.Now()}); err != nil {
+		c.platform = &liveRepairInventory{inventoryPlatform: plat, uid: uid}
+		if err := c.registerAgent(ctx, &types.Node{Name: "gpu-1", UID: uid, GPUs: gpus, AgentLastSeen: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
 	}

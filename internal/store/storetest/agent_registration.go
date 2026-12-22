@@ -4,10 +4,12 @@ package storetest
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlcore"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -145,6 +147,82 @@ func AgentRegistration(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 				}
 			}
 		}
+	})
+
+	t.Run("ReplaceActiveRegistration", func(t *testing.T) {
+		s := open(t)
+		ctx := t.Context()
+		now := time.Now().UTC()
+		old := &types.Node{Name: "worker", UID: "old", GPUs: make([]types.GPUInfo, 2), AgentLastSeen: now}
+		next := &types.Node{Name: old.Name, UID: "new", GPUs: make([]types.GPUInfo, 4), AgentLastSeen: now}
+		if err := s.UpsertAgentRegistration(ctx, old); err != nil {
+			t.Fatal(err)
+		}
+		SeedDeletedNodePins(t, s.SQL, now)
+		if err := s.UpsertAgentRegistration(ctx, next); !errors.Is(err, store.ErrRegistrationChanged) {
+			t.Fatalf("unconfirmed replacement returned %v", err)
+		}
+		if err := s.ReplaceAgentRegistration(ctx, "another", next); !errors.Is(err, store.ErrRegistrationChanged) {
+			t.Fatalf("wrong predecessor returned %v", err)
+		}
+		if inc, err := s.GetIncident(ctx, "unpinned"); err != nil || inc.DeletedNodeGPUs != nil {
+			t.Fatalf("unconfirmed replacement saved a count: %+v, %v", inc, err)
+		}
+		if err := s.ReplaceAgentRegistration(ctx, old.UID, next); err != nil {
+			t.Fatal(err)
+		}
+		CheckDeletedNodePins(t, s, old.UID)
+		// Another registration took the name between our read and our write.
+		late := &types.Node{Name: old.Name, UID: "late", AgentLastSeen: now}
+		if err := s.ReplaceAgentRegistration(ctx, old.UID, late); !errors.Is(err, store.ErrRegistrationChanged) {
+			t.Fatalf("late replacement returned %v", err)
+		}
+		if n, err := s.GetNode(ctx, old.Name); err != nil || n.UID != next.UID || n.DeletedAt != nil || len(n.GPUs) != 4 {
+			t.Fatalf("registration after replacement: %+v, %v", n, err)
+		}
+	})
+
+	t.Run("DeletedNodeGPUsSurviveNameReuseWithoutIncidentUID", func(t *testing.T) {
+		s := open(t)
+		ctx := t.Context()
+		now := time.Now().UTC()
+		mark := func(uid string, count int, at time.Time) {
+			t.Helper()
+			node := &types.Node{Name: "worker", UID: uid, GPUs: make([]types.GPUInfo, count), AgentLastSeen: at}
+			if err := s.UpsertAgentRegistration(ctx, node); err != nil {
+				t.Fatal(err)
+			}
+			// Neither incident pins a UID, so both match the replacement by name.
+			inc := &types.Incident{ID: "inc-" + uid, Target: types.Target{Node: node.Name}, Class: types.ClassFellOffBus,
+				State: types.StateResolved, OpenedAt: at, UpdatedAt: at, StateChangedAt: at}
+			if err := s.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.MarkAgentNodeDeleted(ctx, node.Name, uid, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(id string, want int) {
+			t.Helper()
+			inc, err := s.GetIncident(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if inc.DeletedNodeGPUs == nil {
+				t.Fatalf("%s has no saved GPU count, want %d", id, want)
+			}
+			if got := *inc.DeletedNodeGPUs; got != want {
+				t.Errorf("%s saved GPU count = %d, want %d", id, got, want)
+			}
+		}
+		mark("old", 2, now)
+		check("inc-old", 2)
+		mark("new", 4, now.Add(time.Hour))
+		if deleted, err := s.DeleteGoneNode(ctx, "worker", "new", now.Add(2*time.Hour)); err != nil || !deleted {
+			t.Fatalf("DeleteGoneNode = %v, %v, want true, nil", deleted, err)
+		}
+		check("inc-old", 2)
+		check("inc-new", 4)
 	})
 
 	t.Run("UpsertAgentRegistrationInsertsAgentNode", func(t *testing.T) {

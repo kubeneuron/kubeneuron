@@ -631,7 +631,7 @@ func (c *Controller) ingestInterruption(ctx context.Context, sig types.Signal, n
 			}
 		}
 		if owner == nil && linked == "" {
-			outcome.opened, outcome.notice, err = c.openIncidentTx(ctx, tx, sig, node.identity, "")
+			outcome.opened, outcome.notice, err = c.openIncidentTx(ctx, tx, sig, node, "")
 			if err != nil || earlier == "" {
 				return err
 			}
@@ -654,7 +654,7 @@ func (c *Controller) ingestInterruption(ctx context.Context, sig types.Signal, n
 			// and the link to the replacement together with the receipt.
 			outcome.replacement = linked
 			if inc == nil {
-				inc, outcome.notice, err = c.openIncidentTx(ctx, tx, sig, node.identity, linked)
+				inc, outcome.notice, err = c.openIncidentTx(ctx, tx, sig, node, linked)
 				if err != nil {
 					return err
 				}

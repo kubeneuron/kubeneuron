@@ -524,7 +524,8 @@ func registerAgentAs(t *testing.T, st *sqlite.Store, node, uid string) {
 	t.Helper()
 	n := &types.Node{Name: node, UID: uid, AgentLastSeen: time.Now(),
 		GPUs: []types.GPUInfo{{UUID: "GPU-new-0"}}}
-	if err := st.UpsertAgentRegistration(context.Background(), n); err != nil {
+	c := &Controller{store: st, platform: &liveRepairInventory{uid: uid}}
+	if err := c.registerAgent(t.Context(), n); err != nil {
 		t.Fatal(err)
 	}
 }
