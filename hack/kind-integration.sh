@@ -3179,7 +3179,7 @@ exercise_backup_cronjob() {
 		 {"apiVersion":"v1","kind":"Pod","metadata":{"name":"$stub","labels":{"app":"$stub"}},
 		  "spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":100,"runAsGroup":101,"fsGroup":101,
 		    "seccompProfile":{"type":"RuntimeDefault"}},
-		   "containers":[{"name":"stub","image":"busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662","command":["nc","-lk","-p","8080","-e","/stub/cut.sh"],
+		   "containers":[{"name":"stub","image":"busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec","command":["nc","-lk","-p","8080","-e","/stub/cut.sh"],
 		    "securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
 		    "volumeMounts":[{"name":"backups","mountPath":"/backups"},{"name":"stub","mountPath":"/stub"}]}],
 		   "volumes":[{"name":"backups","persistentVolumeClaim":{"claimName":"kubeneuron-backups"}},

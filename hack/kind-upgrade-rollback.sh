@@ -109,7 +109,8 @@ set -Eeuo pipefail
 #                     created if absent, deleted on exit unless KEEP_CLUSTER=1)
 #   KEEP_CLUSTER=1    retain the cluster for inspection
 #   TIMEOUT_SECONDS   per-wait timeout (default: 300)
-#   POSTGRES_IMAGE    throwaway database image (default: docker.io/library/postgres:16-alpine)
+#   POSTGRES_IMAGE    throwaway database image (default: docker.io/library/postgres:16-alpine
+#                     by the digest set below)
 #   KIND_BIN, KUBECTL_BIN, DOCKER_BIN, JQ_BIN  command paths
 
 # Unset or empty: no published release to start from.

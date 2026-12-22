@@ -203,10 +203,14 @@ To update a pin:
   the version comment together.
 - Image: `docker buildx imagetools inspect NAME:TAG` and copy the index
   `Digest:`; keep the tag in front of the digest so the version stays readable.
-- BusyBox: change every copy in `deploy/`, `docs/` and `examples/`, and the
-  example check in `hack/kind-workload-safe.sh`, in one commit
+- BusyBox: change every copy in the tree, `hack/` included, in one commit
   (`git grep -n 'busybox[:@]'`), to an index that lists `linux/amd64` and
   `linux/arm64`.
+- curl and PostgreSQL: change every copy in the tree in one commit as well
+  (`git grep -nE '(curlimages/curl|postgres):[0-9]'`; a line in a released
+  section of `CHANGELOG.md` stays as it is).
+  `go test ./internal/depprofile` fails when two copies of BusyBox, curl or
+  PostgreSQL that carry a digest differ in tag or digest.
 - Distroless base image: after changing its digest, run
   `python3 -I hack/base-image-packages.py` and commit
   `build/licenses/base-image-packages.txt` (the packages, licences and Debian

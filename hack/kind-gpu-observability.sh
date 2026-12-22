@@ -326,8 +326,8 @@ verify_offline() {
 	assert_true "go vet + go test ./hack/dcgmfixture ./hack/alertsink" go_check
 
 	# -- image pins --------------------------------------------------------------
-	# Every image the fixture runs is the one the lock file names; Grafana by
-	# tag and digest, nothing by a mutable tag.
+	# Every image the fixture runs is the one the lock file names, by tag and
+	# digest.
 	local pins
 	if ! pins=$("$PYTHON_BIN" -I - "$LOCK_FILE" <<'PY'
 import re, sys, yaml
@@ -336,29 +336,28 @@ images = lock["images"]
 tags = {images[k]["tag"] for k in ("victoriaMetricsSingle", "victoriaMetricsAgent", "victoriaMetricsAlert")}
 if len(tags) != 1:
     sys.exit(f"lock file pins several VictoriaMetrics tags: {sorted(tags)}")
-am = images["prometheusAlertmanager"]
+names = ("victoriaMetricsSingle", "victoriaMetricsAgent", "victoriaMetricsAlert", "prometheusAlertmanager", "grafana")
+for k in names:
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", images[k].get("digest", "")):
+        sys.exit(f"lock file: images.{k}.digest must be sha256:<64 hex>")
 gf = images["grafana"]
-if not re.fullmatch(r"sha256:[0-9a-f]{64}", gf.get("digest", "")):
-    sys.exit("lock file: images.grafana.digest must be sha256:<64 hex>")
 if gf["tag"] in ("latest", "main", "master") or not re.fullmatch(r"\d+\.\d+\.\d+", gf["tag"]):
     sys.exit(f"lock file: images.grafana.tag {gf['tag']!r} is not a release tag")
-print(tags.pop(), am["repository"] + ":" + am["tag"], gf["repository"] + ":" + gf["tag"] + "@" + gf["digest"])
+print(*(images[k]["repository"] + ":" + images[k]["tag"] + "@" + images[k]["digest"] for k in names))
 PY
 	); then
 		check "versions.lock.yaml pins VictoriaMetrics, Alertmanager and Grafana" 1
 		fail "cannot continue without the pins"
 	fi
-	local vm_tag am_image gf_image
-	read -r vm_tag am_image gf_image <<<"$pins"
-	check "versions.lock.yaml pins VictoriaMetrics $vm_tag, $am_image, $gf_image" 0
-	local f ok=0
-	for f in vmsingle.yaml vmagent.yaml vmalert.yaml; do
-		grep -q "image: victoriametrics/[a-z-]*:${vm_tag}\$" "$FIXTURE_DIR/$f" || ok=1
-	done
-	check "VictoriaMetrics fixture manifests use only the pinned tag $vm_tag" $ok
+	local vms_image vma_image vmr_image am_image gf_image
+	read -r vms_image vma_image vmr_image am_image gf_image <<<"$pins"
+	check "versions.lock.yaml pins the fixture's images by tag and digest" 0
+	assert_true "vmsingle.yaml uses the pinned $vms_image" grep -q "image: ${vms_image}\$" "$FIXTURE_DIR/vmsingle.yaml"
+	assert_true "vmagent.yaml uses the pinned $vma_image" grep -q "image: ${vma_image}\$" "$FIXTURE_DIR/vmagent.yaml"
+	assert_true "vmalert.yaml uses the pinned $vmr_image" grep -q "image: ${vmr_image}\$" "$FIXTURE_DIR/vmalert.yaml"
 	assert_true "alertmanager.yaml.tmpl uses the pinned $am_image" grep -q "image: ${am_image}\$" "$FIXTURE_DIR/alertmanager.yaml.tmpl"
-	assert_true "grafana.yaml uses the pinned tag and digest" grep -q "image: ${gf_image}\$" "$FIXTURE_DIR/grafana.yaml"
-	ok=0
+	assert_true "grafana.yaml uses the pinned $gf_image" grep -q "image: ${gf_image}\$" "$FIXTURE_DIR/grafana.yaml"
+	local f ok=0
 	for f in "$FIXTURE_DIR"/*.yaml "$FIXTURE_DIR"/*.tmpl; do
 		grep -Eq 'image: .*:(latest|main|master)\b' "$f" && ok=1
 	done

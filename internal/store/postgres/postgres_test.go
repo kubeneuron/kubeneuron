@@ -5,8 +5,9 @@ package postgres
 // Conformance tests against a live PostgreSQL. They run when
 // KUBENEURON_TEST_POSTGRES_DSN is set (CI provides a service container;
 // locally: docker run -d -p 15432:5432 -e POSTGRES_PASSWORD=test
-// -e POSTGRES_DB=kubeneuron postgres:16-alpine) and skip otherwise, so the
-// default unit run never needs Docker.
+// -e POSTGRES_DB=kubeneuron
+// postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d)
+// and skip otherwise, so the default unit run never needs Docker.
 
 import (
 	"context"

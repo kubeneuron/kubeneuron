@@ -1197,7 +1197,7 @@ spec:
       terminationGracePeriodSeconds: 5
       containers:
         - name: sleep
-          image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+          image: busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
           command: ["sh", "-c", "sleep 3600"]
 EOF
 	# A bare pod: no controller, so nothing would recreate it elsewhere. This is
@@ -1216,7 +1216,7 @@ spec:
   terminationGracePeriodSeconds: 5
   containers:
     - name: sleep
-      image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+      image: busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
       command: ["sh", "-c", "sleep 3600"]
 EOF
 	wait_for 180 'kubectl -n default get pod e2e-bare -o jsonpath="{.status.phase}" | grep -q Running'
@@ -3049,7 +3049,7 @@ cmd_reap() {
 agent_health_source() {
 	local ip="$1" out
 	out=$(kubectl -n "$RUNTIME_NAMESPACE" run "kn-src-$RANDOM" --rm -i --restart=Never \
-		--image=curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b --quiet -- \
+		--image=curlimages/curl:8.14.1@sha256:9a1ed35addb45476afa911696297f8e115993df459278ed036182dd2cd22b67b --quiet -- \
 		curl -fsS --max-time 10 "http://${ip}:9402/metrics" 2>/dev/null |
 		grep -E '^kubeneuron_agent_health_source\{source="[a-z-]+"\} 1$' |
 		sed -E 's/.*source="([a-z-]+)".*/\1/' | head -1 || true)
@@ -3059,7 +3059,7 @@ agent_health_source() {
 gpuhealth_detections() {
 	local ip="$1" out
 	out=$(kubectl -n "$RUNTIME_NAMESPACE" run "kn-metrics-$RANDOM" --rm -i --restart=Never \
-		--image=curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b --quiet -- \
+		--image=curlimages/curl:8.14.1@sha256:9a1ed35addb45476afa911696297f8e115993df459278ed036182dd2cd22b67b --quiet -- \
 		curl -fsS --max-time 10 "http://${ip}:9402/metrics" 2>/dev/null |
 		grep -E 'kubeneuron_agent_detections_total\{[^}]*source="gpuhealth"' |
 		grep -oE '[0-9]+$' | head -1 || true)
@@ -3288,7 +3288,7 @@ inject_xid() {
 	esac
 	local line="kernel: NVRM: Xid (PCI:0000:00:1e): ${xid}, pid=0, hardware E2E synthetic fault."
 	kubectl debug "node/$node" --profile=sysadmin -q \
-		--image=busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 -- \
+		--image=busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec -- \
 		sh -c "printf '%s\n' '$line' > /dev/kmsg"
 }
 

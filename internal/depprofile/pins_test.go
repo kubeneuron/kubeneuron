@@ -4,7 +4,11 @@ package depprofile
 
 import (
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -398,25 +402,72 @@ func equal(t *testing.T, what, got, want string) {
 	}
 }
 
-// The kind GPU observability fixture runs the lock's Grafana image, by tag
-// and digest.
-func TestGrafanaFixtureMatchesLock(t *testing.T) {
-	const fixture = "test/integration/gpu-observability/grafana.yaml"
-	img := loadFullLock(t).image(t, "grafana")
-	if img.Digest == "" {
-		t.Fatalf("%s: images.grafana has no digest", versionsLockPath)
-	}
-	want := img.Repository + ":" + img.Tag + "@" + img.Digest
-	var images []string
-	for _, doc := range yamlDocs(t, readFile(t, fixture), fixture) {
-		containers, _ := dig(doc, "spec", "template", "spec", "containers").([]any)
-		for _, c := range containers {
-			if c, ok := c.(map[string]any); ok && str(c["name"]) == "grafana" {
-				images = append(images, str(c["image"]))
+// The kind GPU observability fixture runs the lock's images, by tag and
+// digest.
+func TestObservabilityFixtureMatchesLock(t *testing.T) {
+	const dir = "test/integration/gpu-observability/"
+	lock := loadFullLock(t)
+	for file, name := range map[string]string{
+		"vmsingle.yaml":          "victoriaMetricsSingle",
+		"vmagent.yaml":           "victoriaMetricsAgent",
+		"vmalert.yaml":           "victoriaMetricsAlert",
+		"alertmanager.yaml.tmpl": "prometheusAlertmanager",
+		"grafana.yaml":           "grafana",
+	} {
+		img := lock.image(t, name)
+		if img.Digest == "" {
+			t.Errorf("%s: images.%s has no digest", versionsLockPath, name)
+			continue
+		}
+		want := img.Repository + ":" + img.Tag + "@" + img.Digest
+		var images []string
+		for _, doc := range yamlDocs(t, readFile(t, dir+file), dir+file) {
+			containers, _ := dig(doc, "spec", "template", "spec", "containers").([]any)
+			for _, c := range containers {
+				if c, ok := c.(map[string]any); ok {
+					images = append(images, str(c["image"]))
+				}
 			}
 		}
+		if len(images) != 1 || images[0] != want {
+			t.Errorf("%s: containers run %q, want one running the lock's %s", dir+file, images, want)
+		}
 	}
-	if len(images) != 1 || images[0] != want {
-		t.Errorf("%s: grafana containers run %q, want one running the lock's %s", fixture, images, want)
+}
+
+// The images the scripts, the manifests and the examples share are named in
+// one version: an update that misses a copy fails here.
+func TestSharedImagesHaveOneVersion(t *testing.T) {
+	root := repoRoot(t) + string(filepath.Separator)
+	ref := regexp.MustCompile(`\b(busybox|curlimages/curl|postgres):([0-9][A-Za-z0-9._-]*@sha256:[0-9a-f]{64})`)
+	found := map[string]map[string][]string{}
+	for _, dir := range []string{".github", "build", "config", "configs", "deploy", "docs", "examples", "hack", "internal", "test"} {
+		err := filepath.WalkDir(root+dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() {
+				return err
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, m := range ref.FindAllStringSubmatch(string(b), -1) {
+				if found[m[1]] == nil {
+					found[m[1]] = map[string][]string{}
+				}
+				file := strings.TrimPrefix(path, root)
+				if at := found[m[1]][m[2]]; !slices.Contains(at, file) {
+					found[m[1]][m[2]] = append(at, file)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"busybox", "curlimages/curl", "postgres"} {
+		if len(found[name]) != 1 {
+			t.Errorf("%s is named in %d versions, want 1: %v", name, len(found[name]), found[name])
+		}
 	}
 }
