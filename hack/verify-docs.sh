@@ -252,7 +252,8 @@ fi
 # install pages state must name the same minor, so a change to one cannot
 # leave the others promising a version the release does not install on. Only
 # the pages that state the install minimum are read; a feature may need a
-# newer one.
+# newer one, and the one such line on these pages is named here.
+newer_feature='On Kubernetes 1.30 or later, also apply the ValidatingAdmissionPolicy'
 min_minor=$(sed -n 's/^kubeVersion: *">=1\.\([0-9]*\)\..*/\1/p' deploy/helm/kubeneuron/Chart.yaml)
 if [[ -z $min_minor ]]; then
 	echo "MINIMUM KUBERNETES: cannot read kubeVersion from deploy/helm/kubeneuron/Chart.yaml" >&2
@@ -264,6 +265,7 @@ else
 		fail=1
 	fi
 	while IFS=: read -r file line text; do
+		[[ $(sed -n "${line}p" "$file") == "$newer_feature" ]] && continue
 		echo "MINIMUM KUBERNETES: ${file}:${line} states a minimum other than the chart's 1.${min_minor}: ${text}" >&2
 		fail=1
 	done < <(grep -nEo 'Kubernetes \**1\.[0-9]+(\+|\** or newer|\** or later| minimum)' \

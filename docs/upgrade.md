@@ -337,6 +337,28 @@ set the condition, and Ready is False and names the role.
 The operator removes the condition at its next reconcile, which runs at
 least every 3 minutes when nothing else changes.
 
+This release also brings the ValidatingAdmissionPolicy
+`kubeneuron-operator-grants` and its binding, for Kubernetes 1.30 or later.
+The paragraph on the operator's rights in
+[Data and privacy](data-and-privacy.md#connections) says what the API server
+refuses with them.
+
+- With install.sh, the script applies them on Kubernetes 1.30 or later and
+  stops with an error if it cannot: the kubectl account needs `get`,
+  `create` and `patch` on `validatingadmissionpolicies` and
+  `validatingadmissionpolicybindings`. On Kubernetes 1.29 it says that the
+  API server does not make this check; run install.sh again after the
+  cluster is upgraded to 1.30 or later.
+- With Helm, the chart includes them when the cluster is 1.30 or later.
+  After a cluster upgrade from 1.29, run `helm upgrade` again.
+- With the install manifest, apply them yourself, as step 1 of
+  [Upgrade order](#upgrade-order) says.
+
+The policy does not change or remove the rc.2 binding `<name>-controller`:
+the API server applies it to requests, not to stored objects. While the
+rc.2 operator still runs after the policy is applied, a binding that it
+asks for can be refused; the refusal is in its log.
+
 With a PostgreSQL store, the controller Service now targets the controller
 Pod's `api` port (8090) instead of its `http` port (8080). The Service's own
 port is still 8080, so clients that use the Service need no change. If you
@@ -994,6 +1016,21 @@ as in [Verify after either restore](operations.md#sqlite-workflow-store-backup-a
 compare the pools as above, and then resume automation with
 `kubeneuronctl resume`.
 
+Before you return with the rc.2 install manifest or the rc.2 install.sh,
+delete the admission policy and its binding. The rc.2 operator binds the
+ClusterRole `<name>-controller`, and with the policy the API server
+refuses that binding:
+
+```sh
+kubectl delete validatingadmissionpolicybinding/kubeneuron-operator-grants \
+  validatingadmissionpolicy/kubeneuron-operator-grants --ignore-not-found
+```
+
+On Kubernetes 1.29 there is nothing to delete; skip the command, which
+fails there because the API server does not know these kinds. With Helm
+there is no step by hand: the two objects belong to the release, and the
+upgrade to the rc.2 chart deletes them.
+
 To return to the rc.2 operator, apply the rc.2 install manifest or Helm chart
 and wait for the rollout. Then put the signing key of each CA back into its CA
 Secret: the rc.2 operator reads the key only from the CA Secret, and this
@@ -1201,6 +1238,14 @@ in an upgrade rehearsal on a kind cluster with a PostgreSQL store.
    kubectl -n kube-neuron rollout status deployment/kubeneuron-operator --timeout=5m
    ```
 
+   On Kubernetes 1.30 or later, also apply the admission policy of the same
+   release. It is not in the install manifest; it is a file of its own
+   among the release's files:
+
+   ```sh
+   kubectl apply -f kubeneuron-operator-grants-policy-vX.Y.Z.yaml
+   ```
+
    If the rollout does not finish and the operator Pod is Pending, see
    [Nodes without GPUs for the operator and the controller](install.md#nodes-without-gpus-for-the-operator-and-the-controller).
 
@@ -1297,7 +1342,9 @@ steps in order. For PostgreSQL, complete step 1 of
 the pre-upgrade archive while the current operator and controllers are still
 running. Continue only after the database and archive checks succeed.
 
-1. Apply the rc.1 install manifest and wait for the rc.1 operator rollout
+1. If you return from this release, not from rc.2, first delete the
+   admission policy and its binding, as on the way back to rc.2.
+   Apply the rc.1 install manifest and wait for the rc.1 operator rollout
    to complete. This also restores the rc.1 CRDs.
 
    ```sh

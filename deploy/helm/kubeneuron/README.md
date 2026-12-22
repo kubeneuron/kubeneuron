@@ -13,10 +13,13 @@ helm install kubeneuron ./deploy/helm/kubeneuron \
 
 The chart's manifests mirror `config/default` + `config/rbac` (a repo test
 pins the RBAC rules together); `kubectl apply -k config/default` remains the
-kustomize-native equivalent. The chart adds two things the manifest does not
+kustomize-native equivalent. The chart adds three things the manifest does not
 have: the RoleBinding `kubeneuron-operator-dcgm-exporter` in each namespace of
-`dcgmExporterNamespaces` that exists, and the pre-delete Job
-`kubeneuron-operator-uninstall-check`.
+`dcgmExporterNamespaces` that exists, the pre-delete Job
+`kubeneuron-operator-uninstall-check`, and, when the cluster is Kubernetes
+1.30 or later, the ValidatingAdmissionPolicy `kubeneuron-operator-grants`
+with its binding, written for the chart's operator ServiceAccount and the
+release namespace.
 
 ## Installation namespaces
 

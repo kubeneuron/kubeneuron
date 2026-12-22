@@ -531,6 +531,21 @@ kubectl get crd | grep kubeneuron.io   # eight CRDs Established
 kubectl -n kube-neuron get deployment kubeneuron-operator
 ```
 
+On Kubernetes 1.30 or later, also apply the ValidatingAdmissionPolicy
+`kubeneuron-operator-grants` and its binding:
+
+```sh
+kubectl apply -k config/admission
+```
+
+With them the API server refuses some bindings and Secrets that the
+operator's ServiceAccount asks for. The paragraph on the operator's rights
+in [Data and privacy](data-and-privacy.md#connections) says which, and what
+the policy does not check. The file is written for the operator
+`kubeneuron-operator` in the namespace `kube-neuron`. Kubernetes 1.29 does
+not have this kind of object, and the command fails there. install.sh
+applies the policy by itself.
+
 The install also creates two cluster-scoped ClusterRoles,
 `kubeneuron-role-diagnostics-extended` and
 `kubeneuron-role-disruption-budget-approver`. They are bound to nobody and

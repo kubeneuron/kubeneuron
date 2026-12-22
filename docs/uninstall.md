@@ -166,14 +166,21 @@ kubectl get kubeneurons -o custom-columns='NAME:.metadata.name,RUNTIME-NAMESPACE
    every KubeNeuron custom resource cluster-wide, and deletes the
    `kube-neuron` namespace with every PVC there. Retained claims in a different
    runtime namespace survive. To remove only the operator and its permissions,
-   use the commands printed by the script for the release manifest. The script prints the namespace where it found the operator Deployment.
+   use the commands printed by the script for the release manifest. Where the
+   script finds the ValidatingAdmissionPolicy `kubeneuron-operator-grants`, or
+   cannot read whether it exists, it also prints the command that deletes the
+   policy and its binding. `kubectl delete -f <install manifest>` does not
+   delete them: they are not in the manifest. Left in the cluster, they apply
+   only to requests of the operator's ServiceAccount. The script prints the
+   namespace where it found the operator Deployment.
 
    **Helm.** Run `install.sh --uninstall` first (step 3), and only then remove the operator release:
    use `helm list -A` to find the operator's release and namespace,
    then run `helm uninstall <release> -n <operator-namespace>`.
    The script prints its `kubectl delete` commands for the operator also when Helm installed it; for a Helm release
-   use `helm uninstall` and not those commands. `helm uninstall` leaves the CRDs, the namespace and the operator's
-   Lease; see [What stays after an uninstall that keeps the data](#what-stays-after-an-uninstall-that-keeps-the-data).
+   use `helm uninstall` and not those commands. `helm uninstall` deletes the admission policy and its binding with the
+   release. It leaves the CRDs, the namespace and the operator's Lease;
+   see [What stays after an uninstall that keeps the data](#what-stays-after-an-uninstall-that-keeps-the-data).
    Before removing the operator, Helm runs a Job that checks for remaining
    KubeNeuron installations. If the check fails, use the Helm release namespace for `<namespace>` and read its output with
    `kubectl -n <namespace> logs job/kubeneuron-operator-uninstall-check`.
