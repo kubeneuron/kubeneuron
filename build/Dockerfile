@@ -59,7 +59,7 @@ ENTRYPOINT ["/kubeneuron-controller"]
 # provides glibc (LGPL) as before. nsenter is built here from a checksum-pinned
 # source as a single static binary, so it needs no loader; the stage runs on
 # the target platform, so each architecture compiles natively.
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS nsenter
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS nsenter
 ARG TOYBOX_VERSION=0.8.13
 ARG TOYBOX_SHA256=9d4c124d7d731a2db399f6278baa2b42c2e3511f610c6ad30cc3f1a52581334b
 # The GitHub tag and release tarballs for 0.8.13 have identical contents
