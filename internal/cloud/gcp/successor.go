@@ -265,6 +265,12 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	if err != nil {
 		return &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: err}
 	}
+	savedResize := s.State[stateOperation]
+	// A previous observation of a departing member can have saved an
+	// inferred resize. Do not exempt that resize if the member returns.
+	if s.State[stateLeaving] != "" {
+		savedResize = ""
+	}
 	mine, err := p.ownResize(s, ops)
 	// A resize with no start time blocks growth but is not evidence
 	// that someone else changed the pool before the request.
@@ -328,6 +334,11 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 		if gone {
 			s.State = withState(s.State, stateLeaving, m.Name)
 			return &addfirst.SuccessorLeaving{Successor: s, Cause: fmt.Errorf("gcp: successor %s is already leaving node pool %s (%s); waiting", m.Name, pl.Name, m.Action)}
+		}
+		// Check before saving an inferred resize in SuccessorUnchecked.
+		// A time match alone must not exempt it on the next pass.
+		if p.resizeBlocksDelete(ops, pl.Name, savedResize) {
+			return fmt.Errorf("gcp: a node pool resize may still be in progress: %w", cloud.ErrNeedsOperator)
 		}
 		if s.Phase != cloud.SuccessorCreated && !neverRan(m) {
 			s.Phase, s.ProviderID = cloud.SuccessorCreated, g.instance(m.Name).providerID()
@@ -453,10 +464,8 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 	if err != nil {
 		return &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: errors.Join(cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent, err)}
 	}
-	for _, op := range ops {
-		if op.Type == opSetSize && op.Status != opDone && !p.elsewhere(op, pl.Name) {
-			return fmt.Errorf("gcp: a node pool resize may still be in progress: %w: %w", cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent)
-		}
+	if p.resizeBlocksDelete(ops, pl.Name, "") {
+		return fmt.Errorf("gcp: a node pool resize may still be in progress: %w: %w", cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent)
 	}
 	err = p.api.DeleteInstances(ctx, g, []string{old.name}, requestID("replace", s.Operation, old.name))
 	intents.TellSent(err)
@@ -536,6 +545,20 @@ func (p *Provider) resizes(ops []operation, pool string) []string {
 }
 
 var errUndatedResize = errors.New("the resize has no start time")
+
+// Cleanup can cancel its own saved grow while GKE is still trying to
+// create the extra member. Removing the original has no such exception.
+func (p *Provider) resizeBlocksDelete(ops []operation, pool, savedGrow string) bool {
+	for _, op := range ops {
+		if op.Type != opSetSize || op.Status == opDone || p.elsewhere(op, pool) {
+			continue
+		}
+		if savedGrow == "" || op.Name != savedGrow || !p.onPool(op, pool) {
+			return true
+		}
+	}
+	return false
+}
 
 // ownResize finds the resize this operation's request started: one the plan
 // had not seen and that started after the request. More than one cannot be

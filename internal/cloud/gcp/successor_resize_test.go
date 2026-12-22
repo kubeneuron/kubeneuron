@@ -80,3 +80,75 @@ func TestAddFirstResizeListUnavailableBeforeOldDelete(t *testing.T) {
 		t.Fatalf("found %v, err %v, calls %q", got, err, f.calls)
 	}
 }
+
+// A second resize can start even after a successful grow. Only the saved
+// grow may still be running when cleanup deletes its own extra member.
+func TestAddFirstResizeBeforeSuccessorDelete(t *testing.T) {
+	pool := poolLink(testPool)
+	for name, tc := range map[string]struct {
+		status, target string
+		send           bool
+	}{
+		"same pool":      {"RUNNING", pool, false},
+		"not started":    {"PENDING", pool, false},
+		"missing status": {"", pool, false},
+		"missing target": {"RUNNING", "", false},
+		"finished":       {opDone, pool, true},
+		"other pool":     {"RUNNING", poolLink(testPool + "-other"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3)
+			s := created(t, testProvider(f))
+			f.calls = nil
+			f.addOp(opSetSize, tc.status, tc.target)
+			for range 2 {
+				err := testProvider(f).ReleaseSuccessor(t.Context(), s)
+				if tc.send {
+					if err != nil || !slices.Equal(f.calls, []string{"delete " + testZone + " " + testName(testZone, 3)}) || f.groups[0].target != 3 {
+						t.Fatalf("release = %v, calls %q, target %d", err, f.calls, f.groups[0].target)
+					}
+					break
+				}
+				checkReleaseRefusal(t, f, err)
+			}
+		})
+	}
+}
+
+func checkReleaseRefusal(t *testing.T, f *fakeGKE, err error) {
+	t.Helper()
+	if !errors.Is(err, cloud.ErrNeedsOperator) || errors.Is(err, addfirst.ErrDeleteUnsent) || len(f.calls) != 0 || f.groups[0].target != 4 {
+		t.Fatalf("release = %v, calls %q, target %d, want no delete and handover", err, f.calls, f.groups[0].target)
+	}
+}
+
+func TestAddFirstStockoutDuringAnotherResize(t *testing.T) {
+	f := newFakeGKE(3)
+	f.createErrors = []string{"ZONE_RESOURCE_POOL_EXHAUSTED"}
+	p := testProvider(f)
+	s := prepare(t, p, prepare(t, p, newOperation(), cloud.SuccessorPlanned), cloud.SuccessorRequested)
+	f.calls = nil
+	f.ops[0].Status = "RUNNING"
+	f.addOp(opSetSize, "RUNNING", poolLink(testPool))
+	checkReleaseRefusal(t, f, p.ReleaseSuccessor(t.Context(), s))
+	// Without a saved operation ID a single recent resize is not proof
+	// that it was ours. Do not exempt it on the strength of its time.
+	delete(s.State, stateOperation)
+	f.ops = f.ops[1:]
+	checkReleaseRefusal(t, f, testProvider(f).ReleaseSuccessor(t.Context(), s))
+}
+
+func TestAddFirstLeavingSuccessorDoesNotAuthorizeAnotherResize(t *testing.T) {
+	f := newFakeGKE(3)
+	s := created(t, testProvider(f))
+	delete(s.State, stateOperation)
+	f.calls = nil
+	f.ops[0].Status = "RUNNING"
+	f.groups[0].members[3].Action = "ABANDONING"
+	var leaving *addfirst.SuccessorLeaving
+	if err := testProvider(f).ReleaseSuccessor(t.Context(), s); !errors.As(err, &leaving) || leaving.Successor.State[stateOperation] == "" {
+		t.Fatalf("wanted a departing member with a recovered resize, got %v", err)
+	}
+	f.groups[0].members[3].Action = "NONE"
+	checkReleaseRefusal(t, f, testProvider(f).ReleaseSuccessor(t.Context(), leaving.Successor))
+}
