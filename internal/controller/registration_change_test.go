@@ -134,6 +134,34 @@ func TestIncidentOpensOnObservedNode(t *testing.T) {
 	}
 }
 
+// Even a matching live UID cannot make a deleted registration's GPUs current.
+func TestIncidentOpensWithoutDevicesFromDeletedRegistration(t *testing.T) {
+	ctx := t.Context()
+	c, st, p := inventoryFixture(t)
+	n := &types.Node{
+		Name: "worker", UID: "first", AgentLastSeen: time.Now(),
+		GPUs: []types.GPUInfo{{UUID: "GPU-old", Model: "NVIDIA H100"}},
+	}
+	if err := st.UpsertAgentRegistration(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkAgentNodeDeleted(ctx, n.Name, n.UID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c.platform = &liveRepairInventory{inventoryPlatform: p, uid: n.UID}
+	sig := signal(types.ClassFellOffBus, n.Name, "")
+	if err := c.ingest(ctx, sig); err != nil {
+		t.Fatal(err)
+	}
+	inc, err := st.GetOpenIncident(ctx, sig.Target, sig.Class)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inc.RepairNodeUID != n.UID || len(inc.Accelerators) != 0 {
+		t.Errorf("UID %q, accelerators %+v, want UID %q and no accelerators", inc.RepairNodeUID, inc.Accelerators, n.UID)
+	}
+}
+
 type registrationLookup struct{ *liveRepairInventory }
 
 func (p registrationLookup) NodeExists(context.Context, string) (bool, error) {
