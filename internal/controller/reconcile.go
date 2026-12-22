@@ -895,8 +895,8 @@ func (c *Controller) readApprovalRound(ctx context.Context, inc *types.Incident)
 	if inc.ApprovalEpoch == 0 {
 		return &approvalRound{}, nil
 	}
-	decision, err := c.store.FirstApprovalDecision(ctx, inc.ID, inc.ApprovalEpoch)
-	if err != nil && err != store.ErrNotFound {
+	decision, err := approval.ReadDecision(ctx, c.store, inc.ID, inc.ApprovalEpoch)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
 	if decision != nil && !approval.DecidedInTime(inc, decision, c.runtimeConfig(ctx).ApprovalTTL) {
@@ -963,6 +963,8 @@ func (c *Controller) resumeApprovalRound(ctx context.Context, inc *types.Inciden
 				return err
 			}
 		}
+		// A hold recorded on this pass belongs to the newly decided round.
+		round.decision = decision
 	}
 	if decision != nil {
 		step, done, err := c.runtimeConfig(ctx).Engine.NextStep(inc)

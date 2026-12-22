@@ -631,11 +631,23 @@ function dropImpactSeen(id){ for(const k of Object.keys(impactSeen)) if(k.starts
    is not sent. It goes out unbound only when the round has no preview, and
    says so. A reject never waits for the preview. */
 async function decide(id, verb, round){
+  if(!(round > 0)) return;
+  // The POST can establish the decision even if every refresh fails.
+  const decided = () => {
+    rememberDecision(id, round);
+    renderIncidents();
+    if(impactNotice && impactNotice.id === id && (!impactNotice.round || impactNotice.round === round)){
+      impactNotice = null;
+      if(openIncident === id){
+        $("dImpactNotice").style.display = "none";
+        $("dImpactNotice").innerHTML = "";
+      }
+    }
+  };
   try {
-    const body = {actor: actor()};
-    if(round > 0) body.park_epoch = round; // pin to the round the row displayed
+    const body = {actor: actor(), park_epoch: round}; // pin to the round the row displayed
     let unbound = "";
-    if(verb === "approve" && round > 0){
+    if(verb === "approve"){
       let seen = impactSeen[id + "#" + round];
       if(!seen || seen.failed) seen = await readImpact(id, round);
       if(seen.failed || (seen.digest && !seen.shown)){
@@ -648,12 +660,13 @@ async function decide(id, verb, round){
         : `round ${round} has no computed impact preview` + (seen.doc && seen.doc.unavailable.reason ? ` (${seen.doc.unavailable.reason})` : "");
     }
     await api(`/api/v1/incidents/${encodeURIComponent(id)}/${verb}`, "POST", body);
-    if(impactNotice && impactNotice.id === id) impactNotice = null;
+    decided();
     toast(unbound ? `approve recorded for ${id.slice(0,34)}… without an impact digest: ${unbound}`
       : `${verb} recorded for ${id.slice(0,34)}…`, verb === "reject" ? "bad" : "good");
     await tick();
   } catch(e){
     if(e.status === 409 && e.approvalConflict === "already-decided"){
+      decided();
       impactNotice = {id, verb, decided: e.decided};
       if(openIncident === id) await renderDrawer(); else await openDrawer(id);
       return;
@@ -734,12 +747,18 @@ function statCard(n, label, cls){
 const decidedRounds = new Map();
 // Only a successful detail read can mark this list object as pending.
 const pendingRows = new WeakMap();
-function rememberDecision(inc){
-  const epoch = Math.max(inc.approval_epoch, decidedRounds.get(inc.id) || 0);
-  decidedRounds.set(inc.id, epoch);
+function rememberDecision(id, round){
+  const epoch = Math.max(round, decidedRounds.get(id) || 0);
+  decidedRounds.set(id, epoch);
   // Another list refresh may have replaced the object whose request just finished.
-  const row = cache.incidents.find(i => i.id === inc.id && i.approval_epoch <= epoch);
+  const row = cache.incidents.find(i => i.id === id && i.approval_epoch <= epoch);
   if(row) pendingRows.set(row, false);
+  // A pending drawer can outlive either a table read or a vote.
+  if(openIncident !== id) return;
+  const button = $("dActions").querySelector("button[data-action=decide]");
+  if(button && Number(button.dataset.round) <= epoch){
+    $("dActions").innerHTML = row ? rowActions(row, true, true) + (row.target ? healthCheckControl(row) : "") : "";
+  }
 }
 async function loadRowApprovals(rows){
   const waiting = rows.filter(i => i.state === "AWAITING_APPROVAL" && i.approval_epoch > 0 &&
@@ -753,13 +772,7 @@ async function loadRowApprovals(rows){
       const current = d.incident;
       if(current.id !== inc.id || current.state !== inc.state || current.approval_epoch !== inc.approval_epoch) return;
       if(d.decision){
-        rememberDecision(inc);
-        // The drawer can have rendered an earlier answer for this round.
-        if(openIncident === inc.id){
-          const button = $("dActions").querySelector("button[data-action=decide]");
-          if(button && Number(button.dataset.round) === inc.approval_epoch)
-            $("dActions").innerHTML = rowActions(current, true, d.decision) + healthCheckControl(current);
-        }
+        rememberDecision(inc.id, inc.approval_epoch);
       } else if(pendingRows.get(inc) === null && (decidedRounds.get(inc.id) || 0) < inc.approval_epoch){
         pendingRows.set(inc, true);
       }
@@ -769,7 +782,7 @@ async function loadRowApprovals(rows){
 }
 function rowActions(inc, help, decided){
   let out = "";
-  if(inc.state === "AWAITING_APPROVAL" && !decided){
+  if(inc.state === "AWAITING_APPROVAL" && inc.approval_epoch > 0 && !decided){
     const round = inc.approval_epoch || 0;
     out += `<button class="btn good" data-action="decide" data-id="${esc(inc.id)}" data-decision="approve" data-round="${Number(round)||0}">Approve</button>
       <button class="btn danger" data-action="decide" data-id="${esc(inc.id)}" data-decision="reject" data-round="${Number(round)||0}">Reject</button> `;
@@ -1763,12 +1776,12 @@ async function renderDrawer(){
   if(!current() || d.incident.id !== id) return;
   const inc = d.incident;
   if(inc.state === "AWAITING_APPROVAL" && !d.decision && decidedRounds.get(id) >= inc.approval_epoch){
-    // The table has already seen a decision for this round. Discard the older answer.
+    // The panel has already seen a decision for this round. Discard the older answer.
     $("dActions").innerHTML = "";
     return;
   }
   if(d.decision && inc.approval_epoch > 0){
-    rememberDecision(inc);
+    rememberDecision(id, inc.approval_epoch);
     renderIncidents();
   }
   $("dLoadError").textContent = "";

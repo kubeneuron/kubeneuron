@@ -1178,15 +1178,6 @@ func (s *Server) serveIncidentDetail(w http.ResponseWriter, r *http.Request, wit
 			detail.ImpactPreviewUnavailable = preview.UnavailableReason
 		}
 	}
-	if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 {
-		if reader, ok := s.operator.(interface {
-			PendingApproval(context.Context, *types.Incident) (string, time.Time, error)
-		}); ok {
-			if step, deadline, err := reader.PendingApproval(r.Context(), inc); err == nil {
-				detail.ApprovalStep, detail.ApprovalDeadline = step, &deadline
-			}
-		}
-	}
 	if inc.ApprovalEpoch > 0 {
 		var decision *types.Approval
 		var readErr error
@@ -1202,6 +1193,15 @@ func (s *Server) serveIncidentDetail(w http.ResponseWriter, r *http.Request, wit
 			// Existing clients take an omitted decision as permission to offer a vote.
 			writeAPIError(w, "could not read the decision for this approval round", http.StatusServiceUnavailable)
 			return
+		}
+	}
+	if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 {
+		if reader, ok := s.operator.(interface {
+			PendingApproval(context.Context, *types.Incident, types.ApprovalDecision) (string, time.Time, error)
+		}); ok {
+			if step, deadline, err := reader.PendingApproval(r.Context(), inc, types.ApprovalDecision(detail.Decision)); err == nil {
+				detail.ApprovalStep, detail.ApprovalDeadline = step, &deadline
+			}
 		}
 	}
 	writeJSON(w, detail)

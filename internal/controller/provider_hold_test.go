@@ -540,7 +540,7 @@ func TestAnOpenRoundIsWithdrawnWhileTheProviderHoldsItsStep(t *testing.T) {
 	if err != nil || decision.Decision != types.ApprovalWithdrawn || decision.Channel != types.ApprovalChannelProviderUnavailable || decision.Actor != "system" {
 		t.Fatalf("decision=%+v err=%v", decision, err)
 	}
-	if _, _, err := c.PendingApproval(ctx, got); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := c.PendingApproval(ctx, got, decision.Decision); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("the withdrawn round still asks: %v", err)
 	}
 	if events, approvals := notifier.counts(); events != 1 || approvals != 1 {
@@ -651,7 +651,7 @@ func TestAFailedReadKeepsTheRound(t *testing.T) {
 	if _, err := c.store.FirstApprovalDecision(ctx, inc.ID, 1); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("round decided: %v", err)
 	}
-	if _, _, err := c.PendingApproval(ctx, current()); err != nil {
+	if _, _, err := c.PendingApproval(ctx, current(), ""); err != nil {
 		t.Fatalf("round no longer asks: %v", err)
 	}
 	if events, _ := notifier.counts(); events != 1 || notifier.event(0).Kind != notify.EventActionTaken || strings.Contains(notifier.event(0).Message, "withdrawn") {

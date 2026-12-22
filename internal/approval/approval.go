@@ -124,6 +124,19 @@ type StepIdentity struct {
 	ImpactDigest string
 }
 
+// ReadDecision reads the first decision on a round. Only store.ErrNotFound
+// means the round is undecided. An incomplete answer must not permit a vote.
+func ReadDecision(ctx context.Context, s store.Store, id string, epoch int) (*types.Approval, error) {
+	a, err := s.FirstApprovalDecision(ctx, id, epoch)
+	if err != nil {
+		return nil, err
+	}
+	if a == nil || a.Decision == "" {
+		return nil, errors.New("approval lookup returned no decision")
+	}
+	return a, nil
+}
+
 // Decide records a decision for an incident's pending step. The caller
 // (HTTP API) has already authenticated the actor and resolved the identity of
 // the step being approved.
@@ -148,7 +161,7 @@ func (m *Manager) Decide(ctx context.Context, incidentID string, step StepIdenti
 	}
 	// A decided round says so even after its TTL: a withdrawn round whose
 	// step waits at a limit is not an expired request.
-	prior, err := m.store.FirstApprovalDecision(ctx, incidentID, step.ParkEpoch)
+	prior, err := ReadDecision(ctx, m.store, incidentID, step.ParkEpoch)
 	switch {
 	case err == nil:
 		return AlreadyDecided{incidentID, step.ParkEpoch, prior}

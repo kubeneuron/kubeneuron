@@ -314,7 +314,8 @@ func TestWithdrawnRoundWaitsAtALimit(t *testing.T) {
 		if got := incidentState(t, st, id); got.State != types.StateAwaitingApproval || got.ApprovalEpoch != inc.ApprovalEpoch {
 			t.Fatalf("%s: state %s round %d, want the withdrawn round %d to wait", when, got.State, got.ApprovalEpoch, inc.ApprovalEpoch)
 		}
-		if decision, err := st.FirstApprovalDecision(ctx, id, inc.ApprovalEpoch); err != nil || decision.Decision != types.ApprovalWithdrawn {
+		decision, err := st.FirstApprovalDecision(ctx, id, inc.ApprovalEpoch)
+		if err != nil || decision.Decision != types.ApprovalWithdrawn {
 			t.Fatalf("%s: round decision = %+v, %v", when, decision, err)
 		}
 		if rows, notices := withdrawals(t, st, notifier, id); rows != 1 || notices != 1 || policyRan(t, st, id) {
@@ -327,7 +328,7 @@ func TestWithdrawnRoundWaitsAtALimit(t *testing.T) {
 		if !auditHas(trail, "recovery-held", "drain held by policy "+autoPolicy+": the policy is already recovering 1 node(s), its limit") {
 			t.Fatalf("%s: the trail does not say why the step waits", when)
 		}
-		if step, _, err := c.PendingApproval(ctx, incidentState(t, st, id)); err == nil {
+		if step, _, err := c.PendingApproval(ctx, incidentState(t, st, id), decision.Decision); err == nil {
 			t.Fatalf("%s: the incident still shows a request for step %s", when, step)
 		}
 		for _, decision := range []types.ApprovalDecision{types.ApprovalApproved, types.ApprovalRejected} {

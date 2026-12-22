@@ -2147,3 +2147,100 @@ const api = () => new Promise(resolve => {finish=resolve});
 		}
 	}
 }
+
+// The POST itself may be the last response the panel can read. Neither a
+// failed refresh nor an earlier detail read may offer that round again.
+func TestPanelRemembersVoteBeforeRefresh(t *testing.T) {
+	var got []struct {
+		Verb, Table, Drawer string
+		Remembered, Stale   bool
+		Posts, Refreshes    int
+	}
+	panelScript(t, []string{"decide", "tick", "rowActions", "rememberDecision", "healthCheckControl", "loadRowApprovals"}, `
+const openIncident = "fixture", actor = () => "tester", toast = () => {};
+const cache = {incidents:[]}, decidedRounds = new Map(), pendingRows = new WeakMap();
+const impactSeen = {"fixture#2": {digest:"read",shown:true}};
+const actions = {querySelector:() => ({dataset:{round:"2"}})}, $ = () => actions;
+let impactNotice = null, result, table, finish;
+function renderIncidents(){
+  const row = cache.incidents[0];
+  table = rowActions(row, false, !pendingRows.get(row));
+}
+function refresh(){
+  if(!result.refreshes++){
+    result.drawer = actions.innerHTML;
+    result.table = table;
+  }
+}
+const renderDrawer = async () => refresh();
+async function api(path, method){
+  if(method === "POST"){
+    result.posts++;
+    if(result.verb === "already-decided") throw {status:409, approvalConflict:result.verb};
+    return;
+  }
+  if(path.endsWith("/fixture")) return new Promise(resolve => {finish=resolve});
+  refresh();
+  throw new Error("offline");
+}
+(async () => {
+  const results = [];
+  for(const verb of ["approve", "reject", "already-decided"]){
+    result = {verb,posts:0,refreshes:0};
+    decidedRounds.clear();
+    const row = {id:openIncident,state:"AWAITING_APPROVAL",approval_epoch:2,target:{node:"worker"}};
+    const earlier = {...row};
+    const read = loadRowApprovals([earlier]);
+    cache.incidents = [row];
+    pendingRows.set(row,true);
+    actions.innerHTML = rowActions(row,true) + healthCheckControl(row);
+    renderIncidents();
+    await decide(row.id,verb === "approve" ? "approve" : "reject",2);
+    finish({incident:earlier});
+    await read;
+    result.remembered = decidedRounds.get(row.id) === 2;
+    result.stale = !!pendingRows.get(earlier) || !!pendingRows.get(row);
+    results.push(result);
+  }
+  process.stdout.write(JSON.stringify(results));
+})();
+`, nil, &got)
+	if len(got) != 3 {
+		t.Fatalf("vote cases %v", got)
+	}
+	for _, r := range got {
+		if r.Posts != 1 || r.Refreshes == 0 || !r.Remembered || r.Stale {
+			t.Errorf("decision before refresh: %+v", r)
+		}
+		for _, view := range []string{r.Table, r.Drawer} {
+			if strings.Contains(view, "Approve") || strings.Contains(view, "Reject") || !strings.Contains(view, ">Resolve</button>") {
+				t.Errorf("%s: wrong actions when the refresh started: %s", r.Verb, view)
+			}
+		}
+		if !strings.Contains(r.Drawer, "Health check for this node") {
+			t.Errorf("%s: lost the drawer's health check", r.Verb)
+		}
+	}
+}
+
+func TestPanelVoteRequiresPositiveRound(t *testing.T) {
+	var got []string
+	panelScript(t, []string{"rowActions", "decide"}, `
+const row = {id:"fixture",state:"AWAITING_APPROVAL"};
+const toast = () => {}, actor = () => "tester";
+let posts = 0;
+const api = async () => {posts++};
+(async () => {
+  await decide(row.id,"reject",0);
+  process.stdout.write(JSON.stringify([String(posts),rowActions(row,true),rowActions({...row,approval_epoch:0},true)]));
+})();
+`, nil, &got)
+	if len(got) != 3 || got[0] != "0" {
+		t.Fatalf("unbound decision: %v", got)
+	}
+	for _, actions := range got[1:] {
+		if strings.Contains(actions, "Approve") || strings.Contains(actions, "Reject") || !strings.Contains(actions, ">Resolve</button>") {
+			t.Errorf("actions without a positive round: %s", actions)
+		}
+	}
+}

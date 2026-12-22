@@ -1329,12 +1329,66 @@ func TestStatusNamesIncidentsAndTheirCurrentHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if strings.Count(out, "wait reasons of ") != 1 || !strings.Contains(out, "wait reasons of 1 incident could not be read; run kubeneuronctl incidents show <id> for one of them\n") {
+		t.Errorf("want one unreadable detail, got %s", out)
+	}
 	if strings.Count(out, " waits: ") != 3 {
 		t.Fatalf("want only three current holds, got %s", out)
 	}
 	for _, id := range []string{"evaluating", "approved", "withdrawn"} {
 		if !strings.Contains(out, "incident "+id+" waits: reason for "+id+"\n") {
 			t.Errorf("missing hold for %s in %s", id, out)
+		}
+	}
+}
+
+func TestStatusCountsUnreadableWaitReasons(t *testing.T) {
+	for _, failures := range []bool{false, true} {
+		ids := []string{"pending", "changed", "no-hold"}
+		if failures {
+			ids = append(ids, "unavailable", "forbidden", "malformed")
+		}
+		var list []*types.Incident
+		for _, id := range ids {
+			list = append(list, &types.Incident{ID: id, State: types.StateAwaitingApproval, ApprovalEpoch: 1})
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/incidents":
+				_ = json.NewEncoder(w).Encode(list)
+			case "/api/v1/pause":
+				_ = json.NewEncoder(w).Encode(map[string]bool{"paused": false})
+			case "/api/v1/incidents/unavailable":
+				http.Error(w, "lookup failed", http.StatusServiceUnavailable)
+			case "/api/v1/incidents/forbidden":
+				http.Error(w, "lookup failed", http.StatusForbidden)
+			case "/api/v1/incidents/malformed":
+				_, _ = w.Write([]byte("{"))
+			case "/api/v1/incidents/pending", "/api/v1/incidents/changed", "/api/v1/incidents/no-hold":
+				id := strings.TrimPrefix(r.URL.Path, "/api/v1/incidents/")
+				d := httpapi.IncidentDetail{Incident: &types.Incident{ID: id, State: types.StateAwaitingApproval, ApprovalEpoch: 1}, Decision: "approved"}
+				if id == "changed" {
+					d.Incident.ApprovalEpoch++
+				}
+				if id == "pending" {
+					d.Decision = ""
+				}
+				if id != "no-hold" {
+					d.Audit = []*types.AuditEntry{{Action: "recovery-held", Result: "stale"}}
+				}
+				_ = json.NewEncoder(w).Encode(d)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		out, err := runCommand(t, server.URL, "status")
+		server.Close()
+		if err != nil || strings.Contains(out, " waits: ") || strings.Contains(out, "lookup failed") {
+			t.Fatalf("status %q, error %v", out, err)
+		}
+		count := strings.Count(out, "wait reasons of ")
+		if failures && (count != 1 || !strings.Contains(out, "wait reasons of 3 incidents could not be read; run kubeneuronctl incidents show <id> for one of them\n")) || !failures && count != 0 {
+			t.Errorf("failed reads %v, got %s", failures, out)
 		}
 	}
 }

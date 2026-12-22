@@ -262,8 +262,11 @@ func cmdStatus() *cobra.Command {
 		if line := unloadedConfigLine(c, time.Now()); line != "" {
 			_, _ = fmt.Fprintln(out, line)
 		}
+		unread := 0
 		for _, inc := range incidents {
-			if held := statusHold(c, inc); held != nil {
+			if held, err := statusHold(c, inc); err != nil {
+				unread++
+			} else if held != nil {
 				_, _ = fmt.Fprintf(out, "incident %s waits: %s\n", inc.ID, held.Result)
 			}
 			if line := types.RemoveFirstHeld(inc); line != "" {
@@ -272,6 +275,10 @@ func cmdStatus() *cobra.Command {
 			if line := types.RemoveFirstUnsettledLine(inc); line != "" {
 				_, _ = fmt.Fprintln(out, line)
 			}
+		}
+		if unread > 0 {
+			_, _ = fmt.Fprintf(out, "wait reasons of %d %s could not be read; run kubeneuronctl incidents show <id> for one of them\n",
+				unread, inventory.Plural(unread, "incident", "incidents"))
 		}
 		_, _ = fmt.Fprint(out, providerHoldLines(c))
 		_, _ = fmt.Fprint(out, notificationDropLines(c))
@@ -1555,24 +1562,26 @@ func decidedRound(round int, decision, channel string, audit []*types.AuditEntry
 	return line + ". Another approve or reject is refused. To end the repair instead of waiting, run " + resolve
 }
 
-// statusHold reads the same decision and audit as incidents show, only for
-// states that can have a hold. Omit a reason if the detail is unavailable
-// or describes a different step or round than the list.
-func statusHold(c *client, inc *types.Incident) *types.AuditEntry {
+// statusHold counts a failed detail read separately from a successful read
+// showing that the incident has moved on or has no current hold.
+func statusHold(c *client, inc *types.Incident) (*types.AuditEntry, error) {
 	if inc.ID == "" || (inc.State != types.StateEvaluating &&
 		(inc.State != types.StateAwaitingApproval || inc.ApprovalEpoch <= 0)) {
-		return nil
+		return nil, nil
 	}
 	var d httpapi.IncidentDetail
-	if err := c.do("GET", "/api/v1/incidents/"+url.PathEscape(inc.ID), nil, &d); err != nil {
-		return nil
+	path := "/api/v1/incidents/" + url.PathEscape(inc.ID)
+	if err := holdsObject(c.do("GET", path, nil, &d), "GET", path, "incident", func() bool {
+		return d.Incident != nil && d.Incident.ID != ""
+	}); err != nil {
+		return nil, err
 	}
-	if got := d.Incident; got == nil || got.ID != inc.ID || got.State != inc.State ||
+	if got := d.Incident; got.ID != inc.ID || got.State != inc.State ||
 		got.ApprovalEpoch != inc.ApprovalEpoch || got.Playbook != inc.Playbook ||
 		got.StepIndex != inc.StepIndex || got.Attempt != inc.Attempt {
-		return nil
+		return nil, nil
 	}
-	return currentHold(d.Incident, d.Decision, d.Audit)
+	return currentHold(d.Incident, d.Decision, d.Audit), nil
 }
 
 // currentHold is the hold recorded for the step the incident waits at: in

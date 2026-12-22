@@ -65,10 +65,10 @@ func (c *Controller) IncidentDetail(ctx context.Context, id string) (*types.Inci
 	return inc, trail, nil
 }
 
-// PendingApproval reads the durable request that identifies this round. A
-// withdrawn round asks no one: it has no pending request.
-func (c *Controller) PendingApproval(ctx context.Context, inc *types.Incident) (string, time.Time, error) {
-	if decision, err := c.store.FirstApprovalDecision(ctx, inc.ID, inc.ApprovalEpoch); err == nil && decision.Decision == types.ApprovalWithdrawn {
+// PendingApproval uses the same decision as the incident detail. A withdrawn
+// round has no pending request.
+func (c *Controller) PendingApproval(ctx context.Context, inc *types.Incident, decision types.ApprovalDecision) (string, time.Time, error) {
+	if decision == types.ApprovalWithdrawn {
 		return "", time.Time{}, store.ErrNotFound
 	}
 	req, err := c.store.GetApprovalRequest(ctx, inc.ID, inc.ApprovalEpoch)
@@ -94,7 +94,7 @@ func (c *Controller) RoundDecision(ctx context.Context, id string, round int) (*
 	if round <= 0 {
 		return nil, store.ErrNotFound
 	}
-	return c.store.FirstApprovalDecision(ctx, id, round)
+	return approval.ReadDecision(ctx, c.store, id, round)
 }
 
 // DecideApproval records an authenticated human decision; the reconcile walk
@@ -153,7 +153,7 @@ func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel stri
 	// A decided round answers with its decision before anything else is
 	// checked, also while the incident still waits: a withdrawn round whose
 	// step waits at a limit.
-	prior, err := c.store.FirstApprovalDecision(ctx, id, inc.ApprovalEpoch)
+	prior, err := approval.ReadDecision(ctx, c.store, id, inc.ApprovalEpoch)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
