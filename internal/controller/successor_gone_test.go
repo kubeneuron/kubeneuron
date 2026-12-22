@@ -116,3 +116,55 @@ func TestAddFirstAfterAnEarlierRecordedDeleteSaysRemoved(t *testing.T) {
 		}
 	}
 }
+
+// unsentDelete is a provider's refusal of a delete from a changed pool.
+func unsentDelete() error {
+	return fmt.Errorf("gcp: node pool train: planned member i-0secret is gone or leaving: %w: %w", cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent)
+}
+
+// A pool that lost another machine reads like one whose old instance is on
+// its way out. A delete that was not sent goes to a person at once, and the
+// incident does not say that the cloud was asked for it.
+func TestAddFirstDeleteNotSentFromAChangedPoolGoesToAPersonAtOnce(t *testing.T) {
+	sp := newSuccessorPlatform()
+	sp.replaceErr = unsentDelete()
+	sp.observe = func() (addfirst.Observation, error) { return addfirst.Deleting, nil }
+	c, st, _ := successorFixture(t, recoverymode.Automatic, sp, "")
+	registerSuccessorAgent(t, st, 8)
+	id := openOn(t, c, "n1")
+	inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State.Halted() })
+	entries := trail(t, st, id)
+	if s := inc.Successor; inc.State != types.StateNeedsHuman || s == nil || s.Outcome != types.SuccessorHandedOver {
+		t.Fatalf("state = %s, successor %+v; want it with a person%s", inc.State, s, dump(entries))
+	}
+	if got := handedOver(entries); got == "" || got == unconfirmedDeleteText(id) || strings.Contains(got, "asked") {
+		t.Fatalf("handover %q speaks of a delete that was not sent", got)
+	}
+	cloudAnswerOnlyInTheLog(t, inc, entries)
+	if _, released, replaced, _, _ := sp.counts(); released != 0 || replaced != 0 {
+		t.Fatalf("released=%d replaced=%d, want both machines kept", released, replaced)
+	}
+}
+
+// With a delete recorded before the call the pool may be short because of
+// it: the delete is followed from the pool.
+func TestAddFirstDeleteNotSentAfterAnEarlierRecordedOneIsFollowed(t *testing.T) {
+	sp := newSuccessorPlatform()
+	sp.replaceErr = errors.New("no answer")
+	sp.observe = func() (addfirst.Observation, error) { return addfirst.Deleting, nil }
+	c, st, _ := successorFixture(t, recoverymode.Automatic, sp, "")
+	registerSuccessorAgent(t, st, 8)
+	id := openOn(t, c, "n1")
+	inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool {
+		return inc.Successor != nil && inc.Successor.DeleteIntentAt != nil
+	})
+	sp.mu.Lock()
+	sp.replaceErr = unsentDelete()
+	sp.mu.Unlock()
+	inc.Attempt++
+	run := inc.Clone()
+	pin := cloud.NodeIdentity{Node: "n1", InstanceID: inc.Successor.Instance}
+	if _, err := c.replaceRecordingDelete(t.Context(), run, sp, pin); !errors.Is(err, errSuccessorDeletePending) || !run.Successor.Open() {
+		t.Fatalf("replace = %v, successor %+v; want the earlier delete followed", err, run.Successor)
+	}
+}

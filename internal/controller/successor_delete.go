@@ -170,6 +170,11 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 	if err != nil && !recorded {
 		return nil, c.unsentSuccessorDelete(ctx, inc, err)
 	}
+	if errors.Is(err, addfirst.ErrDeleteUnsent) && !earlier {
+		// The pool lost a machine since the plan, which looks like a delete
+		// under way: nothing was sent, so there is none to follow.
+		return nil, c.unsentSuccessorDelete(ctx, inc, err)
+	}
 	if err != nil && ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		// The controller stops: the next one follows the delete from the pool.
 		return nil, fmt.Errorf("platform.replace_node: %w: %w", errSuccessorDeletePending, err)

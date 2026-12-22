@@ -929,6 +929,107 @@ func TestAddFirstReplaceWithoutTheSuccessorNeedsAnOperator(t *testing.T) {
 	}
 }
 
+// The delete of the old instance is sent only when that read of the group
+// shows every other planned member and the running successor, at a size that
+// leaves the pool as it was planned.
+func TestAddFirstReplaceSendsNoDeleteFromAChangedPool(t *testing.T) {
+	old, other, succ := testName(testZone, 1), testName(testZone, 2), testName(testZone, 3)
+	at := func(f *fakeGKE, name string) *member {
+		i := slices.IndexFunc(f.groups[0].members, func(m member) bool { return m.Name == name })
+		return &f.groups[0].members[i]
+	}
+	plan := func(numbers ...int) func(*fakeGKE, *cloud.Successor) {
+		return func(_ *fakeGKE, s *cloud.Successor) {
+			var names []string
+			for _, n := range numbers {
+				names = append(names, testName(testZone, n))
+			}
+			s.State = withState(s.State, stateMembers, strings.Join(names, ","))
+		}
+	}
+	for name, tc := range map[string]struct {
+		change func(*fakeGKE, *cloud.Successor)
+		sent   bool
+	}{
+		"as planned": {func(*fakeGKE, *cloud.Successor) {}, true},
+		"another node added": {func(f *fakeGKE, _ *cloud.Successor) {
+			f.groups[0].target++
+			f.groups[0].members = append(f.groups[0].members, member{Name: testName(testZone, 7), Status: "RUNNING", Action: "NONE"})
+		}, true},
+		"old instance leaving, already out of the size": {func(f *fakeGKE, _ *cloud.Successor) {
+			at(f, old).Action = "DELETING"
+			f.groups[0].target--
+		}, true},
+		"another planned member left, and the size with it": {func(f *fakeGKE, _ *cloud.Successor) {
+			f.leave(other)
+			f.groups[0].target = 3
+		}, false},
+		"another planned member left, size kept": {func(f *fakeGKE, _ *cloud.Successor) {
+			f.leave(other)
+			f.groups[0].target = 4
+		}, false},
+		"another planned member replaced": {func(f *fakeGKE, _ *cloud.Successor) {
+			at(f, other).Name = testName(testZone, 7)
+		}, false},
+		"another planned member being deleted":   {func(f *fakeGKE, _ *cloud.Successor) { at(f, other).Action = "DELETING" }, false},
+		"another planned member being abandoned": {func(f *fakeGKE, _ *cloud.Successor) { at(f, other).Action = "ABANDONING" }, false},
+		"size lowered, nobody marked yet":        {func(f *fakeGKE, _ *cloud.Successor) { f.groups[0].target = 3 }, false},
+		"size lowered below the plan, old instance leaving": {func(f *fakeGKE, _ *cloud.Successor) {
+			at(f, old).Action = "DELETING"
+			f.groups[0].target = 2
+		}, false},
+		"successor being deleted":        {func(f *fakeGKE, _ *cloud.Successor) { at(f, succ).Action = "DELETING" }, false},
+		"successor stopped":              {func(f *fakeGKE, _ *cloud.Successor) { at(f, succ).Status = "STOPPED" }, false},
+		"plan one short":                 {plan(0, 1), false},
+		"plan that names the successor":  {plan(0, 1, 3), false},
+		"plan with a member not in pool": {plan(0, 1, 5), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3)
+			p := testProvider(f)
+			s := created(t, p)
+			tc.change(f, &s)
+			f.calls = nil
+			err := p.ReplaceWithSuccessor(t.Context(), s)
+			if tc.sent {
+				if err != nil || !slices.Equal(f.calls, []string{"delete " + testZone + " " + old}) {
+					t.Fatalf("replace = %v, calls %q; want the old instance deleted", err, f.calls)
+				}
+				return
+			}
+			if !errors.Is(err, cloud.ErrNeedsOperator) || !errors.Is(err, addfirst.ErrDeleteUnsent) || len(f.calls) != 0 {
+				t.Fatalf("replace = %v, calls %q; want needs-operator, the delete unsent and no write", err, f.calls)
+			}
+		})
+	}
+}
+
+// A size that cannot be read sends no delete, and is not a changed pool.
+func TestAddFirstReplaceWithoutTheGroupSizeSendsNoDelete(t *testing.T) {
+	f := newFakeGKE(3)
+	p := testProvider(f)
+	s := created(t, p)
+	f.calls = nil
+	f.groupErr = errors.New("no answer")
+	if err := p.ReplaceWithSuccessor(t.Context(), s); err == nil || errors.Is(err, addfirst.ErrDeleteUnsent) || len(f.calls) != 0 {
+		t.Fatalf("replace = %v, calls %q; want the read's error and no write", err, f.calls)
+	}
+}
+
+// The old instance that the group no longer lists was replaced on an earlier
+// call: the rest of the pool is not asked about.
+func TestAddFirstReplaceOfAnUnlistedInstanceIsDone(t *testing.T) {
+	f := newFakeGKE(3)
+	p := testProvider(f)
+	s := created(t, p)
+	f.leave(testName(testZone, 1))
+	f.leave(testName(testZone, 2))
+	f.calls = nil
+	if err := p.ReplaceWithSuccessor(t.Context(), s); err != nil || len(f.calls) != 0 {
+		t.Fatalf("replace = %v, calls %q; want it done and no write", err, f.calls)
+	}
+}
+
 // The pool is never shrunk through GKE, whatever happens.
 func TestAddFirstNeverShrinksThroughGKE(t *testing.T) {
 	f := newFakeGKE(3)

@@ -24,6 +24,12 @@ var ErrOldInstanceGone = errors.New("the pinned instance is gone, and its succes
 // instance does that was abandoned by its group: it can still be billed.
 var ErrSuccessorRemains = errors.New("the successor left its pool, and its machine is not deleted")
 
+// ErrDeleteUnsent is wrapped, with cloud.ErrNeedsOperator, by a
+// ReplaceWithSuccessor that sent no delete because the pool does not show its
+// planned members and the successor: the delete could leave it with fewer
+// nodes than before the request. It says nothing of an earlier call.
+var ErrDeleteUnsent = errors.New("the pool is not as planned; no delete was sent")
+
 // SuccessorLeaving is the error of a ReleaseSuccessor that sent no delete
 // because the successor is already leaving its pool, or has left it and is not
 // yet shown as deleted. The caller stores Successor, as after a

@@ -390,9 +390,11 @@ func successorName(s cloud.Successor, g groupRef) (string, error) {
 
 // ReplaceWithSuccessor deletes the pinned instance once its successor of the
 // same operation is in the pool; the delete leaves the pool at its size
-// before the request. A delete whose result is unknown needs an operator:
-// retrying it blindly, or releasing the successor, could leave the pool with
-// neither.
+// before the request. Right before it the group must list every planned
+// member and the running successor at a size above that: otherwise no delete is
+// sent, and the error wraps addfirst.ErrDeleteUnsent. A delete whose result is
+// unknown needs an operator: retrying it blindly, or releasing the successor,
+// could leave the pool with neither.
 func (p *Provider) ReplaceWithSuccessor(ctx context.Context, s cloud.Successor) error {
 	return p.ReplaceWithSuccessorIntents(ctx, s, addfirst.Intents{})
 }
@@ -425,6 +427,13 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 		}
 		return nil
 	}
+	gr, err := p.api.Group(ctx, g)
+	if err != nil {
+		return fmt.Errorf("gcp: reading instance group %s: %w", g.name, err)
+	}
+	if err := replaceable(s, gr, members, old.name, succ.name); err != nil {
+		return fmt.Errorf("gcp: node pool %s, operation %s: %w: %w: %w", pl.Name, s.Operation, err, cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent)
+	}
 	if err := p.api.DeleteInstances(ctx, g, []string{old.name}, requestID("replace", s.Operation, old.name)); err != nil {
 		// The caller reads from the group whether the replacement is done
 		// all the same: a refused delete is told so it is not called removed.
@@ -432,6 +441,33 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 			intents.Found(addfirst.DeleteRefused)
 		}
 		return &mutation.Failure{Reason: fmt.Sprintf("gcp: deleting instance %s from node pool %s: the result is unknown", old.name, pl.Name), Cause: errors.Join(cloud.ErrNeedsOperator, err)}
+	}
+	return nil
+}
+
+// replaceable is an error unless the delete of the pinned instance leaves the
+// group with every other planned member and the running successor, at its size
+// before the request or more. The group may still act on a successor it has
+// just created. An instance that is leaving already is no longer in the target
+// size.
+func replaceable(s cloud.Successor, gr group, members []member, old, succ string) error {
+	size, planned, err := plannedPool(s)
+	if err != nil {
+		return err
+	}
+	if m, ok := memberNamed(members, succ); !ok || m.Status != "RUNNING" || leaving(m) {
+		return fmt.Errorf("successor %s is gone, leaving or not running (%s, %s)", succ, m.Status, m.Action)
+	}
+	if slices.Contains(planned, succ) {
+		return fmt.Errorf("the plan names successor %s as a member from before it", succ)
+	}
+	others := slices.DeleteFunc(slices.Clone(planned), func(n string) bool { return n == old })
+	if err := allStay(others, members); err != nil {
+		return err
+	}
+	pinned, _ := memberNamed(members, old)
+	if left := gr.TargetSize; left < size || left == size && !leaving(pinned) {
+		return fmt.Errorf("the group is at size %d with instance %s, planned %d without it", left, old, size)
 	}
 	return nil
 }
@@ -553,7 +589,11 @@ func plannedStay(s cloud.Successor, members []member) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range planned {
+	return allStay(planned, members)
+}
+
+func allStay(names []string, members []member) error {
+	for _, name := range names {
 		if m, ok := memberNamed(members, name); !ok || leaving(m) {
 			return fmt.Errorf("planned member %s is gone or leaving", name)
 		}
