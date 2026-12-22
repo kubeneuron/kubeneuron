@@ -98,6 +98,11 @@ func (p *Provider) PrepareSuccessor(ctx context.Context, s cloud.Successor) (clo
 	if err != nil {
 		return s, err
 	}
+	// A matching token alone cannot recover a lost grow response or
+	// identify the pending request in a different pool.
+	if (s.Phase == cloud.SuccessorPlanned || s.Phase == cloud.SuccessorRequested) && successorTargetChanged(s, t, machines) {
+		return s, cloud.ErrNeedsOperator
+	}
 	op, before, err := parseSuccessorTag(pl.Tags)
 	if err != nil {
 		return s, fmt.Errorf("azure: agent pool %s: %w: %w", t.pool, cloud.ErrNeedsOperator, err)
@@ -154,7 +159,7 @@ func (p *Provider) planSuccessor(s cloud.Successor, t target, machines []machine
 // requestSuccessor grows the pool by one, with the operation's tag, if it is
 // still as planned. One replacement runs per pool at a time.
 func (p *Provider) requestSuccessor(ctx context.Context, s cloud.Successor, t target, machines []machine, pl pool) (cloud.Successor, error) {
-	if t.machine == "" || successorTargetChanged(s, t, machines) {
+	if t.machine == "" {
 		return s, cloud.ErrNeedsOperator
 	}
 	if _, _, err := parseMarker(pl.Tags); err != nil {
@@ -218,7 +223,7 @@ func settleSuccessor(s cloud.Successor, t target, machines []machine, pl pool, b
 		return s, fmt.Errorf("azure: agent pool %s settled at size %d with %d new machines for operation %s, not one at %d: %w",
 			t.pool, pl.Count, len(added), s.Operation, before+1, cloud.ErrNeedsOperator)
 	}
-	if !matchesGrowth(s, pl, machines, added, before) || successorTargetChanged(s, t, machines) || t.machine == "" || pl.Tags[replacingTag] != "" {
+	if !matchesGrowth(s, pl, machines, added, before) || t.machine == "" || pl.Tags[replacingTag] != "" {
 		return s, cloud.ErrNeedsOperator
 	}
 	s.Phase, s.ProviderID = cloud.SuccessorCreated, added[0].providerID()

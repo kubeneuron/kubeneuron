@@ -601,3 +601,91 @@ func TestSuccessorTagBelongsOnlyToItsPool(t *testing.T) {
 		})
 	}
 }
+
+// Read the checked pool but finish against the pool on the saved operation.
+// A copied token must never let the controller cross that boundary.
+type twoPoolTags struct {
+	*successorPlatform
+	tags              map[string]poolmarker.Marker
+	finish            []string
+	writes            int
+	clearBeforeFinish bool
+}
+
+func (p *twoPoolTags) PoolMarkers(_ context.Context, pin cloud.NodeIdentity) ([]poolmarker.Marker, error) {
+	if m, ok := p.tags[pin.Node]; ok {
+		return []poolmarker.Marker{m}, nil
+	}
+	return nil, nil
+}
+
+func (p *twoPoolTags) FinishSuccessorReplacement(_ context.Context, s cloud.Successor) (bool, error) {
+	p.finish = append(p.finish, s.Pool)
+	if p.clearBeforeFinish {
+		delete(p.tags, s.Pool)
+	}
+	if _, ok := p.tags[s.Pool]; !ok {
+		return false, nil
+	}
+	delete(p.tags, s.Pool)
+	p.writes++
+	return true, nil
+}
+
+func TestSuccessorTagCleanupAcrossPools(t *testing.T) {
+	for _, tc := range []struct {
+		name, pool          string
+		cleared, otherToken bool
+	}{
+		{"same-present", "train", false, false},
+		{"same-cleared", "train", true, false},
+		{"different-token", "infer", false, true},
+		{"copied-original-cleared", "infer", true, false},
+		{"copied-original-present", "infer", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &twoPoolTags{successorPlatform: newSuccessorPlatform()}
+			c, st, _ := successorFixture(t, recoverymode.Automatic, p.successorPlatform, "")
+			c.platform = p
+			original := leftTag(t, st, false, true)
+			recordDelete(t, st, nil)
+			p.tags = map[string]poolmarker.Marker{"train": original}
+			checked := original
+			if tc.pool == "infer" {
+				checked.Pool = tc.pool
+				if tc.otherToken {
+					checked.Successor = poolmarker.SuccessorToken("other-op")
+					checked.Value = checked.Successor + ":4"
+				}
+				p.tags[tc.pool] = checked
+				if tc.cleared {
+					delete(p.tags, "train")
+				}
+			} else {
+				p.clearBeforeFinish = tc.cleared
+			}
+			before := len(trail(t, st, "old"))
+			mark, err := c.poolMarking(t.Context(), cloud.NodeIdentity{Node: tc.pool})
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries := trail(t, st, "old")[before:]
+			if tc.pool == "infer" {
+				_, present := p.tags["train"]
+				if mark.running != nil || mark.left == nil || mark.left.owner != nil || mark.left.marker != checked ||
+					len(p.finish) != 0 || p.writes != 0 || len(entries) != 0 || p.tags["infer"] != checked || present == tc.cleared {
+					t.Fatalf("want an unowned tag and no cleanup: mark %+v, tags %+v, finish %v, writes %d%s", mark, p.tags, p.finish, p.writes, dump(entries))
+				}
+				return
+			}
+			action, writes := successorTagRemovedAction, 1
+			if tc.cleared {
+				action, writes = successorTagAbsentAction, 0
+			}
+			if mark.left != nil || mark.running != nil || len(p.tags) != 0 || !slices.Equal(p.finish, []string{"train"}) || p.writes != writes ||
+				len(entries) != 1 || entries[0].Action != action || entries[0].Params["pool"] != "train" {
+				t.Fatalf("want %s on train: mark %+v, finish %v, writes %d%s", action, mark, p.finish, p.writes, dump(entries))
+			}
+		})
+	}
+}

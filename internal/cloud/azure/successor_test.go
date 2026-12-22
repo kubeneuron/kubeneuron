@@ -436,3 +436,49 @@ func TestAnyPoolZoneRechecksAutoscalingBeforeGrowth(t *testing.T) {
 		prepare(t, p, s, cloud.SuccessorCreated)
 	})
 }
+
+// A matching token can recover a lost response only in the planned pool.
+func TestPrepareSuccessorChecksPoolBeforeAcceptingTag(t *testing.T) {
+	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
+		for _, tc := range []struct {
+			phase cloud.SuccessorPhase
+			busy  bool
+		}{
+			{cloud.SuccessorPlanned, false},
+			{cloud.SuccessorRequested, false},
+			{cloud.SuccessorRequested, true},
+		} {
+			phase := tc.phase
+			name := string(phase)
+			if tc.busy {
+				name += "-updating"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newFake(3)
+				p := testProvider(f)
+				s := prepare(t, p, newOperation(), cloud.SuccessorRequested)
+				f.calls = nil
+				s.Phase = phase
+				if tc.busy {
+					f.state = "Updating"
+				}
+				for _, pool := range []string{"other", ""} {
+					s.Pool = pool
+					got, err := p.PrepareSuccessor(t.Context(), s)
+					if !errors.Is(err, cloud.ErrNeedsOperator) || got.Phase != phase || len(f.calls) != 0 {
+						t.Errorf("saved pool %q: phase %s, err %v, writes %v", pool, got.Phase, err, f.calls)
+					}
+				}
+				s.Pool = strings.ToUpper(testPool)
+				want := cloud.SuccessorRequested
+				if phase == cloud.SuccessorRequested && !tc.busy {
+					want = cloud.SuccessorCreated
+				}
+				got, err := p.PrepareSuccessor(t.Context(), s)
+				if err != nil || got.Phase != want || len(f.calls) != 0 {
+					t.Fatalf("same pool: phase %s, err %v, writes %v", got.Phase, err, f.calls)
+				}
+			})
+		}
+	})
+}
