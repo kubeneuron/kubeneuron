@@ -382,3 +382,17 @@ func TestVerifyStepKeepsProbeErrorOutOfAuditDetail(t *testing.T) {
 		t.Fatal("verification detail includes the probe error")
 	}
 }
+
+// The profile lookup can fail with the text of an API server. The step's
+// record keeps the fixed words only.
+func TestVerifyStepKeepsLookupErrorOutOfAuditDetail(t *testing.T) {
+	node := types.Node{Name: "n1", UID: "uid-1", Labels: h100Labels}
+	c, p := profileCluster(t, node, node)
+	p.uidErr = errors.New("private lookup error")
+	inc := &types.Incident{ID: "i1", Target: types.Target{Node: "n1", GPUUUID: "GPU-a"}, RepairNodeUID: "uid-1"}
+	err := c.gpuReportedSince(context.Background(), inc, time.Now())
+	const want = "no current nvidia accelerator report for n1; cannot tell whether a runtime profile selects the node: the controller log has the error"
+	if err == nil || stepFailureDetail(err) != want {
+		t.Fatalf("evidence = %v, want audit detail %q", err, want)
+	}
+}

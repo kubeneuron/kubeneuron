@@ -13,7 +13,6 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/approval"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
-	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -31,6 +30,13 @@ type resetUnavailableError struct {
 func (e resetUnavailableError) Error() string {
 	return fmt.Sprintf("playbook %s resets a GPU, which cannot succeed on node %s: %s", e.playbook, e.node, e.reason)
 }
+
+// resetRefusalReason shows only the reason of the refusal. resetUnavailable
+// chose that text: a known probe sentence, or the GPU index with fixed words.
+type resetRefusalReason struct{ refusal resetUnavailableError }
+
+func (e resetRefusalReason) Error() string { return e.refusal.reason }
+func (resetRefusalReason) KubeNeuronText() {}
 
 // ResetUnsupported validates the prefix and GPU index, but the detail
 // can be arbitrary. Quote only the known NVML probe sentences.
@@ -103,7 +109,7 @@ func (c *Controller) escalateUnavailableReset(ctx context.Context, inc *types.In
 	if _, next := c.runtimeConfig(ctx).Engine.Escalation(inc.Playbook); next {
 		return c.escalate(ctx, inc, errorFailure(
 			fmt.Sprintf("playbook %s resets a GPU, which cannot succeed on node %s", inc.Playbook, inc.Target.Node),
-			owntext.New(refusal.reason), ""))
+			resetRefusalReason{refusal}, ""))
 	}
 	return c.quarantine(ctx, inc, unavailableResetHandover(inc, refusal, step, c.incidentRepairRan(ctx, inc), resetNotParked))
 }

@@ -18,6 +18,14 @@ import (
 // waits for evidence from after the step before it. Tests shorten it.
 var verifyStepPoll = 2 * time.Second
 
+// missingReport is why a step's check has no current accelerator report.
+// verifyWithoutCurrentReport writes the reason and leaves the text of a
+// dependency's error out of it.
+type missingReport struct{ reason string }
+
+func (e missingReport) Error() string { return e.reason }
+func (missingReport) KubeNeuronText() {}
+
 // verifyWaitEnded keeps the timeout or cancellation for errors.Is. The
 // displayed reason is safe only when the evidence check wrote it itself.
 // A store or actuator error may have supplied that reason instead.
@@ -137,7 +145,7 @@ func (c *Controller) gpuReportedSince(ctx context.Context, inc *types.Incident, 
 		}
 		absence := fmt.Sprintf("no current %s accelerator report for %s", vendor, inc.Target.Node)
 		if ok, reason := c.verifyWithoutCurrentReport(ctx, inc, vendor, absence); !ok {
-			return owntext.New(reason)
+			return missingReport{reason}
 		}
 		return nil
 	}
