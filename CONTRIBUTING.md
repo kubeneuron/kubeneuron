@@ -173,6 +173,15 @@ name and email match the commit author. By signing off, you certify that you
 have the right to submit the contribution under the project's license as
 described in the [Developer Certificate of Origin 1.1](https://developercertificate.org/).
 
+There is one exception. In a pull request that Dependabot opened in this
+repository, on a run that Dependabot first triggered, CI accepts Dependabot's
+own `Signed-off-by` line on a commit that Dependabot wrote and GitHub
+signed. That line is not a certification under the Developer Certificate
+of Origin. A maintainer reviews the update and the licences of the
+affected dependencies before merging it. Every other commit in such a
+pull request that is not a merge commit needs the sign-off described
+above.
+
 - Keep each PR focused on one logical change.
 - Add tests for new behavior. Detection mapping, state transitions,
   configuration compilation, and safety gates need especially strong
