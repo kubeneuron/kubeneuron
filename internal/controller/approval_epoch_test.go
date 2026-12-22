@@ -552,3 +552,28 @@ func TestDecisionActorStaysOutOfNotifications(t *testing.T) {
 		}
 	}
 }
+
+func TestDeletedNodeWithNoGPUInventoryStillLogsTheAssumption(t *testing.T) {
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := t.Context()
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	c := New(st, st, nil, nil, nil, nil, nil, &notify.Log{Logger: log}, log)
+	if err := st.UpsertNode(ctx, &types.Node{Name: "worker", UID: "new", GPUs: make([]types.GPUInfo, 8)}); err != nil {
+		t.Fatal(err)
+	}
+	zero := 0
+	inc := &types.Incident{ID: "inc-old", Target: types.Target{Node: "worker"}, Class: types.ClassXIDApp, DeletedNodeGPUs: &zero}
+	for _, open := range []bool{true, true, false} {
+		if n := c.affectedGPUs(ctx, inc, open); n != 1 {
+			t.Fatalf("charged %d GPUs, want one", n)
+		}
+	}
+	if strings.Count(logs.String(), "degraded GPU gauge counts it as one GPU") != 1 || strings.Count(logs.String(), "charging it one GPU") != 1 {
+		t.Fatalf("want one open and one closing inventory warning, got %q", logs.String())
+	}
+}

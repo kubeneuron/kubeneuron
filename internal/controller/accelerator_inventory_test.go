@@ -292,7 +292,7 @@ func TestInventoryRemovesTheRecordsOfGoneNodes(t *testing.T) {
 	c.store = st
 	ctx := context.Background()
 	now := time.Now().UTC()
-	longAgo := now.Add(-c.HistoryFloor(ctx).Window - time.Hour)
+	longAgo := now.Add(-30*24*time.Hour - time.Hour)
 	for _, n := range []struct{ name, uid string }{
 		{"live", "uid-live"}, {"gone", "uid-gone"}, {"replaced", "uid-old"},
 		{"uidless", ""}, {"recent", "uid-recent"}, {"held", "uid-held"},
@@ -1040,5 +1040,247 @@ func TestInventoryRecordsTheLabelsOfTheAgentsNode(t *testing.T) {
 	labelsNow("c")
 	if st.writes != 0 {
 		t.Fatalf("%d Kubernetes inventory writes to the agent's row", st.writes)
+	}
+}
+
+// With no saved inventory, a later worker's GPUs (or its TPU-only
+// inventory) must not change a pinned incident's report or metrics.
+func TestGPUFallbackAfterNodeNameReuse(t *testing.T) {
+	for _, tc := range []struct {
+		name, registration, repair, cloudUID string
+		tpu                                  bool
+		want                                 int
+	}{
+		{"new-gpus", "new", "", "old", false, 1},
+		{"new-tpus", "new", "", "old", true, 1},
+		{"other-repair", "new", "old", "new", false, 1},
+		{"other-cloud", "new", "new", "old", false, 1},
+		{"unknown-registration", "", "old", "", false, 1},
+		{"matching", "old", "old", "old", false, 4},
+		{"matching-tpus", "old", "", "old", true, 0},
+		{"no-pins", "new", "", "", false, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, ws, _ := inventoryFixture(t)
+			st := ws.Store.(*sqlite.Store)
+			c.store = st
+			ctx := t.Context()
+			end := time.Now().UTC().Add(-time.Hour)
+			inc := &types.Incident{ID: "inc-worker", Target: types.Target{Node: "worker"}, Class: types.ClassFellOffBus, RepairNodeUID: tc.repair,
+				State: types.StateResolved, OpenedAt: end.Add(-time.Hour), UpdatedAt: end, StateChangedAt: end, ResolvedAt: &end}
+			if tc.cloudUID != "" {
+				inc.CloudIdentity = &cloud.NodeIdentity{Node: "worker", NodeUID: tc.cloudUID, ProviderID: "aws:///example/i-" + tc.cloudUID, InstanceID: "i-" + tc.cloudUID, BootID: "boot"}
+			}
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			n := &types.Node{Name: "worker", UID: tc.registration}
+			if tc.tpu {
+				n.Devices = tpuDevices
+				if err := st.UpsertKubernetesInventory(ctx, n); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				n.GPUs, n.AgentLastSeen = make([]types.GPUInfo, 4), time.Now().UTC()
+				if err := st.UpsertAgentRegistration(ctx, n); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := c.affectedGPUs(ctx, inc, false); got != tc.want {
+				t.Errorf("metric charged %d GPUs, want %d", got, tc.want)
+			}
+			report, err := c.RecoveryReport(ctx, 24*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.DegradedGPUHours != float64(tc.want) || (report.AssumedSingleGPU == 1) != (tc.want == 1) {
+				t.Errorf("report charged %v GPU-hours (%d assumed), want %d", report.DegradedGPUHours, report.AssumedSingleGPU, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeletedNodeExpiresWithoutExpiringItsIncident(t *testing.T) {
+	c, ws, plat := inventoryFixture(t)
+	st := ws.Store.(*sqlite.Store)
+	c.store = st
+	plat.synced = true
+	ctx := t.Context()
+	then := time.Now().UTC().Add(-31 * 24 * time.Hour)
+	node := &types.Node{Name: "worker", UID: "old", GPUs: make([]types.GPUInfo, 8), AgentLastSeen: then}
+	if err := st.UpsertAgentRegistration(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	inc := &types.Incident{ID: "inc-worker", Class: types.ClassFellOffBus, Target: types.Target{Node: node.Name}, RepairNodeUID: node.UID,
+		State: types.StateResolved, OpenedAt: then.Add(-time.Hour), UpdatedAt: then, StateChangedAt: then, ResolvedAt: &then}
+	if err := st.CreateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: then, FromState: types.StateVerifying,
+		ToState: types.StateResolved, Actor: "system", Action: "resolve", Result: "healthy"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkAgentNodeDeleted(ctx, node.Name, node.UID, then); err != nil {
+		t.Fatal(err)
+	}
+	api := httpapi.New(c)
+	api.EnableOperatorAPI(c, "test-token")
+	api.SetReadyCheck(func() bool { return true })
+	handler := api.Routes()
+	get := func(path string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/"+path, nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != want {
+			t.Fatalf("%s returned %d, want %d: %s", path, resp.Code, want, resp.Body.String())
+		}
+		return resp
+	}
+	checkHours := func() {
+		t.Helper()
+		r, err := c.RecoveryReport(ctx, 40*24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.DegradedGPUHours != 8 || r.AssumedSingleGPU != 0 || r.DeviceCountUnknown == nil {
+			t.Fatalf("expected eight GPU hours without invented opening inventory, got %+v", r)
+		}
+	}
+	prune := func(want time.Duration) {
+		t.Helper()
+		retention := c.StoreRetention(ctx)
+		if retention.Incidents != want {
+			t.Fatalf("incident retention %s, want %s", retention.Incidents, want)
+		}
+		if _, err := st.Prune(ctx, retention.Events, retention.Incidents); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get("nodes/worker", http.StatusOK)
+	checkHours()
+	c.syncAcceleratorInventory(ctx)
+	prune(0)
+	get("nodes/worker", http.StatusNotFound)
+	var detail httpapi.IncidentDetail
+	if err := json.NewDecoder(get("incidents/"+inc.ID, http.StatusOK).Body).Decode(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Incident == nil || detail.Incident.Target.Node != node.Name || len(detail.Incident.Accelerators) != 0 ||
+		len(detail.Audit) != 1 || detail.Audit[0].Action != "resolve" {
+		t.Fatalf("expected the original incident and audit, got %+v", detail)
+	}
+	checkHours()
+	node.UID, node.GPUs, node.AgentLastSeen = "new", make([]types.GPUInfo, 2), time.Now()
+	if err := st.UpsertAgentRegistration(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	checkHours()
+	c.ConfigureStoreRetention(90*24*time.Hour, 7*24*time.Hour)
+	prune(7 * 24 * time.Hour)
+	get("incidents/"+inc.ID, http.StatusNotFound)
+	get("nodes/worker", http.StatusOK)
+}
+
+func TestDeletedNodeWaitsForThirtyDaysAndAnyLongerCooldown(t *testing.T) {
+	for _, cooldown := range []time.Duration{time.Hour, 40 * 24 * time.Hour} {
+		t.Run(cooldown.String(), func(t *testing.T) {
+			settings := autoSettings()
+			settings.NodeCooldown = cooldown
+			c, st, _ := autoFixture(t, recoverymode.Automatic, settings, 1)
+			ctx := t.Context()
+			for _, days := range []int{29, 31, 41} {
+				age := time.Duration(days) * 24 * time.Hour
+				then := time.Now().UTC().Add(-age)
+				name := fmt.Sprintf("gone-%d", days)
+				if err := st.UpsertAgentRegistration(ctx, &types.Node{Name: name, UID: "old", AgentLastSeen: then}); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.MarkAgentNodeDeleted(ctx, name, "old", then); err != nil {
+					t.Fatal(err)
+				}
+				c.removeGoneNodes(ctx, nil)
+				_, err := st.GetNode(ctx, name)
+				wantGone := days >= 30 && age >= cooldown
+				if (err != nil && !errors.Is(err, store.ErrNotFound)) || errors.Is(err, store.ErrNotFound) != wantGone {
+					t.Fatalf("age %d days, cooldown %s: lookup %v, want removed=%t", days, cooldown, err, wantGone)
+				}
+			}
+		})
+	}
+}
+
+// Both reads must see the new UID before a sweep retires a registration
+// under a name which was present in every inventory.
+func TestDeletedNodeReusedBetweenSweeps(t *testing.T) {
+	c, st, p := inventoryFixture(t)
+	ctx := t.Context()
+	register := func(uid string) {
+		t.Helper()
+		if err := st.UpsertAgentRegistration(ctx, &types.Node{Name: "worker", UID: uid, AgentLastSeen: time.Now(), GPUs: make([]types.GPUInfo, 4)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(uid string, marked bool) {
+		t.Helper()
+		c.syncAcceleratorInventory(ctx)
+		row, err := st.GetNode(ctx, "worker")
+		if err != nil || row.UID != uid || (row.DeletedAt != nil) != marked {
+			t.Fatalf("registration = %+v, error = %v, want UID %s marked %t", row, err, uid, marked)
+		}
+	}
+	register("old")
+	p.synced = true
+	p.nodes = []types.Node{{Name: "worker", UID: "old"}}
+	check("old", false)
+	p.nodes[0].UID = "new"
+	check("old", false) // No direct reader.
+	live := &liveRepairInventory{inventoryPlatform: p, uid: "new"}
+	c.platform = live
+	p.synced = false
+	check("old", false)
+	p.synced = true
+	live.uid = "old"
+	check("old", false) // Cached inventory disagrees with the API.
+	live.uid = "new"
+	live.readErr = errors.New("read failed")
+	check("old", false)
+	live.readErr = nil
+	check("old", true)
+	register("new")
+	check("new", false)
+}
+
+// A registration can arrive after the inventory already cached a new Node
+// with the same name. Its digest need not change on the next sweep.
+func TestDeletedNodeRegisteredAfterInventory(t *testing.T) {
+	for _, tc := range []struct {
+		name, registered, listed, live string
+		marked                         bool
+	}{
+		{"old registration", "old", "new", "new", true},
+		{"same registration", "new", "new", "new", false},
+		{"stale inventory", "old", "new", "old", false},
+		{"no live node", "old", "new", "", false},
+		{"missing inventory UID", "old", "", "new", false},
+		{"missing registration UID", "", "new", "new", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, st, p := inventoryFixture(t)
+			ctx := t.Context()
+			p.synced = true
+			p.nodes = []types.Node{{Name: "worker", UID: tc.listed}}
+			c.platform = &liveRepairInventory{inventoryPlatform: p, uid: tc.live}
+			c.syncAcceleratorInventory(ctx)
+			if err := st.UpsertAgentRegistration(ctx, &types.Node{Name: "worker", UID: tc.registered, AgentLastSeen: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			c.syncAcceleratorInventory(ctx)
+			row, err := st.GetNode(ctx, "worker")
+			if err != nil || row.UID != tc.registered || (row.DeletedAt != nil) != tc.marked {
+				t.Fatalf("registration = %+v, error = %v, want UID %q marked %t", row, err, tc.registered, tc.marked)
+			}
+		})
 	}
 }

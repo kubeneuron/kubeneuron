@@ -79,11 +79,26 @@ func recordedGPUs(inc *types.Incident) (int, bool) {
 	return n, true
 }
 
+// matchesIncidentInventory applies the same rule as the deleted-node
+// backfill. Every known UID must agree before the report or metrics use
+// this registration. Older incidents without either pin still use the name.
+func matchesIncidentInventory(inc *types.Incident, node *types.Node) bool {
+	var uid string
+	if node != nil {
+		uid = node.UID
+	}
+	return (inc.RepairNodeUID == "" || inc.RepairNodeUID == uid) &&
+		(inc.CloudIdentity == nil || inc.CloudIdentity.NodeUID == "" || inc.CloudIdentity.NodeUID == uid)
+}
+
 // coversGPU reports whether an incident belongs in the report's GPU-hour
 // fields, which count nvidia.com/gpu and amd.com/gpu only. An incident whose
 // recorded devices are none of them does not; one with no record is judged
 // by its node's inventory now, as those fields always were.
-func coversGPU(inc *types.Incident, inventory map[string]*types.Node) bool {
+func coversGPU(inc *types.Incident, node *types.Node) bool {
+	if inc.DeletedNodeGPUs != nil {
+		return true
+	}
 	if len(inc.Accelerators) > 0 {
 		for _, a := range inc.Accelerators {
 			if a.Unit == types.DeviceUnitGPU {
@@ -92,7 +107,6 @@ func coversGPU(inc *types.Incident, inventory map[string]*types.Node) bool {
 		}
 		return false
 	}
-	node := inventory[inc.Target.Node]
 	if node == nil || len(node.GPUs) > 0 || len(node.Devices) == 0 {
 		return true
 	}

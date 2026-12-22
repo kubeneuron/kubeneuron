@@ -434,6 +434,10 @@ type Incident struct {
 	// node-scoped one. Empty when the count was not known, and on incidents
 	// opened before it was recorded.
 	Accelerators []IncidentAccelerator `json:"accelerators,omitempty"`
+	// DeletedNodeGPUs freezes the report's fallback inventory when the node
+	// disappears. A zero means that the agent listed no GPUs. This count
+	// says nothing about the resources known when the incident opened.
+	DeletedNodeGPUs *int `json:"-"`
 }
 
 // IncidentAccelerator is one accelerator resource an incident covered.
@@ -676,6 +680,10 @@ func (i *Incident) Clone() *Incident {
 	c.Successor = i.Successor.Clone()
 	c.RemoveFirst = i.RemoveFirst.Clone()
 	c.Accelerators = slices.Clone(i.Accelerators)
+	if i.DeletedNodeGPUs != nil {
+		count := *i.DeletedNodeGPUs
+		c.DeletedNodeGPUs = &count
+	}
 	c.ApprovalNotified.Channels = slices.Clone(i.ApprovalNotified.Channels)
 	if i.ResolvedAt != nil {
 		t := *i.ResolvedAt

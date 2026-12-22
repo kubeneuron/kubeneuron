@@ -221,7 +221,7 @@ func TestJournalMountFailureIsTheNodeObjects(t *testing.T) {
 // heartbeat path that asks about the incident's pinned node. Without such a
 // step, a node of the same name with another UID holds there.
 func TestRecreatingRecoveryIsNotVerifiedOnTheHeartbeatPath(t *testing.T) {
-	const undecidable = "cannot tell whether a runtime profile selects the node"
+	const undecidable = verifyNodeUnconfirmed
 	for _, wire := range []string{"", "agent.reboot", "platform.recycle_node", "platform.replace_node"} {
 		t.Run("step "+wire, func(t *testing.T) {
 			c, _ := profileCluster(t,

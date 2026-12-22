@@ -18,9 +18,8 @@ import (
 )
 
 // inventorySync remembers the Node objects last recorded, so an unchanged
-// node is not written on every pass, and the names the last complete sweep
-// for vanished nodes saw, so the store is only listed when a Node came or
-// went.
+// node is not written on every pass. Before the inventory has synced, a
+// sweep for vanished inventory rows only runs when the set of names changes.
 type inventorySync struct {
 	mu          sync.Mutex
 	written     map[string]string
@@ -60,11 +59,11 @@ func (c *Controller) syncAcceleratorInventory(ctx context.Context) {
 		}
 		return
 	}
-	present := map[string]bool{}
+	present := make(map[string]string, len(nodes))
 	seen := map[string]string{}
 	for i := range nodes {
 		n := &nodes[i]
-		present[n.Name] = true
+		present[n.Name] = n.UID
 		digest := inventoryDigest(n)
 		if c.inventory.unchanged(n.Name, digest) {
 			seen[n.Name] = digest
@@ -169,9 +168,9 @@ func keepLostDevices(now, before []types.DeviceCount) []types.DeviceCount {
 
 // removeVanishedInventory deletes the rows read from Kubernetes whose Node
 // object was not in the read: the node is gone, and its row must not stay in
-// a pool or a report. Rows an agent registered are not touched. It reports
-// whether every vanished row was removed.
-func (c *Controller) removeVanishedInventory(ctx context.Context, present map[string]bool, canMarkDeleted bool) bool {
+// a pool or a report. Once synced, it also marks vanished agent registrations
+// for later removal. It reports whether every vanished inventory row was removed.
+func (c *Controller) removeVanishedInventory(ctx context.Context, present map[string]string, canMarkDeleted bool) bool {
 	rows, err := c.store.ListNodes(ctx)
 	if err != nil {
 		if c.logOnce.first("inventory-list/" + err.Error()) {
@@ -181,7 +180,13 @@ func (c *Controller) removeVanishedInventory(ctx context.Context, present map[st
 	}
 	complete := true
 	for _, row := range rows {
-		if present[row.Name] {
+		if uid, found := present[row.Name]; found {
+			// A delayed registration may arrive after the new Node was
+			// cached. Check the stored UID even when the digest is unchanged.
+			if canMarkDeleted && !row.AgentLastSeen.IsZero() && !row.Paused &&
+				row.UID != "" && uid != "" && row.UID != uid {
+				c.markRecreatedAgentNode(ctx, row, uid)
+			}
 			continue
 		}
 		if !row.AgentLastSeen.IsZero() {
@@ -206,15 +211,17 @@ func (c *Controller) removeVanishedInventory(ctx context.Context, present map[st
 	return complete
 }
 
+const deletedNodeRetention = 30 * 24 * time.Hour
+
 // removeGoneNodes deletes the rows of registered nodes that are gone, from a
-// complete read of the Node objects: marked deleted for longer than the
-// history floor, with no Node of their name or one with another UID, a new
+// complete read of the Node objects: marked deleted for at least 30 days
+// and the history floor, with no Node of their name or one with another UID, a new
 // machine under the old name. A row is kept while an incident on its node
 // still reads it (see store.ListGoneNodes); its node name is stored with
 // that incident anyway. A row stored without a UID is kept while a Node of
 // its name exists.
 func (c *Controller) removeGoneNodes(ctx context.Context, nodes []types.Node) {
-	goneBefore := time.Now().UTC().Add(-c.HistoryFloor(ctx).Window)
+	goneBefore := time.Now().UTC().Add(-max(deletedNodeRetention, c.HistoryFloor(ctx).Window))
 	rows, err := c.store.ListGoneNodes(ctx, goneBefore)
 	if err != nil {
 		if c.logOnce.first("gone-node-list/" + err.Error()) {
@@ -310,7 +317,7 @@ func (c *Controller) nodesWithUnfinishedIncidents(ctx context.Context) (map[stri
 	return out, nil
 }
 
-func inventoryNames(present map[string]bool) string {
+func inventoryNames(present map[string]string) string {
 	names := make([]string, 0, len(present))
 	for name := range present {
 		names = append(names, name)
@@ -385,10 +392,29 @@ func (s *inventorySync) reset() {
 	s.changed = nil
 }
 
+type liveNodeUIDReader interface {
+	LiveNodeUID(context.Context, string) (string, bool, error)
+}
+
+// A Node can be recreated between two lists. The cache can also be older
+// than the agent's registration, so confirm the new UID directly first.
+// The store checks the old UID again when marking the row.
+func (c *Controller) markRecreatedAgentNode(ctx context.Context, old *types.Node, currentUID string) {
+	live, ok := c.platform.(liveNodeUIDReader)
+	if !ok {
+		return
+	}
+	uid, found, err := live.LiveNodeUID(ctx, old.Name)
+	if err != nil || !found || uid != currentUID {
+		return
+	}
+	if err := c.store.MarkAgentNodeDeleted(ctx, old.Name, old.UID, time.Now().UTC()); err != nil {
+		c.log.Warn("could not mark a vanished agent node", "node", old.Name, "err", err)
+	}
+}
+
 func (c *Controller) retireVanishedRepairNodes(ctx context.Context, nodes []types.Node) {
-	live, ok := c.platform.(interface {
-		LiveNodeUID(context.Context, string) (string, bool, error)
-	})
+	live, ok := c.platform.(liveNodeUIDReader)
 	if !ok {
 		return
 	}

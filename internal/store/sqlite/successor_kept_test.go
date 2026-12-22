@@ -83,7 +83,7 @@ func TestKeptSuccessorMigrationMarksExistingRows(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	execRaw(t, path, `ALTER TABLE incidents DROP COLUMN remove_first_unsettled`, `ALTER TABLE incidents DROP COLUMN successor_kept`, `DELETE FROM schema_version WHERE version >= 44`)
+	execRaw(t, path, `ALTER TABLE incidents DROP COLUMN deleted_node_gpus`, `ALTER TABLE incidents DROP COLUMN remove_first_unsettled`, `ALTER TABLE incidents DROP COLUMN successor_kept`, `DELETE FROM schema_version WHERE version >= 44`)
 	s, err = Open(path)
 	if err != nil {
 		t.Fatal(err)

@@ -24,6 +24,7 @@ func storeBeforeIndexBuild(t *testing.T) (path string, size uint64) {
 		`DROP INDEX idx_events_timestamp`, `DROP INDEX idx_event_outbox_finished`,
 		`DROP INDEX idx_actions_finished`, `DROP INDEX idx_actions_incident`,
 		`DROP INDEX idx_incidents_ended`, `DROP INDEX idx_approvals_incident`,
+		`ALTER TABLE incidents DROP COLUMN deleted_node_gpus`,
 		`ALTER TABLE incidents DROP COLUMN remove_first_unsettled`,
 		`ALTER TABLE incidents DROP COLUMN successor_kept`,
 		`ALTER TABLE incidents DROP COLUMN successor_notice_pending`,
@@ -175,4 +176,4 @@ func TestOpenRefusesAnIndexBuildWithoutTheSpaceForIt(t *testing.T) {
 }
 
 // latestSchema is the version of the last migration.
-const latestSchema = 46
+const latestSchema = 47

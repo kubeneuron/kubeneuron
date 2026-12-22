@@ -89,6 +89,8 @@ type Core struct {
 	// incident's row, so a state change either commits before the decision
 	// reads the state or waits for the decision to commit.
 	RowLock string
+	// CloudNodeUID extracts the optional node UID from cloud_identity, stored as JSON text.
+	CloudNodeUID string
 	// PruneBatches sizes the batches of a retention pass.
 	PruneBatches PruneBatches
 }
@@ -135,10 +137,11 @@ func NewCore(db *sql.DB, rebind func(string) string, checkpoint func(ctx context
 		checkpoint = func(context.Context, *sql.DB) error { return nil }
 	}
 	return &Core{
-		Queries:    Queries{db: rebindDB{inner: db, rebind: rebind}},
-		SQL:        db,
-		rebind:     rebind,
-		Checkpoint: checkpoint,
+		Queries:      Queries{db: rebindDB{inner: db, rebind: rebind}},
+		SQL:          db,
+		rebind:       rebind,
+		Checkpoint:   checkpoint,
+		CloudNodeUID: "json_extract(cloud_identity, '$.node_uid')",
 	}
 }
 
@@ -762,7 +765,7 @@ const incidentSelect = `
 	SELECT id, node, gpu_uuid, gpu_index, pci_addr, class, state, playbook,
 	       step_index, attempt, dry_run, signals_seen, remediation_slot_held, approval_epoch,
 	       vendor, opened_at, updated_at, state_changed_at, resolved_at, version, cloud_identity, successor,
-	       remove_first, accelerators, repair_node_uid, last_signal_at, approval_notified
+	       remove_first, accelerators, repair_node_uid, last_signal_at, approval_notified, deleted_node_gpus
 	FROM incidents`
 
 type rowScanner interface{ Scan(dest ...any) error }
@@ -774,7 +777,7 @@ func scanIncident(r rowScanner) (*types.Incident, error) {
 	var resolved sql.NullString
 	err := r.Scan(&inc.ID, &inc.Target.Node, &inc.Target.GPUUUID, &inc.Target.GPUIndex,
 		&inc.Target.PCIAddr, &class, &state, &inc.Playbook, &inc.StepIndex, &inc.Attempt, &dryRun,
-		&inc.SignalSeen, &slotHeld, &inc.ApprovalEpoch, &vendor, &opened, &updated, &stateChanged, &resolved, &inc.Version, &identity, &successor, &removeFirst, &accelerators, &inc.RepairNodeUID, &lastSignal, &notified)
+		&inc.SignalSeen, &slotHeld, &inc.ApprovalEpoch, &vendor, &opened, &updated, &stateChanged, &resolved, &inc.Version, &identity, &successor, &removeFirst, &accelerators, &inc.RepairNodeUID, &lastSignal, &notified, &inc.DeletedNodeGPUs)
 	if err == sql.ErrNoRows {
 		return nil, store.ErrNotFound
 	}
@@ -1324,25 +1327,22 @@ func (c *Core) ApplyNodeConfigPauses(ctx context.Context, pausedNodes []string) 
 
 // MarkAgentNodeDeleted records the first observed disappearance. Comparing the
 // UID prevents a delayed sweep from marking a replacement under the same name.
-func (q *Queries) MarkAgentNodeDeleted(ctx context.Context, name, uid string, observed time.Time) error {
-	_, err := q.db.ExecContext(ctx, `UPDATE nodes SET deleted_at=?
+func (c *Core) MarkAgentNodeDeleted(ctx context.Context, name, uid string, observed time.Time) error {
+	_, err := c.changeGoneNode(ctx, name, uid, `UPDATE nodes SET deleted_at=?
 		WHERE name=? AND node_uid=? AND agent_last_seen IS NOT NULL
-		AND paused=0 AND deleted_at IS NULL`, ts(observed), name, uid)
+		AND paused=0 AND deleted_at IS NULL RETURNING gpus`, ts(observed), name, uid)
 	return err
 }
 
 // goneNodeKept holds the row of a gone node while an incident on it still
 // reads it: one not over; one a replacement, a repair or a waiting follower
-// depends on, the conditions the incident prune keeps it for; or one that
-// did not record its accelerators, whose GPU count the report takes from
-// the row.
+// depends on, the conditions the incident prune keeps it for.
 const goneNodeKept = `EXISTS (
 	SELECT 1 FROM incidents AS inc WHERE inc.node=nodes.name AND (
 		inc.state NOT IN ('RESOLVED','EXPIRED','SUPERSEDED')
 		OR inc.successor_open<>0 OR inc.successor_notice_pending<>0
 		OR inc.successor_kept<>0 OR inc.remove_first_open<>0
 		OR inc.remove_first_unsettled<>0
-		OR inc.accelerators IN ('null','[]','')
 		OR EXISTS (
 			SELECT 1 FROM node_remediation_followers AS follower
 			JOIN incidents AS waiting ON waiting.id=follower.incident_id
@@ -1361,17 +1361,45 @@ func (q *Queries) ListGoneNodes(ctx context.Context, goneBefore time.Time) ([]*t
 // read: the same UID, still marked deleted at or before goneBefore, not
 // paused, and no incident still reads it. It reports whether a row was
 // deleted.
-func (q *Queries) DeleteGoneNode(ctx context.Context, name, uid string, goneBefore time.Time) (bool, error) {
-	res, err := q.db.ExecContext(ctx, `DELETE FROM nodes WHERE name=? AND node_uid=? AND `+goneNodeWhere,
+func (c *Core) DeleteGoneNode(ctx context.Context, name, uid string, goneBefore time.Time) (bool, error) {
+	return c.changeGoneNode(ctx, name, uid, `DELETE FROM nodes WHERE name=? AND node_uid=? AND `+goneNodeWhere+` RETURNING gpus`,
 		name, uid, ts(goneBefore))
+}
+
+// changeGoneNode saves the report's fallback count atomically with the
+// deletion mark. At final removal it catches incidents recorded since the
+// mark. The guarded write returns the inventory of exactly that registration.
+// A reused node name is not enough when the incident pins a UID. Both
+// pins, when present, must agree with the registration.
+// Keep the opening inventory, incident version and retention clock intact.
+func (c *Core) changeGoneNode(ctx context.Context, name, uid, statement string, args ...any) (bool, error) {
+	tx, err := c.SQL.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
+	defer func() { _ = tx.Rollback() }()
+	db := c.wrap(tx)
+	var raw string
+	if err := db.QueryRowContext(ctx, statement, args...).Scan(&raw); err == sql.ErrNoRows {
+		return false, nil
+	} else if err != nil {
 		return false, err
 	}
-	return n == 1, nil
+	var gpus []types.GPUInfo
+	if err := json.Unmarshal([]byte(raw), &gpus); err != nil {
+		return false, err
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE incidents SET deleted_node_gpus=?
+		WHERE node=? AND repair_node_uid IN ('',?)
+		  AND COALESCE(`+c.CloudNodeUID+`,'') IN ('',?)
+		  AND deleted_node_gpus IS NULL AND accelerators IN ('null','[]','')
+		  AND gpu_uuid='' AND pci_addr=''`, len(gpus), name, uid, uid); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (q *Queries) GetNode(ctx context.Context, name string) (*types.Node, error) {

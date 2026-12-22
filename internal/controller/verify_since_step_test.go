@@ -46,6 +46,8 @@ func TestVerifyingCountsOnlyEvidenceFromAfterTheLastStep(t *testing.T) {
 		r := readyNVIDIAResetReport(at, testNVIDIAResetProfile().ProfileDigest)
 		return &r
 	}
+	wrongNVIDIA, wrongAMD := nvidiaReport(after), amdReport(after)
+	wrongNVIDIA.NodeUID, wrongAMD.NodeUID = "other", "other"
 	for _, tc := range []struct {
 		name      string
 		gpu       bool
@@ -56,6 +58,10 @@ func TestVerifyingCountsOnlyEvidenceFromAfterTheLastStep(t *testing.T) {
 		ok        bool
 		reason    string
 	}{
+		{name: "ready report from another node", gpu: true, vendor: types.AcceleratorVendorNVIDIA,
+			heartbeat: now, report: wrongNVIDIA, reason: verifyNodeUnconfirmed},
+		{name: "observation report from another node", gpu: true, vendor: types.AcceleratorVendorAMD,
+			heartbeat: now, report: wrongAMD, reason: verifyNodeUnconfirmed},
 		{name: "node incident, heartbeat from before the step", heartbeat: before, reason: noHeartbeat},
 		{name: "node incident, heartbeat after the step", heartbeat: now, ok: true},
 		{name: "profile, report from before the step", gpu: true, vendor: types.AcceleratorVendorNVIDIA, profile: true,
@@ -93,7 +99,7 @@ func TestVerifyingCountsOnlyEvidenceFromAfterTheLastStep(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			inc := &types.Incident{ID: "inc-since-step", Target: types.Target{Node: "node-a"}, Class: types.ClassECCDBE,
+			inc := &types.Incident{ID: "inc-since-step", RepairNodeUID: "node-uid-a", Target: types.Target{Node: "node-a"}, Class: types.ClassECCDBE,
 				State: types.StateVerifying, Vendor: tc.vendor, OpenedAt: entered, UpdatedAt: entered, StateChangedAt: entered}
 			if tc.gpu {
 				inc.Target.GPUUUID = "GPU-a"

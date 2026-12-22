@@ -205,42 +205,57 @@ const nodeRecreatedOutsideAction = "node-recreated-outside"
 // object or none, cloud work of inc's own and another incident's replacement
 // leave inc to the caller.
 func (c *Controller) endIfNodeRecreated(ctx context.Context, inc *types.Incident) (bool, error) {
+	ended, _, err := c.checkNodeRecreated(ctx, inc, nodeRecreatedMessage)
+	return ended, err
+}
+
+const verifyNodeUnconfirmed = "the node identity could not be confirmed"
+
+// checkNodeRecreated also tells verification when the current Node could not
+// be matched to the original. A cached heartbeat is not evidence in that case.
+// Our own cloud steps have separate checks for the machine that came back.
+func (c *Controller) checkNodeRecreated(ctx context.Context, inc *types.Incident, closingMessage func(*types.Incident) string) (ended bool, waitReason string, err error) {
 	live, ok := c.platform.(platform.NodeCreationObserver)
 	opened := repairNodeUID(inc)
 	if !ok || opened == "" {
-		return false, nil
+		return false, "", nil
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	uid, created, found, err := live.LiveNodeCreated(readCtx, inc.Target.Node)
+	uid, created, found, readErr := live.LiveNodeCreated(readCtx, inc.Target.Node)
 	cancel()
-	if err != nil {
-		c.log.Warn("reading which object an incident's node is failed", "incident", inc.ID, "node", inc.Target.Node, "err", stepLogError(err))
-		return false, nil
-	}
-	if !found || uid == "" || uid == opened || inc.CloudIdentity == nil && !created.After(inc.OpenedAt) {
-		return false, nil
+	if readErr != nil {
+		c.log.Warn("reading which object an incident's node is failed", "incident", inc.ID, "node", inc.Target.Node, "err", stepLogError(readErr))
+	} else if found && uid == opened {
+		return false, "", nil
 	}
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
 		c.log.Warn("reading the history of an incident whose node was registered again failed", "incident", inc.ID, "err", stepLogError(err))
-		return false, nil
+		return false, "cloud recovery history is unavailable", nil
 	}
 	if ownCloudOperation(inc, trail) {
-		return false, nil
+		return false, "", nil
+	}
+	if readErr != nil || !found || uid == "" || inc.CloudIdentity == nil && !created.After(inc.OpenedAt) {
+		return false, verifyNodeUnconfirmed, nil
 	}
 	if owner, _, err := c.machineReplacer(ctx, inc); err != nil || owner != nil {
-		return false, nil
+		return false, verifyNodeUnconfirmed, nil
 	}
-	message := nodeRecreatedMessage(inc)
+	message := closingMessage(inc)
 	c.log.Info("closing an incident whose node was registered again as another object", "incident", inc.ID, "node", inc.Target.Node)
 	nctx, notice := withNotice(ctx, inc, types.StateSuperseded, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message})
 	if err := c.transition(nctx, inc, types.StateSuperseded, "system", nodeRecreatedOutsideAction, message, nil); err != nil {
-		return true, err
+		return true, "", err
 	}
 	if err := c.sendNotice(ctx, notice); err != nil {
 		c.log.Warn("notifying the end of an incident whose node was registered again failed", "incident", inc.ID, "err", stepLogError(err))
 	}
-	return true, nil
+	return true, "", nil
+}
+
+func verificationNodeRecreatedMessage(inc *types.Incident) string {
+	return fmt.Sprintf("Node %s was registered again with a different UID before KubeNeuron could verify the recovery, so the recovery was not verified. This incident ends without a recovery. Check the node for the fault. If the fault is reported again, a new incident can open", inc.Target.Node)
 }
 
 // nodeRecreatedMessage says that inc ends because its Node is another object

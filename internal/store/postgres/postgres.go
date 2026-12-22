@@ -95,6 +95,7 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	s.NodeLock = "SELECT pg_advisory_xact_lock(hashtext(?))"
 	// A decision locks its incident's row: see sqlcore.Core.RowLock.
 	s.RowLock = " FOR UPDATE"
+	s.CloudNodeUID = "(cloud_identity::jsonb)->>'node_uid'"
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err

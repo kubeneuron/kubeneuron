@@ -34,6 +34,7 @@ func TestUnsettledRemoveFirstMigrationMarksExistingRows(t *testing.T) {
 		}
 	}
 	for _, stmt := range []string{
+		`ALTER TABLE incidents DROP COLUMN deleted_node_gpus`,
 		`ALTER TABLE incidents DROP COLUMN remove_first_unsettled`,
 		`DELETE FROM schema_version WHERE version >= 37`,
 	} {

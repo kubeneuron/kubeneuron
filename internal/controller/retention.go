@@ -49,7 +49,7 @@ func (c *Controller) HistoryFloor(ctx context.Context) HistoryFloor {
 // storeFloor is the HistoryFloor raised to what the controller reads back at
 // start: the incidents resolved within the flap window rebuild the flap
 // history, and those within a playbook's cooldown rebuild that cooldown. The
-// record of a gone node keeps to the HistoryFloor alone.
+// record of a gone node keeps to the HistoryFloor or 30 days, whichever is longer.
 func (c *Controller) storeFloor(ctx context.Context) HistoryFloor {
 	floor := c.HistoryFloor(ctx)
 	if c.flap != nil && c.flap.Window() > floor.Window {

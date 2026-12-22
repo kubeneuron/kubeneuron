@@ -1209,3 +1209,83 @@ func TestKeptSuccessorAfterItsOwnCloudStepStartedIsLeftToIt(t *testing.T) {
 		})
 	}
 }
+
+// The registration and the signal stream can both lag a live UID change.
+// Neither a heartbeat nor a recurrence belongs to the old incident then.
+func TestVerificationChecksTheLiveNodeBeforeRecoveryOrRecurrence(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name                                                 string
+		uid                                                  string
+		failed, earlier, pin, recurrence, cloudStep, expired bool
+		want                                                 types.IncidentState
+	}{
+		{name: "same object", uid: "node-uid-a", want: types.StateResolved},
+		{name: "new object with fresh heartbeat in old registration", uid: "new", want: types.StateSuperseded},
+		{name: "signal before quiet window ends", uid: "new", recurrence: true, want: types.StateSuperseded},
+		{name: "stale inventory when incident opened", uid: "new", earlier: true, want: types.StateVerifying},
+		{name: "live pin at open", uid: "new", earlier: true, pin: true, want: types.StateSuperseded},
+		{name: "read failed", failed: true, want: types.StateVerifying},
+		{name: "no live node", want: types.StateVerifying},
+		{name: "deadline without proof", failed: true, expired: true, want: types.StateNeedsHuman},
+		{name: "own replacement awaits its evidence", uid: "new", cloudStep: true, want: types.StateVerifying},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, st, ctx := sinceStepFixture(t, now)
+			p := &nodeObjectPlatform{uid: tc.uid, found: tc.uid != "", created: now.Add(-time.Minute)}
+			c.platform = p
+			notifier := &recordingNotifier{}
+			c.notifier = notifier
+			inc := &types.Incident{ID: "verify", Class: types.ClassDriverHang, State: types.StateVerifying,
+				Target: types.Target{Node: "node-a"}, RepairNodeUID: "node-uid-a",
+				OpenedAt: now.Add(-time.Hour), StateChangedAt: now.Add(-12 * time.Minute), UpdatedAt: now}
+			if tc.earlier {
+				p.created = inc.OpenedAt.Add(-time.Minute)
+			}
+			if tc.failed {
+				p.readErr = errors.New("unavailable")
+			}
+			if tc.recurrence {
+				inc.StateChangedAt = now.Add(-2 * time.Minute)
+				inc.LastSignalAt = now
+			}
+			if tc.pin {
+				inc.CloudIdentity = &cloud.NodeIdentity{Node: inc.Target.Node, NodeUID: inc.RepairNodeUID,
+					ProviderID: "aws:///zone/i-1", InstanceID: "i-1", BootID: "boot"}
+			}
+			if tc.expired {
+				inc.StateChangedAt = now.Add(-40 * time.Minute)
+			}
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			if tc.cloudStep {
+				if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: inc.StateChangedAt,
+					Actor: "system", Action: "step", Result: auditStepStartResult("platform.replace_node")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.advance(ctx, mustIncident(t, st, inc.ID)); err != nil {
+				t.Fatal(err)
+			}
+			got := mustIncident(t, st, inc.ID)
+			entries := trail(t, st, inc.ID)
+			if got.State != tc.want {
+				t.Fatalf("state %s, want %s, audit %v", got.State, tc.want, entries)
+			}
+			if tc.want == types.StateSuperseded {
+				const want = "Node node-a was registered again with a different UID before KubeNeuron could verify the recovery, so the recovery was not verified. This incident ends without a recovery. Check the node for the fault. If the fault is reported again, a new incident can open"
+				end := lastEntry(entries, nodeRecreatedOutsideAction)
+				if end == nil || end.Result != want || countActions(entries, nodeRecreatedOutsideAction) != 1 ||
+					lastEntry(entries, "resolve") != nil || lastEntry(entries, "escalate") != nil {
+					t.Fatalf("expected one externally recreated closure with %q, got %s", want, dump(entries))
+				}
+				if n, all := notifications(notifier, inc.ID, notify.EventResolved, want), notifications(notifier, inc.ID, notify.EventResolved, ""); n != 1 || all != 1 {
+					t.Fatalf("%d closing notifications, %d saying %q; want one", all, n, want)
+				}
+			} else if lastEntry(entries, nodeRecreatedOutsideAction) != nil {
+				t.Fatal("recorded an unproved external replacement")
+			}
+		})
+	}
+}

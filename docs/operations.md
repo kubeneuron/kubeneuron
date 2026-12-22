@@ -720,7 +720,36 @@ The incident frees its remediation slot, and its closing notification says
 that KubeNeuron did not remove the node. An open approval request no longer
 applies: an approve sent for it is refused. A Node registered again under
 the same name as a new object ends the incident at once
-(`node-recreated-outside`). An incident with a cloud step of its own is left
+(`node-recreated-outside`). The same check runs first during recovery
+verification, for an incident that recorded its Node's UID and is neither a
+simulation nor a cloud interruption: the controller reads the Node before it
+judges the recovery. A Node with the recorded UID passes the check.
+Otherwise, an incident with cloud work of its own on record (a remove-first
+replacement, an add-first replacement that may still have effects, or a
+recycle or replacement it started) keeps the checks of that work. For any
+other incident: when the read fails, finds no Node or does not show which
+object the Node is, when another incident's replacement may account for the
+Node, or when the controller cannot check that, the recovery is not
+verified, with the reason `the node identity could not be confirmed`: before
+the verification deadline the controller records the reason on a
+`verify-waiting` audit row and reads again on a later pass; on a pass at or
+after the deadline the incident goes to `NEEDS_HUMAN` with `verify-evidence`
+and that reason as its cause. When the incident's audit entries cannot be
+read, the reason is `cloud recovery history is unavailable`, and on a pass
+at or after the deadline it is the cause named when the incident goes to
+`NEEDS_HUMAN`. Before the deadline, no `verify-waiting` row is written on a
+pass on which the audit entries still cannot be read; the incident stays in
+`VERIFYING` and the controller tries again on a later pass. When none of
+these cases applies, a Node of that name with another UID ends the incident
+as `SUPERSEDED` with `node-recreated-outside`; its closing notification says
+that the recovery was not verified, and this closure counts no recovery and
+starts no playbook cooldown. For an incident with no recorded cloud
+identity, a Node counts as having another UID here only when it was created
+after the incident opened; otherwise the Node is one that does not show
+which object it is. When the controller verifies the recovery of the
+original node, an agent registration or accelerator report that carries
+another node UID than the incident recorded does not verify it. An incident
+with a cloud step of its own is left
 to recovery verification. If KubeNeuron had already added a ready successor,
 the successor stays: the incident ends once the pool shows the old machine
 gone, and goes to an operator if the old machine is still in the pool or if

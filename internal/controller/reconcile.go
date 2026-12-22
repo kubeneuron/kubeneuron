@@ -1247,6 +1247,15 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 		_, err := c.overdueInterruption(ctx, inc)
 		return err
 	}
+	// A new fault under the same name must not escalate the old incident.
+	// Check the live object before either recurrence or successful recovery.
+	if !c.simulating(ctx, inc) {
+		if ended, wait, err := c.checkNodeRecreated(ctx, inc, verificationNodeRecreatedMessage); ended {
+			return err
+		} else if wait != "" {
+			return c.waitForVerification(ctx, inc, wait)
+		}
+	}
 	if inc.LastSignalAt.After(inc.StateChangedAt) {
 		entries, err := c.store.AuditTrail(ctx, inc.ID)
 		if err != nil {
@@ -1279,20 +1288,7 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 	if !c.simulating(ctx, inc) {
 		ok, reason, proof := c.verifyRecovery(ctx, inc)
 		if !ok {
-			if time.Since(inc.StateChangedAt) < c.verifyEvidenceDeadline(ctx) {
-				c.log.Debug("verification evidence not ready, holding",
-					"incident", inc.ID, "reason", reason)
-				return c.noteVerifyWait(ctx, inc, reason)
-			}
-			h := verifyDeadlineHandover(inc, reason, c.nodeAgentRefusal(ctx, inc.Target.Node))
-			nctx, notice := withNotice(ctx, inc, types.StateNeedsHuman, notify.NotifyEvent{
-				Kind: notify.EventNeedsHuman, Incident: inc,
-				Message: h.message(),
-			})
-			if err := c.handOver(nctx, inc, "system", "verify-evidence", h, false); err != nil {
-				return err
-			}
-			return c.sendNotice(ctx, notice)
+			return c.waitForVerification(ctx, inc, reason)
 		}
 		depth, evidence = reason, proof
 	}
@@ -1321,6 +1317,23 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 	}
 	if c.flap != nil {
 		c.flap.RecordResolved(inc.Target, inc.Class)
+	}
+	return c.sendNotice(ctx, notice)
+}
+
+func (c *Controller) waitForVerification(ctx context.Context, inc *types.Incident, reason string) error {
+	if time.Since(inc.StateChangedAt) < c.verifyEvidenceDeadline(ctx) {
+		c.log.Debug("verification evidence not ready, holding",
+			"incident", inc.ID, "reason", reason)
+		return c.noteVerifyWait(ctx, inc, reason)
+	}
+	h := verifyDeadlineHandover(inc, reason, c.nodeAgentRefusal(ctx, inc.Target.Node))
+	nctx, notice := withNotice(ctx, inc, types.StateNeedsHuman, notify.NotifyEvent{
+		Kind: notify.EventNeedsHuman, Incident: inc,
+		Message: h.message(),
+	})
+	if err := c.handOver(nctx, inc, "system", "verify-evidence", h, false); err != nil {
+		return err
 	}
 	return c.sendNotice(ctx, notice)
 }
@@ -1382,6 +1395,9 @@ func (c *Controller) verifyRuntimeEvidence(ctx context.Context, inc *types.Incid
 	node, err := c.store.GetNode(ctx, inc.Target.Node)
 	if err != nil || node == nil {
 		return false, "node is not registered"
+	}
+	if uid := repairNodeUID(inc); uid != "" && node.UID != uid {
+		return false, verifyNodeUnconfirmed
 	}
 	if node.AgentLastSeen.IsZero() || time.Since(node.AgentLastSeen) > verifyEvidenceMaxAge {
 		return false, "agent heartbeat is stale"
@@ -1445,6 +1461,9 @@ func (c *Controller) verifyRuntimeEvidence(ctx context.Context, inc *types.Incid
 	}
 	if time.Since(report.ObservedAt) > verifyEvidenceMaxAge {
 		return c.verifyWithoutCurrentReport(ctx, inc, vendor, "accelerator report is stale")
+	}
+	if uid := repairNodeUID(inc); uid != "" && report.NodeUID != uid {
+		return false, verifyNodeUnconfirmed
 	}
 	if !reportedAfterStep(report, inc) {
 		return false, fmt.Sprintf("no %s accelerator report since the last step ended", vendor)
@@ -1556,6 +1575,9 @@ func (c *Controller) verifyAgainstObservationReport(ctx context.Context, inc *ty
 	report, err := reports.GetAcceleratorReport(ctx, inc.Target.Node, vendor)
 	if err != nil || report == nil || time.Since(report.ObservedAt) > verifyEvidenceMaxAge {
 		return false, "", false
+	}
+	if uid := repairNodeUID(inc); uid != "" && report.NodeUID != uid {
+		return false, verifyNodeUnconfirmed, true
 	}
 	if !reportedAfterStep(report, inc) {
 		return false, fmt.Sprintf("no %s accelerator report since the last step ended", vendor), true
@@ -2098,9 +2120,21 @@ func (c *Controller) affectedGPUs(ctx context.Context, inc *types.Incident, open
 	if inc.Target.IsDeviceScoped() {
 		return 1
 	}
-	node, err := c.store.GetNode(ctx, inc.Target.Node)
+	var node *types.Node
+	var err error
+	if inc.DeletedNodeGPUs != nil {
+		if *inc.DeletedNodeGPUs > 0 {
+			return *inc.DeletedNodeGPUs
+		}
+		// A saved zero takes the same logged fallback as an empty inventory.
+	} else {
+		node, err = c.store.GetNode(ctx, inc.Target.Node)
+		if !matchesIncidentInventory(inc, node) {
+			node = nil
+		}
+	}
 	switch {
-	case err == nil && node != nil && !coversGPU(inc, map[string]*types.Node{node.Name: node}):
+	case err == nil && node != nil && !coversGPU(inc, node):
 		return 0
 	case err != nil:
 		if !open {

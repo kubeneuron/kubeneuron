@@ -93,7 +93,7 @@ func checkMigrated(t *testing.T, stores []*Store) {
 		if _, err := s.SQL.Exec(`SELECT dedup_key FROM pending_notices LIMIT 0`); err != nil {
 			t.Fatalf("a store opened at the same time does not see migration 36: %v", err)
 		}
-		if _, err := s.SQL.Exec(`SELECT remove_first_unsettled FROM incidents LIMIT 0`); err != nil {
+		if _, err := s.SQL.Exec(`SELECT remove_first_unsettled, deleted_node_gpus FROM incidents LIMIT 0`); err != nil {
 			t.Fatalf("a store opened at the same time does not see the newest migration: %v", err)
 		}
 	}
@@ -123,10 +123,12 @@ func oneMigrationBehind(t *testing.T, s *Store) {
 		t.Fatal(err)
 	}
 	newest, _ := newestMigration(t)
-	if newest != 37 {
-		t.Fatalf("this test undoes migrations 35 to 37 by hand, but the newest is %d: undo that one too", newest)
+	if newest != 38 {
+		t.Fatalf("this test undoes migrations 35 to 38 by hand, but the newest is %d: undo that one too", newest)
 	}
 	for _, stmt := range []string{
+		`ALTER TABLE incidents DROP COLUMN deleted_node_gpus`,
+		`DELETE FROM schema_version WHERE version = 38`,
 		`ALTER TABLE incidents DROP COLUMN remove_first_unsettled`,
 		`DELETE FROM schema_version WHERE version = 37`,
 		`DROP TABLE pending_notices`,

@@ -459,8 +459,12 @@ func aggregateRecoverySubset(incidents []*types.Incident, inv reportInventory, r
 		// AWS Neuron devices is in the incident counts and in its own unit
 		// below, never in a GPU-hour.
 		gpus, assumed := 0, false
-		if coversGPU(inc, inv.nodes) {
-			gpus, assumed = affectedGPUCount(inc, inv.gpusPerNode)
+		node, counts := inv.nodes[inc.Target.Node], inv.gpusPerNode
+		if !matchesIncidentInventory(inc, node) {
+			node, counts = nil, nil
+		}
+		if coversGPU(inc, node) {
+			gpus, assumed = affectedGPUCount(inc, counts)
 		}
 		if assumed {
 			report.AssumedSingleGPU++
@@ -649,6 +653,9 @@ func affectedGPUCount(inc *types.Incident, gpusPerNode map[string]int) (gpus int
 	}
 	if inc.Target.IsDeviceScoped() {
 		return 1, false
+	}
+	if inc.DeletedNodeGPUs != nil {
+		return max(1, *inc.DeletedNodeGPUs), *inc.DeletedNodeGPUs == 0
 	}
 	if n := gpusPerNode[inc.Target.Node]; n > 0 {
 		return n, false

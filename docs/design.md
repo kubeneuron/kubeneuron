@@ -837,8 +837,15 @@ means the Node was registered again as another object and KubeNeuron did not
 remove it: the incident ends as `SUPERSEDED` with audit action
 `node-recreated-outside` and sends the closing notification. Without a pinned
 cloud identity, only a Node created after the incident opened counts as
-another object. An incident whose playbook has no cloud step does not end this
-way: each destructive node step it reaches is refused with "node identity
+another object. In `VERIFYING`, an incident that recorded its Node's UID,
+has no cloud work of its own on record and is neither a simulation nor a
+cloud interruption can end this way whatever its playbook: the controller
+reads the Node before it judges recurrence or recovery, and an agent
+registration or accelerator report with another UID is not evidence that the
+original node recovered. The cases in which verification waits instead are
+listed in [operations](operations.md). Before `VERIFYING`, an incident whose
+playbook has no cloud step does not end this way: each destructive node step
+it reaches is refused with "node identity
 changed since the incident opened", and the incident escalates as after a
 failed step, to `NEEDS_HUMAN` at the end of the ladder. This terminal
 state permits a new signal to open a fresh incident. Incomplete evidence and
@@ -1185,7 +1192,7 @@ SQLite (on a `ReadWriteOnce` claim) and PostgreSQL are both implemented and
 operator-accepted controller stores. PostgreSQL is the HA choice: the DSN
 comes from a mounted Secret, the controller Deployment is stateless, and the
 shared store tests run on both stores (see §2.5 for which tests run on
-SQLite only). Migration heads travel in lockstep (sqlite 0046 / postgres 0037, including whether an incident's remove-first replacement is left for an operator and its record names the node pool, the incident notices that wait for a notification channel, whether a kept successor is not settled yet, whether the notice of a kept successor waits for a notification channel, the indexes the retention pass deletes by, which notification channels accepted the approval request of the current round, the indexed remove-first delete intent, the observed deletion time of registered nodes, node inventory source, incident-linked training progress and checkpoint reports, the remove-first plan of an incident, the accelerator devices an incident covered when it opened, per-node repair ownership, and when a signal last joined an incident).
+SQLite only). Migration heads travel in lockstep (sqlite 0047 / postgres 0038, including the GPU count saved on an incident whose node is gone, whether an incident's remove-first replacement is left for an operator and its record names the node pool, the incident notices that wait for a notification channel, whether a kept successor is not settled yet, whether the notice of a kept successor waits for a notification channel, the indexes the retention pass deletes by, which notification channels accepted the approval request of the current round, the indexed remove-first delete intent, the observed deletion time of registered nodes, node inventory source, incident-linked training progress and checkpoint reports, the remove-first plan of an incident, the accelerator devices an incident covered when it opened, per-node repair ownership, and when a signal last joined an incident).
 
 The operator provisions a `ReadWriteOnce` claim for SQLite, defaulting to
 `5Gi`. Reconciliation preserves API-selected/bound fields, permits only

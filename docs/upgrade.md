@@ -56,11 +56,19 @@ The remaining instructions apply to installations running v1.0.0-rc.1 or later.
 This section covers what changed after v1.0.0-rc.3. From v1.0.0-rc.1 or
 v1.0.0-rc.2, also read the section for your release below.
 
-Two store migrations (up to SQLite 0046 and PostgreSQL 0037): one adds an
-empty table for incident notices that wait for a channel, the other adds a
+Three store migrations (up to SQLite 0047 and PostgreSQL 0038): one adds an
+empty table for incident notices that wait for a channel, another adds a
 column that marks an incident whose remove-first replacement is left for an
-operator and whose record names the node pool. No other table or column
-changes. As after every schema migration, an earlier controller refuses the
+operator and whose record names the node pool, and the third adds a column
+on incidents for a GPU count and fills it, for the records of nodes already
+marked as gone, on the incidents on those nodes that recorded no
+accelerators, no GPU UUID and no PCI address and no node UID other than the
+record's (see [data and privacy](data-and-privacy.md#deletion-and-access)).
+No other table or column changes. The migration deletes no node record. The
+record of a node marked as gone 30 days or longer before the upgrade can be
+deleted on the first complete read of the Node objects after it, under the
+rules on that page. As after every schema migration, an earlier controller
+refuses the
 migrated store, and the rollback is the restore of the snapshot taken before
 the upgrade. Incident notices that were waiting at the rollback are lost with
 the other rows written after that snapshot. Agents of v1.0.0-rc.3 have the same
