@@ -1117,8 +1117,8 @@ func TestAddFirstReleaseWaitsForARunningResize(t *testing.T) {
 	s = prepare(t, p, s, cloud.SuccessorRequested)
 	f.groups[0].target = 3
 	f.calls = nil
-	if err := p.ReleaseSuccessor(t.Context(), s); !errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 {
-		t.Fatalf("release = %v, calls %q; want needs-operator and no change", err, f.calls)
+	if err := p.ReleaseSuccessor(t.Context(), s); err == nil || errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 {
+		t.Fatalf("release = %v, calls %q; want retry and no change", err, f.calls)
 	}
 }
 

@@ -265,10 +265,11 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 	if err != nil {
 		return &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: err}
 	}
-	savedResize := s.State[stateOperation]
-	// A previous observation of a departing member can have saved an
-	// inferred resize. Do not exempt that resize if the member returns.
-	if s.State[stateLeaving] != "" {
+	recordedResize := s.State[stateOperation]
+	savedResize := recordedResize
+	// A previous observation of a departing or newly running member can
+	// have saved an inferred resize. Never exempt it on the next pass.
+	if s.State[stateLeaving] != "" || s.Phase == cloud.SuccessorCreated {
 		savedResize = ""
 	}
 	mine, err := p.ownResize(s, ops)
@@ -337,8 +338,11 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 		}
 		// Check before saving an inferred resize in SuccessorUnchecked.
 		// A time match alone must not exempt it on the next pass.
-		if p.resizeBlocksDelete(ops, pl.Name, savedResize) {
-			return fmt.Errorf("gcp: a node pool resize may still be in progress: %w", cloud.ErrNeedsOperator)
+		if !neverRan(m) {
+			savedResize = ""
+		}
+		if err := p.checkDeleteOperations(ops, pl.Name, savedResize); err != nil {
+			return err
 		}
 		if s.Phase != cloud.SuccessorCreated && !neverRan(m) {
 			s.Phase, s.ProviderID = cloud.SuccessorCreated, g.instance(m.Name).providerID()
@@ -359,8 +363,12 @@ func (p *Provider) ReleaseSuccessor(ctx context.Context, s cloud.Successor) erro
 			// The group and any saved name are all we have left.
 		case err != nil:
 			return fmt.Errorf("gcp: reading GKE operation %s: %w", mine, err)
+		case op.Name != mine || op.Type != opSetSize || !p.onPool(op, pl.Name):
+			return fmt.Errorf("gcp: could not confirm the saved resize: %w", cloud.ErrNeedsOperator)
+		case op.Status != opDone && recordedResize == "":
+			return fmt.Errorf("gcp: cannot confirm ownership of the running resize: %w", cloud.ErrNeedsOperator)
 		case op.Status != opDone:
-			return fmt.Errorf("gcp: GKE operation %s that grew node pool %s is not done, and no new member is listed yet: %w", mine, pl.Name, cloud.ErrNeedsOperator)
+			return p.checkDeleteOperations([]operation{op}, pl.Name, "")
 		}
 	}
 	if gr.TargetSize != size || int(gr.TargetSize) != len(members) {
@@ -457,15 +465,15 @@ func (p *Provider) ReplaceWithSuccessorIntents(ctx context.Context, s cloud.Succ
 	if err := replaceable(s, gr, members, old.name, succ.name); err != nil {
 		return fmt.Errorf("gcp: node pool %s, operation %s: %w: %w: %w: %w", pl.Name, s.Operation, err, cloud.ErrNeedsOperator, addfirst.ErrPoolNotAsPlanned, addfirst.ErrDeleteUnsent)
 	}
-	// A resize may already be underway without a change in the group's
-	// target or member list. Only a completed resize or one known to be
+	// A change may already be underway without a change in the group's
+	// target or member list. Only a completed operation or one known to be
 	// elsewhere is safe to ignore here.
 	ops, err := p.api.Operations(ctx)
 	if err != nil {
 		return &mutation.Failure{Reason: "gcp: listing GKE operations failed", Cause: errors.Join(cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent, err)}
 	}
-	if p.resizeBlocksDelete(ops, pl.Name, "") {
-		return fmt.Errorf("gcp: a node pool resize may still be in progress: %w: %w", cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent)
+	if err := p.checkDeleteOperations(ops, pl.Name, ""); err != nil {
+		return errors.Join(err, cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent)
 	}
 	err = p.api.DeleteInstances(ctx, g, []string{old.name}, requestID("replace", s.Operation, old.name))
 	intents.TellSent(err)
@@ -548,16 +556,31 @@ var errUndatedResize = errors.New("the resize has no start time")
 
 // Cleanup can cancel its own saved grow while GKE is still trying to
 // create the extra member. Removing the original has no such exception.
-func (p *Provider) resizeBlocksDelete(ops []operation, pool, savedGrow string) bool {
+func (p *Provider) checkDeleteOperations(ops []operation, pool, savedGrow string) error {
+	running := false
 	for _, op := range ops {
-		if op.Type != opSetSize || op.Status == opDone || p.elsewhere(op, pool) {
+		own := savedGrow != "" && op.Name == savedGrow
+		if own && (op.Type != opSetSize || !p.onPool(op, pool)) {
+			return fmt.Errorf("gcp: conflicting saved resize identity: %w", cloud.ErrNeedsOperator)
+		}
+		if op.Status == opDone || p.elsewhere(op, pool) {
 			continue
 		}
-		if savedGrow == "" || op.Name != savedGrow || !p.onPool(op, pool) {
-			return true
+		if op.Name == "" || op.Type == "" || op.Target == "" || op.Start.IsZero() || op.Start.After(p.now().Add(clockSkew)) {
+			return fmt.Errorf("gcp: incomplete or invalid GKE operation: %w", cloud.ErrNeedsOperator)
+		}
+		switch op.Status {
+		case "RUNNING", "PENDING", "ABORTING":
+			// Keep checking in case another reply requires an operator.
+			running = running || !own
+		default:
+			return fmt.Errorf("gcp: unknown GKE operation status: %w", cloud.ErrNeedsOperator)
 		}
 	}
-	return false
+	if running {
+		return errors.New("gcp: a GKE operation may still be changing the node pool")
+	}
+	return nil
 }
 
 // ownResize finds the resize this operation's request started: one the plan

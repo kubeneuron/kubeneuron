@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
@@ -109,16 +110,16 @@ func TestAddFirstResizeBeforeSuccessorDelete(t *testing.T) {
 					}
 					break
 				}
-				checkReleaseRefusal(t, f, err)
+				checkReleaseRefusal(t, f, err, tc.status == "" || tc.target == "")
 			}
 		})
 	}
 }
 
-func checkReleaseRefusal(t *testing.T, f *fakeGKE, err error) {
+func checkReleaseRefusal(t *testing.T, f *fakeGKE, err error, immediate bool) {
 	t.Helper()
-	if !errors.Is(err, cloud.ErrNeedsOperator) || errors.Is(err, addfirst.ErrDeleteUnsent) || len(f.calls) != 0 || f.groups[0].target != 4 {
-		t.Fatalf("release = %v, calls %q, target %d, want no delete and handover", err, f.calls, f.groups[0].target)
+	if err == nil || errors.Is(err, cloud.ErrNeedsOperator) != immediate || errors.Is(err, addfirst.ErrDeleteUnsent) || len(f.calls) != 0 || f.groups[0].target != 4 {
+		t.Fatalf("release = %v, calls %q, target %d, want no delete and immediate handover=%v", err, f.calls, f.groups[0].target, immediate)
 	}
 }
 
@@ -130,12 +131,12 @@ func TestAddFirstStockoutDuringAnotherResize(t *testing.T) {
 	f.calls = nil
 	f.ops[0].Status = "RUNNING"
 	f.addOp(opSetSize, "RUNNING", poolLink(testPool))
-	checkReleaseRefusal(t, f, p.ReleaseSuccessor(t.Context(), s))
+	checkReleaseRefusal(t, f, p.ReleaseSuccessor(t.Context(), s), false)
 	// Without a saved operation ID a single recent resize is not proof
 	// that it was ours. Do not exempt it on the strength of its time.
 	delete(s.State, stateOperation)
 	f.ops = f.ops[1:]
-	checkReleaseRefusal(t, f, testProvider(f).ReleaseSuccessor(t.Context(), s))
+	checkReleaseRefusal(t, f, testProvider(f).ReleaseSuccessor(t.Context(), s), false)
 }
 
 func TestAddFirstLeavingSuccessorDoesNotAuthorizeAnotherResize(t *testing.T) {
@@ -150,5 +151,35 @@ func TestAddFirstLeavingSuccessorDoesNotAuthorizeAnotherResize(t *testing.T) {
 		t.Fatalf("wanted a departing member with a recovered resize, got %v", err)
 	}
 	f.groups[0].members[3].Action = "NONE"
-	checkReleaseRefusal(t, f, testProvider(f).ReleaseSuccessor(t.Context(), leaving.Successor))
+	checkReleaseRefusal(t, f, testProvider(f).ReleaseSuccessor(t.Context(), leaving.Successor), false)
+}
+
+func TestAddFirstPoolOperationBeforeEitherDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		change    func(*fakeGKE)
+		immediate bool
+	}{
+		{"repair", func(f *fakeGKE) { f.addOp(opAutoRepair, "RUNNING", poolLink(testPool)+"/nodes/n") }, false},
+		{"upgrade", func(f *fakeGKE) { f.addOp("UPGRADE_NODES", "PENDING", poolLink(testPool)) }, false},
+		{"read failure", func(f *fakeGKE) { f.opsErr = errors.New("provider detail") }, false},
+		{"missing time", func(f *fakeGKE) { f.addOp(opAutoRepair, "RUNNING", poolLink(testPool)).Start = time.Time{} }, true},
+		{"future", func(f *fakeGKE) {
+			f.addOp(opAutoRepair, "RUNNING", poolLink(testPool)).Start = time.Now().Add(time.Hour)
+		}, true},
+		{"no name", func(f *fakeGKE) { f.addOp(opAutoRepair, "RUNNING", poolLink(testPool)).Name = "" }, true},
+		{"unknown after running", func(f *fakeGKE) {
+			f.addOp(opAutoRepair, "RUNNING", poolLink(testPool))
+			f.addOp("UPGRADE_NODES", "UNKNOWN", poolLink(testPool))
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeGKE(3)
+			s := created(t, testProvider(f))
+			f.calls = nil
+			tc.change(f)
+			checkResizeRefusal(t, f, testProvider(f).ReplaceWithSuccessor(t.Context(), s))
+			checkReleaseRefusal(t, f, testProvider(f).ReleaseSuccessor(t.Context(), s), tc.immediate)
+		})
+	}
 }
