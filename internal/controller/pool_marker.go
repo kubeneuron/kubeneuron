@@ -36,9 +36,12 @@ const (
 	replacingTagLeft = "replacing-tag-left"
 )
 
-// successorTagRemovedAction is the audit row of the incident whose
-// kubeneuron-successor tag the controller removed after the hand-over.
-const successorTagRemovedAction = "successor-tag-removed"
+// Distinguish a tag we cleared after hand-over from one already gone
+// at the provider's final check.
+const (
+	successorTagRemovedAction = "successor-tag-removed"
+	successorTagAbsentAction  = "successor-tag-absent"
+)
 
 // markerOwnerTTL bounds how long the incident found for a left tag is reused
 // before every record is read again.
@@ -225,8 +228,8 @@ func (c *Controller) markingOf(ctx context.Context, pin cloud.NodeIdentity, mark
 // successor in the pool and the pool Succeeded at the node count in the tag.
 // The provider closes the operation as at the end of its replacement, and
 // changes neither the pool's size nor its machines. The owner's audit trail
-// records the removal; its state and its record stay as they are. It reports
-// whether the tag was removed.
+// records whether this call removed the tag or found it absent. The incident
+// and operation stay as they are. Both outcomes let the pool check proceed.
 func (c *Controller) removeFinishedSuccessorTag(ctx context.Context, l *leftMarker) bool {
 	owner, m := l.owner, l.marker
 	if owner == nil || m.Successor == "" {
@@ -251,17 +254,20 @@ func (c *Controller) removeFinishedSuccessorTag(ctx context.Context, l *leftMark
 		}
 		return false
 	}
-	if !removed {
-		// The final read found no tag. There is no write to attribute to us.
-		return true
+	action := successorTagRemovedAction
+	result := fmt.Sprintf("the pool shows add-first operation %s finished (the old machine gone, the successor in the pool, and the pool back at the node count it had before it grew)", rec.Operation)
+	if removed {
+		result += ", so KubeNeuron removed its kubeneuron-successor tag"
+	} else {
+		action = successorTagAbsentAction
+		result += ", and the pool no longer carries the kubeneuron-successor tag. KubeNeuron did not remove it"
 	}
-	result := fmt.Sprintf("the pool shows add-first operation %s finished (the old machine gone, the successor in the pool, and the pool back at the node count it had before it grew), so KubeNeuron removed its kubeneuron-successor tag", rec.Operation)
 	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
 		IncidentID: owner.ID, Time: time.Now(), FromState: owner.State, ToState: owner.State,
-		Actor: "system", Action: successorTagRemovedAction, Result: result, DryRun: owner.DryRun,
+		Actor: "system", Action: action, Result: result, DryRun: owner.DryRun,
 		Params: map[string]string{"operation": rec.Operation, "pool": m.Pool},
 	}); err != nil {
-		c.log.Error("recording the removal of a successor tag failed", "incident", owner.ID, "operation", rec.Operation, "err", stepLogError(err))
+		c.log.Error("recording the successor tag check failed", "action", action, "incident", owner.ID, "operation", rec.Operation, "err", stepLogError(err))
 	}
 	return true
 }

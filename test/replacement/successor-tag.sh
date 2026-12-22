@@ -39,7 +39,7 @@ handed_over() {
 wait_until handed_over
 operation=$(jq -er '.incident.successor.operation' "$audit")
 handover="The replacement failed after the old machine of node $worker was deleted. The new node $successor was kept, and pool gpu has the planned number of nodes. Check that the new node is Ready, then run kubeneuronctl resolve $first --cloud-operation-settled --reason \"<what you found>\""
-jq -e --arg handover "$handover" '.incident.successor.reason==$handover and any(.audit[]; .to_state=="NEEDS_HUMAN") and all(.audit[]; .action!="successor-tag-removed")' "$audit" >/dev/null
+jq -e --arg handover "$handover" '.incident.successor.reason==$handover and any(.audit[]; .to_state=="NEEDS_HUMAN") and all(.audit[]; .action!="successor-tag-removed" and .action!="successor-tag-absent")' "$audit" >/dev/null
 gate_read pool.json >"$EVIDENCE_DIR/aks-pool-handed-over.json"
 failed=$(jq -er '.tag_updates_failed' "$EVIDENCE_DIR/aks-pool-handed-over.json")
 # The controller removes the tag when it next reads the pool's tags: the
@@ -48,7 +48,7 @@ failed=$(jq -er '.tag_updates_failed' "$EVIDENCE_DIR/aks-pool-handed-over.json")
 # pool reads them.
 tag_removed() {
   api "incidents/$first" >"$audit" &&
-    jq -e --arg operation "$operation" 'any(.audit[]; .action=="successor-tag-removed" and .params.pool=="gpu" and .params.operation==$operation)' "$audit" >/dev/null
+    jq -e --arg operation "$operation" 'any(.audit[]; .action=="successor-tag-removed" and .params.pool=="gpu" and .params.operation==$operation) and all(.audit[]; .action!="successor-tag-absent")' "$audit" >/dev/null
 }
 if [[ $TAG_SCENARIO == successor-tag-removed ]]; then
   # The updates work again, and no other replacement runs in the pool.
@@ -96,7 +96,7 @@ jq -sRe --arg id "$held_id" '[split("\n")[] | fromjson? | select(.msg=="incident
   length==1 and (first.message | contains("carries the kubeneuron-successor tag") and contains("This replacement continues once the tag is gone"))' "$EVIDENCE_DIR/tag-controller.log" >/dev/null
 pool_seen '.tags["kubeneuron-successor"]!=null and .tags_removed==0'
 left_tag=$(jq -er '.tags["kubeneuron-successor"]' "$EVIDENCE_DIR/aks-pool.json")
-api "incidents/$first" | jq -e '.incident.state=="NEEDS_HUMAN" and all(.audit[]; .action!="successor-tag-removed")' >/dev/null
+api "incidents/$first" | jq -e '.incident.state=="NEEDS_HUMAN" and all(.audit[]; .action!="successor-tag-removed" and .action!="successor-tag-absent")' >/dev/null
 # A person removes the tag, and the replacement goes on: its grow can tag the
 # pool again before the runner reads it.
 gate_set tags remove
@@ -114,4 +114,6 @@ delete_gone "$successor" "$successor_id" 'any(.audit[];.action=="successor-repla
 wait_until audit_matches 'any(.audit[];.action=="successor-replaced")'
 resolved "$final" successor
 pool_seen '.refused==0 and .tags_removed==1 and (.tags|has("kubeneuron-successor")|not)'
+# The final check can see the tag already gone if it races the manual clear.
+# Only a removal attributed to the controller would be wrong here.
 api "incidents/$first" | jq -e '.incident.state=="NEEDS_HUMAN" and all(.audit[]; .action!="successor-tag-removed")' >/dev/null

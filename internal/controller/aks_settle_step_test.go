@@ -152,6 +152,9 @@ func testAKSClose(t *testing.T, entry string, allowed bool) {
 		if c.removeFinishedSuccessorTag(ctx, &leftMarker{owner: inc, marker: m}) != allowed || (len(tagRemovals(t, st)) == 1) != allowed {
 			t.Fatal("incorrect tag removal")
 		}
+		if auditHas(trail(t, st, "old"), "successor-tag-absent", "") {
+			t.Fatal("tag removal or failed check reported as an absent tag")
+		}
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -172,7 +175,7 @@ func testAKSClose(t *testing.T, entry string, allowed bool) {
 	}
 }
 
-func TestAKSAlreadyClearedTagHasNoRemovalEntry(t *testing.T) {
+func TestAKSAlreadyClearedTagRecordsAbsence(t *testing.T) {
 	p := newSuccessorPlatform()
 	p.observe = func() (addfirst.Observation, error) { return addfirst.Settled, nil }
 	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
@@ -180,10 +183,22 @@ func TestAKSAlreadyClearedTagHasNoRemovalEntry(t *testing.T) {
 	m := leftTag(t, st, false, true)
 	recordDelete(t, st, func(*types.SuccessorRecord) {})
 	left := &leftMarker{owner: mustIncident(t, st, "old"), marker: m}
+	before := len(trail(t, st, "old"))
 	if !c.removeFinishedSuccessorTag(t.Context(), left) || p.finished != 1 {
 		t.Fatal("expected successful closure after a final check")
 	}
 	if entries := tagRemovals(t, st); len(entries) != 0 {
 		t.Fatalf("recorded removal of an absent tag: %v", entries)
+	}
+	entries := trail(t, st, "old")
+	if len(entries) != before+1 {
+		t.Fatalf("want one new entry for the absent tag%s", dump(entries))
+	}
+	e := entries[before]
+	want := "the pool shows add-first operation old-a1 finished (the old machine gone, the successor in the pool, and the pool back at the node count it had before it grew), and the pool no longer carries the kubeneuron-successor tag. KubeNeuron did not remove it"
+	if e.Action != "successor-tag-absent" || e.Result != want || e.Actor != "system" ||
+		e.FromState != types.StateNeedsHuman || e.ToState != types.StateNeedsHuman ||
+		e.Params["operation"] != "old-a1" || e.Params["pool"] != "train" {
+		t.Fatalf("unexpected absent tag entry: %+v", e)
 	}
 }

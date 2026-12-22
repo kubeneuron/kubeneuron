@@ -410,7 +410,7 @@ func TestTheTagOfAFinishedAddFirstIsRemoved(t *testing.T) {
 	}
 	removed := tagRemovals(t, st)
 	want := "the pool shows add-first operation old-a1 finished (the old machine gone, the successor in the pool, and the pool back at the node count it had before it grew), so KubeNeuron removed its kubeneuron-successor tag"
-	if len(removed) != 1 || removed[0].Result != want || removed[0].FromState != types.StateNeedsHuman || removed[0].ToState != types.StateNeedsHuman ||
+	if len(removed) != 1 || removed[0].Action != "successor-tag-removed" || removed[0].Result != want || removed[0].FromState != types.StateNeedsHuman || removed[0].ToState != types.StateNeedsHuman ||
 		removed[0].Params["operation"] != "old-a1" || removed[0].Params["pool"] != "train" {
 		t.Fatalf("want one removal on incident old: %q%s", want, dump(removed))
 	}
