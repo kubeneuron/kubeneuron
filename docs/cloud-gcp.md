@@ -493,16 +493,24 @@ size the pool has now. A refusal before the node is cordoned is in the
 `kubeneuronctl incidents show` and the panel display with the commands, and in
 the controller log; no notification is sent for it. Run the command you choose,
 and the next attempt can go on. When the pool changed after the cordon and the
-refusal comes at the replacement step, the step fails with
-`the node's pool cannot replace the node by removing it first`; the reason and
-the commands are then only in the controller log. KubeNeuron makes the same
-comparison again right before it deletes the instance, with the other reads
-described under [Before the delete is sent](#before-the-delete-is-sent). A pool
-in more than one zone that is below its count on record cannot be replaced by
-either order. In one zone, add-first still works on such a pool: it keeps the
-pool at the size it had and ends with the notice described below, with both
-commands. A pool that was under the cluster autoscaler and no longer is can
-have an old count on record, with the same results.
+refusal comes at the replacement step, the step fails with `the node's pool
+cannot replace the node by removing it first`. That is the result of the step,
+and the escalation message and the hand-over at the end of the ladder carry the
+same text. The step's detail in the incident's audit trail is `remove-first
+replacement is not available for this node:` followed by KubeNeuron's reason
+and, for a pool that is below its count on record or has none, the commands. No
+reason names an instance or an instance group. `kubeneuronctl incidents show
+<id> --details` shows the detail to a reader who may read audit details; see
+[Details in the audit trail](reference-api.md#details-in-the-audit-trail). The
+controller log has the reason too, and can name an instance or an instance
+group there. KubeNeuron makes the same comparison again right before it deletes
+the instance, with the other reads described under [Before the delete is
+sent](#before-the-delete-is-sent). A pool in more than one zone that is below
+its count on record cannot be replaced by either order. In one zone, add-first
+still works on such a pool: it keeps the pool at the size it had and ends with
+the notice described below, with both commands. A pool that was under the
+cluster autoscaler and no longer is can have an old count on record, with the
+same results.
 
 **Add-first on a fixed-size pool in one zone.** After the operation has ended,
 with the node replaced or with the new node withdrawn (also after a quota
@@ -609,14 +617,17 @@ What the read shows decides what follows:
   planned, the pool's zones changed or the pool is now under the cluster
   autoscaler, or the pool is below the count on record and no delete of this
   replacement was accepted yet: KubeNeuron sends no delete and hands the
-  replacement to an operator at once. The hand-over says
-  `KubeNeuron could not safely restore the size of pool <pool>.`, or that it
-  did not set the size back because the pool is now autoscaled or its zones
-  changed; it asks to check the original machine and the size of the pool (for
-  a pool that is now autoscaled, only the size of the pool) and gives the
-  settlement command. It does not say that the pool changed before the delete:
-  that reason, with the numbers, is in the controller log only, where it can
-  name an instance and an instance group.
+  replacement to an operator at once. The hand-over says `Pool <pool> changed
+  while the machine that KubeNeuron was replacing was still in it. KubeNeuron
+  sends no further request to delete that machine and does not change the size
+  of the pool.`, or, for a pool that is now autoscaled or whose zones changed,
+  that it did not set the size back for that reason; it asks to check the
+  original machine and the size of the pool (for a pool that is now autoscaled,
+  only the size of the pool) and gives the settlement command. An earlier
+  request of the same replacement to delete the machine may already have
+  reached Google Cloud. The hand-over names the node pool, no machine and no
+  instance group; the sizes that were read are in the controller log only,
+  where the line can name an instance and an instance group.
 - No zone lists fewer, but a zone is still changing, lists more machines than
   planned or lists another machine than a planned one, or another GKE operation
   runs on the pool: KubeNeuron sends no delete and reads the whole pool again
