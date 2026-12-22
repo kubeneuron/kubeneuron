@@ -154,6 +154,8 @@ func TestRepairOnANodeWithoutGPUResetResolves(t *testing.T) {
 	}{
 		{"inc-reset", verifiedWithoutResetDepth, []string{noPCIResetReason}, -10 * time.Second, types.StateResolved},
 		{"inc-no-client", verifiedWithoutResetNoClientDepth, []string{noPCIResetReason, types.ReasonDCGMNotAvailable}, -10 * time.Second, types.StateResolved},
+		{"inc-client-start-version", verifiedWithoutResetNotStartedDepth, []string{noPCIResetReason, types.ReasonDCGMVersionClientNotStarted}, -10 * time.Second, types.StateResolved},
+		{"inc-client-start-discovery", verifiedWithoutResetNotStartedDepth, []string{noPCIResetReason, types.ReasonDCGMDiscoveryClientNotStarted}, -10 * time.Second, types.StateResolved},
 		{"inc-dcgm", verifiedWithoutResetDCGMDepth, []string{noPCIResetReason, types.ReasonPrefixDCGMVersionProbe + "no host engine"}, -10 * time.Second, types.StateResolved},
 		{"inc-attestation", verifiedWithoutResetDCGMDepth, []string{noPCIResetReason, types.ReasonDCGMAttestationUnavailable}, -10 * time.Second, types.StateResolved},
 		{"inc-before", "", []string{noPCIResetReason}, -3 * time.Minute, types.StateVerifying},

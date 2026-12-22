@@ -1351,7 +1351,7 @@ func (c *Controller) verifyRecovery(ctx context.Context, inc *types.Incident) (b
 		return true, reason, map[string]string{"infrastructure_evidence": recycleInfrastructureEvidence}
 	}
 	if ok && (reason == verifiedWithoutResetDepth || reason == verifiedWithoutResetDCGMDepth ||
-		reason == verifiedWithoutResetNoClientDepth) {
+		reason == verifiedWithoutResetNoClientDepth || reason == verifiedWithoutResetNotStartedDepth) {
 		return true, reason, map[string]string{"verification_depth": reason}
 	}
 	return ok, reason, nil
