@@ -1245,6 +1245,21 @@ spec:
 POLICY
 }
 
+# kubectl wait can fail while a new CRD's conditions are still null.
+# This installer also runs on its own, without the helpers in hack/.
+wait_for_crd() {
+	local crd=$1 deadline=$((SECONDS + 60)) state remaining
+	while :; do
+		remaining=$((deadline - SECONDS))
+		((remaining > 0)) || die "timed out waiting for $crd to become Established"
+		state=$(kubectl get "$crd" --request-timeout="${remaining}s" \
+			-o 'go-template={{range .status.conditions}}{{if eq .type "Established"}}{{.status}}{{end}}{{end}}' 2>/dev/null) ||
+			die "could not read $crd while waiting for Established"
+		[[ $state == True ]] && return 0
+		sleep 1
+	done
+}
+
 say "installing CRDs and the operator"
 if [[ -n $MANIFEST ]]; then
 	apply_operator_manifest "$MANIFEST"
@@ -1263,7 +1278,7 @@ else
 fi
 kubectl get namespace "$NS" >/dev/null 2>&1 || kubectl create namespace "$NS" >/dev/null
 for crd in kubeneurons gpuplaybooks gpuremediationpolicies; do
-	kubectl wait --for=condition=Established "crd/$crd.kubeneuron.io" --timeout=60s >/dev/null
+	wait_for_crd "crd/$crd.kubeneuron.io"
 done
 
 # A re-run changes nothing an installation already has: its tokens (clients

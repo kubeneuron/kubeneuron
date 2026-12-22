@@ -20,6 +20,17 @@ spec() { sed -n '/^spec:/,$p' "${1:-/dev/stdin}" | cksum | cut -d' ' -f1; }
 case " $* " in
 " version -o json ")
 	printf '{\n"clientVersion":{"minor":"%s"},\n"serverVersion":{"minor":"%s"}\n}\n' "${CLIENT_MINOR:-33}" "${SERVER_MINOR:-33}" ;;
+" get crd/"*".kubeneuron.io "*)
+	echo "$2" >>"$T/crds"
+	case ${CRD_READ:-} in
+	denied) echo "raw API failure" >&2; exit 1 ;;
+	pending)
+		case $(wc -l <"$T/crds" | tr -d ' ') in
+		1) exit 0 ;;
+		2) echo False; exit 0 ;;
+		esac ;;
+	esac
+	echo True ;;
 " get --raw=/version ")
 	printf '{"gitVersion":"v1.%s.0%s"}\n' "${SERVER_MINOR:-33}" "${SERVER_SUFFIX:-}"
 	exit "${SERVER_VERSION_RC:-0}" ;;
@@ -64,7 +75,7 @@ chmod +x "$tmp/bin/kubectl"
 export T=$tmp
 
 upgrade() {
-	rm -f "$tmp/polls" "$tmp/rollouts" "$tmp/applied"
+	rm -f "$tmp/crds" "$tmp/polls" "$tmp/rollouts" "$tmp/applied"
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh >"$tmp/out" 2>&1
 }
 fail() { echo "$1" >&2; cat "$tmp/out" >&2; exit 1; }
@@ -86,8 +97,19 @@ check_unreadable_version() {
 SERVER_VERSION_RC=1 check_unreadable_version "failed request"
 SERVER_MINOR=unknown check_unreadable_version "malformed version"
 
+# A failed read stops the install instead of polling or echoing the API error.
+if CRD_READ=denied upgrade; then fail "accepted an unreadable CRD"; fi
+[[ $(cat "$tmp/crds") == crd/kubeneurons.kubeneuron.io ]] || fail "retried a failed CRD read"
+grep -Fq 'could not read crd/kubeneurons.kubeneuron.io while waiting for Established' "$tmp/out" || fail "missing CRD diagnostic"
+if grep -Fq 'raw API failure' "$tmp/out"; then fail "printed the API error"; fi
+
 # An older client and a vendor suffix do not prevent installation at the minimum.
-CLIENT_MINOR=28 SERVER_MINOR=29 SERVER_SUFFIX=-gke.100 upgrade || fail "refused a supported server with an old client"
+CRD_READ=pending CLIENT_MINOR=28 SERVER_MINOR=29 SERVER_SUFFIX=-gke.100 upgrade || fail "refused a supported server with an old client"
+[[ $(cat "$tmp/crds") == 'crd/kubeneurons.kubeneuron.io
+crd/kubeneurons.kubeneuron.io
+crd/kubeneurons.kubeneuron.io
+crd/gpuplaybooks.kubeneuron.io
+crd/gpuremediationpolicies.kubeneuron.io' ]] || fail "did not wait for each CRD to be established"
 [[ -e $tmp/applied ]] || fail "did not apply resources on a supported cluster"
 [[ $(cat "$tmp/polls") == 2 ]] || fail "Ready was taken from the replaced operator, after $(cat "$tmp/polls") read(s)"
 grep -Fq "KubeNeuron is Ready" "$tmp/out" || fail "no Ready after the new operator reported"

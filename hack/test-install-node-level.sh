@@ -15,6 +15,7 @@ mkdir "$tmp/bin"
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
 case " $* " in
+" get crd/"*".kubeneuron.io "*) echo True ;;
 *" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
 *" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${EXISTING:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
 *" get kubeneuron.kubeneuron.io/kubeneuron -o jsonpath={.metadata.labels.kubeneuron\.io/policy-pack} "*) echo cloud ;;

@@ -442,6 +442,7 @@ refused() {
 }
 case " $* " in
 " version ") ;;
+" get crd/"*".kubeneuron.io "*) echo True ;;
 " get --raw=/version ") printf '{"gitVersion":"%s"}\n' "${SERVER_VERSION:-v1.33.0}" ;;
 *" get crd kubeneurons.kubeneuron.io "*) echo kubeneurons.kubeneuron.io/v1 ;;
 *" get storageclass -o json "*) echo '{"metadata": {"annotations": {"storageclass.kubernetes.io/is-default-class": "true"}}}' ;;

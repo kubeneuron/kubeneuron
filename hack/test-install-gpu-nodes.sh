@@ -24,6 +24,7 @@ case " $* " in
 *" apply "*|*" create "*|*" replace "*|*" patch "*|*" annotate "*|*" label "*|*" delete "*) printf '%s\n' "${*//$'\n'/ }" >>"$T/writes" ;;
 esac
 case " $* " in
+" get crd/"*".kubeneuron.io "*) echo True ;;
 *" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
 # ALLOWED: spec.controller.allowGPUNodes of the installation kubeneuron, which
 # exists when it is set. LISTED: that of every installation, a line each, as

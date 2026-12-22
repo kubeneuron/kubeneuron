@@ -25,6 +25,7 @@ cat >"$tmp/bin/kubectl" <<'MOCK'
 # journal-dir label at the uninstall. EXISTING: the installation exists.
 echo "kubectl $*" >>"$T/calls"
 case " $* " in
+" get crd/"*".kubeneuron.io "*) echo True ;;
 *" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
 *" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${EXISTING:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
 *" get pvc kubeneuron-controller-state --ignore-not-found -o jsonpath={.metadata.uid}|{.metadata.annotations.kubeneuron\.io/retain-state-for}|"*)

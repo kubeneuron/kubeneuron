@@ -39,6 +39,7 @@ condition() { # $1 = type, $2 = component, $3 = what the operator calls it
 }
 modes=${MODES-Managed|Managed|Managed}
 case " $* " in
+" get crd/"*".kubeneuron.io "*) if [[ -z ${CRD_PENDING:-} ]]; then echo True; fi ;;
 *" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
 *" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${EXISTING:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
 *" get nodes -o name "*) echo node/a ;;
@@ -133,6 +134,11 @@ pod_limit='  "Too many pods" means that a node the scheduler considered has reac
 meaning="  Detection by the agents and recovery work without them. Until they run, the dashboards and metric alerts that need them are not available."
 # shellcheck disable=SC2016
 check_later='  To check them again later, run kubectl get kubeneuron kubeneuron -o jsonpath='\''{range .status.conditions[*]}{.type}{"="}{.status}{" "}{.reason}{"\n"}{end}'\'''
+
+# The CRD still has no conditions when its minute is up.
+if CRD_PENDING=1 install; then fail "continued without an established CRD"; fi
+grep -Fq 'timed out waiting for crd/kubeneurons.kubeneuron.io to become Established' "$tmp/out" || fail "missing CRD timeout"
+(( $(pauses) > 0 )) || fail "gave up at the first empty CRD read"
 
 # Everything runs: the summary says Ready, and nothing more is waited for.
 install || fail "the installation where everything runs failed"
