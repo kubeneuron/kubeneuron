@@ -928,6 +928,64 @@ func TestRemoveFirstHandoverThatCannotBeDroppedKeepsLaterNoticesWaiting(t *testi
 	}
 }
 
+// A settled hand-over is not dropped before its turn: while an earlier notice
+// of its incident waits, its row and its record stay as they are.
+func TestSettledRemoveFirstHandoverWaitsForItsTurn(t *testing.T) {
+	r, st, _, id := restoredHandover(t, 0)
+	row := waitingNotices(t, st)[0]
+	if err := st.DeletePendingNotice(t.Context(), row.ID); err != nil {
+		t.Fatal(err)
+	}
+	otherNotice(t, st, id, "earlier", 0)
+	if _, err := st.AddPendingNotice(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	inc := mustIncident(t, st, id)
+	inc.RemoveFirst.Outcome = types.RemoveFirstRestored
+	if err := st.UpdateIncident(t.Context(), inc); err != nil {
+		t.Fatal(err)
+	}
+	channel := &noticeChannel{refusing: true}
+	r.notifier = channel
+	r.sendIncidentNotices(t.Context(), st, id)
+	makeDue(r)
+	r.sweepPendingNotices(t.Context())
+	if left := waitingNotices(t, st); channel.count() != 2 || len(left) != 2 {
+		t.Fatalf("%d sends with %d waiting, want the earlier notice sent twice and both waiting", channel.count(), len(left))
+	}
+	noticeIs(t, st, id, types.SuccessorNoticePending)
+
+	channel.mu.Lock()
+	channel.refusing = false
+	channel.mu.Unlock()
+	makeDue(r)
+	r.sweepPendingNotices(t.Context())
+	if got, left := channel.got(), waitingNotices(t, st); len(got) != 1 || !strings.HasPrefix(got[0], string(notify.EventNeedsHuman)) || len(left) != 0 {
+		t.Fatalf("channel got %q with %d waiting, want only the earlier notice", got, len(left))
+	}
+	noticeIs(t, st, id, types.SuccessorNoticeDropped)
+}
+
+// An old hand-over whose incident is no longer stored is dropped too: there is
+// no record left to say so in.
+func TestExpiredRemoveFirstHandoverOfADeletedIncidentIsDropped(t *testing.T) {
+	const window = 100 * 24 * time.Hour
+	st := noticeStore(t)
+	channel := &noticeChannel{}
+	r := noticeController(st, channel, nil)
+	r.ConfigureStoreRetention(window, 0)
+	if _, err := st.AddPendingNotice(t.Context(), &store.PendingNotice{
+		Kind: string(notify.EventRemoveFirstHandover), IncidentID: "gone", Node: "node-a", State: types.StateResolved,
+		DedupKey: "gone/handover", Message: "left for an operator", CreatedAt: time.Now().Add(-window - time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.sweepPendingNotices(t.Context())
+	if left := waitingNotices(t, st); len(left) != 0 || channel.count() != 0 {
+		t.Fatalf("%d waiting after %d sends, want it dropped unsent", len(left), channel.count())
+	}
+}
+
 // An old notice of any kind that cannot be deleted keeps the incident's later
 // notices waiting too, on either path.
 func TestOldIncidentNoticeThatCannotBeDeletedKeepsLaterNoticesWaiting(t *testing.T) {
