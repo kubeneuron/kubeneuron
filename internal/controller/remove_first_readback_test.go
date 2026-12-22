@@ -219,6 +219,17 @@ func TestARemoveFirstReplaceWaitStoppedByTheControllerSaysSo(t *testing.T) {
 	}
 }
 
+// Azure also checks the pool after the confirmed removal.
+type settledAzureReadback struct {
+	*readbackPlatform
+	settles int
+}
+
+func (p *settledAzureReadback) SettlePinnedPool(context.Context, string, string, string, removefirst.Grow) (removefirst.SettleResult, error) {
+	p.settles++
+	return removefirst.SettleResult{Confirmed: true, Size: 2, Before: 2}, nil
+}
+
 // AWS supplies no pool to the delete callback. The controller reads it from
 // the pinned node's labels. Azure supplies the pool with the machine.
 func TestAPoolHeldAfterTheCordonRefusesTheDeleteIntent(t *testing.T) {
@@ -228,11 +239,14 @@ func TestAPoolHeldAfterTheCordonRefusesTheDeleteIntent(t *testing.T) {
 			c, st, p, id := readbackFixture(t, removefirst.Deleted)
 			next := mustIncident(t, st, id)
 			held := mustIncident(t, st, openOn(t, c, "n3"))
+			var azure *settledAzureReadback
 			if provider == "aws" {
 				p.poolFromNode = true
 				p.labels = map[string]string{"eks.amazonaws.com/nodegroup": "gpu"}
 			} else {
 				p.labels = map[string]string{"kubernetes.azure.com/agentpool": "gpu"}
+				azure = &settledAzureReadback{readbackPlatform: p}
+				c.platform = azure
 			}
 			for _, inc := range []*types.Incident{next, held} {
 				inc.CloudIdentity.ProviderID = provider + ":///zone/" + inc.CloudIdentity.InstanceID
@@ -269,11 +283,17 @@ func TestAPoolHeldAfterTheCordonRefusesTheDeleteIntent(t *testing.T) {
 			if reads, sent := p.counts(); reads+sent != 0 || mustIncident(t, st, id).RemoveFirst != nil || auditHas(trail(t, st, id), deleteIntentAction, "") {
 				t.Fatalf("refused intent: %d reads, %d deletes%s", reads, sent, dump(trail(t, st, id)))
 			}
+			if azure != nil && azure.settles != 0 {
+				t.Fatalf("before settlement: %d Azure pool checks, want 0", azure.settles)
+			}
 			if _, _, err := c.ResolveSettledCloudOperation(ctx, held.ID, "operator", "checked the pool", 0, "settle"); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := c.recycleNodeStep(ctx, next, true); err != nil {
 				t.Fatal(err)
+			}
+			if azure != nil && azure.settles != 1 {
+				t.Fatalf("after settlement: %d Azure pool checks, want 1", azure.settles)
 			}
 			if reads, sent := p.counts(); reads != 1 || sent != 1 {
 				t.Fatalf("after settlement: %d reads, %d deletes, want one of each", reads, sent)
