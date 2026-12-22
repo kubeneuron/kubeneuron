@@ -80,7 +80,7 @@ func (p *managedProvider) ReplaceWithSuccessorIntents(ctx context.Context, s clo
 		return err
 	}
 	if err := p.checkTerminationUpdates(ctx, s); err != nil {
-		return fmt.Errorf("%w: %w", addfirst.ErrDeleteUnsent, err)
+		return errors.Join(cloud.ErrNeedsOperator, addfirst.ErrDeleteUnsent, err)
 	}
 	err := terminatePinned(ctx, p.terminator, s.Instance)
 	intents.TellSent(err)
@@ -157,17 +157,28 @@ func (p *managedProvider) releaseCreatedSuccessor(ctx context.Context, s cloud.S
 // change within the repair observation window is not a running update.
 func (p *managedProvider) checkTerminationUpdates(ctx context.Context, s cloud.Successor) error {
 	ng, err := p.successorNodegroup(ctx, s)
-	if err == nil {
-		if ng.Status != et.NodegroupStatusActive {
-			return fmt.Errorf("%w: EKS nodegroup is not active", cloud.ErrNeedsOperator)
-		}
-		_, err = checkUpdateHistory(ctx, p.eks, p.updates, p.cluster, s.State["nodegroup"], time.Now())
-		var hold *cloud.RecoveryHold
-		if err == nil || (errors.As(err, &hold) && hold.Code == cloud.HoldRecentChange) {
+	if err != nil {
+		return &mutation.Failure{Reason: "aws: reading the EKS nodegroup before termination failed", Cause: err}
+	}
+	if ng.Status != et.NodegroupStatusActive && ng.Status != et.NodegroupStatusUpdating {
+		return fmt.Errorf("%w: EKS nodegroup is not active", cloud.ErrNeedsOperator)
+	}
+	_, err = checkUpdateHistory(ctx, p.eks, p.updates, p.cluster, s.State["nodegroup"], time.Now())
+	var hold *cloud.RecoveryHold
+	var read *readError
+	held := errors.As(err, &hold)
+	switch {
+	case err == nil || (held && hold.Code == cloud.HoldRecentChange):
+		if ng.Status == et.NodegroupStatusActive {
 			return nil
 		}
+		return errors.New("aws: the EKS nodegroup is updating")
+	case errors.As(err, &read), held && hold.Code == cloud.HoldUpdateRunning:
+		// Cleanup retries these. Replacement marks every refusal as unsent.
+	default:
+		err = errors.Join(cloud.ErrNeedsOperator, err)
 	}
-	return &mutation.Failure{Reason: "aws: could not confirm that no EKS update is running", Cause: errors.Join(cloud.ErrNeedsOperator, err)}
+	return &mutation.Failure{Reason: "aws: could not confirm that no EKS update is running", Cause: err}
 }
 
 func (p *managedProvider) confirmCreatedSuccessor(ctx context.Context, s cloud.Successor) error {

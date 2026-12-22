@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	sdk "github.com/aws/aws-sdk-go-v2/aws"
+	at "github.com/aws/aws-sdk-go-v2/service/autoscaling/types"
 	ct "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	et "github.com/aws/aws-sdk-go-v2/service/eks/types"
@@ -80,8 +82,18 @@ func TestReleaseDetachedSuccessor(t *testing.T) {
 
 type terminationHistory struct {
 	*successorLab
-	status  et.UpdateStatus
-	listErr error
+	status        et.UpdateStatus
+	listErr       error
+	invalidTime   bool
+	reads, failAt int
+}
+
+func (w *terminationHistory) DescribeNodegroup(ctx context.Context, in *eks.DescribeNodegroupInput, opts ...func(*eks.Options)) (*eks.DescribeNodegroupOutput, error) {
+	w.reads++
+	if w.failAt == w.reads {
+		return nil, errors.New("provider detail")
+	}
+	return w.successorLab.DescribeNodegroup(ctx, in, opts...)
 }
 
 func (w *terminationHistory) ListUpdates(context.Context, *eks.ListUpdatesInput, ...func(*eks.Options)) (*eks.ListUpdatesOutput, error) {
@@ -90,24 +102,31 @@ func (w *terminationHistory) ListUpdates(context.Context, *eks.ListUpdatesInput,
 
 func (w *terminationHistory) DescribeUpdate(ctx context.Context, in *eks.DescribeUpdateInput, opts ...func(*eks.Options)) (*eks.DescribeUpdateOutput, error) {
 	if sdk.ToString(in.UpdateId) == "update-2" {
-		return &eks.DescribeUpdateOutput{Update: &et.Update{Id: in.UpdateId, CreatedAt: sdk.Time(time.Now().Add(-time.Minute)), Type: et.UpdateTypeConfigUpdate, Status: w.status}}, nil
+		at := sdk.Time(time.Now().Add(-time.Minute))
+		if w.invalidTime {
+			at = nil
+		}
+		return &eks.DescribeUpdateOutput{Update: &et.Update{Id: in.UpdateId, CreatedAt: at, Type: et.UpdateTypeConfigUpdate, Status: w.status}}, nil
 	}
 	return w.scalingUpdateFixture.DescribeUpdate(ctx, in, opts...)
 }
 
 func TestEKSSuccessorChecksUpdatesBeforeTermination(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		group   et.NodegroupStatus
-		update  et.UpdateStatus
-		listErr error
-		allow   bool
+		name         string
+		group        et.NodegroupStatus
+		update       et.UpdateStatus
+		listErr      error
+		allow, retry bool
 	}{
-		{"running", et.NodegroupStatusActive, et.UpdateStatusInProgress, nil, false},
-		{"updating", et.NodegroupStatusUpdating, et.UpdateStatusSuccessful, nil, false},
-		{"unknown", et.NodegroupStatusActive, "", nil, false},
-		{"unreadable", et.NodegroupStatusActive, et.UpdateStatusSuccessful, errors.New("provider detail"), false},
-		{"complete", et.NodegroupStatusActive, et.UpdateStatusSuccessful, nil, true},
+		{"running", et.NodegroupStatusActive, et.UpdateStatusInProgress, nil, false, true},
+		{"updating", et.NodegroupStatusUpdating, et.UpdateStatusSuccessful, nil, false, true},
+		{"unknown", et.NodegroupStatusActive, "", nil, false, false},
+		{"unknown while updating", et.NodegroupStatusUpdating, "", nil, false, false},
+		{"invalid time", et.NodegroupStatusActive, et.UpdateStatusInProgress, nil, false, false},
+		{"final read", et.NodegroupStatusActive, et.UpdateStatusSuccessful, nil, false, true},
+		{"unreadable", et.NodegroupStatusActive, et.UpdateStatusSuccessful, errors.New("provider detail"), false, true},
+		{"complete", et.NodegroupStatusActive, et.UpdateStatusSuccessful, nil, true, false},
 	} {
 		for _, path := range []string{"replace", "release"} {
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
@@ -116,7 +135,10 @@ func TestEKSSuccessorChecksUpdatesBeforeTermination(t *testing.T) {
 				p := provider.(*managedProvider)
 				s := createdOnLab(t, p)
 				f.groupHistory.group.Status = tc.group
-				w := &terminationHistory{successorLab: f, status: tc.update, listErr: tc.listErr}
+				w := &terminationHistory{successorLab: f, status: tc.update, listErr: tc.listErr, invalidTime: tc.name == "invalid time"}
+				if tc.name == "final read" {
+					w.failAt = 3
+				}
 				p.eks = w
 				p.updater = w
 				var err error
@@ -130,7 +152,7 @@ func TestEKSSuccessorChecksUpdatesBeforeTermination(t *testing.T) {
 					if err != nil || f.calls != 1 {
 						t.Fatalf("terminate: %v, calls=%d", err, f.calls)
 					}
-				} else if f.calls != 0 || !errors.Is(err, cloud.ErrNeedsOperator) || errors.Is(err, addfirst.ErrDeleteUnsent) != (path == "replace") {
+				} else if err == nil || strings.Contains(err.Error(), "provider detail") || f.calls != 0 || errors.Is(err, cloud.ErrNeedsOperator) != (path == "replace" || !tc.retry) || errors.Is(err, addfirst.ErrDeleteUnsent) != (path == "replace") {
 					t.Fatalf("refusal: %v, calls=%d", err, f.calls)
 				}
 			})
@@ -154,5 +176,25 @@ func TestReleaseDetachedSuccessorWithOriginalID(t *testing.T) {
 	err := p.ReleaseSuccessor(t.Context(), s)
 	if !errors.Is(err, cloud.ErrNeedsOperator) || errors.Is(err, addfirst.ErrSuccessorRemains) || ec.describeCalls != 0 || ec.terminateCalls != 0 || f.calls != 0 {
 		t.Fatalf("release = %v, reads=%d EC2 writes=%d ASG writes=%d", err, ec.describeCalls, ec.terminateCalls, f.calls)
+	}
+}
+
+func TestReleaseSuccessorAfterLostTerminateResponse(t *testing.T) {
+	provider, sim := newSuccessorLab(t)
+	f := sim.(*successorLab)
+	p := provider.(*managedProvider)
+	s := createdOnLab(t, p)
+	g := &f.membershipFixture.group.AutoScalingGroups[0]
+	g.Instances[1].LifecycleState = at.LifecycleStateTerminating
+	g.DesiredCapacity = sdk.Int32(1)
+	ec := &fakeEC2{instanceID: "i-new", states: []ct.InstanceStateName{ct.InstanceStateNameShuttingDown}}
+	p.Recycler = NewWithAPI(ec)
+	err := p.ReleaseSuccessor(t.Context(), s)
+	if !errors.Is(err, cloud.ErrNeedsOperator) || f.calls != 0 {
+		t.Fatalf("release while terminating: %v, calls %d", err, f.calls)
+	}
+	g.Instances = g.Instances[:1]
+	if err := p.ReleaseSuccessor(t.Context(), s); err != nil || f.calls != 0 || ec.describeCalls != 1 {
+		t.Fatalf("after it left: %v calls=%d reads=%d", err, f.calls, ec.describeCalls)
 	}
 }

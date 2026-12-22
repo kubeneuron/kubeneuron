@@ -140,6 +140,9 @@ func checkUpdateHistory(ctx context.Context, client updateReader, cache *updateC
 			}
 			u = detail.Update
 		}
+		if u.CreatedAt == nil || u.CreatedAt.IsZero() || u.CreatedAt.After(now) {
+			return nil, errors.New("missing or invalid EKS update time")
+		}
 		switch u.Status {
 		case et.UpdateStatusSuccessful, et.UpdateStatusFailed, et.UpdateStatusCancelled:
 		case et.UpdateStatusInProgress:
@@ -148,9 +151,6 @@ func checkUpdateHistory(ctx context.Context, client updateReader, cache *updateC
 				Action: "KubeNeuron checks again every minute."}
 		default:
 			return nil, errors.New("EKS nodegroup update status is unknown")
-		}
-		if u.CreatedAt == nil || u.CreatedAt.IsZero() || u.CreatedAt.After(now) {
-			return nil, errors.New("missing or invalid EKS update time")
 		}
 		cache.put(cluster, group, u)
 		if now.Sub(*u.CreatedAt) < repairSettleWindow && !scalingOnly(u) && (recent == nil || u.CreatedAt.After(*recent.CreatedAt)) {
