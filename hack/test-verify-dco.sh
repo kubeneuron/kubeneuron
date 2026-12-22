@@ -9,6 +9,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fail() { echo "verify-dco test FAIL: $*" >&2; exit 1; }
 workflow=$(dirname "$script")/../.github/workflows/dco.yaml
+grep -Eq '^[[:space:]]+persist-credentials:[[:space:]]+false[[:space:]]*$' "$workflow" ||
+	fail "DCO checkout must disable credential persistence"
 # shellcheck disable=SC2016 # Match the literal workflow command.
 grep -Fq 'git show "$BASE_SHA:hack/verify-dco.sh" > "$RUNNER_TEMP/verify-dco.sh"' "$workflow" ||
 	fail "workflow must read the verifier from the base commit"
@@ -22,9 +24,20 @@ g commit -q --allow-empty -s -m "root"
 root=$(g rev-parse HEAD)
 (cd "$work" && bash "$script" "$root") | grep -q 'OK (0 commit' || fail "empty range rejected"
 ! (cd "$work" && bash "$script" missing-base) >/dev/null 2>&1 || fail "invalid range passes"
+# Skip the unsigned merge itself, but check the commits it brings in.
+g commit -q --allow-empty -s -m "signed change"
+signed=$(g rev-parse HEAD)
+g checkout -q --detach "$root"
+g merge -q --no-ff -m "merge signed change" "$signed"
+(cd "$work" && bash "$script" "$root") | grep -q 'OK (1 commit' || fail "expected only the signed change to be checked"
+g checkout -q --detach "$root"
 g commit -q --allow-empty -m "unsigned"
 ! (cd "$work" && bash "$script" "$root") >/dev/null 2>&1 || fail "an unsigned commit in the range passes"
 ! (cd "$work" && bash "$script" --root) >/dev/null 2>&1 || fail "an unsigned commit after the root passes"
+unsigned=$(g rev-parse HEAD)
+g checkout -q --detach "$signed"
+g merge -q --no-ff -m "merge unsigned change" "$unsigned"
+! (cd "$work" && bash "$script" "$root") >/dev/null 2>&1 || fail "an unsigned change brought in by a merge passes"
 git -C "$work" checkout -q --orphan unsigned-root
 g commit -q --allow-empty -m "unsigned root"
 ! (cd "$work" && bash "$script" --root) >/dev/null 2>&1 || fail "an unsigned root commit passes"
