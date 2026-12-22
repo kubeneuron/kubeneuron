@@ -120,10 +120,21 @@ func (p *Provider) SetRecordedSize(ctx context.Context, s cloud.Successor) (addf
 		return out, nil
 	}
 	if _, err := p.api.SetPoolSize(ctx, s.Pool, before); err != nil {
-		return out, &mutation.Failure{Reason: fmt.Sprintf("gcp: recording the size of node pool %s failed", s.Pool), Cause: err}
+		fail := &mutation.Failure{Reason: fmt.Sprintf("gcp: recording the size of node pool %s failed", s.Pool), Cause: err}
+		if notAccepted(err) {
+			return out, sizeRefusal{fail}
+		}
+		return out, fail
 	}
 	return out, nil
 }
+
+// sizeRefusal is a write that GKE did not accept. It reads as the failure,
+// and is addfirst.ErrSizeRefused as well.
+type sizeRefusal struct{ err error }
+
+func (r sizeRefusal) Error() string   { return r.err.Error() }
+func (r sizeRefusal) Unwrap() []error { return []error{addfirst.ErrSizeRefused, r.err} }
 
 // recordCommand is how a person has GKE record the size a pool has.
 func (p *Provider) recordCommand(pool string, size int32) string {

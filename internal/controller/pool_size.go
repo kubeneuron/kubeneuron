@@ -26,10 +26,13 @@ const (
 	// poolSizeDeadline is how long after the operation's end a pool that
 	// cannot be read, or keeps changing, is waited for.
 	poolSizeDeadline = time.Hour
-	// poolSizeResend is how long a write may take to show before it is sent
-	// again, and poolSizeSends how often it is sent.
-	poolSizeResend = time.Minute
-	poolSizeSends  = 3
+	// poolSizeShows is how long a write may take to show. It is not sent
+	// again: whether the cloud took it is then for a person to look at.
+	poolSizeShows = time.Minute
+	// poolSizeRetry is the time between a write that the cloud refused and
+	// the next one, and poolSizeRefusals how many it may refuse.
+	poolSizeRetry    = time.Minute
+	poolSizeRefusals = 3
 )
 
 const (
@@ -42,6 +45,10 @@ const (
 // poolSizeAutoscaledResult is the audit's word for a pool whose size nobody
 // needs to record.
 const poolSizeAutoscaledResult = "size not recorded: the pool is under the cluster autoscaler, which owns its size"
+
+// poolSizeStepTime is the least time a step needs left to move its own
+// follow-up on.
+const poolSizeStepTime = 30 * time.Second
 
 // errPoolSizeOpen is a pool whose recorded size is still being written after
 // an add-first replacement: a write that crossed another change of the pool's
@@ -138,14 +145,30 @@ func (c *Controller) advanceOwnPoolSize(ctx context.Context, inc *types.Incident
 	if inc.Successor == nil || !inc.Successor.PoolSize.Open() {
 		return
 	}
+	if end, ok := ctx.Deadline(); ok && time.Until(end) < poolSizeStepTime {
+		// A read the step has no time for tells nothing of the pool. The
+		// reconcile pass goes on once the step has ended.
+		return
+	}
 	if err := c.advancePoolSize(ctx, inc); err != nil {
-		c.logPoolSize(inc, err)
+		c.logPoolSize(ctx, inc, err)
 	}
 }
 
-func (c *Controller) logPoolSize(inc *types.Incident, err error) {
+// poolSizeCall bounds one call to the cloud to a third of the time ctx has
+// left: after the read and the write, each at its bound, what they tell, or
+// that nothing was sent, can still be saved.
+func poolSizeCall(ctx context.Context) (context.Context, context.CancelFunc) {
+	left := successorSweepTimeout
+	if end, ok := ctx.Deadline(); ok {
+		left = time.Until(end)
+	}
+	return context.WithTimeout(ctx, left/3)
+}
+
+func (c *Controller) logPoolSize(ctx context.Context, inc *types.Incident, err error) {
 	c.log.Warn("recording the size of a node pool after a replacement failed; retrying",
-		"incident", inc.ID, "operation", inc.Successor.Operation, "err", err, "cause", cloudDiagnosticCause(err))
+		"incident", inc.ID, "operation", inc.Successor.Operation, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 }
 
 // sweepPoolSizes moves every open follow-up on. Like sweepSuccessors it runs
@@ -160,7 +183,7 @@ func (c *Controller) sweepPoolSizes(ctx context.Context) {
 	}
 	waiting, err := c.store.ListIncidents(ctx, store.IncidentFilter{SuccessorNotice: true})
 	if err != nil {
-		c.log.Error("listing pool sizes to record failed", "err", err)
+		c.log.Error("listing pool sizes to record failed", "err", stepLogError(err))
 		return
 	}
 	for _, inc := range waiting {
@@ -171,7 +194,7 @@ func (c *Controller) sweepPoolSizes(ctx context.Context) {
 			ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 			defer cancel()
 			if err := c.advancePoolSize(ctx, inc); err != nil {
-				c.logPoolSize(inc, err)
+				c.logPoolSize(ctx, inc, err)
 			}
 		}()
 	}
@@ -231,18 +254,25 @@ func (c *Controller) advancePoolSize(ctx context.Context, inc *types.Incident) e
 	if busy, err := poolSizeBusy(ctx, c.store, inc); err != nil || busy {
 		return err
 	}
-	size, err := plat.ObserveRecordedSize(ctx, rec.Successor)
-	if err == nil && size.State == addfirst.SizeStale {
+	callCtx, cancel := poolSizeCall(ctx)
+	size, err := plat.ObserveRecordedSize(callCtx, rec.Successor)
+	cancel()
+	if err == nil && size.State == addfirst.SizeStale && rec.PoolSize.Sends == 0 {
 		return c.sendPoolSize(ctx, inc, plat, size)
 	}
 	return c.settlePoolSize(ctx, inc, size, err)
+}
+
+// poolSizeOverdue is that the follow-up was waited for long enough.
+func poolSizeOverdue(rec *types.SuccessorRecord) bool {
+	return rec.EndedAt != nil && time.Since(*rec.EndedAt) > poolSizeDeadline
 }
 
 // settlePoolSize ends the follow-up as a read of the pool (size and err)
 // that calls for no write tells, or leaves it open for a later one.
 func (c *Controller) settlePoolSize(ctx context.Context, inc *types.Incident, size addfirst.RecordedSize, err error) error {
 	rec := inc.Successor
-	overdue := rec.EndedAt != nil && time.Since(*rec.EndedAt) > poolSizeDeadline
+	overdue := poolSizeOverdue(rec)
 	sent := ""
 	if rec.PoolSize.Sends > 0 {
 		sent = "KubeNeuron sent GKE " + rec.PoolSize.Size + ", and "
@@ -253,7 +283,7 @@ func (c *Controller) settlePoolSize(ctx context.Context, inc *types.Incident, si
 		}
 		// The notice sends its reader to the log for the cloud's text.
 		c.log.Warn("reading the size of a node pool after a replacement failed", "incident", inc.ID, "operation", rec.Operation,
-			"err", err, "cause", cloudDiagnosticCause(err))
+			"step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 		return c.poolSizeNotSet(ctx, inc, size, sent+"the pool could not be read, more than an hour after the replacement ended"+cloudLogHint, true)
 	}
 	switch size.State {
@@ -290,6 +320,16 @@ func (c *Controller) settlePoolSize(ctx context.Context, inc *types.Incident, si
 			return err
 		}
 		return c.poolSizeNotSet(ctx, inc, size, sent+size.Why, false)
+	case addfirst.SizeStale:
+		// Only after a write: it has no effect that shows.
+		if at := rec.PoolSize.SentAt; !overdue && at != nil && time.Since(*at) < poolSizeShows {
+			return nil
+		}
+		shows := "GKE has " + size.Recorded + " on record"
+		if size.Recorded == "" {
+			shows = "GKE does not show the size on record"
+		}
+		return c.poolSizeNotSet(ctx, inc, size, sent+shows, size.Recorded == "")
 	}
 	if !overdue {
 		return nil
@@ -297,22 +337,23 @@ func (c *Controller) settlePoolSize(ctx context.Context, inc *types.Incident, si
 	return c.poolSizeNotSet(ctx, inc, size, sent+"the pool was still changing more than an hour after the replacement ended", true)
 }
 
-// sendPoolSize records a write and sends it.
+// sendPoolSize records a write and sends it. Only a write that the cloud
+// refused is followed by another one.
 func (c *Controller) sendPoolSize(ctx context.Context, inc *types.Incident, plat platform.PoolSizeRecorder, size addfirst.RecordedSize) error {
 	rec := inc.Successor
 	before := *rec.PoolSize.Clone()
 	next := *rec.PoolSize.Clone()
-	if next.SentAt != nil && time.Since(*next.SentAt) < poolSizeResend {
-		return nil
+	if poolSizeRefusedForGood(rec) {
+		return c.poolSizeRefused(ctx, inc, size)
 	}
-	if next.Sends >= poolSizeSends {
-		return c.poolSizeNotSet(ctx, inc, size, fmt.Sprintf("KubeNeuron sent it %d times and GKE did not take it%s", next.Sends, cloudLogHint), false)
+	if next.SentAt != nil && time.Since(*next.SentAt) < poolSizeRetry {
+		return nil
 	}
 	now := time.Now().UTC()
 	next.State, next.Size, next.SentAt = types.PoolSizeSending, size.Size, &now
 	next.Sends++
 	action := ""
-	if next.Sends == 1 {
+	if next.Refusals == 0 {
 		action = poolSizeIntentAction
 	}
 	if err := func() error {
@@ -335,7 +376,19 @@ func (c *Controller) sendPoolSize(ctx context.Context, inc *types.Incident, plat
 		}
 		return err
 	}
-	read, err := plat.SetRecordedSize(ctx, inc.Successor.Successor)
+	callCtx, cancel := poolSizeCall(ctx)
+	read, err := plat.SetRecordedSize(callCtx, inc.Successor.Successor)
+	cancel()
+	if errors.Is(err, addfirst.ErrSizeRefused) {
+		// The answer is that nothing was written, so nothing counts as sent.
+		// Logged before it is saved: the notice sends its reader there.
+		c.log.Warn("the cloud refused to record the size of a node pool", "incident", inc.ID, "operation", rec.Operation, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
+		before.Refusals, before.SentAt = before.Refusals+1, &now
+		if err := c.savePoolSize(ctx, inc, before, "", "", "", nil, nil); err != nil || !poolSizeRefusedForGood(inc.Successor) {
+			return err
+		}
+		return c.poolSizeRefused(ctx, inc, size)
+	}
 	if read.State == addfirst.SizeStale {
 		return err
 	}
@@ -350,6 +403,21 @@ func (c *Controller) sendPoolSize(ctx context.Context, inc *types.Incident, plat
 	return c.settlePoolSize(ctx, inc, read, err)
 }
 
+// poolSizeRefusedForGood is that no further write follows the refused ones.
+func poolSizeRefusedForGood(rec *types.SuccessorRecord) bool {
+	n := rec.PoolSize.Refusals
+	return n >= poolSizeRefusals || n > 0 && poolSizeOverdue(rec)
+}
+
+// poolSizeRefused ends a follow-up whose writes the cloud refused.
+func (c *Controller) poolSizeRefused(ctx context.Context, inc *types.Incident, size addfirst.RecordedSize) error {
+	why := "GKE refused it"
+	if n := inc.Successor.PoolSize.Refusals; n > 1 {
+		why = fmt.Sprintf("GKE refused it %d times", n)
+	}
+	return c.poolSizeNotSet(ctx, inc, size, why+cloudLogHint, false)
+}
+
 // errPoolSizeBusy is another replacement that began between the read of the
 // pool and the record of the write.
 var errPoolSizeBusy = errors.New("another replacement is changing the size of the node pool")
@@ -360,15 +428,16 @@ var errPoolSizeBusy = errors.New("another replacement is changing the size of th
 // known, so the command holds only for the size it names.
 func (c *Controller) poolSizeNotSet(ctx context.Context, inc *types.Incident, size addfirst.RecordedSize, why string, unread bool) error {
 	rec, none := inc.Successor, ""
-	return c.endPoolSize(ctx, inc, types.PoolSizeRecord{State: types.PoolSizeNotSet, Size: size.Size, Reason: why},
-		poolSizeNotice(inc, size, why, unread), poolSizeNotSetAction,
-		fmt.Sprintf("operation %s: the size of node pool %s %s: %s", rec.Operation, rec.Pool, poolSizeMissing(rec, unread), why), &none)
+	// A write that was sent and does not show may still have arrived.
+	unconfirmed := rec.PoolSize.Sends > 0 && (unread || size.State == addfirst.SizeStale)
+	return c.endPoolSize(ctx, inc, types.PoolSizeRecord{State: types.PoolSizeNotSet, Size: size.Size, Reason: why, Unconfirmed: unconfirmed},
+		poolSizeNotice(inc, size, why, unread, unconfirmed), poolSizeNotSetAction,
+		fmt.Sprintf("operation %s: the size of node pool %s %s: %s", rec.Operation, rec.Pool, poolSizeMissing(unconfirmed), why), &none)
 }
 
-// poolSizeMissing says what is wrong with the record of the pool's size. A
-// write that was sent and not read back may have arrived.
-func poolSizeMissing(rec *types.SuccessorRecord, unread bool) string {
-	if unread && rec.PoolSize.Sends > 0 {
+// poolSizeMissing says what is wrong with the record of the pool's size.
+func poolSizeMissing(unconfirmed bool) string {
+	if unconfirmed {
 		return "could not be confirmed with GKE"
 	}
 	return "was not recorded with GKE"
@@ -394,9 +463,9 @@ func poolSizeDone(rec *types.SuccessorRecord) string {
 	return "the replacement in node pool %s was withdrawn"
 }
 
-func poolSizeNotice(inc *types.Incident, size addfirst.RecordedSize, why string, unread bool) string {
+func poolSizeNotice(inc *types.Incident, size addfirst.RecordedSize, why string, unread, unconfirmed bool) string {
 	rec := inc.Successor
-	text := fmt.Sprintf("Incident %s: "+poolSizeDone(rec)+", but the pool's size %s: %s.", inc.ID, rec.Pool, poolSizeMissing(rec, unread), strings.TrimSuffix(why, ".")) +
+	text := fmt.Sprintf("Incident %s: "+poolSizeDone(rec)+", but the pool's size %s: %s.", inc.ID, rec.Pool, poolSizeMissing(unconfirmed), strings.TrimSuffix(why, ".")) +
 		" Until GKE has it on record, KubeNeuron may refuse to replace a node of this pool by removing it first."
 	switch {
 	case size.Command == "":
@@ -409,7 +478,8 @@ func poolSizeNotice(inc *types.Incident, size addfirst.RecordedSize, why string,
 
 func (c *Controller) endPoolSize(ctx context.Context, inc *types.Incident, end types.PoolSizeRecord, notice, action, result string, detail *string) error {
 	now := time.Now().UTC()
-	end.Sends, end.SentAt, end.EndedAt = inc.Successor.PoolSize.Sends, inc.Successor.PoolSize.SentAt, &now
+	last := inc.Successor.PoolSize
+	end.Sends, end.Refusals, end.SentAt, end.EndedAt = last.Sends, last.Refusals, last.SentAt, &now
 	return c.savePoolSize(ctx, inc, end, notice, action, result, detail, nil)
 }
 
@@ -417,7 +487,7 @@ func (c *Controller) endPoolSize(ctx context.Context, inc *types.Incident, end t
 // unless action is "", and keeps inc in step with what was written. check,
 // when not nil, may refuse it in the same transaction.
 func (c *Controller) savePoolSize(ctx context.Context, inc *types.Incident, next types.PoolSizeRecord, notice, action, result string, detail *string, check func(store.Tx) error) error {
-	operation, sends := inc.Successor.Operation, inc.Successor.PoolSize.Sends
+	operation, sends, refusals := inc.Successor.Operation, inc.Successor.PoolSize.Sends, inc.Successor.PoolSize.Refusals
 	now := time.Now().UTC()
 	var saved *types.Incident
 	var dropped []string
@@ -426,7 +496,7 @@ func (c *Controller) savePoolSize(ctx context.Context, inc *types.Incident, next
 		if err != nil {
 			return err
 		}
-		if s := fresh.Successor; s == nil || s.Operation != operation || !s.PoolSize.Open() || s.PoolSize.Sends != sends {
+		if s := fresh.Successor; s == nil || s.Operation != operation || !s.PoolSize.Open() || s.PoolSize.Sends != sends || s.PoolSize.Refusals != refusals {
 			return store.ErrConflict
 		}
 		if check != nil {
@@ -450,7 +520,7 @@ func (c *Controller) savePoolSize(ctx context.Context, inc *types.Incident, next
 		}
 		saved = fresh
 		for _, earlier := range dropped {
-			if err := tx.AppendAudit(ctx, noticeEntry(fresh, now, earlier, "successor-notice-dropped", "the pool's size was recorded since")); err != nil {
+			if err := tx.AppendAudit(ctx, noticeEntry(fresh, now, earlier, successorNoticeDroppedAction, "the pool's size was recorded since")); err != nil {
 				return err
 			}
 		}

@@ -78,12 +78,14 @@ type fakeGKE struct {
 	// loseDelete applies the next delete and fails its answer; slowDelete
 	// leaves the next one running (the member DELETING) and fails its answer.
 	// acceptDelete shrinks the group for the next delete but leaves the
-	// member listed as it was, and fails the answer; a resend of the same
-	// request ID finishes it. requestIDs are the deletes Compute Engine ran.
+	// member listed as it was, and fails the answer; finishDeletes, or a
+	// resend of the same request ID, finishes it. requestIDs are the deletes
+	// Compute Engine ran.
 	loseDelete, slowDelete, acceptDelete bool
 	// beforeDelete runs as a delete arrives, before deleteErr answers it.
 	beforeDelete func()
 	requestIDs   map[string]bool
+	accepted     []string
 	requests     int
 	// recorded is the node count of the pool's own GKE record. Only a resize
 	// through GKE sets it: a delete from the group leaves it as it was, as
@@ -300,6 +302,7 @@ func (f *fakeGKE) DeleteInstances(_ context.Context, ref groupRef, names []strin
 		}
 		if f.acceptDelete {
 			f.acceptDelete = false
+			f.accepted = append(f.accepted, n)
 			g.target--
 			return errors.New("context deadline exceeded")
 		}
@@ -324,11 +327,11 @@ func (f *fakeGKE) DeleteInstances(_ context.Context, ref groupRef, names []strin
 	return nil
 }
 
-// finishDeletes ends the deletes left running by slowDelete.
+// finishDeletes ends the deletes left running by slowDelete and acceptDelete.
 func (f *fakeGKE) finishDeletes() {
 	for _, g := range f.groups {
 		g.members = slices.DeleteFunc(g.members, func(m member) bool {
-			if m.Action == "DELETING" {
+			if m.Action == "DELETING" || slices.Contains(f.accepted, m.Name) {
 				f.deleted = append(f.deleted, m.Name)
 				return true
 			}

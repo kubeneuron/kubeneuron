@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -244,3 +247,47 @@ func TestAsyncDeadLettersAfterFinalAttempt(t *testing.T) {
 		t.Fatalf("backoff sleeps = %d, want %d", len(*slept), asyncMaxAttempts-1)
 	}
 }
+
+// Whether a queued event is still to be sent is asked right before each
+// attempt, so one dropped while it waits, or between two attempts, does not
+// go out. An event whose answer cannot be read is not sent on a guess.
+func TestAsyncDroppedEvent(t *testing.T) {
+	unread := errors.New("store unavailable")
+	for name, tc := range map[string]struct {
+		failures int
+		answers  []error // nil: still to be sent; errDropped: dropped
+		sends    int
+		reported bool
+		dead     bool
+	}{
+		"still to be sent":         {answers: []error{nil}, sends: 1, reported: true},
+		"dropped in the queue":     {answers: []error{errDropped}},
+		"dropped between attempts": {failures: 1, answers: []error{nil, errDropped}, sends: 1},
+		"read at the second try":   {answers: []error{unread, nil}, sends: 1, reported: true},
+		"never read":               {answers: []error{unread, unread, unread, unread}, dead: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inner := &flakyNotifier{failures: tc.failures}
+			a, _, _ := asyncWithRecordedSleep(inner)
+			asked, reported := 0, false
+			ev := testEvent()
+			ev.Delivered = func(string) { reported = true }
+			ev.Dropped = func(context.Context) (bool, error) {
+				err := tc.answers[asked]
+				asked++
+				if errors.Is(err, errDropped) {
+					return true, nil
+				}
+				return false, err
+			}
+			before := testutil.ToFloat64(metrics.NotificationsDropped.WithLabelValues("dead_letter"))
+			a.deliver(t.Context(), asyncItem{event: &ev})
+			dead := testutil.ToFloat64(metrics.NotificationsDropped.WithLabelValues("dead_letter")) > before
+			if inner.count() != tc.sends || asked != len(tc.answers) || reported != tc.reported || dead != tc.dead {
+				t.Fatalf("%d sends, asked %d times, reported %v, dead letter %v", inner.count(), asked, reported, dead)
+			}
+		})
+	}
+}
+
+var errDropped = errors.New("dropped")

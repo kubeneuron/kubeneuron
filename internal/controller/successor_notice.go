@@ -29,6 +29,10 @@ type successorNotices struct {
 	slots map[noticeKey]*noticeSlot
 }
 
+// successorNoticeDroppedAction is the audit row of a notice that is not to be
+// sent any more; one that is queued is checked against it.
+const successorNoticeDroppedAction = "successor-notice-dropped"
+
 // noticeKey is one notice: an incident can have one of its last operation and
 // ones of the operations before, each with its own pauses.
 type noticeKey struct{ incident, operation string }
@@ -133,7 +137,8 @@ func earlierNotices(old *types.SuccessorRecord, operation string) []types.Earlie
 	if old.Operation != operation && old.NoticePending() && old.PoolSize.NotSet() {
 		out = append(out, types.EarlierNotice{
 			Operation: old.Operation, Pool: old.Pool,
-			Notice: old.Notice + " KubeNeuron started another replacement for this incident after this message was written, so check the pool's size before you act on it.",
+			// First, before the commands: a channel cuts a long message at its end.
+			Notice: "KubeNeuron started another replacement for this incident after this message was written, so check the pool's size before you act on it. " + old.Notice,
 		})
 	}
 	return out
@@ -194,7 +199,7 @@ func (c *Controller) sendSuccessorNotice(ctx context.Context, inc *types.Inciden
 	} else if s.Outcome != types.SuccessorHandedOver {
 		// An operator settled the operation before any channel took the
 		// notice: they know of the machine.
-		return c.endSuccessorNotice(ctx, inc.ID, s.Operation, types.SuccessorNoticeDropped, "successor-notice-dropped", "the operation was settled first")
+		return c.endSuccessorNotice(ctx, inc.ID, s.Operation, types.SuccessorNoticeDropped, successorNoticeDroppedAction, "the operation was settled first")
 	}
 	return c.sendOperationNotice(ctx, inc, kind, s.Operation, s.Notice, func(ctx context.Context, state, action, result string) error {
 		return c.endSuccessorNotice(ctx, inc.ID, s.Operation, state, action, result)
@@ -224,6 +229,7 @@ func (c *Controller) sendOperationNotice(ctx context.Context, inc *types.Inciden
 	var once sync.Once
 	return notify.NotifyReported(ctx, c.notifier, notify.NotifyEvent{
 		Kind: kind, Incident: inc, Message: message,
+		Dropped: func(ctx context.Context) (bool, error) { return c.noticeDropped(ctx, id, operation) },
 		Delivered: func(channel string) {
 			once.Do(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -236,6 +242,18 @@ func (c *Controller) sendOperationNotice(ctx context.Context, inc *types.Inciden
 			})
 		},
 	})
+}
+
+// noticeDropped reports whether operation's notice was dropped since it was
+// queued. That another channel took it is no reason to keep it from this one.
+func (c *Controller) noticeDropped(ctx context.Context, id, operation string) (bool, error) {
+	rows, err := c.store.AuditTrail(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(rows, func(e *types.AuditEntry) bool {
+		return e.Action == successorNoticeDroppedAction && e.Params["operation"] == operation
+	}), nil
 }
 
 // endSuccessorNotice records that operation's notice is no longer waiting.

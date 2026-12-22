@@ -610,13 +610,18 @@ type PoolSizeRecord struct {
 	State string `json:"state"`
 	// Size is the size to be on record, in words.
 	Size string `json:"size,omitempty"`
-	// Sends counts the writes, each recorded here before it is sent, the
-	// last one at SentAt.
-	Sends  int        `json:"sends,omitempty"`
-	SentAt *time.Time `json:"sent_at,omitempty"`
+	// Sends counts the writes the cloud may have taken, each recorded here
+	// before it is sent, and Refusals the ones it answered that it did not
+	// take. The last of either was at SentAt.
+	Sends    int        `json:"sends,omitempty"`
+	Refusals int        `json:"refusals,omitempty"`
+	SentAt   *time.Time `json:"sent_at,omitempty"`
 	// Reason is why the size was not recorded.
-	Reason  string     `json:"reason,omitempty"`
-	EndedAt *time.Time `json:"ended_at,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// Unconfirmed is that a write was sent and the cloud's record does not
+	// show it: the size may be on record.
+	Unconfirmed bool       `json:"unconfirmed,omitempty"`
+	EndedAt     *time.Time `json:"ended_at,omitempty"`
 }
 
 // States of PoolSizeRecord.

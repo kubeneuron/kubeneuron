@@ -4,6 +4,7 @@ package addfirst
 
 import (
 	"context"
+	"errors"
 
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -53,6 +54,9 @@ type RecordedSize struct {
 	Command string
 }
 
+// ErrSizeRefused is a write of the recorded size that the cloud refused.
+var ErrSizeRefused = errors.New("the cloud refused the write")
+
 // SizeRecorder is implemented by a cloud.SuccessorProvider whose cloud keeps
 // a pool size of its own, which growing the pool raises and deleting one of
 // its machines does not lower. Once an operation has ended, the caller has
@@ -64,6 +68,8 @@ type SizeRecorder interface {
 	ObserveRecordedSize(ctx context.Context, s cloud.Successor) (RecordedSize, error)
 	// SetRecordedSize reads again right before the write and sends it only
 	// when the state is still SizeStale. It returns the state it read: with
-	// any other one, or none, nothing was sent.
+	// any other one, or none, nothing was sent. A write the cloud answered
+	// that it did not take is ErrSizeRefused; any other error leaves open
+	// whether it arrived.
 	SetRecordedSize(ctx context.Context, s cloud.Successor) (RecordedSize, error)
 }

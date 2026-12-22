@@ -70,6 +70,7 @@ func TestSuccessorPoolSizeLine(t *testing.T) {
 		"it was":           {&PoolSizeRecord{State: PoolSizeUnchanged, Size: "4 nodes per zone"}, ""},
 		"autoscaled":       {&PoolSizeRecord{State: PoolSizeAutoscaled}, "not recorded: the pool is under the cluster autoscaler, which owns its size"},
 		"not recorded":     {&PoolSizeRecord{State: PoolSizeNotSet, Reason: "the zones changed"}, "not recorded with GKE: the zones changed"},
+		"not confirmed":    {&PoolSizeRecord{State: PoolSizeNotSet, Unconfirmed: true, Reason: "KubeNeuron sent it"}, "could not be confirmed with GKE: KubeNeuron sent it"},
 	} {
 		rec := SuccessorRecord{Successor: cloud.Successor{Operation: "op-1", Pool: "gpu"}, Outcome: SuccessorReplaced, PoolSize: tc.size}
 		got := ""

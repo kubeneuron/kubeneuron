@@ -83,6 +83,10 @@ type NotifyEvent struct {
 	// Delivered, when set, is called with a channel's name once that channel
 	// has accepted the event, as ApprovalContext.Delivered is for a request.
 	Delivered func(channel string) `json:"-"`
+	// Dropped, when set, reports whether the event is not to be sent any
+	// more. A queue asks right before each attempt, and an error counts as a
+	// failed attempt. A send that is on its way is not taken back.
+	Dropped func(ctx context.Context) (bool, error) `json:"-"`
 }
 
 // Notifier delivers notifications and approval requests.

@@ -301,19 +301,27 @@ func (p *Provider) ContinueRemoveFirst(ctx context.Context, plan cloud.RemoveFir
 	case present && plan.Phase == cloud.RemoveFirstResizing:
 		return plan, refuse("instance %s is back in node pool %s", old.name, pl.Name)
 	case present:
-		// The zone at one below is the plan's own delete, accepted and not
-		// yet shown on the member: resent, it is the same delete.
+		// The zone at one below can be the plan's own delete, accepted and not
+		// yet shown on the member, or a change by someone else.
 		for i, n := range sizes {
 			if n != int32(before) && (i != zone || n != int32(before)-1) {
 				return plan, refuse("node pool %s changed before the delete (zones at %s, planned %d each)", pl.Name, joinSizes(sizes), before)
 			}
 		}
+		// Nothing tells whose change it is, so no delete is sent into a zone
+		// that is at one below: an accepted one goes on without it, and any
+		// other would take a second machine. While every member is still
+		// listed this waits for the group to show which one goes.
+		if sizes[zone] != int32(before) {
+			if int64(len(members)) < before {
+				return plan, refuse("node pool %s changed before the delete (zones at %s, planned %d each, and %s has %d members with instance %s still there)", pl.Name, joinSizes(sizes), before, g.name, len(members), old.name)
+			}
+			return plan, nil
+		}
 		// With every zone at its size no delete of the plan was accepted, and
 		// the pool can have become a short one since the plan.
-		if sizes[zone] == int32(before) {
-			if p.belowRecorded(pl, int32(before)) != nil {
-				return plan, refuse("node pool %s changed before the delete (zones at %d each, %d on record with GKE)", pl.Name, before, pl.InitialNodeCount)
-			}
+		if p.belowRecorded(pl, int32(before)) != nil {
+			return plan, refuse("node pool %s changed before the delete (zones at %d each, %d on record with GKE)", pl.Name, before, pl.InitialNodeCount)
 		}
 		// A delete resent after a lost answer has the same request ID, so
 		// Compute Engine runs it once.

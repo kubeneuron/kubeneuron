@@ -72,6 +72,8 @@ func (p *PoolSizeRecord) text() string {
 		return "recorded with GKE: " + p.Size
 	case p.State == PoolSizeAutoscaled:
 		return "not recorded: the pool is under the cluster autoscaler, which owns its size"
+	case p.State == PoolSizeNotSet && p.Unconfirmed:
+		return "could not be confirmed with GKE: " + p.Reason
 	case p.State == PoolSizeNotSet:
 		return "not recorded with GKE: " + p.Reason
 	}

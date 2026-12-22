@@ -106,7 +106,19 @@ func (a *Async) deliver(ctx context.Context, item asyncItem) {
 		if item.event != nil {
 			ev := *item.event
 			ev.Delivered = nil // reported below, once, after the attempt that succeeded
-			err = a.inner.Notify(sendCtx, ev)
+			ev.Dropped = nil
+			dropped := false
+			if item.event.Dropped != nil {
+				dropped, err = item.event.Dropped(sendCtx)
+			}
+			if dropped {
+				cancel()
+				a.log.Info("queued notification dropped before it was sent", "channel", a.ChannelName(), "kind", ev.Kind, "incident", incidentID(ev.Incident))
+				return
+			}
+			if item.event.Dropped == nil || err == nil {
+				err = a.inner.Notify(sendCtx, ev)
+			}
 		} else if item.incident != nil {
 			ac := item.incident.context
 			ac.Delivered = nil // reported below, once, after the attempt that succeeded

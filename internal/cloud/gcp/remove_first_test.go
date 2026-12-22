@@ -338,8 +338,8 @@ func TestRemoveFirstRefusesAPoolChangedBeforeTheDelete(t *testing.T) {
 }
 
 // A delete Compute Engine accepted, whose member is still listed as it was,
-// is the plan's own: it is resent with the same request ID, not handed to an
-// operator, and the pool is set back once.
+// is waited for, by the next controller too: it is not sent again, not handed
+// to an operator, and the pool is set back once.
 func TestRemoveFirstAcceptedDeleteNotShownYet(t *testing.T) {
 	f := newFakeGKE(3)
 	plan := step(t, f, planRemoveFirst(t, f), cloud.RemoveFirstDeleting)
@@ -348,11 +348,41 @@ func TestRemoveFirstAcceptedDeleteNotShownYet(t *testing.T) {
 	if err == nil || errors.Is(err, cloud.ErrNeedsOperator) || f.groups[0].target != 2 {
 		t.Fatalf("accepted delete: %+v, %v, target %d", next, err, f.groups[0].target)
 	}
-	next = step(t, f, next, cloud.RemoveFirstDeleting)
+	next = step(t, f, step(t, f, next, cloud.RemoveFirstDeleting), cloud.RemoveFirstDeleting)
+	if len(f.calls) != 1 || f.groups[0].target != 2 {
+		t.Fatalf("while the delete runs: calls %q target %d", f.calls, f.groups[0].target)
+	}
+	f.finishDeletes()
 	next = resize(t, f, next)
 	step(t, f, next, cloud.RemoveFirstDone)
-	if f.groups[0].target != 3 || strings.Count(strings.Join(f.calls, "\n"), "setSize") != 1 {
+	if f.groups[0].target != 3 || !slices.Equal(f.calls, []string{"delete " + testZone + " " + testName(testZone, 1), "setSize gpu 3"}) {
 		t.Fatalf("calls %q target %d", f.calls, f.groups[0].target)
+	}
+}
+
+// A zone at one below without a delete of the plan is somebody else's change.
+// Nothing is deleted there: while every member is still listed the plan
+// waits, and once another one has gone, before this delete or by the resize,
+// an operator gets it. The pool never loses two nodes.
+func TestRemoveFirstSendsNoDeleteIntoAShortZone(t *testing.T) {
+	for name, zones := range map[string][]string{"one zone": {testZone}, "two zones": {testZone, "us-central1-b"}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGKE(3, zones...)
+			deleting := step(t, f, planRemoveFirst(t, f), cloud.RemoveFirstDeleting)
+			g := f.groups[0]
+			g.target = 2
+			next := step(t, f, deleting, cloud.RemoveFirstDeleting)
+			if len(f.calls) != 0 {
+				t.Fatalf("a delete into a zone that is one short: %q", f.calls)
+			}
+			g.members = g.members[:2]
+			p, plan := restarted(t, f, next)
+			next, err := p.ContinueRemoveFirst(t.Context(), plan)
+			if !errors.Is(err, cloud.ErrNeedsOperator) || !strings.Contains(err.Error(), "2 members with instance "+testName(testZone, 1)+" still there") ||
+				next.Phase != cloud.RemoveFirstDeleting || len(f.calls) != 0 || g.target != 2 {
+				t.Fatalf("%q, %v, calls %q, target %d, want a hand-over and no delete", next.Phase, err, f.calls, g.target)
+			}
+		})
 	}
 }
 
@@ -610,8 +640,7 @@ func TestCheckReplacePermissionOfAShortPool(t *testing.T) {
 
 // A pool can become a short one after the plan and before the delete, when
 // someone resizes it through GKE and its group back: nothing is deleted then.
-// A delete that was accepted is resent whatever the record says since, as the
-// same request.
+// A delete that was accepted is waited for whatever the record says since.
 func TestRemoveFirstRefusesAPoolBelowItsRecordAtTheDelete(t *testing.T) {
 	for name, recorded := range map[string]int32{"a larger size on record": 4, "no size on record": 0} {
 		t.Run(name, func(t *testing.T) {
@@ -624,8 +653,8 @@ func TestRemoveFirstRefusesAPoolBelowItsRecordAtTheDelete(t *testing.T) {
 				t.Fatalf("continued to %q, %v, calls %q, want a hand-over and no delete", next.Phase, err, f.calls)
 			}
 			f.groups[0].target = 2
-			if _, err := p.ContinueRemoveFirst(t.Context(), plan); err != nil || len(f.calls) != 1 || !strings.HasPrefix(f.calls[0], "delete") {
-				t.Fatalf("resent after an accepted delete: %v, calls %q", err, f.calls)
+			if next, err := p.ContinueRemoveFirst(t.Context(), plan); err != nil || next.Phase != cloud.RemoveFirstDeleting || len(f.calls) != 0 {
+				t.Fatalf("after an accepted delete: %q, %v, calls %q, want a wait", next.Phase, err, f.calls)
 			}
 		})
 	}

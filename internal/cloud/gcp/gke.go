@@ -393,11 +393,17 @@ func (r refusal) Unwrap() []error { return []error{removefirst.ErrRefused, r.err
 // other than a timeout, so nothing it asked for will happen. Any other error,
 // a 5xx, a timeout or a lost connection, leaves open whether it was accepted.
 func refused(err error) error {
-	var ge *googleapi.Error
-	if errors.As(err, &ge) && ge.Code >= 400 && ge.Code < 500 && ge.Code != http.StatusRequestTimeout {
+	if notAccepted(err) {
 		return refusal{err}
 	}
 	return err
+}
+
+// notAccepted reports whether err is a cloud's answer that it refused the
+// request; see refused.
+func notAccepted(err error) bool {
+	var ge *googleapi.Error
+	return errors.As(err, &ge) && ge.Code >= 400 && ge.Code < 500 && ge.Code != http.StatusRequestTimeout
 }
 
 func (a *sdkAPI) Permissions(ctx context.Context, permissions []string) ([]string, error) {

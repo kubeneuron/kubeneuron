@@ -3,12 +3,18 @@
 package gcp
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
 
+	"google.golang.org/api/googleapi"
+
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -219,6 +225,33 @@ func TestRecordedSizeErrors(t *testing.T) {
 	}
 	if _, err := p.ObserveRecordedSize(t.Context(), newOperation()); err == nil {
 		t.Fatal("an operation without a plan was observed")
+	}
+}
+
+// Only GKE's own refusal says that a write did not arrive. An error of its
+// server, a timeout and a lost connection leave it open.
+func TestRecordedSizeRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err     error
+		refused bool
+	}{
+		"forbidden":          {&googleapi.Error{Code: 403}, true},
+		"bad request":        {&googleapi.Error{Code: 400}, true},
+		"too many requests":  {fmt.Errorf("wrapped: %w", &googleapi.Error{Code: 429}), true},
+		"request timeout":    {&googleapi.Error{Code: 408}, false},
+		"server error":       {&googleapi.Error{Code: 503}, false},
+		"no answer":          {context.DeadlineExceeded, false},
+		"connection is lost": {io.ErrUnexpectedEOF, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p, s := replaced(t)
+			f.setSizeErr = tc.err
+			_, err := p.SetRecordedSize(t.Context(), s)
+			var fail *mutation.Failure
+			if errors.Is(err, addfirst.ErrSizeRefused) != tc.refused || !errors.Is(err, tc.err) || !errors.As(err, &fail) || err.Error() != "gcp: recording the size of node pool gpu failed" {
+				t.Fatalf("set = %v, want refused %v", err, tc.refused)
+			}
+		})
 	}
 }
 
