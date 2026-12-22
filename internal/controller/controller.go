@@ -562,6 +562,8 @@ func (c *Controller) Run(ctx context.Context) error {
 }
 
 func (c *Controller) reconcileNodeHolds(ctx context.Context) (bool, bool) {
+	// Snapshot the counts before the platform can take its node snapshot.
+	pending := c.failedReleases.pendingHolds()
 	if snapshots, ok := c.platform.(interface {
 		WithJanitorNodeSnapshot(context.Context) (context.Context, error)
 	}); ok {
@@ -578,7 +580,7 @@ func (c *Controller) reconcileNodeHolds(ctx context.Context) (bool, bool) {
 	}); ok {
 		recorded = snapshot.SnapshotDegradedOwners(ctx)
 	}
-	if !c.reconcileCordonedNodes(ctx) {
+	if !c.reconcileListedCordons(ctx, pending) {
 		return false, false
 	}
 	return true, c.reconcileTaintSnapshot(ctx, recorded)

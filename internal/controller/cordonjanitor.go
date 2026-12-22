@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -87,7 +88,7 @@ func incidentFromCordonReason(reason string) (string, bool) {
 	return reason[open+1 : close], true
 }
 
-// reconcileCordonedNodes clears cordons left behind by playbooks that finished,
+// reconcileListedCordons clears cordons left behind by playbooks that finished,
 // and surfaces the ones a human still owns.
 //
 // A node cordoned by a remediation that then died is invisible: nothing is
@@ -104,7 +105,7 @@ func incidentFromCordonReason(reason string) (string, bool) {
 //
 // It reports false when it could not list the cordoned nodes, so store
 // retention does not take that pass as having seen them.
-func (c *Controller) reconcileCordonedNodes(ctx context.Context) bool {
+func (c *Controller) reconcileListedCordons(ctx context.Context, pending map[releaseHold]*holdFailures) bool {
 	janitor, ok := c.platform.(platform.CordonJanitor)
 	if !ok {
 		return true
@@ -117,11 +118,13 @@ func (c *Controller) reconcileCordonedNodes(ctx context.Context) bool {
 	var ids []string
 	for _, node := range nodes {
 		for _, owner := range node.Holds() {
+			delete(pending, releaseHold{node.Name, owner})
 			if o, ok := cordonOwnerOf(owner); ok && (o.kind == ownerIncident || o.kind == ownerLegacy) {
 				ids = append(ids, o.incident)
 			}
 		}
 	}
+	c.failedReleases.forgetMissingHolds(pending)
 	slices.Sort(ids)
 	active := make(map[string]bool)
 	for batch := range slices.Chunk(slices.Compact(ids), 256) {
@@ -548,9 +551,8 @@ const (
 // node a human uncordoned: the node is in service, but KubeNeuron's records and
 // its Karpenter pin stay, and the next pass tries again.
 //
-// Only a refusal counts, as for an abandoned remediation's hold: after
-// abandonedReleaseNoticeAfter refused passes in a row an operator is told,
-// once per controller start or change of leader.
+// Only refusals count here. After abandonedReleaseNoticeAfter refusals
+// the operator is notified once per controller start or change of leader.
 func (c *Controller) droppingHoldsFailed(ctx context.Context, node string, ended []string, err error) {
 	c.janitorRecordFailed("removing ended holds from a node a human uncordoned failed, will retry",
 		node, strings.Join(ended, ","), err)
@@ -814,7 +816,7 @@ func (c *Controller) uncordonAbandoned(ctx context.Context, node platform.Cordon
 			c.abandonedReleaseFailed(ctx, node.Name, owner, inc, err)
 			return
 		}
-		c.failedReleases.reset(node.Name, owner)
+		c.failedReleases.released(node.Name, owner)
 		if !released {
 			// Either the hold was already gone (a replaced cordon, or a release
 			// that has since landed) or other remediations still hold this node.
@@ -829,68 +831,79 @@ func (c *Controller) uncordonAbandoned(ctx context.Context, node platform.Cordon
 	}
 }
 
-// abandonedReleaseNoticeAfter is how many janitor passes in a row the
-// Kubernetes API must refuse the release of a resolved incident's hold before
-// an operator is told. One refused pass can be a node that kept moving under
-// the release; three in a row, about half a minute, are a node that stays out
-// of service.
+// abandonedReleaseNoticeAfter is the number of counted failures of the
+// same hold before the janitor tells an operator.
 const abandonedReleaseNoticeAfter = 3
 
 // uncordonFailedAction is the audit action of a resolved incident whose
 // cordon the janitor could not release.
 const uncordonFailedAction = "uncordon-failed"
 
-// abandonedReleaseFailed handles a pass that could not release a finished
-// remediation's hold: the node stays cordoned and the next pass tries again.
+// Count every error from ReleaseCordonOwners, including a failed read
+// and a write whose answer never arrived. A successful call resets the
+// count even when another owner keeps the node. The first attempt can
+// be made at hand-over, before the janitor's next pass.
 //
-// The API server's answer can be an admission policy's own message, so it is
-// logged once per hold and goes nowhere else. Only a refusal counts
-// (platform.ErrNodeChangeRefused): a failed read, a timeout or a server error
-// says nothing about the write, so it neither counts nor starts the count
-// again. Once the Kubernetes API has refused the release of a resolved
-// incident's hold abandonedReleaseNoticeAfter passes in a row, the incident's
-// trail records it once and an operator is told, again after a controller
-// restart or a change of leader, like a stuck cordon. The answer of the refusal that sends the
-// notice is logged with it, as the last answer the notice points at. The notice
-// is a node_kept one: a needs_human
-// notice of a closed incident would open its PagerDuty alert again, and
-// nothing would resolve it.
+// Keep the error in the log. A node_kept notice can be sent again after a
+// restart or a change of leader. Using needs_human for a resolved incident
+// would reopen its PagerDuty alert without anything to resolve it.
 func (c *Controller) abandonedReleaseFailed(ctx context.Context, node, owner string, inc *types.Incident, err error) {
 	if c.logOnce.first("abandoned-release/" + node + "/" + owner) {
 		c.log.Warn("releasing an abandoned remediation's hold on a node failed, will retry",
 			"node", node, "incident", inc.ID, "err", err)
 	}
 	if owner == successorReleaseOwner(inc.ID) && inc.Successor != nil && inc.Successor.Outcome == types.SuccessorHandedOver {
-		if errors.Is(err, platform.ErrNodeChangeRefused) && c.failedReleases.add(node, owner) >= abandonedReleaseNoticeAfter {
-			c.reportSuccessorKept(ctx, inc, successorHoldRefused{node: node, err: err}, err)
+		if c.failedReleases.failedHold(node, owner) >= abandonedReleaseNoticeAfter {
+			c.reportSuccessorKept(ctx, inc, node, false, err)
 		}
 		return
 	}
-	if inc.State != types.StateResolved || !errors.Is(err, platform.ErrNodeChangeRefused) ||
-		c.failedReleases.add(node, owner) < abandonedReleaseNoticeAfter {
+	if inc.State != types.StateResolved || c.failedReleases.failedHold(node, owner) < abandonedReleaseNoticeAfter {
 		return
 	}
 	key := uncordonFailedAction + "/" + node
 	if !c.markCordonReported(key, inc.ID) {
 		return
 	}
-	if err := c.recordUncordonFailed(ctx, node, inc); err != nil {
+	refused := errors.Is(err, platform.ErrNodeChangeRefused)
+	if err := c.recordUncordonFailed(ctx, node, inc, refused); err != nil {
 		c.log.Warn("recording a node that could not be uncordoned failed, will retry",
 			"node", node, "incident", inc.ID, "err", err)
 		c.forgetCordonReported(key, inc.ID)
 		return
 	}
-	c.log.Warn("node left cordoned by a resolved incident", "node", node, "incident", inc.ID, "err", err)
+	// An operator can settle the incident while this same replacement
+	// hold is still failing. Record the failure on the resolved incident,
+	// but share the notice with the release attempts before settlement.
+	successor := owner == successorReleaseOwner(inc.ID)
+	if successor && !c.markCordonReported(successorReleaseKeptAction+"/"+node, inc.ID) {
+		return
+	}
+	line, message := unconfirmedReleaseLog, unconfirmedReleaseMessage(node, inc.ID)
+	if refused {
+		line, message = "node left cordoned by a resolved incident", uncordonFailedMessage(node, inc.ID)
+	}
+	c.log.Warn(line, "node", node, "incident", inc.ID, "err", err)
 	if c.notifier == nil {
 		return
 	}
 	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: node, IncidentID: inc.ID,
-		Message: uncordonFailedMessage(node, inc.ID),
+		Message: message,
 	}); err != nil {
 		c.log.Warn("reporting a node that could not be uncordoned failed", "node", node, "incident", inc.ID, "err", err)
+		if successor {
+			c.forgetCordonReported(successorReleaseKeptAction+"/"+node, inc.ID)
+		}
 		c.forgetCordonReported(key, inc.ID)
 	}
+}
+
+const unconfirmedReleaseLog = "could not confirm the release of a hold on a node"
+
+func unconfirmedReleaseMessage(node, incidentID string) string {
+	return fmt.Sprintf("KubeNeuron could not confirm the release of its hold on node %s for incident %s. "+
+		"The node can still be cordoned. Check the controller log and which holds remain before you uncordon it.", node, incidentID)
 }
 
 // uncordonFailedMessage is the notice of a resolved incident's cordon that the
@@ -908,7 +921,7 @@ func uncordonFailedMessage(node, incidentID string) string {
 
 // recordUncordonFailed adds the uncordon-failed entry for node to the trail of
 // inc, unless the trail has it already.
-func (c *Controller) recordUncordonFailed(ctx context.Context, node string, inc *types.Incident) error {
+func (c *Controller) recordUncordonFailed(ctx context.Context, node string, inc *types.Incident, refused bool) error {
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
 		return err
@@ -918,23 +931,74 @@ func (c *Controller) recordUncordonFailed(ctx context.Context, node string, inc 
 			return nil
 		}
 	}
+	result := "KubeNeuron could not confirm the release of its hold on node " + node +
+		" after the incident closed. The node can still be cordoned."
+	if refused {
+		result = "node " + node + " could not be uncordoned after the incident closed and stays cordoned; " +
+			"KubeNeuron tries again on every pass"
+	}
 	return c.store.AppendAudit(ctx, &types.AuditEntry{
 		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
 		Actor: "system", Action: uncordonFailedAction, Params: map[string]string{"node": node},
-		Result: "node " + node + " could not be uncordoned after the incident closed and stays cordoned; " +
-			"KubeNeuron tries again on every pass",
+		Result: result,
 		DryRun: inc.DryRun,
 	})
 }
 
-// failedReleases counts, per node and hold, the janitor passes in a row in
-// which the Kubernetes API refused the release of a finished remediation's
-// hold. Its keys hold node
-// names, so it is bounded like logOnce: at capacity every count starts again,
-// which only delays a notice.
+// The janitor counts each abandoned hold until release or disappearance
+// from a successful listing. Sharing the fixed-size table with other
+// failures can erase every count on every pass through a large fleet.
 type failedReleases struct {
-	mu sync.Mutex
-	n  map[string]int
+	mu    sync.Mutex
+	n     map[string]int
+	holds map[releaseHold]*holdFailures
+}
+
+type releaseHold struct{ node, owner string }
+
+type holdFailures struct{ count int }
+
+func (f *failedReleases) failedHold(node, owner string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.holds == nil {
+		f.holds = make(map[releaseHold]*holdFailures)
+	}
+	key := releaseHold{node, owner}
+	next := &holdFailures{count: 1}
+	if prev := f.holds[key]; prev != nil {
+		next.count += prev.count
+	}
+	f.holds[key] = next
+	return next.count
+}
+
+func (f *failedReleases) released(node, owner string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.holds, releaseHold{node, owner})
+}
+
+// Take a snapshot before listing. A release at hand-over can fail while
+// the list is in flight. Each failure replaces its entry so even a new
+// count of one for the same key survives an older listing.
+func (f *failedReleases) pendingHolds() map[releaseHold]*holdFailures {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.holds)
+}
+
+func (f *failedReleases) forgetMissingHolds(missing map[releaseHold]*holdFailures) {
+	if len(missing) == 0 {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for key, last := range missing {
+		if f.holds[key] == last {
+			delete(f.holds, key)
+		}
+	}
 }
 
 const failedReleasesCapacity = 4096

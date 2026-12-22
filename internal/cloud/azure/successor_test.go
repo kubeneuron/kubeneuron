@@ -271,6 +271,12 @@ func TestAddFirstReleaseDeletesOnlyTheSuccessor(t *testing.T) {
 		p := testProvider(f)
 		s := prepare(t, p, prepare(t, p, prepare(t, p, newOperation(), cloud.SuccessorPlanned), cloud.SuccessorRequested), cloud.SuccessorCreated)
 		f.calls = nil
+		readErr := errors.New("machine list unavailable")
+		f.onMachines = func() error { return readErr }
+		if err := p.ReleaseSuccessor(t.Context(), s); !errors.Is(err, readErr) || errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 || f.count != 4 {
+			t.Fatalf("failed list: err=%v calls=%q count=%d, want retry without deletion", err, f.calls, f.count)
+		}
+		f.onMachines = nil
 		if err := p.ReleaseSuccessor(t.Context(), s); err != nil {
 			t.Fatal(err)
 		}

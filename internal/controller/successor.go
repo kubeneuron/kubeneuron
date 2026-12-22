@@ -590,16 +590,19 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident, st
 				if err := c.releaseSuccessor(ctx, inc, why); err != nil {
 					return fmt.Errorf("add-first replacement: %s; removing the successor failed and is retried: %w", why, err)
 				}
-				return fmt.Errorf("add-first replacement: %s; %s was not cordoned or drained (%s)", why, inc.Target.Node, inc.Successor.Reason)
+			default:
+				// Without a live read of the original node, removing the
+				// successor could leave the pool short.
+				if err = c.successorCleanupFailed(ctx, inc, "", err); err != nil {
+					c.log.Warn("add-first replacement: reading whether the node to replace exists failed; retrying",
+						"incident", inc.ID, "step", step, "operation", rec.Operation, "err", stepLogError(err))
+					if !c.pause(ctx) {
+						return fmt.Errorf("add-first replacement: waiting for the successor: %w", ctx.Err())
+					}
+					continue
+				}
 			}
-			// Whether the node is still there is unknown, so nothing is
-			// removed on this pass; the node is read again.
-			c.log.Warn("add-first replacement: reading whether the node to replace exists failed; retrying",
-				"incident", inc.ID, "step", step, "operation", rec.Operation, "err", stepLogError(err))
-			if !c.pause(ctx) {
-				return fmt.Errorf("add-first replacement: waiting for the successor: %w", ctx.Err())
-			}
-			continue
+			return fmt.Errorf("add-first replacement: %s; %s was not cordoned or drained (%s)", why, inc.Target.Node, inc.Successor.Reason)
 		}
 		if err := c.advanceSuccessor(ctx, inc, plat, pin, rec, step); err != nil {
 			if successorStops(ctx, err) {
@@ -995,9 +998,9 @@ func providerOf(inc *types.Incident) string {
 
 // releaseSuccessor removes the successor of an abandoned replacement. A
 // created successor is cordoned first and removed only if no workload other
-// than DaemonSet and mirror pods runs on it; otherwise it is returned to
-// service and left for an operator. Work that landed on it is never evicted
-// to clean up. An error leaves the operation open, to be retried.
+// than DaemonSet and mirror pods runs on it. If it has other work, try
+// to release our hold and leave the node for an operator. Cleanup never
+// evicts that work.
 func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, why string) error {
 	rec := inc.Successor.Clone()
 	if !rec.Open() {
@@ -1046,6 +1049,10 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 		}
 		if node.Found {
 			if err := c.platform.CordonForOwner(ctx, node.Name, owner, "kubeneuron: removing an unused replacement"); err != nil {
+				var read *platform.CordonReadError
+				if errors.As(err, &read) {
+					return c.successorCleanupFailed(ctx, inc, "", err)
+				}
 				return successorHoldFailed(node.Name, true, err)
 			}
 			cordoned = node.Name
@@ -1054,11 +1061,8 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 				return c.successorCleanupFailed(ctx, inc, cordoned, err)
 			}
 			if busy := runningWork(workloads); busy != "" {
-				if _, _, err := c.platform.ReleaseCordonOwners(ctx, node.Name, []string{owner}); err != nil {
-					return successorHoldFailed(node.Name, false, err)
-				}
 				what := fmt.Sprintf("Replacement node %s in pool %s is running %s, so KubeNeuron did not remove it. Pool %s may now have one node more than planned, and that node is billed.", node.Name, rec.Pool, busy, rec.Pool)
-				return c.handOverSuccessorCleanup(ctx, inc, handover{What: what, Check: busySuccessorCheck, Command: settlementCommand(inc.ID)})
+				return c.handOverAfterSuccessorHold(ctx, inc, cordoned, handover{What: what, Check: busySuccessorCheck, Command: settlementCommand(inc.ID)})
 			}
 		}
 	}
@@ -1129,33 +1133,62 @@ func sameSuccessor(a, b cloud.Successor) bool {
 	return a.Operation == b.Operation && a.Instance == b.Instance && a.Pool == b.Pool
 }
 
-// successorCleanupFailed returns err, which is tried again on the next pass,
-// and records when the cleanup first failed. On GKE an operator gets the
-// cleanup once it has been failing for removeFirstDeadline, a hold on the
-// cordoned node released first: until then a cloud API that does not answer
-// for a while calls nobody.
+// successorCleanupFailed saves the first retryable failure across restarts.
+// Only another failure at or after the limit hands the cleanup to an
+// operator. A successful retry can finish even after the limit.
 func (c *Controller) successorCleanupFailed(ctx context.Context, inc *types.Incident, cordoned string, err error) error {
-	if !onComputeEngine(inc) || errors.Is(ctx.Err(), context.Canceled) {
+	if errors.Is(ctx.Err(), context.Canceled) {
 		return err
 	}
 	// The read that failed may have used up the pass's time.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), successorSweepTimeout)
 	defer cancel()
+	if !successorCleanupOverdue(inc.Successor) {
+		return c.saveSuccessorRetry(ctx, inc, err)
+	}
+	c.warnSuccessor(ctx, inc, "removing an abandoned successor kept failing; an operator gets it", err)
+	h := unconfirmedSuccessorHandover(inc.Target.Node, inc.Successor.Pool, inc.ID)
+	var leaving *addfirst.SuccessorLeaving
+	if errors.As(err, &leaving) {
+		h = remainingSuccessorHandover(inc.Target.Node, inc.Successor.Pool, inc.ID)
+	}
+	return c.handOverAfterSuccessorHold(ctx, inc, cordoned, h)
+}
+
+func successorCleanupOverdue(rec *types.SuccessorRecord) bool {
+	return rec.CleanupFailedAt != nil && time.Since(*rec.CleanupFailedAt) >= removeFirstDeadline
+}
+
+const successorReleaseReadWarning = "KubeNeuron could not read the replacement Node to release its hold. The Node can still be cordoned. Check which holds remain before you uncordon it."
+
+// A read before releasing our hold can use up the same hour. Do not try
+// the release again here. Once the operation ends the janitor can retry.
+func (c *Controller) handOverAfterSuccessorHold(ctx context.Context, inc *types.Incident, node string, h handover) error {
+	if node == "" {
+		return c.handOverSuccessorCleanup(ctx, inc, h)
+	}
+	_, _, err := c.platform.ReleaseCordonOwners(ctx, node, []string{successorReleaseOwner(inc.ID)})
+	if err == nil {
+		return c.handOverSuccessorCleanup(ctx, inc, h)
+	}
+	var read *platform.CordonReadError
+	if !errors.As(err, &read) || errors.Is(ctx.Err(), context.Canceled) {
+		return successorHoldFailed(node, false, err)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), successorSweepTimeout)
+	defer cancel()
+	if !successorCleanupOverdue(inc.Successor) {
+		return c.saveSuccessorRetry(ctx, inc, err)
+	}
+	c.warnSuccessor(ctx, inc, "reading the replacement node before releasing its hold failed", err)
+	h.What += " " + successorReleaseReadWarning
+	return c.handOverSuccessorCleanup(ctx, inc, h)
+}
+
+func (c *Controller) saveSuccessorRetry(ctx context.Context, inc *types.Incident, err error) error {
 	rec := inc.Successor.Clone()
 	var leaving *addfirst.SuccessorLeaving
 	left := errors.As(err, &leaving)
-	if rec.CleanupFailedAt != nil && time.Since(*rec.CleanupFailedAt) > removeFirstDeadline {
-		c.warnSuccessor(ctx, inc, "removing an abandoned successor kept failing; an operator gets it", err)
-		if cordoned != "" {
-			if _, _, rerr := c.platform.ReleaseCordonOwners(ctx, cordoned, []string{successorReleaseOwner(inc.ID)}); rerr != nil {
-				return successorHoldFailed(cordoned, false, rerr)
-			}
-		}
-		if left {
-			return c.handOverSuccessorCleanup(ctx, inc, remainingSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID))
-		}
-		return c.handOverSuccessorCleanup(ctx, inc, unconfirmedSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID))
-	}
 	moved := left && !maps.Equal(rec.State, leaving.Successor.State)
 	if rec.CleanupFailedAt != nil && !moved {
 		return err
@@ -1314,18 +1347,22 @@ func (c *Controller) sweepSuccessors(ctx context.Context) {
 func (c *Controller) sweepSuccessor(ctx context.Context, inc *types.Incident, why string) {
 	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
-	if gone, err := c.successorNodeGone(ctx, inc); gone || err != nil {
-		if gone {
-			if err := c.keepSweptSuccessor(ctx, inc, why); err != nil {
-				c.log.Error("recording a kept successor failed", "incident", inc.ID,
-					"step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
-			}
-		} else {
-			c.warnSuccessor(ctx, inc, "checking the original node before successor cleanup failed", err)
+	gone, err := c.successorNodeGone(ctx, inc)
+	if gone {
+		if err := c.keepSweptSuccessor(ctx, inc, why); err != nil {
+			c.log.Error("recording a kept successor failed", "incident", inc.ID,
+				"step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 		}
 		return
 	}
-	err := c.releaseSuccessor(ctx, inc, why)
+	if err != nil {
+		if err = c.successorCleanupFailed(ctx, inc, "", err); err != nil {
+			c.warnSuccessor(ctx, inc, "checking the original node before successor cleanup failed", err)
+			return
+		}
+	} else {
+		err = c.releaseSuccessor(ctx, inc, why)
+	}
 	if err == nil {
 		c.failedReleases.reset(inc.ID, successorSweepRefusals)
 		return
@@ -1339,7 +1376,7 @@ func (c *Controller) sweepSuccessor(ctx context.Context, inc *types.Incident, wh
 		c.warnSuccessor(ctx, inc, "removing an abandoned successor failed; retrying", err)
 	}
 	if c.failedReleases.add(inc.ID, successorSweepRefusals) >= abandonedReleaseNoticeAfter {
-		c.reportSuccessorKept(ctx, inc, refused, err)
+		c.reportSuccessorKept(ctx, inc, refused.node, refused.cordon, err)
 	}
 }
 
@@ -1371,28 +1408,33 @@ func successorHoldFailed(node string, cordon bool, err error) error {
 	return err
 }
 
-// reportSuccessorKept tells an operator that an abandoned successor stays as
-// it is because the Kubernetes API keeps refusing the change to its Node: an
-// unused replacement that could not be cordoned stays in its pool, and one
-// whose cordon could not be released stays cordoned. Like a resolved
-// incident's hold, it is told once per controller start or change of leader,
-// and the answer of the refusal that sends the notice is logged with it.
-func (c *Controller) reportSuccessorKept(ctx context.Context, inc *types.Incident, refused successorHoldRefused, err error) {
-	key, message := successorReleaseKeptAction+"/"+refused.node, successorReleaseKeptMessage(refused.node, inc.Successor.Pool, inc.ID)
-	if refused.cordon {
-		key, message = successorCordonKeptAction+"/"+refused.node, successorCordonKeptMessage(refused.node, inc.Successor.Pool, inc.ID)
+// reportSuccessorKept reports repeated cordon or release failures once
+// per controller start or change of leader. A release whose outcome is
+// unknown shares the notice key with a refused release.
+func (c *Controller) reportSuccessorKept(ctx context.Context, inc *types.Incident, node string, cordon bool, err error) {
+	key := successorReleaseKeptAction + "/" + node
+	line := "an abandoned successor stays because its node could not be changed"
+	var message string
+	switch {
+	case cordon:
+		key = successorCordonKeptAction + "/" + node
+		message = successorCordonKeptMessage(node, inc.Successor.Pool, inc.ID)
+	case errors.Is(err, platform.ErrNodeChangeRefused):
+		message = successorReleaseKeptMessage(node, inc.Successor.Pool, inc.ID)
+	default:
+		line, message = unconfirmedReleaseLog, unconfirmedReleaseMessage(node, inc.ID)
 	}
 	if c.notifier == nil || !c.markCordonReported(key, inc.ID) {
 		return
 	}
-	c.log.Warn("an abandoned successor stays because its node could not be changed",
-		"node", refused.node, "incident", inc.ID, "operation", inc.Successor.Operation,
+	c.log.Warn(line,
+		"node", node, "incident", inc.ID, "operation", inc.Successor.Operation,
 		"step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
-		Kind: notify.EventNodeKept, Node: refused.node, IncidentID: inc.ID, Message: message,
+		Kind: notify.EventNodeKept, Node: node, IncidentID: inc.ID, Message: message,
 	}); err != nil {
 		c.log.Warn("reporting an abandoned successor that stays failed, will retry",
-			"node", refused.node, "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
+			"node", node, "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 		c.forgetCordonReported(key, inc.ID)
 	}
 }

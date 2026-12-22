@@ -28,6 +28,11 @@ type janitorPlatform struct {
 	held map[string]bool
 }
 
+// Run the cordon pass without also reconciling taints.
+func (c *Controller) reconcileCordonedNodes(ctx context.Context) bool {
+	return c.reconcileListedCordons(ctx, c.failedReleases.pendingHolds())
+}
+
 func (p *janitorPlatform) CordonedNodes(context.Context) ([]platform.CordonedNode, error) {
 	return p.cordoned, nil
 }

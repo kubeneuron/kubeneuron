@@ -142,6 +142,12 @@ func TestObserveSuccessor(t *testing.T) {
 	if err := p.ReleaseSuccessor(t.Context(), foreign); !errors.Is(err, cloud.ErrNeedsOperator) || terminator.calls != 0 {
 		t.Fatalf("foreign release: %v calls=%d", err, terminator.calls)
 	}
+	readErr := errors.New("node group unavailable")
+	eksReader.describeEr = readErr
+	if err := p.ReleaseSuccessor(t.Context(), got); !errors.Is(err, readErr) || errors.Is(err, cloud.ErrNeedsOperator) || terminator.calls != 0 {
+		t.Fatalf("failed group read: err=%v calls=%d, want retry without termination", err, terminator.calls)
+	}
+	eksReader.describeEr = nil
 	if err := p.ReleaseSuccessor(t.Context(), got); err != nil || terminator.calls != 1 {
 		t.Fatalf("confirmed release: %v calls=%d", err, terminator.calls)
 	}

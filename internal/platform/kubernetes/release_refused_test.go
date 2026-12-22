@@ -89,6 +89,10 @@ func TestAReleaseTheAPIDidNotTakeIsMarkedRefused(t *testing.T) {
 				if !answer.is(err) || !strings.Contains(err.Error(), said.Error()) {
 					t.Fatalf("err = %v lost the API server's answer", err)
 				}
+				var read *platform.CordonReadError
+				if got := errors.As(err, &read); got != (answer.read != nil) || (got && !read.Release) {
+					t.Fatalf("failed release read = %v for %v", got, err)
+				}
 				stored, err := client.Tracker().Get(nodesResource, "", "gpu-1")
 				if err != nil {
 					t.Fatal(err)
@@ -165,6 +169,10 @@ func TestACordonTheAPIDidNotTakeIsMarkedRefused(t *testing.T) {
 				if !answer.is(err) || !strings.Contains(err.Error(), said.Error()) {
 					t.Fatalf("err = %v lost the API server's answer", err)
 				}
+				var read *platform.CordonReadError
+				if got := errors.As(err, &read); got != (answer.read != nil) || (got && read.Release) {
+					t.Fatalf("failed cordon read = %v for %v", got, err)
+				}
 				if got := patches.Load(); got != answer.attempts {
 					t.Fatalf("%d patches, want %d", got, answer.attempts)
 				}
@@ -177,6 +185,44 @@ func TestACordonTheAPIDidNotTakeIsMarkedRefused(t *testing.T) {
 					after.Annotations[cordonOwnersAnnotation] != before.Annotations[cordonOwnersAnnotation] {
 					t.Fatalf("a cordon that failed changed the node: unschedulable=%v owners=%q",
 						after.Spec.Unschedulable, after.Annotations[cordonOwnersAnnotation])
+				}
+			})
+		}
+	}
+}
+
+func TestCordonReadAfterRejectedPatch(t *testing.T) {
+	for name, rejected := range map[string]error{"conflict": conflictAnswer, "invalid": invalidAnswer} {
+		for _, release := range []bool{false, true} {
+			action := "cordon"
+			if release {
+				action = "release"
+			}
+			t.Run(name+"/"+action, func(t *testing.T) {
+				node := gpuNode("gpu-1", "8")
+				if release {
+					node.Spec.Unschedulable = true
+					node.Annotations = map[string]string{cordonOwnersAnnotation: encodeCordonOwners([]string{"inc-1"})}
+				}
+				client := fake.NewSimpleClientset(node)
+				patches := patchAnswers(t, client, nil, rejected)
+				client.PrependReactor("get", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+					if patches.Load() == 0 {
+						return false, nil, nil
+					}
+					return true, nil, apierrors.NewServiceUnavailable("etcd is not ready")
+				})
+				p := &Platform{client: client}
+				var err error
+				if release {
+					_, _, err = p.ReleaseCordonOwners(t.Context(), "gpu-1", []string{"inc-1"})
+				} else {
+					err = p.CordonForOwner(t.Context(), "gpu-1", "inc-1", "kubeneuron: ecc-dbe (inc-1)")
+				}
+				var read *platform.CordonReadError
+				if !errors.As(err, &read) || read.Node != "gpu-1" || read.Release != release ||
+					!apierrors.IsServiceUnavailable(err) || errors.Is(err, platform.ErrNodeChangeRefused) || patches.Load() != 1 {
+					t.Fatalf("after %d patches: %v", patches.Load(), err)
 				}
 			})
 		}

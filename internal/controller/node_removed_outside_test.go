@@ -545,6 +545,9 @@ func TestAddFirstTimeoutRemovesNothingWhileTheNodeCannotBeRead(t *testing.T) {
 			defer p.mu.Unlock()
 			return p.failedPresenceReads >= 3
 		})
+		if mustIncident(t, st, id).Successor.CleanupFailedAt == nil || retryRecords(trail(t, st, id)) != 1 {
+			t.Errorf("want one saved cleanup start while the original node cannot be read%s", dump(trail(t, st, id)))
+		}
 		if _, released, _, _, _ := p.counts(); released != 0 || !mustIncident(t, st, id).Successor.Open() {
 			t.Fatalf("released=%d; want nothing removed while the node cannot be read%s", released, dump(trail(t, st, id)))
 		}
@@ -554,6 +557,40 @@ func TestAddFirstTimeoutRemovesNothingWhileTheNodeCannotBeRead(t *testing.T) {
 		inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return !inc.Successor.Open() })
 		if _, released, _, _, _ := p.counts(); released != 1 || inc.Successor.Outcome != types.SuccessorReleased {
 			t.Fatalf("released=%d outcome=%s, want the idle successor removed%s", released, inc.Successor.Outcome, dump(trail(t, st, id)))
+		}
+	})
+}
+
+func TestAddFirstTimeoutHandsOverOnPersistentNodeReadFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		overdueNow(t)
+		p := newSuccessorPlatform()
+		p.nodeReady = false
+		c, st, n := successorFixtureTimeout(t, recoverymode.Automatic, p, "", 50*time.Millisecond)
+		id := openOn(t, c, "n1")
+		waitSettled(t, c, st, id, func(inc *types.Incident) bool {
+			return inc.Successor != nil && inc.Successor.Phase == cloud.SuccessorCreated
+		})
+		p.mu.Lock()
+		p.presenceErr = errors.New("the API server timed out")
+		p.mu.Unlock()
+		// Bound the simulated wait if the read is retried forever.
+		time.AfterFunc(time.Second, func() {
+			p.mu.Lock()
+			p.presenceErr = nil
+			p.mu.Unlock()
+		})
+		inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return !inc.Successor.Open() && !c.isInFlight(id) })
+		entries := trail(t, st, id)
+		notices := 0
+		for _, k := range n.kinds() {
+			if k == notify.EventNeedsHuman {
+				notices++
+			}
+		}
+		if _, released, _, _, _ := p.counts(); released != 0 || inc.State != types.StateNeedsHuman ||
+			inc.Successor.Outcome != types.SuccessorHandedOver || retryRecords(entries) != 1 || notices != 1 || !n.hasMessage(inc.Successor.Reason) {
+			t.Fatalf("released=%d, state=%s, outcome=%s, notices=%+v%s", released, inc.State, inc.Successor.Outcome, n.kinds(), dump(entries))
 		}
 	})
 }

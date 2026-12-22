@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
@@ -191,8 +191,7 @@ func TestCancelledReplacementOnGKEEndsWithAnOperatorAtTheLimit(t *testing.T) {
 			}
 			startedAgo(t, c, st, id, 2*time.Minute)
 
-			live := safety.Limits{MaxConcurrentRemediations: 8, MaxConcurrentReboots: 8}
-			restarted := New(st, st, nil, safety.NewGate(live), safety.NewFlapDetector(100, time.Hour), p, nil, &recordingNotifier{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			restarted := restartCleanup(st, p)
 			inc, err := release(t, restarted, st, id)
 			if err != nil {
 				t.Fatal(err)
@@ -362,8 +361,8 @@ func TestCancelledReplacementKeepsAMachineWithoutItsIdentity(t *testing.T) {
 	}
 }
 
-// While the new node or its workloads cannot be read, nothing is removed. On
-// GKE an operator gets it at the limit, the hold on the node released.
+// While the new node or its workloads cannot be read, nothing is removed.
+// An operator gets it at the limit, the hold on the node released.
 func TestCancelledReplacementWithoutTheWorkloadCheckRemovesNothing(t *testing.T) {
 	for name, fail := range map[string]func(p *releasingPlatform, n int){
 		"node":      func(p *releasingPlatform, n int) { p.nodeErrs = n },
@@ -374,18 +373,14 @@ func TestCancelledReplacementWithoutTheWorkloadCheckRemovesNothing(t *testing.T)
 				c, st, p, id := abandonedReplacement(t, gce)
 				fail(p, 2)
 				inc, err := release(t, c, st, id)
-				if err == nil || !inc.Successor.Open() || (inc.Successor.CleanupFailedAt != nil) != gce {
+				if err == nil || !inc.Successor.Open() || inc.Successor.CleanupFailedAt == nil {
 					t.Fatalf("release = %v, successor %+v; want it open", err, inc.Successor)
 				}
 				overdueNow(t)
 				inc, err = release(t, c, st, id)
-				if gce {
-					if err != nil || inc.Successor.Outcome != types.SuccessorHandedOver || p.cordonedNode(successorNodeName) ||
-						inc.Successor.Reason != unconfirmedSuccessorHandover("n1", "train", id).message() {
-						t.Fatalf("release = %v, successor %+v; want it with an operator", err, inc.Successor)
-					}
-				} else if err == nil || !inc.Successor.Open() {
-					t.Fatalf("release = %v, successor %+v; want it open", err, inc.Successor)
+				if err != nil || inc.Successor.Outcome != types.SuccessorHandedOver || p.cordonedNode(successorNodeName) ||
+					inc.Successor.Reason != unconfirmedSuccessorHandover("n1", "train", id).message() {
+					t.Fatalf("release = %v, successor %+v; want it with an operator", err, inc.Successor)
 				}
 				if len(p.asked) != 0 {
 					t.Fatalf("%d releases, want none", len(p.asked))
@@ -418,15 +413,283 @@ func TestCancelledReplacementOnGKEWithAHangingAPI(t *testing.T) {
 	}
 }
 
-// On EKS and AKS a failed release is retried without a limit, as before.
-func TestCancelledReplacementElsewhereRetriesWithoutALimit(t *testing.T) {
-	overdueNow(t)
-	c, st, _, id := abandonedReplacement(t, false, slices.Repeat([]func(cloud.Successor) error{unreadPool}, 3)...)
-	for range 3 {
-		inc, err := release(t, c, st, id)
-		if err == nil || !inc.Successor.Open() || inc.Successor.CleanupFailedAt != nil || retryRecords(trail(t, st, id)) != 0 {
-			t.Fatalf("release = %v, successor %+v; want it open and nothing recorded", err, inc.Successor)
+func restartCleanup(st *sqlite.Store, p *releasingPlatform) *Controller {
+	live := safety.Limits{MaxConcurrentRemediations: 8, MaxConcurrentReboots: 8}
+	return New(st, st, nil, safety.NewGate(live), safety.NewFlapDetector(100, time.Hour), p, nil, &recordingNotifier{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+// A successful read on the next pass may finish cleanup even after the hour.
+// Only another failure at the limit hands it over.
+func TestCancelledReplacementCleanupAcrossRestart(t *testing.T) {
+	for name, prefix := range map[string]string{
+		"EKS": "aws:///zone/i-",
+		"AKS": "azure:///subscriptions/sub/resourceGroups/group/providers/Microsoft.Compute/virtualMachineScaleSets/train/virtualMachines/",
+	} {
+		for _, recovers := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/recovers=%t", name, recovers), func(t *testing.T) {
+				c, st, p, id := abandonedReplacement(t, false, unreadPool, unreadPool)
+				inc := mustIncident(t, st, id)
+				inc.CloudIdentity = &cloud.NodeIdentity{Node: "n1", InstanceID: "1", ProviderID: prefix + "1"}
+				inc.Successor.ProviderID = prefix + "2"
+				if err := st.UpdateIncident(t.Context(), inc); err != nil {
+					t.Fatal(err)
+				}
+				if !recovers {
+					p.answers = append(p.answers, unreadPool)
+				}
+				inc, err := release(t, c, st, id)
+				if err == nil || !inc.Successor.Open() || inc.Successor.CleanupFailedAt == nil {
+					t.Fatalf("first failure: %v, successor %+v", err, inc.Successor)
+				}
+				startedAgo(t, c, st, id, 59*time.Minute)
+				c = restartCleanup(st, p)
+				since := mustIncident(t, st, id).Successor.CleanupFailedAt
+				inc, err = release(t, c, st, id)
+				if err == nil || !inc.Successor.Open() || inc.Successor.CleanupFailedAt == nil || !inc.Successor.CleanupFailedAt.Equal(*since) || len(p.released) != 0 {
+					t.Fatalf("before the limit: %v, successor %+v, released %d", err, inc.Successor, len(p.released))
+				}
+				startedAgo(t, c, st, id, 2*time.Minute)
+				inc, err = release(t, restartCleanup(st, p), st, id)
+				entries := trail(t, st, id)
+				cloudAnswerOnlyInTheLog(t, inc, entries)
+				if err != nil || len(p.asked) != 3 || retryRecords(entries) != 1 {
+					t.Fatalf("last pass: %v, %d release attempts%s", err, len(p.asked), dump(entries))
+				}
+				if recovers {
+					if inc.State.Halted() || inc.Successor.Outcome != types.SuccessorReleased || len(p.released) != 1 {
+						t.Fatalf("late success: %s, successor %+v", inc.State, inc.Successor)
+					}
+				} else if inc.State != types.StateNeedsHuman || inc.Successor.Outcome != types.SuccessorHandedOver ||
+					!auditHas(entries, "successor-needs-operator", unconfirmedSuccessorHandover("n1", "train", id).message()) ||
+					len(p.released) != 0 || p.cordonedNode(successorNodeName) {
+					t.Fatalf("late failure: %s, successor %+v%s", inc.State, inc.Successor, dump(entries))
+				}
+			})
 		}
+	}
+}
+
+// Polling the request, finding the node and checking its workloads are parts
+// of the same cleanup. Progress between reads does not start another hour.
+func TestCancelledRequestKeepsCleanupTimeWhenIdentified(t *testing.T) {
+	c, st, p, id := abandonedReplacement(t, false)
+	unseen(t, c, st, id, cloud.SuccessorRequested)
+	p.prepareErrs, p.workloadErrs = 1, 1
+	if inc, err := release(t, c, st, id); err == nil || inc.Successor.CleanupFailedAt == nil {
+		t.Fatalf("poll: %v, successor %+v", err, inc.Successor)
+	}
+	startedAgo(t, c, st, id, 61*time.Minute)
+	inc, err := release(t, restartCleanup(st, p), st, id)
+	if err != nil || inc.Successor.Phase != cloud.SuccessorCreated || inc.Successor.Outcome != types.SuccessorHandedOver || len(p.asked) != 0 || p.cordonedNode(successorNodeName) {
+		t.Fatalf("workload read: %v, successor %+v, release attempts %d", err, inc.Successor, len(p.asked))
+	}
+}
+
+func TestCancelledReplacementOriginalNodeReadDuringSweep(t *testing.T) {
+	for _, gce := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gce=%t", gce), func(t *testing.T) {
+			c, st, p, id := abandonedReplacement(t, gce)
+			inc := mustIncident(t, st, id)
+			inc.State = types.StateResolved
+			if err := st.UpdateIncident(t.Context(), inc); err != nil {
+				t.Fatal(err)
+			}
+			p.presenceErr = errors.New("node lookup failed")
+			c.sweepSuccessors(t.Context())
+			inc = mustIncident(t, st, id)
+			if !inc.Successor.Open() || inc.Successor.CleanupFailedAt == nil || len(p.asked) != 0 {
+				t.Fatalf("first sweep: successor %+v, releases %d", inc.Successor, len(p.asked))
+			}
+			startedAgo(t, c, st, id, 61*time.Minute)
+			restartCleanup(st, p).sweepSuccessors(t.Context())
+			inc = mustIncident(t, st, id)
+			if inc.State != types.StateResolved || inc.Successor.Outcome != types.SuccessorHandedOver ||
+				!inc.Successor.NoticePending() || inc.Successor.Notice == "" || len(p.asked) != 0 || retryRecords(trail(t, st, id)) != 1 {
+				t.Fatalf("late sweep: %s, successor %+v, releases %d%s", inc.State, inc.Successor, len(p.asked), dump(trail(t, st, id)))
+			}
+		})
+	}
+}
+
+func failedCordonRead(int) error {
+	return &platform.CordonReadError{Node: successorNodeName, Err: errors.New("503 i-0secret")}
+}
+
+// A live read inside the cordon shares the hour with earlier lookups. The
+// successor operation ends even when the incident has already closed.
+func TestCancelledReplacementCordonReadAcrossRestart(t *testing.T) {
+	for name, prefix := range map[string]string{
+		"EKS": "aws:///zone/i-",
+		"AKS": "azure:///subscriptions/sub/resourceGroups/group/providers/Microsoft.Compute/virtualMachineScaleSets/train/virtualMachines/",
+		"GKE": "gce://project/zone/i-",
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, st, p, id := abandonedReplacement(t, name == "GKE")
+				inc := mustIncident(t, st, id)
+				inc.State = types.StateResolved
+				inc.CloudIdentity = &cloud.NodeIdentity{Node: "n1", InstanceID: "1", ProviderID: prefix + "1"}
+				inc.Successor.ProviderID = prefix + "2"
+				if err := st.UpdateIncident(t.Context(), inc); err != nil {
+					t.Fatal(err)
+				}
+				start := time.Now()
+				p.presenceErr = errors.New("i-0secret")
+				c.sweepSuccessors(t.Context())
+				p.presenceErr = nil
+				time.Sleep(time.Hour - time.Nanosecond)
+				p.nodeErrs = 1
+				restartCleanup(st, p).sweepSuccessors(t.Context())
+				s := mustIncident(t, st, id).Successor
+				if !s.Open() || s.CleanupFailedAt == nil || !s.CleanupFailedAt.Equal(start) || s.NoticePending() {
+					t.Fatalf("before the hour: %+v", s)
+				}
+
+				held := &refusingSuccessorPlatform{successorPlatform: p.successorPlatform, cordon: failedCordonRead}
+				time.Sleep(time.Nanosecond)
+				for range 2 {
+					c = restartCleanup(st, p)
+					c.platform = held
+					c.sweepSuccessors(t.Context())
+					inc = mustIncident(t, st, id)
+					a := trail(t, st, id)
+					checkCleanupReadDetail(t, inc, a)
+					if inc.State != types.StateResolved || inc.Successor.Outcome != types.SuccessorHandedOver ||
+						!inc.Successor.NoticePending() || inc.Successor.Notice == "" || retryRecords(a) != 1 {
+						t.Fatalf("after %v: %s, successor %+v%s", time.Since(start), inc.State, inc.Successor, dump(a))
+					}
+					if held.cordons != 1 || held.releases != 0 || len(p.released) != 0 || len(p.asked) != 0 || p.cordonedNode(successorNodeName) {
+						t.Fatalf("cordons %d, uncordons %d, released %v, asked %v", held.cordons, held.releases, p.released, p.asked)
+					}
+					time.Sleep(time.Hour)
+				}
+			})
+		})
+	}
+}
+
+// The first failed read starts the hour. After it expires, a refused or
+// unanswered write still follows the rules for changes to a Node.
+func TestCancelledReplacementCordonWriteAfterReadFailure(t *testing.T) {
+	for name, answer := range map[string]error{
+		"refused":    errRefusedNodeChange,
+		"unanswered": errors.New("patch response timed out"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, st, p, id := abandonedReplacement(t, false)
+			held := &refusingSuccessorPlatform{successorPlatform: p.successorPlatform, cordon: failedCordonRead}
+			c.platform = held
+			inc, err := release(t, c, st, id)
+			if err == nil || !inc.Successor.Open() || inc.Successor.CleanupFailedAt == nil {
+				t.Fatalf("read: %v, successor %+v", err, inc.Successor)
+			}
+			cloudAnswerOnlyInTheLog(t, inc, trail(t, st, id))
+			startedAgo(t, c, st, id, 61*time.Minute)
+			held.cordon = func(int) error { return answer }
+			inc, err = release(t, c, st, id)
+			var refused successorHoldRefused
+			if !errors.Is(err, answer) || errors.As(err, &refused) != (name == "refused") || !inc.Successor.Open() || inc.Successor.NoticePending() || len(p.released) != 0 {
+				t.Fatalf("write: %v, successor %+v", err, inc.Successor)
+			}
+			inc, err = release(t, restartCleanup(st, p), st, id)
+			if err != nil || inc.Successor.Outcome != types.SuccessorReleased || len(p.released) != 1 {
+				t.Fatalf("successful retry: %v, successor %+v", err, inc.Successor)
+			}
+		})
+	}
+}
+
+func failedReleaseRead(int) error {
+	return &platform.CordonReadError{Node: successorNodeName, Release: true, Err: errors.New("503 i-0secret")}
+}
+
+func checkCleanupReadDetail(t *testing.T, inc *types.Incident, entries []*types.AuditEntry) {
+	t.Helper()
+	cloudAnswerOnlyInTheLog(t, inc, entries)
+	if strings.Contains(inc.Successor.Notice, "i-0secret") || retryRecords(entries) != 1 {
+		t.Fatalf("notice %q, retry count %d", inc.Successor.Notice, retryRecords(entries))
+	}
+	for _, e := range entries {
+		if e.Action == "successor-retrying" && e.Params[types.AuditDetailParam] != "the step returned an error" {
+			t.Fatalf("stored retry detail %q", e.Params[types.AuditDetailParam])
+		}
+	}
+}
+
+// A previous failure starts the hour before any cordon is attempted. Only
+// one release is tried even after another controller takes over at two hours.
+func TestCancelledReplacementCordonReleaseReadAcrossRestart(t *testing.T) {
+	for name, tc := range map[string]struct {
+		busy     bool
+		provider error
+		warn     bool
+	}{
+		"work present":      {busy: true, warn: true},
+		"provider handover": {provider: cloud.ErrNeedsOperator, warn: false},
+		"release failed":    {provider: errors.New("503 i-0secret"), warn: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, st, p, id := abandonedReplacement(t, false)
+				inc := mustIncident(t, st, id)
+				inc.State = types.StateResolved
+				if err := st.UpdateIncident(t.Context(), inc); err != nil {
+					t.Fatal(err)
+				}
+				p.presenceErr = errors.New("i-0secret")
+				c.sweepSuccessors(t.Context())
+				p.presenceErr = nil
+				p.successorWorkload, p.releaseErr = tc.busy, tc.provider
+				held := &refusingSuccessorPlatform{successorPlatform: p.successorPlatform, release: failedReleaseRead}
+				const warning = "KubeNeuron could not read the replacement Node to release its hold. The Node can still be cordoned. Check which holds remain before you uncordon it."
+				for range 2 {
+					time.Sleep(time.Hour)
+					c = restartCleanup(st, p)
+					c.platform = held
+					c.sweepSuccessors(t.Context())
+					inc = mustIncident(t, st, id)
+					a := trail(t, st, id)
+					checkCleanupReadDetail(t, inc, a)
+					s := inc.Successor
+					if s.Outcome != types.SuccessorHandedOver || !s.NoticePending() || s.Notice == "" ||
+						strings.Contains(s.Reason, warning) != tc.warn || strings.Contains(s.Notice, warning) != tc.warn {
+						t.Fatalf("handover: %+v%s", s, dump(a))
+					}
+					if held.cordons != 1 || held.releases != 1 || len(p.released) != 0 || !p.cordonedNode(successorNodeName) {
+						t.Fatalf("cordons %d, releases %d, removed %v", held.cordons, held.releases, p.released)
+					}
+				}
+			})
+		})
+	}
+}
+
+// When there is work on the Node, the release read can itself start the
+// hour. A later successful release needs no warning.
+func TestCancelledReplacementCordonReleaseReadStartsTheHour(t *testing.T) {
+	c, st, p, id := abandonedReplacement(t, false)
+	p.successorWorkload = true
+	held := &refusingSuccessorPlatform{successorPlatform: p.successorPlatform, release: failedReleaseRead}
+	c.platform = held
+	inc, err := release(t, c, st, id)
+	if err == nil || !inc.Successor.Open() || inc.Successor.CleanupFailedAt == nil || inc.Successor.NoticePending() {
+		t.Fatalf("first release: %v, successor %+v", err, inc.Successor)
+	}
+	checkCleanupReadDetail(t, inc, trail(t, st, id))
+	startedAgo(t, c, st, id, 61*time.Minute)
+	c = restartCleanup(st, p)
+	c.platform = held
+	held.release = refusedAlways
+	inc, err = release(t, c, st, id)
+	var refused successorHoldRefused
+	if !errors.As(err, &refused) || !inc.Successor.Open() || inc.Successor.NoticePending() {
+		t.Fatalf("refusal: %v, successor %+v", err, inc.Successor)
+	}
+	held.release = nil
+	inc, err = release(t, c, st, id)
+	if err != nil || inc.Successor.Outcome != types.SuccessorHandedOver || strings.Contains(inc.Successor.Reason, "could not read") ||
+		p.cordonedNode(successorNodeName) || len(p.released) != 0 {
+		t.Fatalf("retry: %v, successor %+v", err, inc.Successor)
 	}
 }
 

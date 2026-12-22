@@ -51,6 +51,22 @@ var ErrNodeNotFound = errors.New("no node of that name exists")
 // to the machine.
 var ErrCloudNotAsked = errors.New("the cloud provider was not asked")
 
+// CordonReadError marks a failed live Node read before adding or removing
+// a cordon owner. Any earlier patch in the same call was rejected.
+type CordonReadError struct {
+	Node    string
+	Release bool
+	Err     error
+}
+
+func (e *CordonReadError) Error() string {
+	if e.Release {
+		return "reading " + e.Node + " before releasing its cordon: " + e.Err.Error()
+	}
+	return "reading " + e.Node + " before cordoning it: " + e.Err.Error()
+}
+func (e *CordonReadError) Unwrap() error { return e.Err }
+
 // ErrNodeChangeRefused is in the chain of the error of a change to a Node's
 // cordon or its bookkeeping (CordonForOwner, ReleaseCordonOwners, the cordon
 // janitor's marks and clean-ups), or to its degraded taint or that taint's

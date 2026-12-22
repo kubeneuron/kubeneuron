@@ -26,7 +26,7 @@ var errRefusedRelease = fmt.Errorf("the cordon owners of node node-a changed und
 
 // errUnansweredRelease is a release that failed before the API server answered
 // the write.
-var errUnansweredRelease = errors.New("reading node-a before releasing its cordon: etcd is not ready")
+var errUnansweredRelease = errors.New("changing node-a to release its cordon: no response")
 
 // refusingJanitorPlatform answers each release with release(pass), pass
 // counting from 1.
@@ -253,11 +253,9 @@ func TestARefusedReleaseOfAnOpenIncidentsHoldIsNotReportedAsClosed(t *testing.T)
 	}
 }
 
-// Only a release the Kubernetes API answered and refused counts. A release
-// that failed before the answer, a read that failed or a timeout, says nothing
-// about the write: on its own it is never reported, and between two refusals
-// it neither counts nor starts the count again.
-func TestOnlyRefusedReleasesCount(t *testing.T) {
+// Unanswered changes count too. They can have landed, so the notice and
+// the audit must leave the current state of the node open.
+func TestUnansweredReleasesCount(t *testing.T) {
 	t.Run("never answered", func(t *testing.T) {
 		c, st, inc, notifier, logs := resolvedCordonFixture(t, func(int) (bool, int, error) {
 			return false, 0, errUnansweredRelease
@@ -265,8 +263,14 @@ func TestOnlyRefusedReleasesCount(t *testing.T) {
 		for range 3 * abandonedReleaseNoticeAfter {
 			c.reconcileCordonedNodes(context.Background())
 		}
-		if len(notifier.events) != 0 || len(uncordonFailedEntries(t, st, inc.ID)) != 0 {
-			t.Fatalf("notices = %v, want none while the write is never answered", notifier.kinds())
+		trail := uncordonFailedEntries(t, st, inc.ID)
+		if len(notifier.events) != 1 || len(trail) != 1 {
+			t.Fatalf("want one notice and one audit entry, got %v and %d", notifier.kinds(), len(trail))
+		}
+		for _, text := range []string{notifier.events[0].Message, trail[0].Result} {
+			if !strings.Contains(text, "could not confirm the release") || !strings.Contains(text, "can still be cordoned") || strings.Contains(text, errUnansweredRelease.Error()) {
+				t.Fatalf("unexpected report of an unanswered change %q", text)
+			}
 		}
 		if n := strings.Count(logs.String(), "releasing an abandoned remediation's hold on a node failed"); n != 1 {
 			t.Fatalf("the failed release was logged %d times, want once:\n%s", n, logs)
@@ -279,22 +283,22 @@ func TestOnlyRefusedReleasesCount(t *testing.T) {
 			}
 			return false, 0, errRefusedRelease
 		})
-		for range 2*abandonedReleaseNoticeAfter - 2 {
+		for range abandonedReleaseNoticeAfter - 1 {
 			c.reconcileCordonedNodes(context.Background())
 		}
 		if len(notifier.events) != 0 {
-			t.Fatalf("notices = %v after %d refusals, want none yet", notifier.kinds(), abandonedReleaseNoticeAfter-1)
+			t.Fatalf("notices = %v after %d failures, want none yet", notifier.kinds(), abandonedReleaseNoticeAfter-1)
 		}
 		c.reconcileCordonedNodes(context.Background())
 		if len(notifier.events) != 1 || len(uncordonFailedEntries(t, st, inc.ID)) != 1 {
-			t.Fatalf("notices = %v, want one after %d refusals with unanswered passes between them",
+			t.Fatalf("notices = %v, want one after %d failures",
 				notifier.kinds(), abandonedReleaseNoticeAfter)
 		}
 	})
 }
 
 // The line written with the notice has the answer of the refusal that sent it,
-// though the first failed pass, logged once, was a failed read.
+// though the first failed pass, logged once, was an unanswered change.
 func TestTheNoticeLogLineHasTheRefusalsAnswer(t *testing.T) {
 	c, _, _, notifier, logs := resolvedCordonFixture(t, func(pass int) (bool, int, error) {
 		if pass == 1 {
@@ -338,5 +342,137 @@ func TestTheJanitorStopsReleasingANodeAPersonUncordoned(t *testing.T) {
 	if p.passes != abandonedReleaseNoticeAfter+2 || len(notifier.events) != 1 {
 		t.Fatalf("passes = %d, notices = %v after the node was uncordoned, want no release and no notice",
 			p.passes, notifier.kinds())
+	}
+}
+
+// More than one table's worth of abandoned holds used to clear all
+// counts before even one of them could reach three failures.
+func TestFailedReleasesAcrossALargeFleet(t *testing.T) {
+	c, _, inc, rn, _ := resolvedCordonFixture(t, refusedEveryTime)
+	c.log = slog.New(slog.DiscardHandler)
+	inc.State = types.StateNeedsHuman
+	inc.Successor = &types.SuccessorRecord{Outcome: types.SuccessorHandedOver}
+	const holds = 4097
+	for pass := 1; pass <= 4; pass++ {
+		for i := range holds {
+			inc.ID = fmt.Sprintf("incident-%d", i)
+			node := fmt.Sprintf("node-%d", i)
+			c.abandonedReleaseFailed(t.Context(), node, successorReleaseOwner(inc.ID), inc, errUnansweredRelease)
+		}
+		want := 0
+		if pass >= 3 {
+			want = holds
+		}
+		if len(rn.events) != want {
+			t.Fatalf("pass %d sent %d notices in total, want %d", pass, len(rn.events), want)
+		}
+	}
+}
+
+type failedHoldList struct{ *refusingJanitorPlatform }
+
+func (*failedHoldList) CordonedNodes(context.Context) ([]platform.CordonedNode, error) {
+	return nil, errors.New("could not list nodes")
+}
+
+func TestReleaseCountsFollowListedHolds(t *testing.T) {
+	c, _, _, rn, _ := resolvedCordonFixture(t, refusedEveryTime)
+	fixture := c.platform.(*refusingJanitorPlatform)
+	ctx := t.Context()
+	c.reconcileCordonedNodes(ctx)
+	c.reconcileCordonedNodes(ctx)
+	// Losing one listing or exhausting an unrelated counter must not
+	// reset the two failures the janitor already saw.
+	c.platform = &failedHoldList{fixture}
+	if c.reconcileCordonedNodes(ctx) {
+		t.Fatal("failed listing reported success")
+	}
+	for i := range 4097 {
+		c.failedReleases.add(fmt.Sprint(i), droppedHoldsKey)
+	}
+	c.platform = fixture
+	c.reconcileCordonedNodes(ctx)
+	if len(rn.events) != 1 {
+		t.Fatalf("got %d notices after three failures, want one", len(rn.events))
+	}
+	fixture.cordoned = nil
+	if !c.reconcileCordonedNodes(ctx) || len(c.failedReleases.pendingHolds()) != 0 {
+		t.Fatal("successful empty listing retained the old hold")
+	}
+}
+
+type releaseDuringSnapshot struct {
+	*refusingJanitorPlatform
+	during func()
+}
+
+func (p *releaseDuringSnapshot) WithJanitorNodeSnapshot(ctx context.Context) (context.Context, error) {
+	p.during()
+	return ctx, nil
+}
+
+func TestReleaseFailureDuringListingSurvivesThatListing(t *testing.T) {
+	c, _, _, _, _ := resolvedCordonFixture(t, refusedEveryTime)
+	f := &c.failedReleases
+	f.failedHold("node-a", "resolved")
+	f.failedHold("node-a", "successor")
+	fixture := c.platform.(*refusingJanitorPlatform)
+	fixture.cordoned = nil
+	c.platform = &releaseDuringSnapshot{fixture, func() {
+		f.released("node-a", "successor")
+		f.failedHold("node-a", "successor")
+	}}
+	if ok, _ := c.reconcileNodeHolds(t.Context()); !ok {
+		t.Fatal("listing failed")
+	}
+	if n := f.failedHold("node-a", "resolved"); n != 1 {
+		t.Fatalf("count for missing hold = %d, want 1", n)
+	}
+	if n := f.failedHold("node-a", "successor"); n != 2 {
+		t.Fatalf("count for new hold = %d, want 2", n)
+	}
+}
+
+// Settlement changes the state used to record a failed release. It does
+// not give the same replacement hold a second notice in the same run.
+func TestSuccessorReleaseNoticeAcrossSettlement(t *testing.T) {
+	for _, tt := range []struct {
+		name                    string
+		before, prior, failSend int
+	}{
+		{"reported before settlement", 3, 1, 0},
+		{"threshold after settlement", 2, 0, 0},
+		{"retry after settlement", 2, 0, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, st, inc, _, _ := resolvedCordonFixture(t, refusedEveryTime)
+			rn := &failingNotifier{fail: tt.failSend}
+			c.notifier = rn
+			ctx := t.Context()
+			inc.State = types.StateNeedsHuman
+			inc.Successor = &types.SuccessorRecord{Outcome: types.SuccessorHandedOver}
+			if err := st.UpdateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			fixture := c.platform.(*refusingJanitorPlatform)
+			fixture.cordoned = []platform.CordonedNode{{Name: "node-b", Owners: []string{successorReleaseOwner(inc.ID)}}}
+			for range tt.before {
+				c.reconcileCordonedNodes(ctx)
+			}
+			if len(rn.events) != tt.prior || len(uncordonFailedEntries(t, st, inc.ID)) != 0 {
+				t.Fatalf("before settlement: notices %v, audit %v", rn.kinds(), uncordonFailedEntries(t, st, inc.ID))
+			}
+			if _, _, err := c.ResolveSettledCloudOperation(ctx, inc.ID, "operator", "checked the pool", 0, "settle"); err != nil {
+				t.Fatal(err)
+			}
+			for range 4 {
+				c.reconcileCordonedNodes(ctx)
+			}
+			entries := uncordonFailedEntries(t, st, inc.ID)
+			if fixture.passes != tt.before+4 || len(rn.events) != 1 || rn.events[0].Kind != notify.EventNodeKept ||
+				len(entries) != 1 || entries[0].Params["node"] != "node-b" {
+				t.Fatalf("after settlement: attempts %d, notices %v, audit %v", fixture.passes, rn.kinds(), entries)
+			}
+		})
 	}
 }

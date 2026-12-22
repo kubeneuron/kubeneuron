@@ -710,7 +710,7 @@ func (p *Platform) CordonForOwner(ctx context.Context, node, owner, reason strin
 		// guaranteed retry.
 		current, err := p.client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
 		if err != nil {
-			return fmt.Errorf("reading %s before cordoning it: %w", node, err)
+			return &platform.CordonReadError{Node: node, Err: err}
 		}
 		raw, hasOwners := current.Annotations[cordonOwnersAnnotation]
 		owners, err := decodeCordonOwners(raw)
@@ -809,7 +809,7 @@ func (p *Platform) ReleaseCordonOwners(ctx context.Context, node string, owners 
 			return false, 0, nil
 		}
 		if err != nil {
-			return false, 0, fmt.Errorf("reading %s before releasing its cordon: %w", node, err)
+			return false, 0, &platform.CordonReadError{Node: node, Release: true, Err: err}
 		}
 		raw, hasOwners := current.Annotations[cordonOwnersAnnotation]
 		if !hasOwners {
