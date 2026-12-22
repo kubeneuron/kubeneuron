@@ -162,6 +162,8 @@ func TestAddFirstPoolOperationBeforeEitherDelete(t *testing.T) {
 	}{
 		{"repair", func(f *fakeGKE) { f.addOp(opAutoRepair, "RUNNING", poolLink(testPool)+"/nodes/n") }, false},
 		{"upgrade", func(f *fakeGKE) { f.addOp("UPGRADE_NODES", "PENDING", poolLink(testPool)) }, false},
+		{"aborting", func(f *fakeGKE) { f.addOp(opSetSize, "ABORTING", poolLink(testPool)) }, false},
+		{"missing type", func(f *fakeGKE) { f.addOp("", "RUNNING", poolLink(testPool)) }, true},
 		{"read failure", func(f *fakeGKE) { f.opsErr = errors.New("provider detail") }, false},
 		{"missing time", func(f *fakeGKE) { f.addOp(opAutoRepair, "RUNNING", poolLink(testPool)).Start = time.Time{} }, true},
 		{"future", func(f *fakeGKE) {
@@ -201,4 +203,43 @@ func TestAddFirstRecoveredResizeDoesNotAuthorizeAStockoutDelete(t *testing.T) {
 		t.Fatal("expected the resize name to be recovered")
 	}
 	checkReleaseRefusal(t, f, testProvider(f).ReleaseSuccessor(t.Context(), recovered), false)
+}
+
+// A direct reply proves which ID was returned. Cleanup must still check
+// the operation behind it, even when no new member has appeared yet.
+func TestAddFirstInvalidAcknowledgedResize(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*operation)
+	}{
+		{"different pool", func(op *operation) { op.Target = poolLink(testPool + "-other") }},
+		{"different type", func(op *operation) { op.Type = opAutoRepair }},
+		{"running without start", func(op *operation) { op.Start = time.Time{} }},
+		{"pending without start", func(op *operation) { op.Status, op.Start = "PENDING", time.Time{} }},
+	} {
+		for _, listed := range []bool{true, false} {
+			path := "before delete"
+			if !listed {
+				path = "no new member"
+			}
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				f := newFakeGKE(3)
+				p := testProvider(f)
+				s := prepare(t, p, newOperation(), cloud.SuccessorPlanned)
+				if listed {
+					f.createErrors = []string{"ZONE_RESOURCE_POOL_EXHAUSTED"}
+				} else {
+					f.HoldNextRequest()
+				}
+				s = prepare(t, p, s, cloud.SuccessorRequested)
+				if s.State[stateResizeAcknowledged] != "true" || s.State[stateOperation] != f.ops[0].Name {
+					t.Fatal("expected the resize ID from a direct reply")
+				}
+				f.calls = nil
+				f.ops[0].Status = "RUNNING"
+				tc.change(&f.ops[0])
+				checkReleaseRefusal(t, f, testProvider(f).ReleaseSuccessor(t.Context(), s), true)
+			})
+		}
+	}
 }
