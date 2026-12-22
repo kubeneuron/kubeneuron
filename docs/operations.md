@@ -441,7 +441,10 @@ PagerDuty takes, is sent as `sha256:` and the key's SHA-256 digest in hex. With
 the longest built-in fault class, a node name of 105 characters or more can
 make the `node_kept` key that long, one of 221 or more the incident's own key,
 one of 84 or more the `successor_kept` key, and one of 80 or more the
-`remove_first_handover` key; a longer fault class name lowers all four numbers.
+`pool_size_not_recorded` key and the `remove_first_handover` key; a longer
+fault class name lowers all of these numbers. The last three keys also carry an
+attempt number; the numbers given for them are for an attempt number of one
+digit, and a longer one can lower them.
 The same key always gives the same digest, so the events of one alert still
 share it.
 
@@ -927,8 +930,16 @@ the next pass tries again. While no channel has accepted it, KubeNeuron sends
 it again like the other stored incident notices (see
 [Notification delivery](#notification-delivery)), also after a controller
 restart and while automation is paused. A channel can get it more than once,
-for the reasons given there, and a send that is already under way or waits in a
-channel's queue when an operator records the outcome can still go out. For such
+for the reasons given there. A notice that waits in a channel's queue is
+checked against the incident's record right before each attempt, for each
+channel on its own. It is not sent when an operator has recorded the outcome of
+the replacement, when a later attempt of the incident has recorded a
+remove-first replacement of its own, when the record says that no notification
+channel accepted the notice in time, or when the incident is no longer stored.
+When the incident cannot be read, the attempt counts as a failed send. A notice
+that another channel has already accepted is still sent to this one while the
+replacement waits for an operator. A send that is already under way when an
+operator records the outcome can still go out. For such
 a hand-over `kubeneuronctl incidents show <id>` has a `notice:` line, and the
 panel a row "Notice": `remove-first hand-over, pending`,
 `remove-first hand-over, sent <time>`,
