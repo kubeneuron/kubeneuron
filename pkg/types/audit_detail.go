@@ -146,7 +146,7 @@ func StepEndRecord(from, to IncidentState, actor string) bool {
 
 // WithholdRecordDetails is inc as an ordinary reader gets it: a successor
 // or remove-first reason that kept an error's text is replaced by
-// AuditDetailsWithheld. Both membership lists are withheld.
+// AuditDetailsWithheld. Pool membership lists are withheld.
 // inc itself is not changed.
 func WithholdRecordDetails(inc *Incident) *Incident {
 	return withholdRecordDetails(inc, false)
@@ -164,7 +164,7 @@ func withholdRecordDetails(inc *Incident, diagnostics bool) *Incident {
 	}
 	keys := []string{"aks_members"}
 	if !diagnostics {
-		keys = append(keys, "members")
+		keys = append(keys, "members", "members_elsewhere")
 	}
 	hasMembers := func(state map[string]string) bool {
 		for _, key := range keys {

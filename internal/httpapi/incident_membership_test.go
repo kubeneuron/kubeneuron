@@ -13,7 +13,12 @@ func TestIncidentMembershipResponses(t *testing.T) {
 	for _, order := range []string{"add", "remove"} {
 		t.Run(order, func(t *testing.T) {
 			inc := &types.Incident{ID: order, State: types.StateNeedsHuman, Target: types.Target{Node: "gpu"}}
-			state := map[string]string{"members": "original-list", "aks_members": "private-subscription", "before": "public-count"}
+			state := map[string]string{
+				"members":           "original-list",
+				"members_elsewhere": ";other-zone-b;other-zone-c",
+				"aks_members":       "private-subscription",
+				"before":            "public-count",
+			}
 			if order == "add" {
 				inc.Successor = &types.SuccessorRecord{Reason: types.SuccessorRetryReasonPrefix + "private-cause"}
 				inc.Successor.State = state
@@ -32,12 +37,19 @@ func TestIncidentMembershipResponses(t *testing.T) {
 				}
 				data := r.Body.String()
 				diag := strings.HasSuffix(route, "/diagnostics")
-				for marker, want := range map[string]bool{"aks_members": false, "private-subscription": false, `"members"`: diag, "original-list": diag, "private-cause": diag, "public-count": true} {
+				for marker, want := range map[string]bool{
+					"aks_members": false, "private-subscription": false,
+					`"members"`: diag, "original-list": diag,
+					"members_elsewhere": diag, "other-zone-b": diag, "other-zone-c": diag,
+					"private-cause": diag, "public-count": true,
+				} {
 					if strings.Contains(data, marker) != want {
 						t.Errorf("%s: presence of %q, want %t", route, marker, want)
 					}
 				}
-				if state["members"] != "original-list" || state["aks_members"] != "private-subscription" {
+				if state["members"] != "original-list" ||
+					state["members_elsewhere"] != ";other-zone-b;other-zone-c" ||
+					state["aks_members"] != "private-subscription" {
 					t.Fatal("response changed stored membership")
 				}
 			}
