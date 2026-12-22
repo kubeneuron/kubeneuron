@@ -72,9 +72,9 @@ func (p *Platform) ContinueRemoveFirst(ctx context.Context, pin cloud.NodeIdenti
 // name-addressed AKS delete. A matching UID alone does not pin its VM.
 // record is called once the delete is to be sent, and nothing is sent if it
 // fails.
-func (p *Platform) RetryListedMachineDelete(ctx context.Context, pin cloud.NodeIdentity, pool, machine, marker string, record func() error) error {
+func (p *Platform) RetryListedMachineDelete(ctx context.Context, pin cloud.NodeIdentity, pool, machine string, proof removefirst.Grow, record func() error) error {
 	provider, ok := p.recycler.(interface {
-		DeleteListedMachine(context.Context, string, string, string, string) error
+		DeleteListedMachine(context.Context, string, string, string, removefirst.Grow) error
 	})
 	if !ok {
 		return cloud.ErrRemoveFirstUnplanned
@@ -89,7 +89,7 @@ func (p *Platform) RetryListedMachineDelete(ctx context.Context, pin cloud.NodeI
 	if err := record(); err != nil {
 		return err
 	}
-	return provider.DeleteListedMachine(ctx, pin.InstanceID, pool, machine, marker)
+	return provider.DeleteListedMachine(ctx, pin.InstanceID, pool, machine, proof)
 }
 
 func (p *Platform) SupportsDeleteIntent() bool {
@@ -131,13 +131,13 @@ func (p *Platform) ObservePinnedDelete(ctx context.Context, pin cloud.NodeIdenti
 // RetryPinnedDelete repeats a recorded delete of the pinned node's machine
 // where its provider has a way to. record is called just before the delete
 // is sent; where nothing is sent it is not called.
-func (p *Platform) RetryPinnedDelete(ctx context.Context, pin cloud.NodeIdentity, pool, machine, marker string, state removefirst.Observation, record func() error) error {
+func (p *Platform) RetryPinnedDelete(ctx context.Context, pin cloud.NodeIdentity, pool, machine string, proof removefirst.Grow, state removefirst.Observation, record func() error) error {
 	if err := p.replaceEligible(ctx, pin); err != nil {
 		return err
 	}
 	switch state {
 	case removefirst.Listed:
-		return p.RetryListedMachineDelete(ctx, pin, pool, machine, marker, record)
+		return p.RetryListedMachineDelete(ctx, pin, pool, machine, proof, record)
 	case removefirst.SameMachine:
 		if pin.InstanceID == machine {
 			current, err := p.ObservePinnedDelete(ctx, pin, pool, machine)
@@ -169,14 +169,14 @@ func (p *Platform) ObservePinnedGrow(ctx context.Context, g removefirst.Grow) (r
 
 // SettlePinnedPool finishes a pool grown for machine once the machine is
 // gone. Providers that grow nothing have nothing to settle.
-func (p *Platform) SettlePinnedPool(ctx context.Context, pool, machine, instanceID, marker string) (removefirst.SettleResult, error) {
+func (p *Platform) SettlePinnedPool(ctx context.Context, pool, machine, instanceID string, proof removefirst.Grow) (removefirst.SettleResult, error) {
 	provider, ok := p.recycler.(interface {
-		SettleGrownPool(context.Context, string, string, string, string) (removefirst.SettleResult, error)
+		SettleGrownPool(context.Context, string, string, string, removefirst.Grow) (removefirst.SettleResult, error)
 	})
 	if !ok {
 		return removefirst.SettleResult{}, nil
 	}
-	return provider.SettleGrownPool(ctx, pool, machine, instanceID, marker)
+	return provider.SettleGrownPool(ctx, pool, machine, instanceID, proof)
 }
 
 // ObservePinnedPoolSize reads the size of a plan's pool without changing it;

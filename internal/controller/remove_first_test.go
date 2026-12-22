@@ -754,7 +754,7 @@ func (p *retryCountingPlatform) ObservePinnedDelete(context.Context, cloud.NodeI
 	p.reads++
 	return p.state, nil
 }
-func (p *retryCountingPlatform) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _, _ string, _ removefirst.Observation, record func() error) error {
+func (p *retryCountingPlatform) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _ string, _ removefirst.Grow, _ removefirst.Observation, record func() error) error {
 	if err := record(); err != nil {
 		return err
 	}

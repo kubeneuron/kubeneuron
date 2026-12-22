@@ -56,13 +56,19 @@ func replacementObservation(s cloud.Successor, t target, machines []machine, pl 
 	replaced := slices.DeleteFunc(slices.Clone(grown), func(n string) bool { return n == old })
 	switch {
 	case t.machine == "" && succeeded && pl.Count == before && sameMembers(names, replaced):
-		return addfirst.Settled
+		plan := addPlan(s)
+		if plan.checkWrite(finishReplacement, pl, machines) == nil || plan.checkWrite(observedReplacement, pl, machines) == nil {
+			return addfirst.Settled
+		}
+		return addfirst.Unknown
 	case !ours:
 		return addfirst.Unknown
 	case busy, t.machine != "" && succeeded && pl.Count == before:
 		return addfirst.Deleting
 	case t.machine != "" && succeeded && pl.Count == before+1 && sameMembers(names, grown):
-		return addfirst.Untouched
+		if addPlan(s).checkWrite(deleteOriginal, pl, machines) == nil {
+			return addfirst.Untouched
+		}
 	}
 	return addfirst.Unknown
 }

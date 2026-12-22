@@ -15,8 +15,8 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/cloudtest"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
-	"github.com/kubeneuron/kubeneuron/test/replacement/restartsim"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+	"github.com/kubeneuron/kubeneuron/test/replacement/restartsim"
 )
 
 func TestKindSimulatorConformance(t *testing.T) {
@@ -133,13 +133,15 @@ func TestKindSimulatorRestartAfterGrow(t *testing.T) {
 		t.Fatalf("snapshot %+v", restored.snapshot)
 	}
 	p := newWithAPI(s, restored)
-	if obs, err := p.ObserveRemoveFirstGrow(t.Context(), grow); err != nil || obs.State != removefirst.GrowApplied {
+	obs, err := p.ObserveRemoveFirstGrow(t.Context(), grow)
+	if err != nil || obs.State != removefirst.GrowApplied {
 		t.Fatalf("observed %+v, %v", obs, err)
 	}
-	if err := p.DeleteListedMachine(t.Context(), testInstance(1), testPool, grow.Machine, grow.Marker); err != nil {
+	grow.Snapshot = obs.Snapshot
+	if err := p.DeleteListedMachine(t.Context(), testInstance(1), testPool, grow.Machine, grow); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.SettleGrownPool(t.Context(), testPool, grow.Machine, testInstance(1), grow.Marker); err != nil {
+	if _, err := p.SettleGrownPool(t.Context(), testPool, grow.Machine, testInstance(1), grow); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := restartsim.Load(os.Getenv("REHEARSAL_DELETE_SNAPSHOT"), &restored.snapshot); err != nil {

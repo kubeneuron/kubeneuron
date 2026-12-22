@@ -100,11 +100,12 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 					ReplacePinnedNodeWithIntents(context.Context, cloud.NodeIdentity, removefirst.Intents) (string, error)
 				}); ok {
 					return grows.ReplacePinnedNodeWithIntents(ctx, pin, removefirst.Intents{
-						Grow:   func(g removefirst.Grow) error { return c.claimGrowIntent(ctx, inc, pin, g) },
-						Resume: func(g removefirst.Grow) { resumed = g },
-						Delete: record,
-						Gone:   func() { gone = true },
-						Ending: func() { ending = true },
+						Grow:            func(g removefirst.Grow) error { return c.claimGrowIntent(ctx, inc, pin, g) },
+						DeferSettlement: true,
+						Resume:          func(g removefirst.Grow) { resumed = g },
+						Delete:          record,
+						Gone:            func() { gone = true },
+						Ending:          func() { ending = true },
 					})
 				}
 				return target.ReplacePinnedNodeWithIntent(ctx, pin, record)
@@ -122,7 +123,7 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 						}
 					}
 				}
-				if resumed.Marker == "" {
+				if resumed.Marker == "" && resumed.Snapshot == "" {
 					return c.claimDeleteIntent(ctx, inc, pin, pool, machine, successor)
 				}
 				return c.recordDeleteIntent(ctx, inc, pin, pool, machine, successor, resumed)

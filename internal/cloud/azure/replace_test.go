@@ -70,9 +70,7 @@ func TestReplaceRetryKeepsOneOperation(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.calls = nil
-		if err := p.Replace(t.Context(), testInstance(0)); err != nil {
-			t.Fatal(err)
-		}
+		retrySaved(t, p)
 		if want := []string{"delete " + target.Name, `write count=2 tag=""`}; !slices.Equal(f.calls, want) {
 			t.Fatalf("calls = %q, want %q", f.calls, want)
 		}
@@ -156,12 +154,15 @@ func TestReplaceLeavesAGrownPoolWhoseMachineIsNeverListed(t *testing.T) {
 		defer cancel()
 		want := "azure: agent pool gpu is one node larger than before (3 nodes, was 2) and carries the kubeneuron-replacing tag, but AKS did not list its new machine in time; machine " +
 			testMachine(0).Name + " was not deleted. List the pool's machines with az aks machine list, set the pool to the size you want and remove the tag (docs/cloud-azure.md, When a pool needs an operator)"
-		for _, attempt := range []context.Context{ctx, t.Context()} {
-			err := p.Replace(attempt, testInstance(0))
+		{
+			err := p.Replace(ctx, testInstance(0))
 			var failure *mutation.Failure
 			if !errors.As(err, &failure) || failure.Reason != want || errors.Is(err, cloud.ErrReplacementCapacity) {
 				t.Fatalf("err = %v, want %q and no capacity verdict", err, want)
 			}
+		}
+		if err := p.Replace(t.Context(), testInstance(0)); !errors.Is(err, cloud.ErrNeedsOperator) {
+			t.Fatalf("retry without saved membership = %v", err)
 		}
 		if f.count != 3 || f.tags[replacingTag] != testMachine(0).Name+":2" {
 			t.Fatalf("pool at %d tagged %q, want it left grown and tagged", f.count, f.tags[replacingTag])
@@ -216,11 +217,13 @@ func TestReplaceStoppedWhileWaitingForTheNewMachine(t *testing.T) {
 		}
 
 		f.onMachines, f.lateMachine = nil, 2
-		resumed, cancelResumed := context.WithTimeout(t.Context(), time.Minute)
-		defer cancelResumed()
-		if err := p.Replace(resumed, testInstance(0)); err != nil {
+		if err := p.Replace(t.Context(), testInstance(0)); !errors.Is(err, cloud.ErrNeedsOperator) {
+			t.Fatalf("retry without saved membership = %v", err)
+		}
+		if _, err := f.Machines(t.Context(), testPool); err != nil {
 			t.Fatal(err)
 		}
+		retrySaved(t, p)
 		if f.count != 2 || slices.Contains(f.machines, testMachine(0)) {
 			t.Fatalf("pool at %d with %v, want the old machine replaced", f.count, f.machines)
 		}
@@ -425,7 +428,11 @@ func TestReplaceNamedNamesTheOneNewMachine(t *testing.T) {
 				f := newFake(3)
 				setup(t, f)
 				got, err := testProvider(f).ReplaceNamed(t.Context(), testInstance(1))
-				if err != nil || got != "" {
+				var want error
+				if !f.autoscaling {
+					want = cloud.ErrNeedsOperator
+				}
+				if !errors.Is(err, want) || got != "" {
 					t.Fatalf("named %q, %v", got, err)
 				}
 			})

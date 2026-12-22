@@ -57,7 +57,7 @@ func machineObservation(members []machine, machineName, instanceID string) remov
 
 // DeleteListedMachine rechecks membership immediately before sending the
 // name-based delete. Its caller must first check the live Node identity.
-func (p *Provider) DeleteListedMachine(ctx context.Context, instanceID, poolName, machineName, expected string) error {
+func (p *Provider) DeleteListedMachine(ctx context.Context, instanceID, poolName, machineName string, g removefirst.Grow) error {
 	t, members, err := p.resolve(ctx, instanceID)
 	if err != nil {
 		return err
@@ -69,12 +69,19 @@ func (p *Provider) DeleteListedMachine(ctx context.Context, instanceID, poolName
 	if err != nil {
 		return err
 	}
-	marked, before, err := parseMarker(pl.Tags)
-	if err != nil || pl.Tags[replacingTag] != expected || pl.deallocates() || pl.Tags[successorTag] != "" || !strings.EqualFold(pl.ProvisioningState, "Succeeded") ||
-		(pl.Autoscaling && marked != "") || (!pl.Autoscaling && (expected == "" || !strings.EqualFold(marked, machineName) || pl.Count != before+1 || int32(len(members)) != pl.Count)) {
-		return errors.Join(cloud.ErrNeedsOperator, removefirst.ErrTargetChanged)
+	if g.Pool != poolName || g.Machine != machineName {
+		return targetError(cloud.ErrNeedsOperator)
 	}
-	return p.api.DeleteMachines(ctx, poolName, []string{machineName})
+	if err := removePlan(g, instanceID).checkWrite(deleteOriginal, pl, members); err != nil {
+		return targetError(err)
+	}
+	if err := p.api.DeleteMachines(ctx, poolName, []string{machineName}); err != nil {
+		return err
+	}
+	if _, err := p.api.Pool(ctx, poolName); err != nil {
+		return errors.Join(cloud.ErrNeedsOperator, err)
+	}
+	return nil
 }
 
 // ObserveRemoveFirstGrow reads a fixed-size pool whose grow by one was
@@ -97,7 +104,7 @@ func (p *Provider) ObserveRemoveFirstGrow(ctx context.Context, g removefirst.Gro
 	}
 	tag, tagged := pl.Tags[replacingTag]
 	obs := removefirst.GrowObservation{Size: pl.Count}
-	if g.Marker == "" && g.Before == 0 && g.Target == 0 {
+	if g.Marker == "" && g.Target == 0 {
 		// A resumed delete can lack a grow intent. Only an untagged
 		// autoscaled pool can retry without evidence of a fixed-pool grow.
 		if pl.Autoscaling && !tagged {
@@ -126,6 +133,10 @@ func (p *Provider) ObserveRemoveFirstGrow(ctx context.Context, g removefirst.Gro
 			// The size is set; the new machine is not listed yet.
 			return obs, nil
 		}
+		if g.Snapshot != "" {
+			m := membershipOf(g.Snapshot).withAddition(machines)
+			obs.Snapshot = m.encode()
+		}
 		obs.State = removefirst.GrowApplied
 	case tagged && tag != g.Marker:
 		obs.State, obs.Detail = removefirst.GrowChanged, "it is marked for another replacement"
@@ -137,29 +148,26 @@ func (p *Provider) ObserveRemoveFirstGrow(ctx context.Context, g removefirst.Gro
 
 // SettleGrownPool finishes a fixed-size pool grown for machine once the
 // machine is gone: the replacing tag is dropped when the pool is back to the
-// size the tag recorded. An absent tag needs no write. A different tag requires an operator. A
+// size the tag recorded. An absent or different tag requires an operator. A
 // pool still one node larger is never shrunk here, and is reported.
-func (p *Provider) SettleGrownPool(ctx context.Context, poolName, machineName, instanceID, expected string) (removefirst.SettleResult, error) {
+func (p *Provider) SettleGrownPool(ctx context.Context, poolName, machineName, instanceID string, g removefirst.Grow) (removefirst.SettleResult, error) {
 	pl, err := p.api.Pool(ctx, poolName)
 	if err != nil {
 		return removefirst.SettleResult{}, err
 	}
-	marked, before, err := parseMarker(pl.Tags)
-	if err != nil || (pl.Autoscaling && expected != "") || (marked != "" && (!strings.EqualFold(marked, machineName) || pl.Tags[replacingTag] != expected || pl.Tags[successorTag] != "")) {
-		return removefirst.SettleResult{}, errors.Join(cloud.ErrNeedsOperator, removefirst.ErrTargetChanged)
+	res := removefirst.SettleResult{Size: pl.Count, Before: g.Before, Extra: pl.Count == g.Before+1}
+	if g.Pool != poolName || g.Machine != machineName {
+		return res, targetError(cloud.ErrNeedsOperator)
 	}
-	if marked == "" {
-		return removefirst.SettleResult{}, nil
+	plan := removePlan(g, instanceID)
+	if plan.Autoscaling && pl.Autoscaling && g.Marker == "" {
+		return res, nil
 	}
-	if !strings.EqualFold(pl.ProvisioningState, "Succeeded") {
-		return removefirst.SettleResult{}, fmt.Errorf("azure: agent pool %s is busy (state %q); retry", poolName, pl.ProvisioningState)
-	}
-	res := removefirst.SettleResult{Size: pl.Count, Before: before, Extra: !pl.Autoscaling && pl.Count == before+1}
-	if pl.Count != before {
-		return res, fmt.Errorf("%w: machine %s is deleted but agent pool %s has %d nodes, not %d", cloud.ErrNeedsOperator, machineName, poolName, pl.Count, before)
-	}
-	if err := p.finish(ctx, poolName, pl, machineName, instanceID, before); err != nil {
-		return res, err
+	if err := p.finish(ctx, poolName, pl, plan); err != nil {
+		if pl.Tags[replacingTag] != g.Marker {
+			return removefirst.SettleResult{}, targetError(err)
+		}
+		return res, targetError(err)
 	}
 	res.Untagged = true
 	return res, nil

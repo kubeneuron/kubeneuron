@@ -50,7 +50,7 @@ func (p *refusedPool) ReplacePinnedNodeWithIntents(_ context.Context, _ cloud.No
 	p.deletes++
 	return "", &removefirst.RefusedAfterGrow{Cause: removefirst.ErrRefused, GrownSize: 3, CurrentSize: p.current}
 }
-func (p *refusedPool) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _, _ string, _ removefirst.Observation, record func() error) error {
+func (p *refusedPool) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _ string, _ removefirst.Grow, _ removefirst.Observation, record func() error) error {
 	if err := record(); err != nil {
 		return err
 	}
@@ -368,7 +368,7 @@ func TestGrowthHoldAutoscaledRetryHasNoGrowth(t *testing.T) {
 
 type changedRetryPool struct{ *refusedPool }
 
-func (p *changedRetryPool) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _, _ string, _ removefirst.Observation, record func() error) error {
+func (p *changedRetryPool) RetryPinnedDelete(_ context.Context, _ cloud.NodeIdentity, _, _ string, _ removefirst.Grow, _ removefirst.Observation, record func() error) error {
 	if err := record(); err != nil {
 		return err
 	}

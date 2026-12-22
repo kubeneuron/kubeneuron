@@ -78,10 +78,11 @@ const PhaseGrowing = "growing"
 // for a replacement. Target is absolute: a resumed replacement compares the
 // pool with it and never adds one to a size read again.
 type Grow struct {
-	Pool    string
-	Machine string
-	Before  int32
-	Target  int32
+	Snapshot string // Provider membership saved before growth and updated before deletion.
+	Pool     string
+	Machine  string
+	Before   int32
+	Target   int32
 	// Marker is the pool tag value the grow writes with the new size.
 	// A read with only Pool and Machine asks to recover a grow from the tag.
 	Marker string
@@ -92,7 +93,9 @@ type Grow struct {
 type Intents struct {
 	// Grow runs before a fixed-size pool is grown; nil grows without it.
 	Grow func(Grow) error
-	// Resume passes a growth marker found on a previous attempt to the
+	// DeferSettlement leaves the tag for the controller to clear after it confirms deletion.
+	DeferSettlement bool
+	// Resume passes the latest pool evidence to the
 	// caller for recording with the delete, without requesting a new grow.
 	Resume func(Grow)
 	// Delete runs before the machine's delete is sent.
@@ -125,6 +128,7 @@ const (
 // GrowObservation is a read of a recorded grow. Size is the pool's node count
 // when it was read from a settled pool, zero otherwise.
 type GrowObservation struct {
+	Snapshot string // Membership with the new machine pinned on recovery.
 	// Marker is the matching tag recovered on a read without a grow intent.
 	Marker string
 	State  GrowState

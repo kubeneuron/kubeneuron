@@ -23,7 +23,8 @@ func TestAKSGuardSavedGrow(t *testing.T) {
 				instance := testInstance(1)
 				name := testMachine(1).Name
 				_, err := p.ReplaceWithIntents(ctx, instance, removefirst.Intents{
-					Grow: func(saved removefirst.Grow) error { g = saved; return nil },
+					Resume: func(saved removefirst.Grow) { g = saved },
+					Grow:   func(saved removefirst.Grow) error { g = saved; return nil },
 					Delete: func(pool, machine, successor string) error {
 						if pool != g.Pool || machine != g.Machine || machine != name {
 							t.Fatal("bad intent")
@@ -60,7 +61,7 @@ func TestAKSGuardSavedGrow(t *testing.T) {
 					if err != nil || obs != removefirst.Deleted {
 						t.Fatalf("observation %v %v", obs, err)
 					}
-					res, err := p.SettleGrownPool(ctx, testPool, name, instance, g.Marker)
+					res, err := p.SettleGrownPool(ctx, testPool, name, instance, g)
 					t.Logf("saved=%s live=%s result=%+v error=%v calls=%v", g.Marker, live, res, err, f.calls)
 					if test == "settle-control" {
 						if err != nil || !res.Untagged {
@@ -81,7 +82,7 @@ func TestAKSGuardSavedGrow(t *testing.T) {
 					t.Fatal(err)
 				}
 				oldCount, n := f.count, len(f.machines)
-				err = p.DeleteListedMachine(ctx, instance, testPool, name, g.Marker)
+				err = p.DeleteListedMachine(ctx, instance, testPool, name, g)
 				t.Logf("saved=%s live=%s grow check=%q count=%d listed=%d err=%v calls=%v count after=%d", g.Marker, live, growth.State, oldCount, n, err, f.calls, f.count)
 				if test == "retry-control" {
 					if err != nil || len(f.calls) != 1 {
@@ -136,6 +137,8 @@ func TestAKSGuardCancellation(t *testing.T) {
 				s := prepare(t, p, newOperation(), phase)
 				f.calls = nil
 				switch test {
+				case "restore-control":
+					f.count = 3
 				case "restore-missing-planned-member":
 					f.machines = f.machines[:2]
 					f.count = 2

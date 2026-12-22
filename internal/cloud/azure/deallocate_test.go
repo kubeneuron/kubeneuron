@@ -293,7 +293,7 @@ func TestAKSSettlementRequiresBothIdentifiers(t *testing.T) {
 				f.machines[1].ResourceID = testMachine(77).ResourceID
 			}
 			p := testProvider(f)
-			if _, err := p.SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, tag); err == nil || f.tags[replacingTag] != tag {
+			if _, err := p.SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, removefirst.Grow{Pool: testPool, Machine: old.Name, Before: 3, Target: 4, Marker: tag, Snapshot: membership{Original: []machine{testMachine(0), old, testMachine(2)}, New: testMachine(3)}.encode()}); err == nil || f.tags[replacingTag] != tag {
 				t.Fatalf("rename=%v tags=%v err=%v", rename, f.tags, err)
 			}
 		}
@@ -309,7 +309,7 @@ func TestAKSRefuseMissingTargetAndForeignMarker(t *testing.T) {
 			t.Fatalf("refusal=%+v err=%v", r, err)
 		}
 		f.tags = map[string]string{replacingTag: marker(f.machines[2].Name, 2)}
-		if err := p.DeleteListedMachine(t.Context(), testInstance(1), testPool, f.machines[1].Name, f.tags[replacingTag]); !errors.Is(err, removefirst.ErrTargetChanged) || len(f.calls) != 0 {
+		if err := p.DeleteListedMachine(t.Context(), testInstance(1), testPool, f.machines[1].Name, removefirst.Grow{Pool: testPool, Machine: f.machines[1].Name, Before: 2, Target: 3, Marker: marker(f.machines[1].Name, 2), Snapshot: membership{Original: f.machines[:2], New: f.machines[2]}.encode()}); !errors.Is(err, removefirst.ErrTargetChanged) || len(f.calls) != 0 {
 			t.Fatalf("err=%v calls=%v", err, f.calls)
 		}
 	})

@@ -220,9 +220,8 @@ func TestAddFirstIsUnavailableOnAnAutoscaledPool(t *testing.T) {
 	}
 }
 
-// No quota: the request fails as capacity, and the release puts the pool
-// back to its size and drops the tag.
-func TestAddFirstWithoutCapacityRestoresThePool(t *testing.T) {
+// A failed grow that left the count and list inconsistent needs an operator.
+func TestAddFirstWithoutCapacityLeavesUnconfirmedSize(t *testing.T) {
 	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
 		f := newFake(3)
 		f.growErr = armFailure("OperationNotAllowed", "QuotaExceeded")
@@ -231,11 +230,9 @@ func TestAddFirstWithoutCapacityRestoresThePool(t *testing.T) {
 		if _, err := p.PrepareSuccessor(t.Context(), planned); !errors.Is(err, cloud.ErrReplacementCapacity) {
 			t.Fatalf("request = %v, want capacity", err)
 		}
-		if err := p.ReleaseSuccessor(t.Context(), planned); err != nil {
-			t.Fatal(err)
-		}
-		if _, tagged := f.tags[successorTag]; f.count != 3 || tagged || len(f.machines) != 3 {
-			t.Fatalf("count=%d tags=%v machines=%d after the release", f.count, f.tags, len(f.machines))
+		f.calls = nil
+		if err := p.ReleaseSuccessor(t.Context(), planned); !errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 || f.tags[successorTag] == "" {
+			t.Fatalf("release on failed capacity: %v calls=%v tags=%v", err, f.calls, f.tags)
 		}
 	})
 }
@@ -359,7 +356,7 @@ func TestAddFirstReleaseFinishesAfterTheTagWriteFailed(t *testing.T) {
 }
 
 // A pool that failed without adding a machine is a capacity failure the
-// release undoes; one that failed with a new machine needs an operator.
+// release cannot undo automatically while the pool is failed.
 func TestAddFirstFailedPoolWithoutANewMachineIsCapacity(t *testing.T) {
 	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
 		f := newFake(3)
@@ -371,11 +368,9 @@ func TestAddFirstFailedPoolWithoutANewMachineIsCapacity(t *testing.T) {
 		if _, err := p.PrepareSuccessor(t.Context(), s); !errors.Is(err, cloud.ErrReplacementCapacity) {
 			t.Fatalf("settle = %v, want capacity", err)
 		}
-		if err := p.ReleaseSuccessor(t.Context(), s); err != nil {
-			t.Fatal(err)
-		}
-		if _, tagged := f.tags[successorTag]; tagged || f.count != 3 {
-			t.Fatalf("count=%d tags=%v after the release", f.count, f.tags)
+		f.calls = nil
+		if err := p.ReleaseSuccessor(t.Context(), s); !errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 || f.tags[successorTag] == "" {
+			t.Fatalf("release on failed pool: %v calls=%v tags=%v", err, f.calls, f.tags)
 		}
 
 		f = newFake(3)

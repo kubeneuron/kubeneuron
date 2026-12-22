@@ -23,7 +23,7 @@ func TestReplaceRecordsTheGrowBeforeSendingIt(t *testing.T) {
 			Grow:   func(g removefirst.Grow) error { got = append(got, g); return wantErr },
 			Delete: func(string, string, string) error { t.Fatal("delete intent before the grow"); return nil },
 		})
-		want := removefirst.Grow{Pool: testPool, Machine: target.Name, Before: 3, Target: 4, Marker: target.Name + ":3"}
+		want := removefirst.Grow{Snapshot: membership{Original: f.machines}.encode(), Pool: testPool, Machine: target.Name, Before: 3, Target: 4, Marker: target.Name + ":3"}
 		if !errors.Is(err, wantErr) || len(got) != 1 || got[0] != want || len(f.calls) != 0 || f.count != 3 {
 			t.Fatalf("err=%v grows=%+v calls=%v count=%d", err, got, f.calls, f.count)
 		}
@@ -57,7 +57,7 @@ func TestReplaceRecordsNoGrowForAPoolAlreadyGrown(t *testing.T) {
 			})
 			return err
 		})
-		if err != nil || f.requests != 1 || f.count != 2 {
+		if !errors.Is(err, cloud.ErrNeedsOperator) || f.requests != 1 || f.count != 3 || !slices.Contains(f.machines, testMachine(0)) {
 			t.Fatalf("err=%v grow requests=%d count=%d", err, f.requests, f.count)
 		}
 	})
@@ -92,6 +92,22 @@ func TestObserveRemoveFirstGrow(t *testing.T) {
 	}
 }
 
+func savedTwo() removefirst.Grow {
+	old := testMachine(0)
+	return removefirst.Grow{Pool: testPool, Machine: old.Name, Before: 2, Target: 3, Marker: marker(old.Name, 2), Snapshot: membership{Original: []machine{old, testMachine(1)}, New: testMachine(2)}.encode()}
+}
+
+func retrySaved(t *testing.T, p *Provider) {
+	t.Helper()
+	g := savedTwo()
+	if err := p.DeleteListedMachine(t.Context(), testInstance(0), testPool, g.Machine, g); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := p.SettleGrownPool(t.Context(), testPool, g.Machine, testInstance(0), g); err != nil || !res.Untagged {
+		t.Fatalf("settle: %+v %v", res, err)
+	}
+}
+
 // grow puts the pool one machine larger with the replacing tag value.
 func grow(f *fakeAKS, value string) {
 	f.count++
@@ -107,7 +123,7 @@ func TestSettleGrownPool(t *testing.T) {
 			f := newFake(2)
 			grow(f, old.Name+":2")
 			f.machines, f.count = f.machines[1:], 2
-			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, marker(old.Name, 2))
+			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, savedTwo())
 			if _, tagged := f.tags[replacingTag]; err != nil || tagged || res.Extra || !res.Untagged || f.tags["team"] != "ml" {
 				t.Fatalf("res=%+v err=%v tags=%v", res, err, f.tags)
 			}
@@ -116,7 +132,7 @@ func TestSettleGrownPool(t *testing.T) {
 			f := newFake(2)
 			grow(f, old.Name+":2")
 			f.machines = f.machines[1:]
-			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, marker(old.Name, 2))
+			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, savedTwo())
 			if !errors.Is(err, cloud.ErrNeedsOperator) || !res.Extra || res.Size != 3 || len(f.calls) != 0 {
 				t.Fatalf("res=%+v err=%v calls=%v", res, err, f.calls)
 			}
@@ -124,7 +140,7 @@ func TestSettleGrownPool(t *testing.T) {
 		t.Run("another machine's tag", func(t *testing.T) {
 			f := newFake(2)
 			grow(f, testMachine(1).Name+":2")
-			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, marker(old.Name, 2))
+			res, err := testProvider(f).SettleGrownPool(t.Context(), testPool, old.Name, old.ResourceID, savedTwo())
 			if !errors.Is(err, cloud.ErrNeedsOperator) || res != (removefirst.SettleResult{}) || len(f.calls) != 0 {
 				t.Fatalf("res=%+v err=%v calls=%v", res, err, f.calls)
 			}

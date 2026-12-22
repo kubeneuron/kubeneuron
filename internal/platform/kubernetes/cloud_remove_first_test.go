@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
 
@@ -66,7 +67,7 @@ type listedMachineRecycler struct {
 	deletes int
 }
 
-func (r *listedMachineRecycler) DeleteListedMachine(context.Context, string, string, string, string) error {
+func (r *listedMachineRecycler) DeleteListedMachine(context.Context, string, string, string, removefirst.Grow) error {
 	r.deletes++
 	return nil
 }
@@ -76,7 +77,7 @@ func TestRetryListedMachineDeleteChecksLiveProviderID(t *testing.T) {
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "original"}, Spec: corev1.NodeSpec{ProviderID: "cloud:///zone/i-new"}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{BootID: "boot"}}}
 	p := &Platform{client: fake.NewSimpleClientset(node), recycler: rec}
 	pin := cloud.NodeIdentity{Node: "worker", NodeUID: "original", BootID: "boot", InstanceID: "i-old", ProviderID: "cloud:///zone/i-old"}
-	if err := p.RetryListedMachineDelete(t.Context(), pin, "gpu", "machine", "", func() error { return nil }); !errors.Is(err, cloud.ErrIdentityChanged) || rec.deletes != 0 {
+	if err := p.RetryListedMachineDelete(t.Context(), pin, "gpu", "machine", removefirst.Grow{}, func() error { return nil }); !errors.Is(err, cloud.ErrIdentityChanged) || rec.deletes != 0 {
 		t.Fatalf("changed provider ID: err=%v, deletes=%d", err, rec.deletes)
 	}
 }

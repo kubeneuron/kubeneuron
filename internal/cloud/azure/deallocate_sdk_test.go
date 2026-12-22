@@ -79,7 +79,7 @@ func TestAKSDeallocateUsesPoolReads(t *testing.T) {
 	if got, err := p.ObserveRemoveFirstDelete(ctx, s.Instance, testPool, old.Name); err != nil || got != removefirst.ListedDeallocate {
 		t.Fatalf("remove-first: %s %v", got, err)
 	}
-	if err := p.DeleteListedMachine(ctx, s.Instance, testPool, old.Name, ""); err == nil {
+	if err := p.DeleteListedMachine(ctx, s.Instance, testPool, old.Name, removefirst.Grow{Pool: testPool, Machine: old.Name, Before: 1, Snapshot: membership{Original: []machine{old}, Autoscaling: true}.encode()}); err == nil {
 		t.Fatal("repeat allowed")
 	}
 	for _, body := range []string{`{}`, `{"value":[{"name":"m","properties":{"resourceId":""}}]}`} {

@@ -25,6 +25,7 @@ import (
 const (
 	stateCountBefore = "count_before"
 	stateCountTarget = "count_target"
+	stateSnapshot    = "aks_members"
 	stateMarker      = "marker"
 	// stateGrowFailed records that the step saw the grow fail for lack of
 	// capacity, so a pool left changed is reported as that failure.
@@ -55,12 +56,19 @@ func (c *Controller) claimGrowIntent(ctx context.Context, inc *types.Incident, p
 				stateCountBefore: strconv.Itoa(int(g.Before)),
 				stateCountTarget: strconv.Itoa(int(g.Target)),
 				stateMarker:      g.Marker,
+				stateSnapshot:    g.Snapshot,
 			}},
 	}
 	c.removeFirstPools.Lock()
 	defer c.removeFirstPools.Unlock()
 	return c.saveRemoveFirst(ctx, inc, rec, growIntentAction,
 		fmt.Sprintf("recorded pool %s at %d nodes and the target %d before growing it", g.Pool, g.Before, g.Target))
+}
+
+// An autoscaled deletion has a membership snapshot but no resize intent.
+func savedPool(rec *types.RemoveFirstRecord) removefirst.Grow {
+	before, _ := strconv.ParseInt(rec.State[stateCountBefore], 10, 32)
+	return removefirst.Grow{Pool: rec.Pool, Machine: rec.MachineName, Before: int32(before), Marker: rec.State[stateMarker], Snapshot: rec.State[stateSnapshot]}
 }
 
 // growOf reads the recorded grow back.
@@ -70,7 +78,7 @@ func growOf(rec *types.RemoveFirstRecord) (removefirst.Grow, error) {
 	if err := errors.Join(err1, err2); err != nil || rec.State[stateMarker] == "" || target != before+1 {
 		return removefirst.Grow{}, fmt.Errorf("remove-first operation %s has no complete grow record", rec.Operation)
 	}
-	return removefirst.Grow{Pool: rec.Pool, Machine: rec.MachineName, Before: int32(before), Target: int32(target), Marker: rec.State[stateMarker]}, nil
+	return removefirst.Grow{Pool: rec.Pool, Machine: rec.MachineName, Before: int32(before), Target: int32(target), Marker: rec.State[stateMarker], Snapshot: rec.State[stateSnapshot]}, nil
 }
 
 type pinnedGrowObserver interface {
@@ -93,6 +101,9 @@ func (c *Controller) observeGrow(ctx context.Context, g removefirst.Grow) (remov
 func (c *Controller) retryGrowth(ctx context.Context, next *types.RemoveFirstRecord, state removefirst.Observation) (removefirst.Grow, bool, error) {
 	g, err := growOf(next)
 	saved := err == nil
+	if !saved {
+		g = savedPool(next)
+	}
 	if state != removefirst.Listed {
 		return g, true, nil
 	}
@@ -119,6 +130,10 @@ func (c *Controller) retryGrowth(ctx context.Context, next *types.RemoveFirstRec
 		}
 		return g, true, nil
 	}
+	if g.Snapshot != "" {
+		// A fixed-pool snapshot without its saved count or tag is incomplete.
+		return g, false, removefirst.ErrTargetChanged
+	}
 	g.Before, g.Target, g.Marker = obs.Size-1, obs.Size, obs.Marker
 	saveGrowth(next, g)
 	return g, true, nil
@@ -131,6 +146,9 @@ func saveGrowth(next *types.RemoveFirstRecord, g removefirst.Grow) {
 	next.State[stateCountBefore] = strconv.Itoa(int(g.Before))
 	next.State[stateCountTarget] = strconv.Itoa(int(g.Target))
 	next.State[stateMarker] = g.Marker
+	if g.Snapshot != "" {
+		next.State[stateSnapshot] = g.Snapshot
+	}
 }
 
 // settleRefusedGrow closes a grow the cloud refused outright, once a read
@@ -204,6 +222,9 @@ func (c *Controller) sweepGrow(ctx context.Context, inc *types.Incident) error {
 	case err == nil && obs.State == removefirst.GrowApplied:
 		next := rec.Clone()
 		next.Phase = cloud.RemoveFirstDeleting
+		if obs.Snapshot != "" {
+			next.State[stateSnapshot] = obs.Snapshot
+		}
 		return c.saveRemoveFirst(ctx, inc, next, "remove-first-"+string(cloud.RemoveFirstDeleting),
 			fmt.Sprintf("pool %s shows the recorded grow to %d nodes; the delete of machine %s is next", g.Pool, g.Target, g.Machine))
 	case err == nil && obs.State == removefirst.GrowNotApplied:
@@ -252,10 +273,11 @@ func (c *Controller) settleDeletedTarget(ctx context.Context, inc *types.Inciden
 	rec := inc.RemoveFirst
 	untaggedReason := ""
 	if settler, ok := c.platform.(interface {
-		SettlePinnedPool(context.Context, string, string, string, string) (removefirst.SettleResult, error)
+		SettlePinnedPool(context.Context, string, string, string, removefirst.Grow) (removefirst.SettleResult, error)
 	}); ok {
 		callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
-		res, err := settler.SettlePinnedPool(callCtx, rec.Pool, rec.MachineName, rec.Instance, rec.State[stateMarker])
+		g := savedPool(rec)
+		res, err := settler.SettlePinnedPool(callCtx, rec.Pool, rec.MachineName, rec.Instance, g)
 		cancel()
 		if errors.Is(err, removefirst.ErrTargetChanged) {
 			return c.parkRemoveFirst(ctx, inc, "KubeNeuron could not confirm the replacement marker after removal. Check the AKS pool size and tags.")

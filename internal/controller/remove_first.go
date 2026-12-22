@@ -193,7 +193,7 @@ func (c *Controller) recordDeleteIntent(ctx context.Context, inc *types.Incident
 		rec = grown.Clone()
 		rec.Phase = cloud.RemoveFirstDeleting
 	}
-	if resumed.Marker != "" {
+	if resumed.Marker != "" || resumed.Snapshot != "" {
 		if pool != resumed.Pool || !strings.EqualFold(machine, resumed.Machine) || (rec.State[stateMarker] != "" && rec.State[stateMarker] != resumed.Marker) {
 			return removefirst.ErrTargetChanged
 		}
@@ -723,7 +723,7 @@ func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Inciden
 		return false, err
 	}
 	target, ok := c.platform.(interface {
-		RetryPinnedDelete(context.Context, cloud.NodeIdentity, string, string, string, removefirst.Observation, func() error) error
+		RetryPinnedDelete(context.Context, cloud.NodeIdentity, string, string, removefirst.Grow, removefirst.Observation, func() error) error
 	})
 	if !ok {
 		return false, nil
@@ -743,7 +743,7 @@ func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Inciden
 	// again on the next pass.
 	var recordErr error
 	sent := false
-	err = target.RetryPinnedDelete(callCtx, *rec.DeleteTarget, rec.Pool, rec.MachineName, g.Marker, state, func() error {
+	err = target.RetryPinnedDelete(callCtx, *rec.DeleteTarget, rec.Pool, rec.MachineName, g, state, func() error {
 		recordErr = c.saveRemoveFirst(ctx, inc, next, deleteRepeatAction,
 			fmt.Sprintf("the cloud still listed machine %s; sending its delete again", rec.MachineName))
 		sent = recordErr == nil

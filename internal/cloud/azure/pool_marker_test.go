@@ -89,12 +89,12 @@ func TestARefusalForAnotherReplacementNamesItsTag(t *testing.T) {
 				}
 			})
 		}
-		// The machine's own replacing tag is its replacement under way.
+		// Even the machine's own tag cannot recover the original machine list.
 		f := newFake(3)
 		f.tags[replacingTag] = testMachine(1).Name + ":3"
 		f.count, f.machines = 4, append(f.machines, testMachine(3))
-		if err := testProvider(f).Replace(t.Context(), testInstance(1)); err != nil {
-			t.Fatalf("continuing the machine's own replacement: %v", err)
+		if err := testProvider(f).Replace(t.Context(), testInstance(1)); !errors.Is(err, cloud.ErrNeedsOperator) || len(f.calls) != 0 {
+			t.Fatalf("tag alone: %v, writes %v", err, f.calls)
 		}
 	})
 }

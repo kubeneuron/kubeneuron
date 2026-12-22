@@ -125,9 +125,7 @@ func TestAnUnansweredRemoveFirstGrowRunsOn(t *testing.T) {
 	if obs, err := p.ObserveRemoveFirstGrow(t.Context(), g); err != nil || obs.State != removefirst.GrowApplied {
 		t.Fatalf("grow observation once settled = %+v, %v; want applied", obs, err)
 	}
-	if err := p.Replace(t.Context(), testInstance(0)); err != nil {
-		t.Fatal(err)
-	}
+	retrySaved(t, p)
 	want := []string{`write count=3 tag="` + marker(target.Name, 2) + `"`, "delete " + target.Name, `write count=2 tag=""`}
 	if _, tagged := f.tags[replacingTag]; tagged || !slices.Equal(f.calls, want) || f.count != 2 || slices.Contains(f.machines, target) {
 		t.Fatalf("calls %q, tags %v, %s; want %q", f.calls, f.tags, stage(f, target), want)
@@ -152,7 +150,7 @@ func TestAnUnansweredRemoveFirstDeleteRunsOn(t *testing.T) {
 	if repair, err := p.OpenRepair(t.Context(), testRef(0)); err != nil || repair.Known {
 		t.Fatalf("repair while the delete runs = %+v, %v; want it unknown", repair, err)
 	}
-	if _, err := p.SettleGrownPool(t.Context(), testPool, target.Name, target.ResourceID, marker(target.Name, 2)); err == nil || !strings.Contains(err.Error(), "is busy") {
+	if _, err := p.SettleGrownPool(t.Context(), testPool, target.Name, target.ResourceID, savedTwo()); err == nil || !strings.Contains(err.Error(), "is busy") {
 		t.Fatalf("settle while the delete runs = %v, want busy", err)
 	}
 	for f.running != nil {
@@ -168,7 +166,7 @@ func TestAnUnansweredRemoveFirstDeleteRunsOn(t *testing.T) {
 	if len(f.calls) != 0 {
 		t.Fatalf("wrote %q while the delete ran", f.calls)
 	}
-	res, err := p.SettleGrownPool(t.Context(), testPool, target.Name, target.ResourceID, marker(target.Name, 2))
+	res, err := p.SettleGrownPool(t.Context(), testPool, target.Name, target.ResourceID, savedTwo())
 	if _, tagged := f.tags[replacingTag]; err != nil || !res.Untagged || tagged || f.count != 2 || !slices.Equal(f.calls, []string{`write count=2 tag=""`}) {
 		t.Fatalf("settle = %+v, %v, calls %q, tags %v; want the tag removed at size 2", res, err, f.calls, f.tags)
 	}
@@ -196,14 +194,14 @@ func TestARemoveFirstDeleteLosesItsMachineBeforeItAnswers(t *testing.T) {
 	if err := p.Replace(t.Context(), testInstance(0)); err == nil || !strings.Contains(err.Error(), "is busy") {
 		t.Fatalf("retry while the delete runs = %v, want busy", err)
 	}
-	if _, err := p.SettleGrownPool(t.Context(), testPool, target.Name, target.ResourceID, marker(target.Name, 2)); err == nil || !strings.Contains(err.Error(), "is busy") {
+	if _, err := p.SettleGrownPool(t.Context(), testPool, target.Name, target.ResourceID, savedTwo()); err == nil || !strings.Contains(err.Error(), "is busy") {
 		t.Fatalf("settle while the delete runs = %v, want busy", err)
 	}
 	if len(f.calls) != 0 {
 		t.Fatalf("sent %q while the delete ran", f.calls)
 	}
 	f.finishDeletes()
-	res, err := p.SettleGrownPool(t.Context(), testPool, target.Name, target.ResourceID, marker(target.Name, 2))
+	res, err := p.SettleGrownPool(t.Context(), testPool, target.Name, target.ResourceID, savedTwo())
 	if _, tagged := f.tags[replacingTag]; err != nil || !res.Untagged || tagged || f.count != 2 || !slices.Equal(f.calls, []string{`write count=2 tag=""`}) {
 		t.Fatalf("settle = %+v, %v, calls %q, tags %v; want the tag removed at size 2", res, err, f.calls, f.tags)
 	}
