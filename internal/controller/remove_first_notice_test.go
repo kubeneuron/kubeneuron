@@ -1027,3 +1027,103 @@ func TestRemoveFirstHandoverRecordedAsExpiredStaysExpired(t *testing.T) {
 	}
 	noticeIs(t, st, id, types.RemoveFirstNoticeExpired)
 }
+
+// A copy of the notice that still waits in a channel's queue is held against
+// the record as it is when the channel sends, whether or not another channel
+// took the notice before.
+func TestQueuedRemoveFirstHandoverIsHeldAgainstItsRecord(t *testing.T) {
+	const window = 100 * 24 * time.Hour
+	settle := func(t *testing.T, r *Controller, _ *sqlite.Store, id string) {
+		if _, _, err := r.ResolveSettledCloudOperation(t.Context(), id, "alice", "machine checked", 0, "settle"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := func(t *testing.T, _ *Controller, st *sqlite.Store, id string) { laterAttempt(t, st, id) }
+	handedOver := func(t *testing.T, r *Controller, st *sqlite.Store, id string) {
+		laterAttempt(t, st, id)
+		r.sweepRemoveFirst(t.Context())
+	}
+	expire := func(t *testing.T, r *Controller, st *sqlite.Store, id string) {
+		r.ConfigureStoreRetention(window, 0)
+		p := waitingNotices(t, st)[0]
+		if err := st.DeletePendingNotice(t.Context(), p.ID); err != nil {
+			t.Fatal(err)
+		}
+		p.CreatedAt = time.Now().Add(-window - time.Hour)
+		if _, err := st.AddPendingNotice(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+		r.sweepPendingNotices(t.Context())
+		noticeIs(t, st, id, types.RemoveFirstNoticeExpired)
+	}
+	for name, tc := range map[string]struct {
+		taken bool // another channel took the notice first
+		since func(t *testing.T, r *Controller, st *sqlite.Store, id string)
+		sends int
+		state string // how the notice stands after the next sweep, if the record is still its own
+	}{
+		"nothing since":                                 {false, nil, 1, types.SuccessorNoticeSent},
+		"nothing since, another channel took it":        {true, nil, 1, types.SuccessorNoticeSent},
+		"settled since":                                 {false, settle, 0, types.SuccessorNoticeDropped},
+		"settled since another channel took it":         {true, settle, 0, types.SuccessorNoticeSent},
+		"a later attempt since":                         {false, later, 0, ""},
+		"a later attempt since another channel took it": {true, later, 0, ""},
+		"a later attempt handed over too":               {true, handedOver, 1, ""}, // its own
+		"expired since":                                 {false, expire, 0, types.RemoveFirstNoticeExpired},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, st, _, id := endedRemoval(t)
+			fast, slow := &recordingNotifier{}, &recordingNotifier{}
+			first, second := notify.NewAsync(fast, r.log), notify.NewAsync(slow, r.log)
+			first.Channel, second.Channel = "slack", "webhook"
+			r.notifier = notify.Multi{first, second}
+			r.sweepRemoveFirst(t.Context())
+			if tc.taken {
+				drainQueue(t, first, fast)
+				noticeIs(t, st, id, types.SuccessorNoticeSent)
+			}
+			if tc.since != nil {
+				tc.since(t, r, st, id)
+			}
+			drainQueue(t, second, slow)
+			sent := 0
+			for _, kind := range slow.kinds() {
+				if kind == notify.EventRemoveFirstHandover {
+					sent++
+				}
+			}
+			if sent != tc.sends {
+				t.Fatalf("the slow channel sent %d hand-overs, want %d%s", sent, tc.sends, dump(trail(t, st, id)))
+			}
+			r.sweepPendingNotices(t.Context())
+			for _, left := range waitingNotices(t, st) {
+				if left.Kind == string(notify.EventRemoveFirstHandover) {
+					t.Fatalf("the notice still waits: %+v", left)
+				}
+			}
+			if tc.state != "" {
+				noticeIs(t, st, id, tc.state)
+			}
+		})
+	}
+}
+
+// An incident that cannot be read says nothing about its notice, so the queue
+// asks again; one that is no longer stored has nothing left to settle.
+func TestQueuedRemoveFirstHandoverOfAnIncidentThatIsNotRead(t *testing.T) {
+	r, st, _, id := endedRemoval(t)
+	r.sweepRemoveFirst(t.Context())
+	key := removeFirstNoticeKey(mustIncident(t, st, id))
+	if dropped, err := r.handoverNoticeDropped(t.Context(), id, key); dropped || err != nil {
+		t.Fatalf("dropped %t, %v, want it sent", dropped, err)
+	}
+	if dropped, err := r.handoverNoticeDropped(t.Context(), "gone", key); !dropped || err != nil {
+		t.Fatalf("deleted incident: dropped %t, %v, want it dropped", dropped, err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if dropped, err := r.handoverNoticeDropped(t.Context(), id, key); dropped || err == nil {
+		t.Fatalf("unreadable incident: dropped %t, %v, want an error", dropped, err)
+	}
+}

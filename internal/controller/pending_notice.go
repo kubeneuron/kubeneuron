@@ -198,6 +198,9 @@ func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeSt
 		returned bool
 		next     bool
 	)
+	if ev.Kind == notify.EventRemoveFirstHandover {
+		ev.Dropped = func(ctx context.Context) (bool, error) { return c.handoverNoticeDropped(ctx, incident, key) }
+	}
 	ev.Delivered = func(channel string) {
 		once.Do(func() {
 			c.dropNotice(ps, id, key, incident, ev.Kind, channel)
@@ -324,7 +327,7 @@ func (c *Controller) waitingNotice(ctx context.Context, ps store.PendingNoticeSt
 		if err != nil {
 			return nil, false, err
 		}
-		if !removeFirstHandoverWaits(inc, p) {
+		if !removeFirstHandoverWaits(inc, p.DedupKey) {
 			if err := c.endRemoveFirstNotice(ctx, p.IncidentID, p.DedupKey, types.SuccessorNoticeDropped, "the operation was settled first"); err != nil {
 				return nil, false, err
 			}

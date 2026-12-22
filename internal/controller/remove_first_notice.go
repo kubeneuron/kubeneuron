@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -90,10 +91,26 @@ func removeFirstNoticeKey(inc *types.Incident) string {
 }
 
 // removeFirstHandoverWaits reports whether inc still records the replacement
-// that the stored hand-over notice p is about as left for an operator.
-func removeFirstHandoverWaits(inc *types.Incident, p *store.PendingNotice) bool {
+// that the hand-over notice with key is about as left for an operator.
+func removeFirstHandoverWaits(inc *types.Incident, key string) bool {
 	r := inc.RemoveFirst
-	return r != nil && r.Outcome == types.RemoveFirstNeedsOperator && removeFirstNoticeKey(inc) == p.DedupKey
+	return r != nil && r.Outcome == types.RemoveFirstNeedsOperator && removeFirstNoticeKey(inc) == key
+}
+
+// handoverNoticeDropped reports whether the queued hand-over notice with key
+// is not to be sent any more: its replacement is no longer left for an
+// operator, or the record says that no channel took the notice in time. Each
+// channel asks right before it sends. That another channel took the notice is
+// no reason to keep it from this one.
+func (c *Controller) handoverNoticeDropped(ctx context.Context, incident, key string) (bool, error) {
+	inc, err := c.store.GetIncident(ctx, incident)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !removeFirstHandoverWaits(inc, key) || inc.RemoveFirst.NoticeState == types.RemoveFirstNoticeExpired, nil
 }
 
 // endRemoveFirstNotice records on incident id's remove-first record, with an
