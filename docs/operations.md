@@ -3657,18 +3657,42 @@ operator-driven event.
 
 **Bringing your own material** still works. Create the four Secrets named in
 `spec.tls` before installing — from cert-manager, a corporate CA, anything — and
-the operator will not touch them. It watches them instead, and raises a
-`TLSMaterialExpiring` warning event when one is close to expiry, because nothing
-else will:
+the operator will not touch them. It reads them at each reconcile instead, and
+sends a `TLSMaterialExpiring` warning event on the KubeNeuron resource when the
+certificate in one of them is close to expiry or has expired, or when it cannot
+read the certificate, which includes a Secret that holds none. Close to expiry means the last third of the
+certificate's life, and not earlier than 45 days before the expiry. The event
+is repeated while that holds. It says that the operator does not renew the
+certificate, and why: `spec.tls.issuer` is `External`, or the Secret or its CA
+Secret does not have the operator's label. Whether something else renews the
+certificate, as cert-manager does, the operator does not know. For a controller
+or agent certificate without the label under a CA the operator issued, the
+condition described below reports a certificate that cannot be read.
 
 ```
-Secret kubeneuron-agent-client-ca was not issued by KubeNeuron and expires
-2027-07-29T10:14:00Z; nothing will renew it
+The certificate in Secret kubeneuron-agent-client-ca expires on 2027-07-29T10:14:00Z. The operator does not renew it, because the Secret does not have the label kubeneuron.io/managed-pki=true. Make sure that something else does.
 ```
 
 Secrets the operator issued carry `kubeneuron.io/managed-pki: "true"`. That label
 is the whole distinction: without it the material is treated as somebody else's
 and is never overwritten.
+
+That also holds when the installation cannot work with it. With
+`spec.tls.issuer: Operator` and a CA the operator issued, a controller or agent
+certificate Secret without the label stays as it is even when that CA did not
+sign the certificate in it, or when it holds no readable certificate: a Secret
+that cert-manager wrote, for example, or one kept from before an uninstall. The
+agents then cannot connect. The operator sets the condition `TLSMaterialValid`
+to `False` with the reason `LeafNotSignedByCA` and sends one Warning event with
+that reason for each such Secret; while the installation is not Ready, the
+`Ready` message ends with a pointer to the condition. The message names each
+Secret and gives the command to delete it, to be run after you delete the
+cert-manager Certificate that writes it, if there is one; the operator then
+issues the certificate. To use your own CA instead, set `spec.tls.issuer` to
+`External` and name its Secrets in `spec.tls`. Unlike `CARotationRequired`,
+this reason does not stop the rest of the reconcile. The condition goes away
+when no such Secret is left or the issuer is `External`. Seen on a kind cluster
+with cert-manager v1.22.0, from a local build.
 
 !!! warning "A managed CA inside its renewal window blocks every other change"
     When a CA the operator issued approaches expiry, the reconcile stops before
@@ -3688,9 +3712,10 @@ and is never overwritten.
     ```
 
     `status: "False"` with `reason: CARotationRequired` means act now; the
-    message names the Secret, says what is wrong and what to do. The
-    condition is absent when the CA is healthy, including right after new CAs
-    are issued.
+    message names the Secret, says what is wrong and what to do. With a
+    healthy CA the condition is absent, including right after new CAs are
+    issued, unless it stands with the reason `LeafNotSignedByCA`, which blocks
+    no other change and is described above this box.
 
 The same condition, with the same effect, stands when the operator cannot use a
 CA it issued:

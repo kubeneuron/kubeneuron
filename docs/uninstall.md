@@ -235,7 +235,7 @@ Outside the cluster, a browser that was still signed in to the panel when the un
 
 ### After a reinstall that keeps the data
 
-A reinstall with the same name, namespace and storage settings uses the kept store again. The installer then prints `this installation uses the SQLite PVC <pvc> that an earlier uninstall retained`. Check with `kubeneuronctl status` and `kubeneuronctl incidents` that the incidents and health-check records are back. Three things need a step from you.
+A reinstall with the same name, namespace and storage settings uses the kept store again. The installer then prints `this installation uses the SQLite PVC <pvc> that an earlier uninstall retained`. Check with `kubeneuronctl status` and `kubeneuronctl incidents` that the incidents and health-check records are back. Three things need a step from you, and a fourth when cert-manager issues the certificates.
 
 1. **Port-forward and tokens.** Start the port-forward again and load the token again with the commands the installer prints. A port-forward from before the uninstall points at a deleted Pod. Where the uninstall deleted a token Secret, the reinstall generated a new token and the earlier one is rejected; this also holds for the webhook token, so give the new one to whatever sends alerts to KubeNeuron. A token Secret that the uninstall kept is used again.
 2. **Pause.** If you paused automation before the uninstall, it is still paused: `kubeneuronctl status` shows `automation paused: true`. Check the incidents with `kubeneuronctl incidents`, then run `kubeneuronctl resume`.
@@ -247,6 +247,7 @@ A reinstall with the same name, namespace and storage settings uses the kept sto
    ```
 
    A saved account replaces the account of the same name in the new Secret. If that is the generated first account, the password in `<name>-panel-admin` no longer signs in. An account that is only in the new Secret stays: if the saved file has no account with the first account's name, the generated one keeps signing in with the password in `<name>-panel-admin`. On each controller Pod, the saved passwords work once the kubelet updates the mounted Secret; until then a sign-in returns 401. The new Secret keeps its `install.sh` label, so the next uninstall deletes it again: save the list again before that. Delete `panel-users.yaml` once sign-in works: it holds the password hashes.
+4. **Certificates from cert-manager.** This item is for an installation that ran with `spec.tls.issuer: External` and the example in `deploy/cert-manager`. The uninstall keeps the Secrets that cert-manager wrote, and two steps from the example's README apply. Where the example used its earlier Secret names, `<name>-controller-tls` and `<name>-agent-tls`, delete the two Certificates and then the two Secrets before the reinstall. If you did not, `install.sh` ends with `KubeNeuron did not become Ready in 5 minutes.`, and the condition `TLSMaterialValid` with the reason `LeafNotSignedByCA` gives the command for each Secret; after the deletes the operator issues both certificates. When you then set `issuer: External` again, apply the example again first, with the new `ROOT_UID`: the reinstalled KubeNeuron resource has a new UID, and the agent certificate carries it. Seen on a kind cluster with cert-manager v1.22.0, from a local build.
 
 ## Remove the installation and clean up its data
 

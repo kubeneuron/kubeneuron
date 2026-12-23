@@ -152,7 +152,10 @@ configuration kind. It renews the two 90-day leaves (controller server and
 agent client) before they expire. It does not renew a CA (ten years): from 45
 days before a CA expires, the root reports `TLSMaterialValid=False` with
 `CARotationRequired`, nothing else in the installation converges, and a
-person issues new CAs as `docs/operations.md` describes. Per-workload TLS
+person issues new CAs as `docs/operations.md` describes. When a CA the
+operator issued did not sign the certificate in a leaf Secret without the
+operator's label, the root reports the same condition with
+`LeafNotSignedByCA`, replaces nothing, and the rest converges. Per-workload TLS
 revisions roll exactly the consumers that mount changed material. With
 `spec.workflowStore.type: Postgres` the controller also mounts the server-CA
 bundle, with which the standby verifies the leader on its pair connection, so

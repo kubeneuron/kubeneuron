@@ -12,8 +12,8 @@ kubectl -n "$NAMESPACE" wait --for=condition=Ready \
   certificate/${NAME}-cert-manager-agent-tls --timeout=120s
 ```
 
-This changes nothing in a running installation: its certificates are used
-only once `spec.tls` names them, below.
+This rolls no workload of a running installation: the controller and the
+agents use these certificates only once `spec.tls` names them, below.
 
 Then copy each CA certificate, without its key, into a Secret of its own,
 and reference these Secrets from `spec.tls`:
@@ -42,10 +42,53 @@ namespace; no Pod refers to them.
 **Secret names:** do not let cert-manager write to a Secret that the operator
 issued, such as `${NAME}-controller-tls` or `${NAME}-agent-tls`. While
 `spec.tls.issuer` is `Operator`, the operator and cert-manager then keep
-replacing each other's certificate, and the controller restarts each time and
-does not become ready. Earlier versions of this example used these two names.
-An installation that already runs with `issuer: External` and them can keep
-them.
+replacing each other's certificate, and each time the controller Deployment
+and the agent DaemonSet are rolled. On a kind cluster with cert-manager
+v1.22.0 the controller did not become ready while this went on. Earlier
+versions of this example used these two names. An installation that already
+runs with `issuer: External` and them can keep them. Applying this version to
+it adds the two new Certificates and their Secrets and leaves the earlier
+ones; the controller and the agents mount the earlier Secrets until
+`spec.tls` names the new ones.
+
+**Going back to `issuer: Operator`:** an installation that used the earlier
+names needs a step before you set `issuer: Operator` on it, or install again
+with `install.sh` under the same name and namespace after an uninstall:
+delete the two earlier Certificates and then their two Secrets. On the kind
+cluster cert-manager left the Secrets in place when their Certificates were
+deleted, so both commands are needed, in this order:
+
+```sh
+kubectl -n "$NAMESPACE" delete certificate.cert-manager.io ${NAME}-controller-tls ${NAME}-agent-tls
+kubectl -n "$NAMESPACE" delete secret ${NAME}-controller-tls ${NAME}-agent-tls
+```
+
+Then set `issuer: Operator` with the four Secret names that `install.sh`
+uses: `${NAME}-controller-tls`, `${NAME}-controller-server-ca`,
+`${NAME}-agent-tls` and `${NAME}-agent-client-ca`. Under a `-ca-bundle`
+Secret left in `spec.tls` the operator issues nothing, because that Secret
+does not carry its label `kubeneuron.io/managed-pki=true`.
+
+What happens without the step depends on who made the two Secrets first.
+Where the operator made them, they carry its label: while the earlier
+Certificates exist, the operator and cert-manager replace each other's
+certificate again, as above. Where cert-manager made them, they do not carry
+the label, and the operator does not replace them. The CAs it issues did not
+sign their certificates, so the agents cannot connect and the installation
+does not become Ready. The operator then sets the condition
+`TLSMaterialValid` to `False` with the reason `LeafNotSignedByCA`; the
+message names each Secret and gives the command to delete it. `install.sh`
+ends with `KubeNeuron did not become Ready in 5 minutes.` and prints the
+conditions. Seen on the same kind cluster, from a local build.
+
+**After a reinstall with `issuer: External`:** a KubeNeuron resource that is
+created again has a new UID, and the agent certificate carries that UID. Run
+the first block of this page again, so that `ROOT_UID` is the new one and
+cert-manager issues the agent certificate again. On the same kind cluster
+the installation became Ready after this step. Until it is done the
+controller refuses the agents; this is read from the code, and "Agent pods
+are Running but not Ready" in
+[docs/troubleshooting.md](../../docs/troubleshooting.md) describes it.
 
 **CA renewal:** cert-manager renews each CA certificate when it is 2/3
 through its duration
