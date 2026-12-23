@@ -1190,7 +1190,7 @@ func TestCheckpointSameIncidentExpiredStampProceedsImmediately(t *testing.T) {
 		"list n1", "request training/trainer@n1", "observe training/trainer", "drain n1",
 	})
 	assertCheckpointMetrics(t, before, map[checkpoint.Outcome]float64{checkpoint.OutcomeExpired: 1}, 1, false)
-	requireAudit(t, auditResults(t, c, inc), "deadline 2026-09-29T09:55:00Z")
+	requireAudit(t, auditResults(t, c, inc), "deadline 2026-09-29T09:55:00Z (wait 0s) before platform.drain")
 }
 
 // A live request from ANOTHER incident is never overwritten and never granted

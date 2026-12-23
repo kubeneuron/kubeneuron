@@ -571,7 +571,7 @@ func checkpointRequestedAudit(count int, names []string, anyForeign bool, latest
 			count, checkpointJoin(names), nextAction)
 	}
 	return fmt.Sprintf("checkpoint: requested %d workload(s) %s; deadline %s (wait %v) before %s",
-		count, checkpointJoin(names), latest.UTC().Format(time.RFC3339), latest.Sub(requestedAt).Round(time.Millisecond), nextAction)
+		count, checkpointJoin(names), latest.UTC().Format(time.RFC3339), checkpointWaitLeft(latest, requestedAt), nextAction)
 }
 
 // checkpointResumedAudit is checkpointRequestedAudit for a step that found the
@@ -583,7 +583,14 @@ func checkpointResumedAudit(count int, names []string, anyForeign bool, latest, 
 			count, checkpointJoin(names), nextAction)
 	}
 	return off + fmt.Sprintf("an earlier request stands on %d workload(s) %s; deadline %s (wait %v) before %s",
-		count, checkpointJoin(names), latest.UTC().Format(time.RFC3339), latest.Sub(requestedAt).Round(time.Millisecond), nextAction)
+		count, checkpointJoin(names), latest.UTC().Format(time.RFC3339), checkpointWaitLeft(latest, requestedAt), nextAction)
+}
+
+// checkpointWaitLeft is the wait an opening row states: what is left until the
+// latest deadline, and zero when a step found a request whose deadline has
+// already passed.
+func checkpointWaitLeft(latest, requestedAt time.Time) time.Duration {
+	return max(0, latest.Sub(requestedAt).Round(time.Millisecond))
 }
 
 // checkpointSleepFor is the next sleep of the observation loop as seen from
