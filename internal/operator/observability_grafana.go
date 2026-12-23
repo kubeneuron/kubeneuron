@@ -41,8 +41,10 @@ const (
 	grafanaAdminUserKey     = "admin-user"
 	grafanaAdminPasswordKey = "admin-password"
 	grafanaAdminUser        = "admin"
-	// grafanaAuthorizationEnv carries an External store's Authorization
-	// header into the datasource provisioning, which Grafana expands.
+	// grafanaAuthorizationDir holds an External store's Authorization header
+	// in the file "authorization". grafanaStartScript reads it into
+	// grafanaAuthorizationEnv, which the datasource provisioning names.
+	grafanaAuthorizationDir = "/etc/grafana/datasource"
 	grafanaAuthorizationEnv = "KUBENEURON_DATASOURCE_AUTHORIZATION"
 	grafanaProvisioningPath = "/etc/grafana/provisioning"
 	grafanaDashboardsPath   = "/etc/grafana/dashboards"
@@ -97,6 +99,24 @@ func grafanaDatasourceAuthorization(installation *kubeneuronv1alpha1.KubeNeuron)
 	return nil
 }
 
+// grafanaStartScript starts Grafana with the Authorization header in its
+// environment, without the line break a Secret made from a file ends with:
+// with a line break in the header Grafana sends no query. The shell drops the
+// "\n"s, the script the "\r" of a file from Windows. Without a credential it
+// stops, and it never prints one.
+const grafanaStartScript = `set -eu
+authorization=$(cat ` + grafanaAuthorizationDir + `/authorization 2>/dev/null) || authorization=
+case $authorization in
+*[![:space:]]*) ;;
+*)
+	echo 'KubeNeuron: the data source credential in ` + grafanaAuthorizationDir + `/authorization is empty or cannot be read' >&2
+	exit 1
+	;;
+esac
+` + grafanaAuthorizationEnv + `=${authorization%"$(printf '\r')"}
+export ` + grafanaAuthorizationEnv + `
+exec /run.sh`
+
 // grafanaProvisioning is the datasource and the dashboard provider. The
 // Authorization header, when there is one, stays a reference to an
 // environment variable: no credential is written into the ConfigMap.
@@ -108,7 +128,10 @@ func grafanaProvisioning(installation *kubeneuronv1alpha1.KubeNeuron) (*corev1.C
 	}
 	if grafanaDatasourceAuthorization(installation) != nil {
 		datasource["jsonData"].(map[string]any)["httpHeaderName1"] = "Authorization"
-		datasource["secureJsonData"] = map[string]any{"httpHeaderValue1": "${" + grafanaAuthorizationEnv + "}"}
+		// Without braces on purpose: Grafana expands ${NAME} and $__file{...}
+		// first and then expands every "$" in the result once more, so a
+		// credential with a "$" would change. $NAME is expanded once.
+		datasource["secureJsonData"] = map[string]any{"httpHeaderValue1": "$" + grafanaAuthorizationEnv}
 	}
 	datasources, err := sigsyaml.Marshal(map[string]any{"apiVersion": 1, "datasources": []any{datasource}})
 	if err != nil {
@@ -223,9 +246,6 @@ func grafanaEnv(installation *kubeneuronv1alpha1.KubeNeuron) []corev1.EnvVar {
 		plainEnv("GF_SNAPSHOTS_EXTERNAL_ENABLED", "false"),
 		plainEnv("GF_PUBLIC_DASHBOARDS_ENABLED", "false"),
 	}
-	if ref := grafanaDatasourceAuthorization(installation); ref != nil {
-		env = append(env, secretEnv(grafanaAuthorizationEnv, ref.Name, ref.Key))
-	}
 	return env
 }
 
@@ -266,6 +286,24 @@ func grafanaDeployment(installation *kubeneuronv1alpha1.KubeNeuron, image, confi
 		TerminationMessagePath:   corev1.TerminationMessagePathDefault,
 		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 	}
+	volumes := []corev1.Volume{
+		configMapVolume("provisioning", grafanaName(installation), []corev1.KeyToPath{
+			{Key: "datasources.yaml", Path: "datasources/kubeneuron.yaml"},
+			{Key: "dashboards.yaml", Path: "dashboards/kubeneuron.yaml"},
+		}),
+		configMapVolume("dashboards", grafanaDashboardsName(installation), nil),
+		{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+	}
+	if ref := grafanaDatasourceAuthorization(installation); ref != nil {
+		container.Command = []string{"/bin/sh", "-c", grafanaStartScript}
+		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: "datasource-authorization", MountPath: grafanaAuthorizationDir, ReadOnly: true})
+		volumes = append(volumes, corev1.Volume{Name: "datasource-authorization", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName:  ref.Name,
+			DefaultMode: ptr.To(int32(defaultSecretMode)),
+			Items:       []corev1.KeyToPath{{Key: ref.Key, Path: "authorization"}},
+		}}})
+	}
 	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: grafanaName(installation), Namespace: installation.Spec.Namespace, Labels: labels},
 		Spec: appsv1.DeploymentSpec{
@@ -287,15 +325,7 @@ func grafanaDeployment(installation *kubeneuronv1alpha1.KubeNeuron, image, confi
 					SecurityContext:               restrictedPodSecurity(),
 					SchedulerName:                 corev1.DefaultSchedulerName,
 					Containers:                    []corev1.Container{container},
-					Volumes: []corev1.Volume{
-						configMapVolume("provisioning", grafanaName(installation), []corev1.KeyToPath{
-							{Key: "datasources.yaml", Path: "datasources/kubeneuron.yaml"},
-							{Key: "dashboards.yaml", Path: "dashboards/kubeneuron.yaml"},
-						}),
-						configMapVolume("dashboards", grafanaDashboardsName(installation), nil),
-						{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-						{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-					},
+					Volumes:                       volumes,
 				},
 			},
 		},

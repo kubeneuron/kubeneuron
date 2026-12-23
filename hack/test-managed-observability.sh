@@ -13,7 +13,12 @@
 #     ones listed in expected_absent below with the reason they are absent;
 #   * no stored DCGM series carries a workload label;
 #   * the fixture's throttled GPU fires GpuThermalThrottle in vmalert, which
-#     the controller accepts (firstAlertAcceptedAt in the inventory summary).
+#     the controller accepts (firstAlertAcceptedAt in the inventory summary);
+#   * with an External store (hack/alertsink, which records the header) the
+#     Collector and Grafana send the credential of a Secret made from a file as
+#     written, less the line break at its end; the Collector takes a changed
+#     Secret without a restart; no credential is in a log, an event, the status
+#     or a ConfigMap.
 # Synthetic values, no GPU: wiring, names and delivery, not hardware.
 set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -285,4 +290,159 @@ wait "$rules_pid" 2>/dev/null || true
 liveness=$("$JQ_BIN" -r '[.data.alerts[] | select(.name == "GpuExporterDown" or .name == "KubeNeuronAgentDown") | .name] | join(" ")' "$work/alerts.json")
 [[ -z $liveness ]] || fail "liveness alerts fire with every node reporting: $liveness"
 note "controller accepted its first metric alert at $accepted; vmalert fires GpuThermalThrottle for both throttled GPUs and no liveness alert"
-echo 'managed observability PASS: conditions, store fsGroup, dashboard series, workload labels dropped, alert delivered to the controller'
+kill "$pf_pid" 2>/dev/null || true
+wait "$pf_pid" 2>/dev/null || true
+pf_pid=''
+
+# An External store with a credential. The values are dummies; every one has
+# the word canary, so logs and objects can be searched for it.
+"$KUBECTL_BIN" apply -f - >/dev/null <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: external-store
+  namespace: $fixture_namespace
+spec:
+  selector:
+    matchLabels: {app: external-store}
+  template:
+    metadata:
+      labels: {app: external-store}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: recorder
+          image: $fixture_image
+          imagePullPolicy: Never
+          command: ["/alertsink"]
+          args: ["-listen=:8080", "-max-body-bytes=1"]
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: external-store
+  namespace: $fixture_namespace
+spec:
+  selector: {app: external-store}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+YAML
+"$KUBECTL_BIN" -n "$fixture_namespace" rollout status deployment/external-store --timeout=180s >/dev/null ||
+	fail "the recorder that stands in for an external store did not become ready"
+# The bytes of $work/authorization become the Secret's value.
+apply_credential() {
+	"$KUBECTL_BIN" -n "$namespace" create secret generic external-store \
+		--from-file=authorization="$work/authorization" --dry-run=client -o yaml |
+		"$KUBECTL_BIN" apply -f - >/dev/null
+}
+# received PATH-PREFIX HEADER SECONDS: a request under that path carried
+# exactly that header.
+# shellcheck disable=SC2016 # the dollar signs are jq's
+received() {
+	local until=$((SECONDS + $3))
+	while :; do
+		if "$KUBECTL_BIN" get --raw "/api/v1/namespaces/$fixture_namespace/services/http:external-store:8080/proxy/requests" >"$work/requests.json" 2>/dev/null &&
+			"$JQ_BIN" -e --arg path "$1" --arg header "$2" \
+				'any(.requests[]; (.path | startswith($path)) and .authorization == $header)' "$work/requests.json" >/dev/null; then
+			return 0
+		fi
+		((SECONDS < until)) || return 1
+		sleep 5
+	done
+}
+# shellcheck disable=SC2016 # the dollar signs are part of the value
+credential='Bearer canary$$a${HOME}$b,c%2F%ZZ='
+printf '%s\n' "$credential" >"$work/authorization"
+apply_credential
+store_url=http://external-store.$fixture_namespace.svc:8080
+# shellcheck disable=SC2016 # the dollar signs are jq's
+"$JQ_BIN" -n --arg url "$store_url" '
+	{name: "external-store", key: "authorization"} as $ref |
+	{spec: {observability: {
+		store: {mode: "External", endpoint: ($url + "/write"), managed: null, authorizationSecretRef: $ref},
+		grafana: {mode: "Managed", datasource: {url: ($url + "/query"), authorizationSecretRef: $ref}}}}}' >"$work/external.json"
+"$KUBECTL_BIN" patch kubeneuron "$name" --type=merge --patch-file "$work/external.json" >/dev/null
+received /write/ "$credential" 300 || fail "the Collector did not send the external store's credential as written"
+
+mounted=''
+deadline=$((SECONDS + 300))
+while ((SECONDS < deadline)); do
+	mounted=$("$KUBECTL_BIN" -n "$namespace" get deployment "$name-grafana" \
+		-o jsonpath='{.spec.template.spec.volumes[?(@.name=="datasource-authorization")].secret.secretName}')
+	[[ $mounted == external-store ]] && break
+	sleep 5
+done
+[[ $mounted == external-store ]] || fail "the Grafana Deployment does not mount the data source credential"
+"$KUBECTL_BIN" -n "$namespace" rollout status "deployment/$name-grafana" --timeout=300s >/dev/null ||
+	fail "Grafana did not start with the data source credential"
+"$KUBECTL_BIN" -n "$namespace" port-forward "service/$name-grafana" :3000 >"$work/forward-grafana.log" 2>&1 &
+pf_pid=$!
+grafana_port=''
+deadline=$((SECONDS + 30))
+while ((SECONDS < deadline)); do
+	grafana_port=$(sed -n 's/.*127.0.0.1:\([0-9]*\) -> .*/\1/p' "$work/forward-grafana.log" | head -1)
+	[[ -n $grafana_port ]] && break
+	sleep 1
+done
+[[ -n $grafana_port ]] || fail "port-forward to Grafana did not start"
+# The login goes through a file: other users can read a command line.
+"$KUBECTL_BIN" -n "$namespace" get secret "$name-grafana-admin" -o json |
+	"$JQ_BIN" -r '"user = " + ((.data["admin-user"] | @base64d) + ":" + (.data["admin-password"] | @base64d) | @json)' >"$work/grafana.curlrc"
+curl --silent --show-error --fail --noproxy '*' --max-time 30 --output /dev/null --config "$work/grafana.curlrc" \
+	"http://127.0.0.1:$grafana_port/api/datasources/proxy/uid/kubeneuron-metrics/api/v1/query?query=up" ||
+	fail "Grafana could not query the external store"
+received /query/ "$credential" 30 || fail "Grafana did not send the data source credential as written"
+kill "$pf_pid" 2>/dev/null || true
+wait "$pf_pid" 2>/dev/null || true
+pf_pid=''
+
+# The Collector's pods that are not on their way out, with their restarts.
+collector_pods() {
+	"$KUBECTL_BIN" -n "$namespace" get pod -l "app.kubernetes.io/instance=$name,app.kubernetes.io/component=otel-collector" -o json |
+		"$JQ_BIN" -c '[.items[] | select(.metadata.deletionTimestamp == null) | [.metadata.name, .status.containerStatuses[0].restartCount]] | sort'
+}
+"$KUBECTL_BIN" -n "$namespace" rollout status "deployment/$name-otel-collector" --timeout=120s >/dev/null ||
+	fail "the Collector did not settle on the external store"
+before=$(collector_pods)
+[[ $before != '[]' ]] || fail "no Collector pod"
+# The kubelet refreshes a mounted Secret in its own time, a minute or two.
+printf 'Bearer canary-changed' >"$work/authorization"
+apply_credential
+received /write/ 'Bearer canary-changed' 300 || fail "the Collector did not take the changed credential"
+# A line break inside the value cannot be sent. The Collector's log is where
+# that shows, and it must not show the value.
+printf 'Bearer canary-one\nBearer canary-two' >"$work/authorization"
+apply_credential
+refused=''
+deadline=$((SECONDS + 300))
+while ((SECONDS < deadline)); do
+	"$KUBECTL_BIN" -n "$namespace" logs "deployment/$name-otel-collector" >"$work/collector.log"
+	if grep -q 'invalid header field value' "$work/collector.log"; then
+		refused=1
+		break
+	fi
+	sleep 10
+done
+[[ -n $refused ]] || fail "the Collector's log does not name a credential it cannot send"
+[[ $(collector_pods) == "$before" ]] || fail "the Collector was replaced or restarted for a changed credential"
+"$KUBECTL_BIN" -n "$namespace" logs "deployment/$name-grafana" >"$work/grafana.log"
+"$KUBECTL_BIN" -n "$namespace" get events -o json >"$work/events.json"
+"$KUBECTL_BIN" get kubeneuron "$name" -o json >"$work/kubeneuron.json"
+"$KUBECTL_BIN" -n "$namespace" get configmap -o json >"$work/configmaps.json"
+for file in collector.log grafana.log events.json kubeneuron.json configmaps.json; do
+	[[ -s $work/$file ]] || fail "$file is empty, so it proves nothing"
+	! grep -q canary "$work/$file" || fail "$file holds the external store's credential"
+done
+note "external store: the Collector and Grafana send the credential as written; the Collector takes a changed one without a restart; none is in a log, an event, the status or a ConfigMap"
+echo 'managed observability PASS: conditions, store fsGroup, dashboard series, workload labels dropped, alert delivered to the controller, external store credential'

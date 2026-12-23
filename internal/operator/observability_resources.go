@@ -35,12 +35,14 @@ const (
 	collectorOTLPPort  = 4318
 	collectorHealth    = 13133
 	storePort          = 8428
-	// storeAuthorizationEnv carries the external store's Authorization
-	// header into the collector; otlpAuthorizationEnv carries the external
-	// collector's into the components.
-	storeAuthorizationEnv = "KUBENEURON_STORE_AUTHORIZATION"
-	otlpAuthorizationEnv  = telemetry.AuthorizationEnv
-	telemetryNodeEnv      = "KUBENEURON_TELEMETRY_NODE"
+	// otlpAuthorizationEnv carries the external collector's Authorization
+	// header into the components.
+	otlpAuthorizationEnv = telemetry.AuthorizationEnv
+	telemetryNodeEnv     = "KUBENEURON_TELEMETRY_NODE"
+	// storeAuthorizationDir holds the external store's Authorization header
+	// in the collector, in the file "authorization".
+	storeAuthorizationDir       = "/etc/otelcol-store"
+	storeAuthorizationExtension = "headers_setter/store"
 )
 
 func collectorName(installation *kubeneuronv1alpha1.KubeNeuron) string {
@@ -98,6 +100,10 @@ func telemetryEnv(installation *kubeneuronv1alpha1.KubeNeuron) []corev1.EnvVar {
 // collectorConfig renders the managed collector's configuration: OTLP over
 // HTTP in, memory_limiter and batch, OTLP over HTTP out to the store.
 func collectorConfig(installation *kubeneuronv1alpha1.KubeNeuron) (string, error) {
+	extensions := map[string]any{
+		"health_check": map[string]any{"endpoint": "0.0.0.0:" + strconv.Itoa(collectorHealth)},
+	}
+	serviceExtensions := []string{"health_check"}
 	exporters := map[string]any{}
 	pipelineExporters := []string{}
 	switch storeMode(installation) {
@@ -110,7 +116,15 @@ func collectorConfig(installation *kubeneuronv1alpha1.KubeNeuron) (string, error
 		store := effectiveStore(installation)
 		exporter := map[string]any{"endpoint": store.Endpoint}
 		if store.AuthorizationSecretRef != nil {
-			exporter["headers"] = map[string]any{"Authorization": "${env:" + storeAuthorizationEnv + "}"}
+			// From a file, not from ${env:...} in the exporter's headers: the
+			// collector expands "$" in such a value, and with a line break at
+			// its end it sends nothing. The extension trims the file and
+			// changes nothing else.
+			extensions[storeAuthorizationExtension] = map[string]any{"headers": []any{map[string]any{
+				"action": "upsert", "key": "Authorization", "value_file": storeAuthorizationDir + "/authorization",
+			}}}
+			serviceExtensions = append(serviceExtensions, storeAuthorizationExtension)
+			exporter["auth"] = map[string]any{"authenticator": storeAuthorizationExtension}
 		}
 		exporters["otlp_http/store"] = exporter
 		pipelineExporters = append(pipelineExporters, "otlp_http/store")
@@ -150,14 +164,12 @@ func collectorConfig(installation *kubeneuronv1alpha1.KubeNeuron) (string, error
 		}
 	}
 	config := map[string]any{
-		"extensions": map[string]any{
-			"health_check": map[string]any{"endpoint": "0.0.0.0:" + strconv.Itoa(collectorHealth)},
-		},
+		"extensions": extensions,
 		"receivers":  receivers,
 		"processors": processors,
 		"exporters":  exporters,
 		"service": map[string]any{
-			"extensions": []string{"health_check"},
+			"extensions": serviceExtensions,
 			"pipelines":  pipelines,
 			// The collector's own telemetry stays inside the pod.
 			"telemetry": map[string]any{"metrics": map[string]any{"level": "none"}},
@@ -278,9 +290,12 @@ func collectorDeployment(installation *kubeneuronv1alpha1.KubeNeuron, image, con
 	}
 	if store := effectiveStore(installation); storeMode(installation) == kubeneuronv1alpha1.IntegrationModeExternal && store.AuthorizationSecretRef != nil {
 		ref := store.AuthorizationSecretRef
-		container.Env = append(container.Env, corev1.EnvVar{Name: storeAuthorizationEnv, ValueFrom: &corev1.EnvVarSource{
-			SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: ref.Name}, Key: ref.Key},
-		}})
+		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: "store-authorization", MountPath: storeAuthorizationDir, ReadOnly: true})
+		volumes = append(volumes, corev1.Volume{Name: "store-authorization", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName:  ref.Name,
+			DefaultMode: ptr.To(int32(defaultSecretMode)),
+			Items:       []corev1.KeyToPath{{Key: ref.Key, Path: "authorization"}},
+		}}})
 	}
 	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: collectorName(installation), Namespace: installation.Spec.Namespace, Labels: labels},

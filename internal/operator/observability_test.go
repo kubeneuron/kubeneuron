@@ -7,8 +7,11 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -160,12 +163,26 @@ func TestCollectorConfigExportsToTheStore(t *testing.T) {
 	if exporter["endpoint"] != "https://prometheus.example/api/v1/otlp" {
 		t.Errorf("external store endpoint = %v", exporter["endpoint"])
 	}
-	if h := exporter["headers"].(map[string]any)["Authorization"]; h != "${env:"+storeAuthorizationEnv+"}" {
-		t.Errorf("authorization header = %v, want an env reference", h)
+	// Not through "headers" and ${env:...}: the collector would expand "$" in
+	// the credential and send nothing for one that ends in a line break.
+	if _, ok := exporter["headers"]; ok || !reflect.DeepEqual(exporter["auth"], map[string]any{"authenticator": storeAuthorizationExtension}) {
+		t.Errorf("external store exporter = %v, want the Authorization header from the extension", exporter)
+	}
+	wantExtension := map[string]any{"headers": []any{map[string]any{"action": "upsert", "key": "Authorization", "value_file": storeAuthorizationDir + "/authorization"}}}
+	if got := config["extensions"].(map[string]any)[storeAuthorizationExtension]; !reflect.DeepEqual(got, wantExtension) {
+		t.Errorf("authorization extension = %v, want %v", got, wantExtension)
+	}
+	if got := config["service"].(map[string]any)["extensions"]; !reflect.DeepEqual(got, []any{"health_check", storeAuthorizationExtension}) {
+		t.Errorf("service extensions = %v", got)
 	}
 	deployment := collectorDeployment(kn, DefaultCollectorImage, "digest")
-	if e, _ := envValue(deployment.Spec.Template.Spec.Containers[0].Env, storeAuthorizationEnv); e.ValueFrom == nil || e.ValueFrom.SecretKeyRef.Name != "store" {
-		t.Errorf("collector reads the store authorization from the Secret: %#v", e)
+	pod := deployment.Spec.Template.Spec
+	if m := pod.Containers[0].VolumeMounts; m[len(m)-1].Name != "store-authorization" || m[len(m)-1].MountPath != storeAuthorizationDir {
+		t.Errorf("collector mounts = %v, want the store authorization", m)
+	}
+	if v := pod.Volumes[len(pod.Volumes)-1]; v.Secret == nil || v.Secret.SecretName != "store" ||
+		!slices.Equal(v.Secret.Items, []corev1.KeyToPath{{Key: "authorization", Path: "authorization"}}) {
+		t.Errorf("collector reads the store authorization from the Secret: %#v", v)
 	}
 
 	// A deprecated victoriaMetrics block is a query address: never written to.
@@ -1417,6 +1434,97 @@ func TestManagedGrafana(t *testing.T) {
 	}
 }
 
+// The start script hands Grafana the Secret's value as written, less the line
+// break at its end, and prints none of it.
+func TestGrafanaStartScript(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("no /bin/sh")
+	}
+	dir := t.TempDir()
+	run := filepath.Join(dir, "run.sh")
+	if err := os.WriteFile(run, []byte("#!/bin/sh\nprintf '%s' \"$"+grafanaAuthorizationEnv+"\" > \"$OUT\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer(grafanaAuthorizationDir, dir, "/run.sh", run).Replace(grafanaStartScript)
+	for value, want := range map[string]string{
+		"Bearer canary":                     "Bearer canary",
+		"Bearer canary\n":                   "Bearer canary",
+		"Bearer canary\r\n":                 "Bearer canary",
+		"Bearer $x$$y${HOME}$(id)`id`,%2F=": "Bearer $x$$y${HOME}$(id)`id`,%2F=",
+		`Bearer 'a' "b" \n *`:               `Bearer 'a' "b" \n *`,
+		"Bearer canary\nsecond":             "Bearer canary\nsecond",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "authorization"), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(dir, "out")
+		cmd := exec.Command("/bin/sh", "-c", script)
+		cmd.Env = append(os.Environ(), "OUT="+out)
+		if printed, err := cmd.CombinedOutput(); err != nil || len(printed) != 0 {
+			t.Fatalf("%q: %v, printed %q", value, err, printed)
+		}
+		got, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Errorf("%q reached Grafana as %q, want %q", value, got, want)
+		}
+	}
+	// Nothing to send: a line that names the file, and no Grafana.
+	message := "KubeNeuron: the data source credential in " + dir + "/authorization is empty or cannot be read\n"
+	for name, value := range map[string]*string{"empty": ptr.To(""), "line break only": ptr.To(" \r\n"), "no file": nil} {
+		file, out := filepath.Join(dir, "authorization"), filepath.Join(dir, "out-refused")
+		if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if value != nil {
+			if err := os.WriteFile(file, []byte(*value), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("/bin/sh", "-c", script)
+		cmd.Env = append(os.Environ(), "OUT="+out)
+		if printed, err := cmd.CombinedOutput(); err == nil || string(printed) != message {
+			t.Errorf("%s: %v, printed %q, want a failure and %q", name, err, printed, message)
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Errorf("%s: Grafana was started", name)
+		}
+	}
+}
+
+// Without a data source credential the container starts as the image says and
+// has only the mounts it always had, so an upgrade does not replace the Pod.
+func TestGrafanaWithoutACredentialIsStartedByItsImage(t *testing.T) {
+	external := managedGrafana(testKubeNeuron())
+	external.Spec.Observability.Store = &kubeneuronv1alpha1.MetricsStoreSpec{OTLPEndpointSpec: kubeneuronv1alpha1.OTLPEndpointSpec{
+		Mode: kubeneuronv1alpha1.IntegrationModeExternal, Endpoint: "http://vm.example:8428/opentelemetry",
+	}}
+	external.Spec.Observability.Grafana.Datasource = &kubeneuronv1alpha1.GrafanaDatasourceSpec{URL: "https://query.example:9443"}
+	for name, kn := range map[string]*kubeneuronv1alpha1.KubeNeuron{"managed store": managedGrafana(testKubeNeuron()), "external store": external} {
+		pod := grafanaDeployment(kn, DefaultGrafanaImage, "digest").Spec.Template.Spec
+		c := pod.Containers[0]
+		if len(pod.InitContainers) != 0 || c.Command != nil || c.Args != nil {
+			t.Errorf("%s: init containers %d, command %q, args %q, want none", name, len(pod.InitContainers), c.Command, c.Args)
+		}
+		var volumes, mounts []string
+		for _, v := range pod.Volumes {
+			volumes = append(volumes, v.Name)
+		}
+		for _, m := range c.VolumeMounts {
+			mounts = append(mounts, m.Name)
+		}
+		want := []string{"provisioning", "dashboards", "data", "tmp"}
+		if !slices.Equal(volumes, want) || !slices.Equal(mounts, want) {
+			t.Errorf("%s: volumes %q, mounts %q, want %q", name, volumes, mounts, want)
+		}
+		if _, i := envValue(c.Env, grafanaAuthorizationEnv); i >= 0 {
+			t.Errorf("%s: %s is set", name, grafanaAuthorizationEnv)
+		}
+	}
+}
+
 func TestManagedGrafanaOnAnExternalStore(t *testing.T) {
 	kn := managedGrafana(testKubeNeuron())
 	kn.Spec.Observability.Store = &kubeneuronv1alpha1.MetricsStoreSpec{OTLPEndpointSpec: kubeneuronv1alpha1.OTLPEndpointSpec{
@@ -1435,12 +1543,24 @@ func TestManagedGrafanaOnAnExternalStore(t *testing.T) {
 	}
 	ds := provisioning.Data["datasources.yaml"]
 	if !strings.Contains(ds, "url: https://query.example:9443") || !strings.Contains(ds, "httpHeaderName1: Authorization") ||
-		!strings.Contains(ds, "httpHeaderValue1: ${"+grafanaAuthorizationEnv+"}") {
+		!strings.Contains(ds, "httpHeaderValue1: $"+grafanaAuthorizationEnv+"\n") {
 		t.Errorf("datasources.yaml = %s", ds)
 	}
-	container := grafanaDeployment(kn, DefaultGrafanaImage, "d").Spec.Template.Spec.Containers[0]
-	if e, _ := envValue(container.Env, grafanaAuthorizationEnv); e.ValueFrom == nil || e.ValueFrom.SecretKeyRef.Name != "query-auth" || e.ValueFrom.SecretKeyRef.Key != "header" {
-		t.Errorf("authorization env = %#v", e)
+	pod := grafanaDeployment(kn, DefaultGrafanaImage, "d").Spec.Template.Spec
+	if c := pod.Containers[0].Command; !slices.Equal(c, []string{"/bin/sh", "-c", grafanaStartScript}) {
+		t.Errorf("command = %q", c)
+	}
+	if e, i := envValue(pod.Containers[0].Env, grafanaAuthorizationEnv); i >= 0 {
+		t.Errorf("the start script sets the authorization, the pod must not: %#v", e)
+	}
+	mounts := pod.Containers[0].VolumeMounts
+	if m := mounts[len(mounts)-1]; m.Name != "datasource-authorization" || m.MountPath != grafanaAuthorizationDir || !m.ReadOnly {
+		t.Errorf("authorization mount = %#v", m)
+	}
+	v := pod.Volumes[len(pod.Volumes)-1]
+	if v.Name != "datasource-authorization" || v.Secret == nil || v.Secret.SecretName != "query-auth" ||
+		len(v.Secret.Items) != 1 || v.Secret.Items[0].Key != "header" || v.Secret.Items[0].Path != "authorization" {
+		t.Errorf("authorization volume = %#v", v)
 	}
 	policy, err := grafanaNetworkPolicy(kn)
 	if err != nil {
