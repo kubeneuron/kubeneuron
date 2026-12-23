@@ -166,6 +166,8 @@ define("sessionStorage", storage);
 define("localStorage", storage);
 define("addEventListener", () => {});
 define("setInterval", () => 0);
+// Nothing here holds the focus, so nothing has to be put back.
+define("MutationObserver", class { observe() {} });
 define("confirm", () => false);
 define("alert", () => {});
 const realFetch = globalThis.fetch;

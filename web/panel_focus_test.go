@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package web
+
+import (
+	"bytes"
+	"html"
+	"os/exec"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// The incident drawer and the lists worked with the keyboard: what takes the
+// focus, where Tab and Escape lead, what a refresh does to it, and that a
+// closed drawer sends nothing. The cases are in testdata/panel_focus.js.
+func TestPanelFocus(t *testing.T) {
+	page, err := dist.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := lookNode(t, "the panel is not run")
+	names, err := exec.Command(node, "testdata/panel_focus.js").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range strings.Split(string(names), "\n") {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command(node, "testdata/panel_focus.js", name)
+			cmd.Stdin = bytes.NewReader(page)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// On a narrow screen the rows of a table with controls are blocks, and the
+// style names each cell. The names are those of the column heads.
+func TestPanelStackedTablesNameTheirColumns(t *testing.T) {
+	raw, err := dist.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	tables := regexp.MustCompile(`(?s)<table class="card acts"><thead>(.*?)</thead><tbody id="(\w+)">`).FindAllStringSubmatch(page, -1)
+	if len(tables) != 5 {
+		t.Fatalf("found %d tables with controls, want 5", len(tables))
+	}
+	for _, table := range tables {
+		var heads, names []string
+		for _, th := range regexp.MustCompile(`(?s)<th[^>]*>(.*?)</th>`).FindAllStringSubmatch(table[1], -1) {
+			heads = append(heads, html.UnescapeString(th[1]))
+		}
+		for _, rule := range regexp.MustCompile(`#`+table[2]+` td:nth-child\(\d+\)::before\{content:"([^"]*)"\}`).FindAllStringSubmatch(page, -1) {
+			names = append(names, rule[1])
+		}
+		if len(heads) == 0 || strings.Join(heads, "|") != strings.Join(names, "|") {
+			t.Errorf("%s: cells are named %q, the heads are %q", table[2], names, heads)
+		}
+	}
+}
+
+// Every select and file field of the panel has a name of its own. A text field
+// without a label is named by its placeholder.
+func TestPanelFieldsHaveNames(t *testing.T) {
+	raw, err := dist.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	fields := regexp.MustCompile(`<select\b[^<>]*>|<input\b[^<>]*type="file"[^<>]*>`).FindAllString(page[:strings.Index(page, "<script>")], -1)
+	if len(fields) < 5 {
+		t.Fatalf("found %d fields", len(fields))
+	}
+	for _, field := range fields {
+		id := regexp.MustCompile(` id="(\w+)"`).FindStringSubmatch(field)
+		if strings.Contains(field, "aria-label=") || (id != nil && strings.Contains(page, `<label for="`+id[1]+`"`)) {
+			continue
+		}
+		t.Errorf("no label for %s", field)
+	}
+}
+
+// The overview says in words what a GPU's square says by colour: every square
+// is named with its index and state, and the GPUs with an active incident are
+// also listed as text. A closed incident and one whose fault count has no
+// known date give no state.
+func TestPanelOverviewNamesTheGPUStates(t *testing.T) {
+	type gpu struct {
+		Index int    `json:"index"`
+		UUID  string `json:"uuid"`
+		Model string `json:"model"`
+	}
+	type node struct {
+		Name      string `json:"name"`
+		Reporting bool   `json:"agent_reporting"`
+		GPUs      []gpu  `json:"gpus"`
+	}
+	type target struct {
+		Node string `json:"node"`
+		UUID string `json:"gpu_uuid"`
+	}
+	type incident struct {
+		State    string `json:"state"`
+		Target   target `json:"target"`
+		Lifetime int    `json:"observed_lifetime_count,omitempty"`
+	}
+	gpus := func(prefix string) (out []gpu) {
+		for i := range 5 {
+			out = append(out, gpu{Index: i, UUID: prefix + string(rune('0'+i)), Model: "m"})
+		}
+		return out
+	}
+	view := struct {
+		Nodes     []node     `json:"nodes"`
+		Incidents []incident `json:"incidents"`
+	}{
+		[]node{{"live", true, gpus("a")}, {"silent", false, gpus("b")}},
+		[]incident{
+			{State: "AWAITING_APPROVAL", Target: target{"live", "a0"}},
+			{State: "EXECUTING", Target: target{"live", "a1"}},
+			{State: "NEEDS_HUMAN", Target: target{"live", "a1"}},
+			{State: "EXECUTING", Target: target{"live", "a1"}},
+			{State: "RESOLVED", Target: target{"live", "a2"}},
+			{State: "NEEDS_HUMAN", Target: target{"live", "a3"}, Lifetime: 9},
+			{State: "EXECUTING", Target: target{"silent", "b4"}},
+		},
+	}
+	var grid string
+	panelScript(t, []string{"statCard", "agentReporting", "agentLive", "gpuCounts", "lastKnownCaption", "agentStartRefusalText", "agentStartRefusalLink", "removeFirstHeld", "lifetimeCountLine", "gpuClassFor", "gpuState", "utcTime", "renderOverview"}, `
+const cache = JSON.parse(process.argv[1]);
+const elements = {};
+const $ = id => elements[id] || (elements[id] = {style: {}});
+const topoSeen = {};
+renderOverview();
+process.stdout.write(JSON.stringify($("fleetGrid").innerHTML));
+`, view, &grid)
+	find := func(pattern string) (out []string) {
+		for _, m := range regexp.MustCompile(pattern).FindAllStringSubmatch(grid, -1) {
+			out = append(out, m[1])
+		}
+		return out
+	}
+	for _, check := range []struct {
+		what      string
+		got, want []string
+	}{
+		{"names of the squares", find(`role="img" aria-label="([^"]*)"`), []string{
+			"GPU 0 · Awaiting approval", "GPU 1 · Executing, Needs human", "GPU 2 · No active incident",
+			"GPU 3 · No active incident", "GPU 4 · No active incident",
+			"GPU 0 · No active incident · last known", "GPU 1 · No active incident · last known",
+			"GPU 2 · No active incident · last known", "GPU 3 · No active incident · last known",
+			"GPU 4 · Executing · last known"}},
+		{"listed GPUs", find(`<div>(GPU [^<]*)</div>`), []string{
+			"GPU 0 · Awaiting approval", "GPU 1 · Executing, Needs human", "GPU 4 · Executing · last known"}},
+	} {
+		if strings.Join(check.got, "\n") != strings.Join(check.want, "\n") {
+			t.Errorf("%s:\n got %q\nwant %q", check.what, check.got, check.want)
+		}
+	}
+}

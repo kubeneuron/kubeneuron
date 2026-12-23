@@ -90,6 +90,7 @@ function stub(where) {
       if (key === Symbol.toPrimitive) return () => "";
       if (typeof key === "symbol") return undefined;
       if (key in t) return t[key];
+      if (key === "querySelectorAll") return () => [];
       if (key === "textContent" || key === "innerHTML" || key === "innerText") return "";
       if (key === "then") return undefined;
       return (...args) => {
@@ -185,6 +186,7 @@ const context = {
   prompt: () => marker("prompt"), confirm: () => true, alert() {},
   crypto: {randomUUID: () => "00000000-0000-4000-8000-000000000000"},
   URLSearchParams, URL, TextEncoder, TextDecoder, Promise, JSON, Math, Date, Intl, Object, Array, String, Number, Boolean, RegExp, Map, Set, Error, encodeURIComponent, decodeURIComponent, isFinite, isNaN, parseInt, parseFloat,
+  MutationObserver: class { observe() {} },
   FileReader: class { readAsArrayBuffer() {} readAsText() {} },
   __harness: {hostile, marker, setFailing: f => { failing = f; }, pass, fixtures},
 };

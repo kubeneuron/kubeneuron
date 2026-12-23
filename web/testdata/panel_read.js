@@ -28,6 +28,8 @@ function element(className = "", text = "") {
       return {toggle, contains: name => classes.has(name), add: name => toggle(name, true), remove: name => toggle(name, false)};
     },
     addEventListener(name, fn) { this[name] = fn; },
+    setAttribute() {}, removeAttribute() {},
+    focus() {}, closest: () => null, querySelector: () => element(), querySelectorAll: () => [],
     appendChild(child) { this.innerHTML += child.innerHTML; },
   };
 }
@@ -92,6 +94,7 @@ async function panel(view, replies = {}, errorBody = privateText) {
   }
   const location = {hash: "#/" + view, reload() {}};
   const context = {
+    MutationObserver: class { observe() {} },
     document, location, sessionStorage, fetch, Date: Clock, URL, URLSearchParams, console,
     AbortController,
     setInterval(fn) { events.poll = fn; },
@@ -107,7 +110,7 @@ async function panel(view, replies = {}, errorBody = privateText) {
     async poll() { await advance(5000); events.poll(); await settle(); },
     async visit(next) { location.hash = "#/" + next; events.hashchange(); await settle(); },
     async click(action, data = {}) {
-      events.click({target: {closest: () => ({dataset: {action, ...data}})}});
+      events.click({target: {closest: () => ({dataset: {action, ...data}, closest: () => null})}});
       await settle();
     },
     async login() { await $("pwform").submit({preventDefault() {}}); await settle(); },

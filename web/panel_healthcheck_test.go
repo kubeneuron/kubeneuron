@@ -34,7 +34,7 @@ func healthCheckForm(t *testing.T, script string, out any, names ...string) {
 	src.WriteString(`
 const els = {};
 const el = id => els[id] || (els[id] = {id, value: "", attrs: {}, classes: new Set(["hide"]), focused: false, innerHTML: "",
-  setAttribute(k, v){ this.attrs[k] = v; }, focus(){ this.focused = true; },
+  setAttribute(k, v){ this.attrs[k] = v; }, removeAttribute(k){ delete this.attrs[k]; }, focus(){ this.focused = true; },
   classList: {toggle(c, on){ const s = els[id].classes; if(on) s.add(c); else s.delete(c); }}});
 const $ = el;
 const toasts = [], calls = [];
@@ -79,7 +79,7 @@ func TestPanelHealthCheckFormMarksRequiredFieldsAndHoldsTheHint(t *testing.T) {
 	if regexp.MustCompile(`<input id="healthDevice"[^>]*required`).MatchString(page) {
 		t.Error("the device ID is marked required")
 	}
-	row := regexp.MustCompile(`<select id="healthProfile" aria-describedby="healthDryRun">.*?</div><p id="healthDryRun" class="([^"]*)">([^<]*)</p>`).FindStringSubmatch(page)
+	row := regexp.MustCompile(`<select id="healthProfile">.*?</div><p id="healthDryRun" class="([^"]*)">([^<]*)</p>`).FindStringSubmatch(page)
 	if row == nil {
 		t.Fatal("no DryRun hint beside the profile selector")
 	}
@@ -130,13 +130,15 @@ process.stdout.write(JSON.stringify(out));
 	}
 }
 
-// The hint shows only while the controller reports DryRun; a runtime
-// configuration that cannot be read hides it and does not stop the view.
+// The hint shows and describes the profile selector only while the controller
+// reports DryRun; a runtime configuration that cannot be read takes it away
+// and does not stop the view.
 func TestPanelHealthCheckShowsTheDryRunHintOnlyInDryRun(t *testing.T) {
 	var got []struct {
-		Hidden bool
-		Toasts [][2]string
-		Calls  []string
+		Hidden    bool
+		Described string
+		Toasts    [][2]string
+		Calls     []string
 	}
 	healthCheckForm(t, `
 const out = [];
@@ -145,13 +147,13 @@ for (const mode of ["dry-run", "enabled", "paused", "unknown", "", "error"]) {
   answers = {"/api/v1/candidates": {items: []}, "/api/v1/health-checks": {items: []}, "/api/v1/simulations": {items: []},
     "/api/v1/runtime-config": mode === "error" ? Object.assign(new Error("runtime configuration identity not published yet"), {status: 503}) : (mode ? {execution_mode: mode} : {})};
   await loadOperations();
-  out.push({Hidden: $("healthDryRun").classes.has("hide"), Toasts: toasts.slice(), Calls: calls.slice()});
+  out.push({Hidden: $("healthDryRun").classes.has("hide"), Described: $("healthProfile").attrs["aria-describedby"] || "", Toasts: toasts.slice(), Calls: calls.slice()});
 }
 process.stdout.write(JSON.stringify(out));
 `, &got, "healthCheckMissing", "renderHealthDryRun", "loadOperations")
 	for i, hidden := range []bool{false, true, true, true, true, true} {
 		g := got[i]
-		if g.Hidden != hidden || len(g.Toasts) != 0 || !strings.Contains(strings.Join(g.Calls, " "), "GET /api/v1/runtime-config") {
+		if g.Hidden != hidden || (g.Described == "healthDryRun") == hidden || len(g.Toasts) != 0 || !strings.Contains(strings.Join(g.Calls, " "), "GET /api/v1/runtime-config") {
 			t.Errorf("case %d: %+v, want hidden %v, no toast, the runtime configuration read", i, g, hidden)
 		}
 	}

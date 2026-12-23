@@ -8,8 +8,8 @@
 <style>
 :root{
   --bg:#07090f;--bg2:#0b0e18;--surface:#10141f;--surface2:#161b2a;--raise:#1b2233;
-  --line:#1e2536;--line2:#2b3550;--fg:#e8edf7;--dim:#8b96ad;--dimmer:#59627a;
-  --accent:#5b8cff;--accent2:#8b5cf6;--ok:#2dd4a0;--warn:#f5b94a;--bad:#f0705f;
+  --line:#1e2536;--line2:#2b3550;--fg:#e8edf7;--dim:#8b96ad;--dimmer:#9baac5;
+  --accent:#5b8cff;--focus:#8fb5ff;--ok:#2dd4a0;--warn:#f5b94a;--bad:#f0705f;
   --mono:ui-monospace,'SF Mono',Menlo,Consolas,monospace;
   --sans:Inter,system-ui,-apple-system,'Segoe UI',sans-serif;
   font-size:14px;
@@ -19,12 +19,15 @@ html{scrollbar-color:var(--line2) transparent;scrollbar-width:thin}
 body{background:var(--bg);color:var(--fg);font:1rem/1.5 var(--sans);min-height:100vh}
 ::selection{background:#5b8cff44}
 button{font-family:var(--sans)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+::placeholder{color:var(--dimmer);opacity:1}
 
 /* ============ app shell ============ */
-#shell{display:none;grid-template-columns:212px 1fr;min-height:100vh}
+#shell{display:none;grid-template-columns:212px minmax(0,1fr);min-height:100vh}
 aside{
   background:linear-gradient(180deg,var(--bg2),#0a0c14);border-right:1px solid var(--line);
   padding:1rem .8rem;display:flex;flex-direction:column;gap:.25rem;position:sticky;top:0;height:100vh;
+  min-width:0;overflow-y:auto;overflow-wrap:anywhere;
 }
 .brand{display:flex;align-items:center;gap:.6rem;padding:.25rem .5rem 1rem}
 /* The brand chip mark, inlined as a data URI so the panel stays a
@@ -55,13 +58,14 @@ aside{
 .avatar{width:28px;height:28px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;
   background:linear-gradient(135deg,#2b3550,#1b2233);font-size:.75rem;font-weight:700;color:#a9c0ee;border:1px solid var(--line2)}
 .userbox .who{min-width:0}
-.userbox .who b{display:block;font-size:.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:110px}
+.userbox .who b{display:block;font-size:.8rem;overflow-wrap:anywhere}
 .userbox .who span{font-size:.68rem;color:var(--dimmer)}
-.userbox .linkish{margin-left:auto}
+.userbox .linkish{margin-left:auto;flex:none;min-width:28px;min-height:28px}
 
-main{padding:1.3rem 1.7rem 3rem;max-width:1180px;width:100%}
+main{padding:1.3rem 1.7rem 3rem;max-width:1180px;width:100%;min-width:0}
 .viewhead{display:flex;align-items:center;gap:1rem;margin-bottom:1.1rem;flex-wrap:wrap}
 .viewhead h1{font-size:1.25rem;font-weight:650;letter-spacing:-.01em}
+.viewhead h1:focus{outline-offset:4px}
 .viewhead .sub{color:var(--dimmer);font-size:.8rem}
 .readStatus{margin-left:auto;font-size:.8rem;font-weight:600;color:var(--warn)}
 .readWarning:not(:empty){margin:.5rem 0;padding:.6rem .8rem;border-left:3px solid currentColor;color:var(--warn);font-size:.85rem;overflow-wrap:anywhere}
@@ -75,18 +79,18 @@ main{padding:1.3rem 1.7rem 3rem;max-width:1180px;width:100%}
 .linkish{background:none;border:none;color:var(--dim);cursor:pointer;font-size:.8rem;padding:.25rem .45rem;border-radius:6px}
 .linkish:hover{color:var(--fg);background:#ffffff0d}
 .btn{background:#ffffff0a;color:var(--fg);border:1px solid var(--line2);border-radius:8px;
-  padding:.38rem .9rem;font-size:.83rem;font-weight:550;cursor:pointer;transition:all .15s}
+  padding:.38rem .9rem;font-size:.83rem;font-weight:550;cursor:pointer;transition:background .15s,border-color .15s,filter .15s}
 .btn:hover{border-color:var(--accent);background:#5b8cff18}
 .btn:active{transform:translateY(1px)}
 .btn.good{color:var(--ok);border-color:#1d7a54}.btn.good:hover{background:#2dd4a016;border-color:var(--ok)}
 .btn.danger{color:var(--bad);border-color:#8a3a3a}.btn.danger:hover{background:#f0705f16;border-color:var(--bad)}
-.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));border:none;color:#fff;
+.btn.primary{background:linear-gradient(135deg,#345ac0,#6840bd);border:none;color:#fff;
   box-shadow:0 4px 18px #5b8cff3d}
 .btn.primary:hover{filter:brightness(1.12)}
 input,select{background:#0b0f1a;color:var(--fg);border:1px solid var(--line2);border-radius:8px;
-  padding:.45rem .7rem;font-size:.85rem;outline:none;transition:all .15s;font-family:var(--sans)}
+  padding:.45rem .7rem;font-size:.85rem;max-width:100%;transition:border-color .15s,box-shadow .15s;font-family:var(--sans)}
 textarea{background:#0b0f1a;color:var(--fg);border:1px solid var(--line2);border-radius:8px;
-  padding:.55rem .7rem;font-size:.8rem;outline:none;transition:all .15s;font-family:var(--mono);width:100%;min-height:9rem;resize:vertical}
+  padding:.55rem .7rem;font-size:.8rem;transition:border-color .15s,box-shadow .15s;font-family:var(--mono);width:100%;min-height:9rem;resize:vertical}
 input:focus{border-color:var(--accent);box-shadow:0 0 0 3px #5b8cff21}
 textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px #5b8cff21}
 .mono{font-family:var(--mono);font-size:.8rem}
@@ -119,10 +123,10 @@ textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px #5b8cff21}
   margin:1.5rem 0 .6rem;font-weight:650;display:flex;align-items:center;gap:.6rem}
 .sectiontitle::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--line),transparent)}
 
-.fleet{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:.75rem}
-.nodecard{padding:.85rem 1rem;border-radius:12px}
+.fleet{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:.75rem}
+.nodecard{padding:.85rem 1rem;border-radius:12px;min-width:0;overflow-wrap:anywhere}
 .nodecard .nn{display:flex;align-items:center;gap:.5rem}
-.nodecard .nn b{font-family:var(--mono);font-size:.82rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nodecard .nn b{font-family:var(--mono);font-size:.82rem;min-width:0}
 .nodecard .hb{margin-left:auto;width:8px;height:8px;border-radius:50%;flex:none}
 .hb.fresh{background:var(--ok);box-shadow:0 0 8px var(--ok)}
 .hb.unselected{background:var(--dim)}
@@ -139,7 +143,11 @@ a.why:hover{color:var(--fg)}
 .nodecard .meta{color:var(--dimmer);font-size:.72rem;margin-top:.55rem;display:flex;gap:.9rem}
 
 .feed{padding:.4rem 0;border-radius:12px}
-.feeditem{display:flex;gap:.8rem;padding:.5rem 1rem;font-size:.82rem;align-items:baseline;border-bottom:1px solid var(--line)}
+.feeditem{display:flex;flex-wrap:wrap;gap:.3rem .8rem;padding:.5rem 1rem;font-size:.82rem;align-items:baseline;border-bottom:1px solid var(--line);
+  overflow-wrap:anywhere}
+button.feeditem{width:100%;background:none;border-width:0 0 1px;color:inherit;text-align:left;line-height:inherit;cursor:pointer}
+button.feeditem:hover{background:#5b8cff0d}
+.feeditem > span{min-width:0}
 .feeditem:last-child{border-bottom:none}
 .feeditem .t{font-family:var(--mono);color:var(--dimmer);font-size:.7rem;flex:none;width:20ch}
 .feeditem .who{color:var(--warn);font-family:var(--mono);font-size:.74rem}
@@ -151,29 +159,41 @@ a.why:hover{color:var(--fg)}
   padding:.28rem .85rem;font-size:.78rem;font-weight:550;cursor:pointer;transition:all .15s}
 .chip:hover{color:var(--fg);border-color:var(--accent)}
 .chip.on{color:#cddcff;background:#5b8cff1f;border-color:#5b8cff66}
+/* A table wider than the page scrolls inside its own named region. */
+.tablebox{overflow-x:auto;border-radius:13px}
+.tablebox > table{min-width:640px}
+.idlink{background:none;border:0;padding:.15rem 0;color:#a9c4f5;font:inherit;text-align:left;text-decoration:underline;
+  text-decoration-color:#5b8cff88;text-underline-offset:3px;overflow-wrap:anywhere;cursor:pointer}
+.idlink:hover{color:var(--fg)}
 table{width:100%;border-collapse:separate;border-spacing:0;overflow:hidden;border-radius:13px}
 th,td{padding:.62rem .85rem;text-align:left;border-bottom:1px solid var(--line);font-size:.85rem;vertical-align:middle}
 th{color:var(--dimmer);font-weight:650;font-size:.68rem;text-transform:uppercase;letter-spacing:.1em;background:#ffffff05}
 tr:last-child td{border-bottom:none}
+td.mono{overflow-wrap:anywhere}
+.acts .btn{white-space:nowrap;margin:.12rem 0}
+.acts td.ta-r{overflow-wrap:anywhere}
 tr.sel{cursor:pointer;transition:background .12s}
 tr.sel:hover td{background:#5b8cff0d}
 tr.selected td{background:#5b8cff14}
 
 /* ============ operations ============ */
-.opsgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:.75rem}
-.panel{padding:1rem}
+.opsgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:.75rem}
+.panel{padding:1rem;min-width:0;overflow-wrap:anywhere}
+.panel label{font-size:.76rem;color:var(--dimmer)}
 .panel h2{font-size:.92rem;margin-bottom:.2rem}.panel p{font-size:.76rem;color:var(--dim);margin-bottom:.8rem}
 .stack{display:flex;flex-direction:column;gap:.55rem}.row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
 .row > input,.row > select{min-width:0;flex:1}.row .btn{flex:none}
 .filters{padding:.75rem 1rem;margin-bottom:.8rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
-.filters input,.filters select{max-width:220px}.filters .btn{margin-left:auto}
+.filters input,.filters select{max-width:min(100%,220px)}
+.named{display:inline-flex;align-items:center;gap:.4rem;font-size:.76rem;color:var(--dimmer)}
+.filters .btn{margin-left:auto}
 .codebox{white-space:pre-wrap;word-break:break-word;background:#090c14;border:1px solid var(--line);border-radius:10px;
   padding:.8rem;max-height:320px;overflow:auto;font: .75rem/1.45 var(--mono);color:#bdcae4}
 .state.Eligible{color:var(--ok)}.state.ObservedOnly{color:var(--warn)}.state.ObservedOnly.replaced,.state.ObservedOnly.unprofiled,.state.ObservedOnly.noaction{color:var(--dim)}.state.Blocked,.state.Unknown{color:var(--bad)}
-.reason{display:inline-block;border:1px solid var(--line2);border-radius:99px;color:var(--dim);font: .66rem var(--mono);padding:.1rem .4rem;margin:.08rem}
+.reason{display:inline-block;max-width:100%;overflow-wrap:anywhere;border:1px solid var(--line2);border-radius:99px;color:var(--dim);font: .66rem var(--mono);padding:.1rem .4rem;margin:.08rem}
 .small{font-size:.73rem}.nowrap{white-space:nowrap}
 .topo .reason{margin-left:.15rem}
-.notice{border:1px solid var(--warn);background:#f5b94a14;color:var(--warn);border-radius:9px;padding:.55rem .8rem;font-size:.78rem;margin:.2rem 0 .6rem;line-height:1.4}
+.notice{border:1px solid var(--warn);background:#f5b94a14;color:var(--warn);border-radius:9px;padding:.55rem .8rem;font-size:.78rem;margin:.2rem 0 .6rem;line-height:1.4;overflow-wrap:anywhere}
 .notice .mono{color:#f0d7a0;word-break:break-word;display:block;margin-top:.25rem}
 .item2{color:var(--dimmer);font-size:.68rem;padding-left:.9rem;word-break:break-word}
 
@@ -182,15 +202,16 @@ tr.selected td{background:#5b8cff14}
   position:fixed;top:0;right:-560px;width:min(560px,96vw);height:100vh;z-index:40;
   background:linear-gradient(180deg,#12172488,#10141f88),var(--surface2);
   border-left:1px solid var(--line2);box-shadow:-18px 0 50px #00000070;backdrop-filter:blur(10px);
-  transition:right .25s cubic-bezier(.2,.8,.25,1);display:flex;flex-direction:column;
+  transition:right .25s cubic-bezier(.2,.8,.25,1),visibility 0s .25s;visibility:hidden;display:flex;flex-direction:column;
 }
-#drawer.open{right:0}
+#drawer.open{right:0;visibility:visible;transition-delay:0s}
 .dhead{padding:1rem 1.2rem .8rem;border-bottom:1px solid var(--line)}
 .dhead .row1{display:flex;align-items:center;gap:.7rem}
-.dhead .mono{font-size:.78rem;color:var(--dim);word-break:break-all}
-.dbody{overflow-y:auto;padding:1rem 1.2rem 2rem;flex:1}
+.dhead h2{font-size:.78rem;font-weight:400;color:var(--dim);word-break:break-all}
+.dbody:focus-visible{outline-offset:-2px}
+.dbody{overflow-y:auto;overflow-wrap:anywhere;padding:1rem 1.2rem 2rem;flex:1}
 .dactions{display:flex;gap:.5rem;margin:.8rem 0 .2rem;flex-wrap:wrap}
-.kv{display:grid;grid-template-columns:110px 1fr;gap:.3rem .8rem;font-size:.82rem;margin:.8rem 0}
+.kv{display:grid;grid-template-columns:110px minmax(0,1fr);gap:.3rem .8rem;font-size:.82rem;margin:.8rem 0}
 .kv .k{color:var(--dimmer)}
 .ladder{display:flex;gap:.4rem;flex-wrap:wrap;margin:.9rem 0 .3rem}
 .step{display:inline-flex;align-items:center;gap:.4rem;font-size:.74rem;font-weight:600;
@@ -214,7 +235,7 @@ tr.selected td{background:#5b8cff14}
 #scrim.open{display:block}
 
 /* ============ toasts ============ */
-#toasts{position:fixed;bottom:1.2rem;right:1.2rem;z-index:60;display:flex;flex-direction:column;gap:.5rem}
+#toasts{position:fixed;bottom:1.2rem;right:1.2rem;max-width:calc(100vw - 2.4rem);overflow-wrap:anywhere;z-index:60;display:flex;flex-direction:column;gap:.5rem}
 .toast{background:var(--raise);border:1px solid var(--line2);border-left:3px solid var(--accent);
   border-radius:10px;padding:.6rem 1rem;font-size:.83rem;box-shadow:0 10px 30px #00000060;
   animation:slidein .2s ease-out}
@@ -249,8 +270,53 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
   .nav{flex-direction:row;flex-wrap:wrap;max-width:100%}
   .spacer{display:none}
   .userbox{flex:1 1 100%;min-width:0}
-  .userbox .who b{white-space:normal;overflow-wrap:anywhere;max-width:none}
-  .userbox .linkish{flex:none}
+  #pauseRead,#pauseChip{flex:1 1 100%;min-width:0}
+}
+/* A table whose rows carry controls does not scroll sideways: below this
+   width each row is a block with its cells named, so every control stays in
+   the page. A test keeps the names the same as the column heads. */
+@media (max-width:1200px){
+  .acts,.acts tbody{display:block}
+  .acts thead{display:none}
+  .acts tr{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr));padding:.5rem 0;border-bottom:1px solid var(--line)}
+  .acts tr:last-child{border-bottom:none}
+  .acts td{border-bottom:none;padding:.3rem .85rem;min-width:0;overflow-wrap:anywhere}
+  .acts td:first-child,.acts td.ta-r:not(#_){grid-column:1/-1;text-align:left;white-space:normal}
+  .acts td:not([colspan])::before{display:block;color:var(--dimmer);font:.68rem var(--sans)}
+  #incRows td:nth-child(1)::before{content:"Incident"}
+  #incRows td:nth-child(2)::before{content:"State"}
+  #incRows td:nth-child(3)::before{content:"Class"}
+  #incRows td:nth-child(4)::before{content:"Node"}
+  #incRows td:nth-child(5)::before{content:"Playbook"}
+  #incRows td:nth-child(6)::before{content:"Signals"}
+  #incRows td:nth-child(7)::before{content:"Actions"}
+  #candidateRows td:nth-child(1)::before{content:"ID"}
+  #candidateRows td:nth-child(2)::before{content:"State"}
+  #candidateRows td:nth-child(3)::before{content:"Digest"}
+  #candidateRows td:nth-child(4)::before{content:"Expires"}
+  #candidateRows td:nth-child(5)::before{content:"Actor"}
+  #candidateRows td:nth-child(6)::before{content:"Actions"}
+  #healthRows td:nth-child(1)::before{content:"ID"}
+  #healthRows td:nth-child(2)::before{content:"Node"}
+  #healthRows td:nth-child(3)::before{content:"Profile"}
+  #healthRows td:nth-child(4)::before{content:"State"}
+  #healthRows td:nth-child(5)::before{content:"Outcome"}
+  #simulationRows td:nth-child(1)::before{content:"ID"}
+  #simulationRows td:nth-child(2)::before{content:"Node"}
+  #simulationRows td:nth-child(3)::before{content:"Decision"}
+  #simulationRows td:nth-child(4)::before{content:"Action graph"}
+  #simulationRows td:nth-child(5)::before{content:"Incident"}
+  #autonomyRows td:nth-child(1)::before{content:"Plan"}
+  #autonomyRows td:nth-child(2)::before{content:"State"}
+  #autonomyRows td:nth-child(3)::before{content:"Action"}
+  #autonomyRows td:nth-child(4)::before{content:"Expires"}
+  #autonomyRows td:nth-child(5)::before{content:"Approvals"}
+  #autonomyRows td:nth-child(6)::before{content:"Controls"}
+}
+@media (max-width:480px){
+  main{padding:1rem 1rem 3rem}
+  .kv{grid-template-columns:minmax(0,1fr)}
+  .kv .k:not(:first-child){margin-top:.35rem}
 }
 /* Utilities for what the markup used to set in style attributes. The
    :not(#_) weighs them above class and ID rules, as the attribute was;
@@ -341,7 +407,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
   <main>
     <!-- overview -->
     <section id="view-overview" class="hide">
-      <div class="viewhead"><h1>Overview</h1><span class="sub" id="ovSub"></span><span class="readStatus" id="overviewStatus" role="status">Loading…</span></div>
+      <div class="viewhead"><h1 tabindex="-1">Overview</h1><span class="sub" id="ovSub"></span><span class="readStatus" id="overviewStatus" role="status">Loading…</span></div>
       <div class="readWarning hide" id="overviewWarning" role="status"></div>
       <div class="sectiontitle"><label for="reportWindow">Recovery report</label>
         <select id="reportWindow">
@@ -364,95 +430,95 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
 
     <!-- incidents -->
     <section id="view-incidents" class="hide">
-      <div class="viewhead"><h1>Incidents</h1><span class="readStatus" id="incidentsStatus" role="status">Loading…</span></div>
+      <div class="viewhead"><h1 tabindex="-1">Incidents</h1><span class="readStatus" id="incidentsStatus" role="status">Loading…</span></div>
       <div class="readWarning hide" id="incidentsWarning" role="status"></div>
       <div class="chips" id="chips"></div>
       <p id="incHelp" class="small dim hide">Clicking records your decision immediately. Reject stops this repair; the incident then waits for the operator.</p>
-      <table class="card"><thead><tr>
+      <table class="card acts"><thead><tr>
         <th>Incident</th><th>State</th><th>Class</th><th>Node</th><th>Playbook</th><th>Signals</th><th class="ta-r">Actions</th>
       </tr></thead><tbody id="incRows"></tbody></table>
     </section>
 
     <!-- fleet -->
     <section id="view-fleet" class="hide">
-      <div class="viewhead"><h1>Fleet</h1><span class="readStatus" id="fleetStatus" role="status">Loading…</span></div>
+      <div class="viewhead"><h1 tabindex="-1">Fleet</h1><span class="readStatus" id="fleetStatus" role="status">Loading…</span></div>
       <div class="readWarning hide" id="fleetWarning" role="status"></div>
-      <table class="card"><thead><tr>
+      <div class="tablebox" role="region" aria-label="Fleet table" tabindex="0"><table class="card"><thead><tr>
         <th>Node</th><th>GPUs</th><th>Inventory</th><th>Topology</th><th>Paused</th><th>Agent last seen</th>
-      </tr></thead><tbody id="nodeRows"></tbody></table>
+      </tr></thead><tbody id="nodeRows"></tbody></table></div>
     </section>
 
     <!-- readiness -->
     <section id="view-readiness" class="hide">
-      <div class="viewhead"><h1>Fleet readiness</h1><span class="sub">The same evaluator used by preview, simulation, and autonomy</span><span class="readStatus" id="readinessStatus" role="status">Loading…</span></div>
+      <div class="viewhead"><h1 tabindex="-1">Fleet readiness</h1><span class="sub">The same evaluator used by preview, simulation, and autonomy</span><span class="readStatus" id="readinessStatus" role="status">Loading…</span></div>
       <div class="readWarning hide" id="readinessWarning" role="status"></div>
       <div class="stats" id="readinessStats"></div>
       <div class="filters card">
-        <select id="readyState"><option value="">All states</option><option>Eligible</option><option>ObservedOnly</option><option>Blocked</option><option>Unknown</option><option>NotApplicable</option></select>
-        <select id="readyVendor"><option value="">All vendors</option><option value="nvidia">NVIDIA</option><option value="amd">AMD</option><option value="intel">Intel</option></select>
+        <span class="named"><label for="readyState">Readiness state</label><select id="readyState"><option value="">All states</option><option>Eligible</option><option>ObservedOnly</option><option>Blocked</option><option>Unknown</option><option>NotApplicable</option></select></span>
+        <span class="named"><label for="readyVendor">Vendor</label><select id="readyVendor"><option value="">All vendors</option><option value="nvidia">NVIDIA</option><option value="amd">AMD</option><option value="intel">Intel</option></select></span>
         <input id="readyTenant" placeholder="tenant">
         <input id="readyCluster" placeholder="cluster">
         <label class="small dim"><input id="readyStale" type="checkbox"> stale only</label>
         <button class="btn" data-action="refresh-readiness">Refresh</button>
       </div>
       <div id="readinessCeiling"></div>
-      <table class="card"><thead><tr><th>Node</th><th>Decision</th><th>Reasons / prerequisites</th><th>Evidence</th><th>Profile</th><th>Config</th></tr></thead><tbody id="readinessRows"></tbody></table>
+      <div class="tablebox" role="region" aria-label="Readiness table" tabindex="0"><table class="card"><thead><tr><th>Node</th><th>Decision</th><th>Reasons / prerequisites</th><th>Evidence</th><th>Profile</th><th>Config</th></tr></thead><tbody id="readinessRows"></tbody></table></div>
       <div id="readinessNoGPUs"></div>
     </section>
 
     <!-- operations -->
     <section id="view-operations" class="hide">
-      <div class="viewhead"><h1>Operations</h1><span class="sub">Candidate review, bounded diagnostics, and no-side-effect simulations</span></div>
+      <div class="viewhead"><h1 tabindex="-1">Operations</h1><span class="sub">Candidate review, bounded diagnostics, and no-side-effect simulations</span></div>
       <div class="filters card"><input id="opsTenant" placeholder="tenant scope (optional)"><input id="opsCluster" placeholder="cluster scope (optional)"><span class="small dim">Scope is checked against controller-owned node labels.</span></div>
       <div class="opsgrid">
         <div class="card panel"><h2>Candidate configuration</h2><p>Upload a strict YAML/JSON candidate. It is never applied to Kubernetes from this console.</p>
-          <div class="stack"><input id="candidateFile" type="file" accept=".yaml,.yml,.json,application/yaml,application/json"><input id="candidateActor" placeholder="audited actor (required with shared token)"><button class="btn primary" data-action="upload-candidate">Upload candidate</button></div>
+          <div class="stack"><input id="candidateFile" aria-label="Candidate file" type="file" accept=".yaml,.yml,.json,application/yaml,application/json"><input id="candidateActor" placeholder="audited actor (required with shared token)"><button class="btn primary" data-action="upload-candidate">Upload candidate</button></div>
         </div>
         <div class="card panel"><h2>Health check</h2><p>Passive uses existing evidence; Quick queues bounded agent diagnostics. Extended also requires a Kubernetes token whose identity holds both roles, <code>diagnostics-extended</code> and <code>disruption-budget-approver</code>, plus a live maintenance window; shared tokens and browser sessions are rejected.</p>
-          <div class="stack"><input id="healthNode" placeholder="node (required)" required aria-required="true"><input id="healthReason" placeholder="reason (required)" required aria-required="true"><div class="row"><select id="healthProfile" aria-describedby="healthDryRun"><option>Passive</option><option>Quick</option><option>Extended</option></select><input id="healthDevice" placeholder="device ID"></div><p id="healthDryRun" class="small dim hide">This installation is in DryRun: no diagnostic runs, and an accepted Quick or Extended request is recorded as blocked. Passive is not blocked by DryRun.</p><input id="healthActor" placeholder="audited actor"><button class="btn primary" data-action="request-health-check">Request health check</button></div><p id="healthNote" class="small mono"></p>
+          <div class="stack"><input id="healthNode" placeholder="node (required)" required aria-required="true"><input id="healthReason" placeholder="reason (required)" required aria-required="true"><label for="healthProfile">Health check profile</label><div class="row"><select id="healthProfile"><option>Passive</option><option>Quick</option><option>Extended</option></select><input id="healthDevice" placeholder="device ID"></div><p id="healthDryRun" class="small dim hide">This installation is in DryRun: no diagnostic runs, and an accepted Quick or Extended request is recorded as blocked. Passive is not blocked by DryRun.</p><input id="healthActor" placeholder="audited actor"><button class="btn primary" data-action="request-health-check">Request health check</button></div><p id="healthNote" class="small mono"></p>
         </div>
         <div class="card panel"><h2>Simulation studio</h2><p>Build a frozen decision and action graph. Simulation never contacts an executor.</p>
           <div class="stack"><input id="simulationNode" placeholder="node"><div class="row"><input id="simulationClass" placeholder="problem class"><input id="simulationAction" placeholder="action, e.g. reset-device"></div><div class="row"><input id="simulationScope" placeholder="scope, e.g. physical-device"><input id="simulationDevice" placeholder="device ID"></div><input id="simulationRationale" placeholder="operator rationale"><input id="simulationActor" placeholder="audited actor"><button class="btn primary" data-action="create-simulation">Create simulation</button></div>
         </div>
       </div>
       <div class="sectiontitle">Candidates</div><div class="readWarning hide" id="candidatesWarning" role="status"></div>
-      <table class="card"><thead><tr><th>ID</th><th>State</th><th>Digest</th><th>Expires</th><th>Actor</th><th class="ta-r">Actions</th></tr></thead><tbody id="candidateRows"></tbody></table><div id="candidatesLatest"></div>
+      <table class="card acts"><thead><tr><th>ID</th><th>State</th><th>Digest</th><th>Expires</th><th>Actor</th><th class="ta-r">Actions</th></tr></thead><tbody id="candidateRows"></tbody></table><div id="candidatesLatest"></div>
       <pre class="mt-7 codebox" id="previewDetail">Select “Show preview” to inspect the deterministic per-node policy delta.</pre>
       <div class="sectiontitle">Health checks</div><div class="readWarning hide" id="healthWarning" role="status"></div>
-      <table class="card"><thead><tr><th>ID</th><th>Node</th><th>Profile</th><th>State</th><th>Outcome</th></tr></thead><tbody id="healthRows"></tbody></table><div id="healthLatest"></div>
+      <table class="card acts"><thead><tr><th>ID</th><th>Node</th><th>Profile</th><th>State</th><th>Outcome</th></tr></thead><tbody id="healthRows"></tbody></table><div id="healthLatest"></div>
       <div class="sectiontitle">Simulations</div><div class="readWarning hide" id="simulationsWarning" role="status"></div>
-      <table class="card"><thead><tr><th>ID</th><th>Node</th><th>Decision</th><th>Action graph</th><th>Incident</th></tr></thead><tbody id="simulationRows"></tbody></table><div id="simulationsLatest"></div>
+      <table class="card acts"><thead><tr><th>ID</th><th>Node</th><th>Decision</th><th>Action graph</th><th>Incident</th></tr></thead><tbody id="simulationRows"></tbody></table><div id="simulationsLatest"></div>
     </section>
 
     <!-- autonomy -->
     <section id="view-autonomy" class="hide">
-      <div class="viewhead"><h1>GPU autonomy plans</h1><span class="sub">Narrow, time-bounded envelopes — never a global automation switch</span></div>
+      <div class="viewhead"><h1 tabindex="-1">GPU autonomy plans</h1><span class="sub">Narrow, time-bounded envelopes — never a global automation switch</span></div>
       <div class="opsgrid"><div class="card panel"><h2>Create plan</h2><p>Paste the REST plan JSON. It must carry a simulated decision and two distinct approval roles before canary. An approval is accepted only from a Kubernetes token whose identity holds the requested role; the shared token and panel sessions cannot approve.</p><textarea id="autonomyJSON" spellcheck="false" placeholder='{"selector":{"pool":"a100"}, ...}'></textarea><button class="mt-6 btn primary" data-action="create-autonomy-plan">Create autonomy plan</button></div><div class="card panel"><h2>Plan / rollout detail</h2><p>Every canary observation contains its immutable DecisionSnapshot link.</p><pre class="codebox" id="autonomyDetail">Select a plan to inspect its rollout.</pre></div></div>
       <div class="sectiontitle">Approval and rollout queue</div><div class="readWarning hide" id="autonomyWarning" role="status"></div>
-      <table class="card"><thead><tr><th>Plan</th><th>State</th><th>Action</th><th>Expires</th><th>Approvals</th><th class="ta-r">Controls</th></tr></thead><tbody id="autonomyRows"></tbody></table><p id="autonomyNote" class="small mono"></p><div id="autonomyLatest"></div>
+      <table class="card acts"><thead><tr><th>Plan</th><th>State</th><th>Action</th><th>Expires</th><th>Approvals</th><th class="ta-r">Controls</th></tr></thead><tbody id="autonomyRows"></tbody></table><p id="autonomyNote" class="small mono"></p><div id="autonomyLatest"></div>
     </section>
 
     <!-- audit -->
     <section id="view-audit" class="hide">
-      <div class="viewhead"><h1>Audit explorer</h1><span class="sub">Append-only, hash-chained operational events</span></div>
+      <div class="viewhead"><h1 tabindex="-1">Audit explorer</h1><span class="sub">Append-only, hash-chained operational events</span></div>
       <div class="filters card"><input id="auditKind" placeholder="resource kind"><input id="auditTenant" placeholder="tenant"><input id="auditCluster" placeholder="cluster"><input id="auditActor" placeholder="actor"><input id="auditAction" placeholder="action"><button class="btn" data-action="load-audit">Search</button></div>
       <div class="readWarning hide" id="auditWarning" role="status"></div>
-      <table class="card"><thead><tr><th>Time</th><th>Resource</th><th>Actor</th><th>Action</th><th>Decision / request</th><th>Result</th></tr></thead><tbody id="auditRows"></tbody></table><div id="auditLatest"></div>
+      <div class="tablebox" role="region" aria-label="Audit table" tabindex="0"><table class="card"><thead><tr><th>Time</th><th>Resource</th><th>Actor</th><th>Action</th><th>Decision / request</th><th>Result</th></tr></thead><tbody id="auditRows"></tbody></table></div><div id="auditLatest"></div>
     </section>
   </main>
 </div>
 
 <!-- drawer -->
 <div id="scrim" data-action="close-drawer"></div>
-<div id="drawer">
+<div id="drawer" role="dialog" aria-modal="true" aria-labelledby="dId" inert>
   <div class="dhead">
     <div class="row1"><span id="dState"></span>
       <span class="grow"></span><button class="linkish" data-action="close-drawer">✕ close</button></div>
-    <div class="mt-5 mono" id="dId"></div>
+    <h2 class="mt-5 mono" id="dId" tabindex="-1"></h2>
     <div class="c-warn" id="dLoadError" role="status"></div>
     <div class="dactions" id="dActions"></div>
   </div>
-  <div class="dbody">
+  <div class="dbody" role="region" aria-label="Incident details" tabindex="0">
     <div class="kv" id="dMeta"></div>
     <div class="mt-4 sectiontitle">Impact <span class="dimmer small">— what the pending step would touch</span></div>
     <div id="dImpactNotice" class="hide notice"></div>
@@ -775,6 +841,7 @@ function resetReads(){
 }
 function sessionEnded(){
   resetReads();
+  hideDrawer();
   if(me.authenticated){ me = {authenticated:false, basic:me.basic, sso:me.sso}; $("loginErr").textContent = "Your session ended. Sign in again."; }
   showLogin();
 }
@@ -829,9 +896,13 @@ function route(initial){
     $("view-"+v).style.display = v === view ? "block" : "none";
     document.querySelector(`.nav a[data-view="${v}"]`).classList.toggle("on", v === view);
   }
+  if(focusWhenShown){ $(focusWhenShown).focus(); focusWhenShown = ""; }
   if(initial !== true && me.authenticated) loadView(view);
 }
 window.addEventListener("hashchange", route);
+// focusWhenShown is the control to focus in the view that comes next, for a
+// button that leads from the drawer to a form.
+let focusWhenShown = "";
 
 /* ---------- actions ---------- */
 /* impact previews, by incident id and round: the digest the drawer displayed
@@ -871,6 +942,7 @@ function dropImpactSeen(id){ for(const k of Object.keys(impactSeen)) if(k.starts
    says so. A reject never waits for the preview. */
 async function decide(id, verb, round){
   if(!(round > 0)) return;
+  const fromDrawer = openIncident === id;
   // The POST can establish the decision even if every refresh fails.
   const decided = () => {
     rememberDecision(id, round);
@@ -889,6 +961,8 @@ async function decide(id, verb, round){
     if(verb === "approve"){
       let seen = impactSeen[id + "#" + round];
       if(!seen || seen.failed) seen = await readImpact(id, round);
+      // The drawer was closed during the read: its Approve ends with it.
+      if(fromDrawer && openIncident !== id) return;
       if(seen.failed || (seen.digest && !seen.shown)){
         impactNotice = {id, verb, round, unread: seen.failed ? "failed" : "unshown"};
         if(openIncident === id) await renderDrawer(); else await openDrawer(id);
@@ -900,8 +974,8 @@ async function decide(id, verb, round){
     }
     await api(`/api/v1/incidents/${encodeURIComponent(id)}/${verb}`, "POST", body);
     decided();
-    toast(unbound ? `approve recorded for ${id.slice(0,34)}… without an impact digest: ${unbound}`
-      : `${verb} recorded for ${id.slice(0,34)}…`, verb === "reject" ? "bad" : "good");
+    toast(unbound ? `approve recorded for ${id} without an impact digest: ${unbound}`
+      : `${verb} recorded for ${id}`, verb === "reject" ? "bad" : "good");
     await tick("incidents");
   } catch(e){
     if(e.status === 409 && e.approvalConflict === "already-decided"){
@@ -925,16 +999,18 @@ async function refreshDecidedIncident(){
 }
 async function acknowledgeIncident(id, version){
   try {
-    const reason = prompt("Acknowledgement rationale (optional):") || "";
+    const reason = prompt("Acknowledgement rationale (optional):");
+    if(reason === null) return; // Cancel
     await api(`/api/v1/incidents/${encodeURIComponent(id)}/acknowledge`, "POST", {actor:actor(), reason, resource_version:version || 0}, {"Idempotency-Key":operationKey()});
-    toast(`acknowledged ${id.slice(0,34)}…`, "good"); await tick("incidents");
+    toast(`acknowledged ${id}`, "good"); await tick("incidents");
   } catch(e){ toast(e.message, "bad"); }
 }
 async function resolveIncident(id, version){
   try {
-    const reason = prompt("Resolution rationale (optional):") || "";
+    const reason = prompt("Resolution rationale (optional):");
+    if(reason === null) return; // Cancel
     await api(`/api/v1/incidents/${encodeURIComponent(id)}/resolve`, "POST", {actor:actor(), reason, resource_version:version || 0}, {"Idempotency-Key":operationKey()});
-    toast(`resolved ${id.slice(0,34)}…`, "good"); await tick("incidents");
+    toast(`resolved ${id}`, "good"); await tick("incidents");
   } catch(e){ toast(e.message, "bad"); }
 }
 async function setPause(paused){
@@ -1063,6 +1139,7 @@ function openHealthCheck(node){
   if($("healthNode").value.trim() !== node) $("healthDevice").value = "";
   $("healthNode").value = node;
   $("healthNode").setAttribute("aria-invalid", "false");
+  focusWhenShown = "healthNode";
   // Setting the hash it already has fires no hashchange.
   if(location.hash === "#/operations") route(); else location.hash = "#/operations";
 }
@@ -1083,7 +1160,7 @@ function renderIncidents(){
   if(!read?.error && location.hash === "#/incidents") loadRowApprovals(rows);
   $("incHelp").classList.toggle("hide", !rows.some(rowPending));
   $("incRows").innerHTML = rows.map(inc => `<tr class="sel ${inc.id===openIncident?"selected":""}" data-action="open-incident" data-id="${esc(inc.id)}">
-      <td class="mono" title="${esc(inc.id)}">${esc(inc.id.length > 42 ? inc.id.slice(0,42)+"…" : inc.id)}${inc.dry_run ? ' <span class="dimmer">dry-run</span>':''}</td>
+      <td class="mono"><button type="button" class="idlink" data-action="open-incident" data-id="${esc(inc.id)}">${esc(inc.id)}</button>${inc.dry_run ? ' <span class="dimmer">dry-run</span>':''}</td>
       <td><span class="pill ${esc(inc.state)}">${esc(inc.state).replace("_"," ")}</span> ${pendingRows.get(inc.id)?.error || ""}</td>
       <td>${esc(inc.class)}</td>
       <td class="mono">${esc(inc.target.node)}</td>
@@ -1102,6 +1179,13 @@ function gpuClassFor(node, uuid, live){
       return ["AWAITING_APPROVAL","NEEDS_HUMAN"].includes(i.state) ? "crit" : "hot";
   }
   return live ? "okk" : "last";
+}
+// gpuState is the words for a GPU's square: the states of its active
+// incidents as the incident list names them, "" when it has none.
+function gpuState(node, uuid){
+  const states = cache.incidents.filter(i => i.target.node === node && i.target.gpu_uuid === uuid && ACTIVE(i.state) && !i.observed_lifetime_count)
+    .map(i => i.state.slice(0,1) + i.state.slice(1).toLowerCase().replace("_"," "));
+  return [...new Set(states)].join(", ");
 }
 // agentReporting is the controller's word on whether the node's agent
 // reported within three inventory intervals, the bound by which
@@ -1183,12 +1267,18 @@ function renderOverview(){
     const agentState = refusal ? "refused" : fresh ? "fresh" : n.outside_agent_selector ? "unselected" : "stale";
     const agentCaption = refusal || (agentState === "unselected" ? "no agent: outside spec.agent.nodeSelector" : "");
     const live = agentLive(n), lastKnown = lastKnownCaption(n);
-    const cells = (n.gpus||[]).map(g =>
-      `<div class="gpu ${gpuClassFor(n.name, g.uuid, live)}" title="#${g.index} ${esc(g.model)}${live ? "" : " — last known"}\n${esc(g.uuid)}"></div>`).join("");
+    const affected = [];
+    const cells = (n.gpus||[]).map(g => {
+      const state = gpuState(n.name, g.uuid);
+      const text = `GPU ${g.index} · ${state || "No active incident"}${live ? "" : " · last known"}`;
+      if(state) affected.push(`<div>${esc(text)}</div>`);
+      return `<div class="gpu ${gpuClassFor(n.name, g.uuid, live)}" title="#${g.index} ${esc(g.model)}${live ? "" : " — last known"}\n${esc(g.uuid)}" role="img" aria-label="${esc(text)}"></div>`;
+    }).join("");
     return `<div class="nodecard card"><div class="nn"><b title="${esc(n.name)}">${esc(n.name)}</b>
         <span class="hb ${agentState}" title="${agentCaption || (fresh?"heartbeat fresh":"heartbeat stale")}"></span></div>
       ${agentCaption ? `<div class="meta">${refusal ? agentStartRefusalLink(refusal) : agentCaption}</div>` : ""}
       <div class="gpugrid">${cells || '<span class="fs-72 dimmer">no GPUs reported</span>'}</div>
+      ${affected.length ? `<div class="mt-3 small">${affected.join("")}</div>` : ""}
       ${lastKnown ? `<div class="meta">${esc(lastKnown)}</div>` : ""}
       <div class="meta"><span>${(n.gpus||[]).length} GPU</span>${n.paused?'<span class="c-warn">paused</span>':''}</div>
       ${topoSeen[n.name] && topoSeen[n.name].doc ? `<div class="mt-3 meta">${topologyCell(n.name)}</div>` : ""}
@@ -1197,11 +1287,11 @@ function renderOverview(){
   const events = incs.map(i => ({t: i.updated_at, id: i.id, state: i.state, cls: i.class, node: i.target.node}))
     .sort((a,b) => (a.t < b.t ? 1 : -1)).slice(0,8);
   $("feed").innerHTML = events.map(e =>
-    `<div class="feeditem sel" data-action="open-incident" data-id="${esc(e.id)}">
+    `<button type="button" class="feeditem" data-action="open-incident" data-id="${esc(e.id)}">
       <span class="t">${esc(utcTime(e.t))}</span>
       <span class="fs-62 pill ${esc(e.state)}">${esc(e.state).replace("_"," ")}</span>
       <span class="mono">${esc(e.cls)}</span><span class="dimmer">on</span><span class="mono">${esc(e.node)}</span>
-    </div>`).join("") || `<div class="feeditem dimmer">no activity yet</div>`;
+    </button>`).join("") || `<div class="feeditem dimmer">no activity yet</div>`;
 }
 /* Node topology classification (read-only, GET /nodes/{node}/readiness,
    which carries the classification and whether a runtime profile selects
@@ -1500,9 +1590,13 @@ function healthCheckMissing(node, reason){
   return "";
 }
 // renderHealthDryRun shows the DryRun hint beside the profile selector while
-// the controller reports that it runs in DryRun.
+// the controller reports that it runs in DryRun. The selector is described by
+// the hint only then: a hidden text is still read out as a description.
 function renderHealthDryRun(){
-  $("healthDryRun").classList.toggle("hide", cache.executionMode !== "dry-run");
+  const dryRun = cache.executionMode === "dry-run";
+  $("healthDryRun").classList.toggle("hide", !dryRun);
+  if(dryRun) $("healthProfile").setAttribute("aria-describedby", "healthDryRun");
+  else $("healthProfile").removeAttribute("aria-describedby");
 }
 async function requestHealthCheck(){
   const node=$("healthNode").value.trim(), reason=$("healthReason").value.trim();
@@ -1614,9 +1708,9 @@ function reportIncidents(rows, simulated, total){
   if(!rows?.length) return "";
   const body = rows.map(r => "<tr>"+[r.id,r.node,r.vendor || "Unknown",r.state,r.degraded_gpu_hours,reportDuration(r.recovery_seconds)]
     .map(value => "<td>"+esc(value)+"</td>").join("")+"</tr>").join("");
-  return '<details><summary>Incident details ('+(rows.length < total ? 'showing '+rows.length+' of '+total : rows.length)+')</summary><table class="card"><thead><tr>'+
+  return '<details><summary>Incident details ('+(rows.length < total ? 'showing '+rows.length+' of '+total : rows.length)+')</summary><div class="tablebox" role="region" aria-label="Incident details table" tabindex="0"><table class="card"><thead><tr>'+
     '<th>Incident</th><th>Node</th><th>Vendor</th><th>State</th><th>Degraded GPU-hours</th><th>'+
-    (simulated ? "Simulated decision time" : "Time to recover")+'</th></tr></thead><tbody>'+body+'</tbody></table></details>';
+    (simulated ? "Simulated decision time" : "Time to recover")+'</th></tr></thead><tbody>'+body+'</tbody></table></div></details>';
 }
 function recoveryReportBlock(data, simulated){
   if(!Number.isSafeInteger(data.incidents) || data.incidents < 0) throw new Error();
@@ -1725,7 +1819,50 @@ function clearDrawerDetails(){
   $("dImpactNotice").style.display = "none";
   for(const key of ["dState","dLoadError","dActions","dMeta","dImpactNotice","dImpact","dLadder","dClosed","dTl"]) $(key).textContent = "";
 }
+/* ---------- focus ---------- */
+// focusMark names the focused control so that it can be found again after a
+// refresh replaced it: the block that holds it, its action with the values,
+// and its place among equal ones. The version only guards a write against a
+// change in between, so the control is the same one with a newer version.
+const focusKey = el => el.tagName + JSON.stringify([el.getAttribute("href"), {...el.dataset, version: ""}]);
+let focusMark = null;
+function markFocus(el){
+  focusMark = null;
+  const box = el.parentElement && el.parentElement.closest("[id]");
+  if(!box || el.id) return;
+  const key = focusKey(el);
+  const same = [...box.querySelectorAll(el.tagName)].filter(x => focusKey(x) === key);
+  focusMark = {el, box, key, tag: el.tagName, at: same.indexOf(el), id: el.dataset.id};
+}
+// restoreFocus runs after any change of the page. Where the change removed
+// the focused control, the same control gets the focus; without one, the
+// incident's own link in that list, else the drawer's or the view's heading.
+// It never moves to another button that acts.
+function restoreFocus(){
+  const mark = focusMark;
+  if(!mark || mark.el.isConnected) return;
+  focusMark = null;
+  if(document.activeElement && document.activeElement !== document.body) return;
+  const same = [...mark.box.querySelectorAll(mark.tag)].filter(x => focusKey(x) === mark.key);
+  (same[mark.at] || incidentLink(mark.box, mark.id) || (openIncident ? $("dId") : viewHeading())).focus();
+}
+function incidentLink(box, id){
+  return id && [...box.querySelectorAll("button")].find(b => b.dataset.action === "open-incident" && b.dataset.id === id);
+}
+function viewBox(){ return $("view-" + (VIEWS.includes(currentView()) ? currentView() : "overview")); }
+function viewHeading(){ return viewBox().querySelector("h1"); }
+// keepTabInside makes Tab go round the open drawer.
+function keepTabInside(e){
+  const stops = [...$("drawer").querySelectorAll('button,a[href],input,select,textarea,summary,[tabindex="0"]')]
+    .filter(el => !el.disabled && el.getClientRects().length);
+  const at = stops.indexOf(document.activeElement);
+  const inside = $("drawer").contains(document.activeElement);
+  if(e.shiftKey ? at > 0 : inside && at < stops.length - 1) return;
+  e.preventDefault();
+  (e.shiftKey ? stops[stops.length - 1] : stops[0]).focus();
+}
 async function openDrawer(id){
+  const opening = !openIncident;
   if(openIncident !== id){
     clearDrawerDetails();
     $("dId").textContent = id;
@@ -1733,13 +1870,25 @@ async function openDrawer(id){
   openIncident = id;
   renderIncidents();
   $("scrim").classList.add("open"); $("drawer").classList.add("open");
+  $("drawer").inert = false; $("shell").inert = true;
+  if(opening) $("dId").focus();
   await renderDrawer();
 }
-function closeDrawer(){
+// hideDrawer closes the drawer: from then on nothing in it takes the focus or
+// a key, and the page behind it does again.
+function hideDrawer(){
   if(impactNotice && impactNotice.id === openIncident) impactNotice = null;
   openIncident = null;
   $("scrim").classList.remove("open"); $("drawer").classList.remove("open");
+  $("drawer").inert = true; $("shell").inert = false;
+}
+// closeDrawer also gives the focus back to the incident in the list the
+// reader came from, or to the view's heading when the list has it no more.
+function closeDrawer(){
+  const id = openIncident;
+  hideDrawer();
   renderIncidents();
+  if(id) (incidentLink(viewBox(), id) || viewHeading()).focus();
 }
 // utcTime is how the panel shows a point in time: RFC 3339 in UTC, to the
 // second, such as 2026-11-29T05:21:48Z, whatever precision and offset the
@@ -1835,9 +1984,9 @@ function renderImpact(p, inc, off, failed){
   const inel = Object.entries(w.ineligible || {}).map(([k,v]) => `${esc(k)} ${v}`).join(", ") || "—";
   // The on-node count is a lower bound and is never presented as the total.
   const groups = (w.groups || []).map(g => {
-    const total = g.members_total_known ? `total ${g.members_total}` : `<span class="c-warn">total unknown</span>`;
+    const total = g.members_total_known ? `total ${g.members_total}` : `<span class="nowrap c-warn">total unknown</span>`;
     const flags = [g.cross_node_requested ? "cross-node requested" : "", g.too_large ? "too large" : ""].filter(Boolean);
-    return `<span class="nowrap"><span class="mono">${esc(g.namespace)}/${esc(g.name)}</span> (${g.members_on_node} on node · ${total}${flags.length ? ", " + flags.join(", ") : ""})</span>`;
+    return `<span><span class="mono">${esc(g.namespace)}/${esc(g.name)}</span> (${g.members_on_node} on node · ${total}${flags.length ? ", " + flags.join(", ") : ""})</span>`;
   }).join(", ") || "—";
   const warnings = (p.warnings || []).map(x => `<span class="reason">${esc(x)}</span>`).join("") || `<span class="dimmer">none</span>`;
   const all = w.items || [];
@@ -2352,11 +2501,25 @@ const ACTIONS = {
   "close-drawer": () => closeDrawer(),
   "refresh-decided-incident": () => refreshDecidedIncident(),
 };
+function runAction(el){
+  // A control of the drawer acts only while the drawer is open, on the
+  // incident it shows.
+  if(el.closest("#drawer") && (!openIncident || (el.dataset.id && el.dataset.id !== openIncident))) return;
+  if(Object.hasOwn(ACTIONS, el.dataset.action)) ACTIONS[el.dataset.action](el.dataset);
+}
 document.addEventListener("click", e => {
   const el = e.target.closest && e.target.closest("[data-action]");
-  if(el && Object.hasOwn(ACTIONS, el.dataset.action)) ACTIONS[el.dataset.action](el.dataset);
+  if(el) runAction(el);
 });
-document.addEventListener("keydown", e => { if(e.key === "Escape") closeDrawer(); });
+document.addEventListener("keydown", e => {
+  if(!openIncident) return;
+  if(e.key === "Escape") closeDrawer();
+  else if(e.key === "Tab") keepTabInside(e);
+});
+document.addEventListener("focusin", e => markFocus(e.target));
+// A press on the page takes the focus away on purpose: nothing to restore.
+document.addEventListener("pointerdown", () => { focusMark = null; });
+new MutationObserver(restoreFocus).observe(document.body, {childList: true, subtree: true});
 // The page has no inline handler at all: its Content-Security-Policy runs
 // only this script.
 $("pwform").addEventListener("submit", doLogin);

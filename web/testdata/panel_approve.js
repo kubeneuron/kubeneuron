@@ -38,6 +38,7 @@ function stub(where) {
       if (key === Symbol.toPrimitive) return () => "";
       if (typeof key === "symbol" || key === "then") return undefined;
       if (key in t) return t[key];
+      if (key === "querySelectorAll") return () => [];
       return () => stub(where + "." + String(key));
     },
     set(t, key, v) {
@@ -99,6 +100,7 @@ const context = {
   crypto: {randomUUID: () => "00000000-0000-4000-8000-000000000000"},
   URLSearchParams, URL, TextEncoder, TextDecoder, Promise, JSON, Math, Date, Intl, Object, Array, String, Number, Boolean, RegExp, Map, Set, Error, TypeError,
   encodeURIComponent, decodeURIComponent, isFinite, isNaN, parseInt, parseFloat,
+  MutationObserver: class { observe() {} },
   FileReader: class { readAsArrayBuffer() {} readAsText() {} },
   __scenario: {id, steps: scenario.steps, html: name => String(document.getElementById(name).innerHTML || ""),
     record: s => steps.push(Object.assign(s, {decisions: requests.filter(q => q.method === "POST" && /\/(approve|reject)$/.test(q.path)).length}))},

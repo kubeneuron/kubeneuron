@@ -759,7 +759,7 @@ func TestPanelOverviewCountsLifetimeCountsOnALineOfTheirOwn(t *testing.T) {
 	}
 	type overview struct{ Stats, Display, Line, Grid string }
 	var got []overview
-	panelScript(t, []string{"statCard", "agentReporting", "agentLive", "gpuCounts", "lastKnownCaption", "agentStartRefusalText", "agentStartRefusalLink", "removeFirstHeld", "lifetimeCountLine", "gpuClassFor", "utcTime", "renderOverview"}, `
+	panelScript(t, []string{"statCard", "agentReporting", "agentLive", "gpuCounts", "lastKnownCaption", "agentStartRefusalText", "agentStartRefusalLink", "removeFirstHeld", "lifetimeCountLine", "gpuClassFor", "gpuState", "utcTime", "renderOverview"}, `
 const views = JSON.parse(process.argv[1]);
 const elements = {};
 const $ = id => elements[id] || (elements[id] = {style: {}});
@@ -951,6 +951,7 @@ const topoSeen = {};
 const currentView = () => "overview";
 const statCard = () => "";
 const gpuClassFor = () => "";
+const gpuState = () => "";
 const node = {name: "gpu-a", platform: "agent-<x>", gpus: [{index: 0, uuid: "GPU-a", model: "A100"}], agent_last_seen: new Date().toISOString(), agent_reporting: true};
 const cache = {incidents: [], nodes: [node]};
 renderFleet();
@@ -1754,6 +1755,7 @@ const topoSeen = {};
 const currentView = () => "overview";
 const statCard = (value, label) => label === "agents healthy" ? value : "";
 const gpuClassFor = () => "";
+const gpuState = () => "";
 const cache = {incidents: [], nodes: [
   {name: "smi", agent_start_refusal: "SMIMissing", agent_last_seen: "2026-12-02T10:00:00.5Z"},
   {name: "driver", agent_start_refusal: "DriverUnavailable", agent_last_seen: new Date().toISOString(), agent_reporting: true},

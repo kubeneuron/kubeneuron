@@ -70,6 +70,7 @@ async function fetch(path, opts){
 let entered = 0;
 function enterApp(){ entered++; }
 function showLogin(){}
+function hideDrawer(){}
 ` + panelFunction(t, page, "panelRequest") + "\n" + panelFunction(t, page, "boot") + "\n" + panelFunction(t, page, "signInWithToken") + "\n" + panelFunction(t, page, "saveToken") + "\n" + panelFunction(t, page, "actor") + "\n" + panelFunction(t, page, "api") + "\n" + panelFunction(t, page, "resetReads") + "\n" + panelFunction(t, page, "sessionEnded") + `
 (async () => {
   const out = {};
