@@ -58,23 +58,27 @@ one more operator Pod during a rolling upgrade.
 
 On a cluster where every node has a GPU, run install.sh with
 `--allow-gpu-nodes`.
-It applies the operator without its `affinity` and sets
+If every node has a GPU label, install.sh stops before it applies anything
+unless you pass `--allow-gpu-nodes` or this KubeNeuron already has
+`spec.controller.allowGPUNodes: true`.
+With the flag it applies the operator without its `affinity` and sets
 `spec.controller.allowGPUNodes: true`, and a later run for the same
-KubeNeuron keeps both. A run for another KubeNeuron does not take the
-setting from this one, and its controller is kept off GPU nodes. Without
-the flag, such a run applies the operator, which the installations share,
-without its `affinity` while any KubeNeuron of the cluster has
-`spec.controller.allowGPUNodes: true`, and names those resources; when
-none has it, the run applies the operator with its `affinity`. If
+KubeNeuron keeps both, also without the flag. A run for another KubeNeuron
+does not take the setting from this one: without the flag its controller is
+kept off GPU nodes, and where every node has a GPU label that run stops.
+Where a node without a GPU label exists, such a run applies the operator,
+which the installations share, without its `affinity` while any KubeNeuron
+of the cluster has `spec.controller.allowGPUNodes: true`, and names those
+resources; when none has it, the run applies the operator with its
+`affinity`. If
 install.sh cannot read the KubeNeuron resources or the operator
 Deployment for this, it stops before it applies anything. The chart and
 the install manifest do not read the KubeNeuron resources: with them the
 operator has the `affinity` you install it with.
 With GPU nodes allowed, the kubelet of a GPU node that runs the operator or
 the controller holds their rights; see
-[Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run). Without
-the flag, install.sh stops before it applies anything when every node has a
-GPU label. With the chart or the manifest, set
+[Where KubeNeuron's Pods run](data-and-privacy.md#where-kubeneurons-pods-run).
+With the chart or the manifest, set
 `spec.controller.allowGPUNodes: true` and install the chart with
 `--set affinity=null`, or remove the `affinity` from the operator Deployment
 of the install manifest. Otherwise the operator, the controller and the
