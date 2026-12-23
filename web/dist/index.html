@@ -521,6 +521,10 @@ async function apiBytes(path, bytes, contentType, headers){
 
 /* ---------- auth ---------- */
 async function boot(){
+  // A token an older panel kept in this tab goes on every load. Without a
+  // session it is exchanged for one, once.
+  const kept = sessionStorage.getItem("kn-token");
+  sessionStorage.removeItem("kn-token");
   let sess = {authenticated:false, basic:false, sso:false};
   try { sess = await panelRequest("/api/v1/session", {credentials:"same-origin"}); } catch(e){}
   me = sess;
@@ -528,10 +532,6 @@ async function boot(){
   $("ssoblock").style.display = sess.sso ? "block" : "none";
   $("ssoOr").style.display = (sess.sso && sess.basic) ? "flex" : "none";
   if(sess.authenticated){ enterApp(); return; }
-  // A token an older panel kept in this tab is exchanged for a session once,
-  // and the page keeps it no longer.
-  const kept = sessionStorage.getItem("kn-token");
-  sessionStorage.removeItem("kn-token");
   if(kept){
     try { await signInWithToken(kept); enterApp(); return; } catch(e){}
   }

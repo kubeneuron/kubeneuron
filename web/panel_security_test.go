@@ -130,6 +130,68 @@ function showLogin(){}
 	}
 }
 
+// A token an older panel left in the tab is gone after every load, whatever
+// the session request answers. It is exchanged only when there is no session.
+func TestPanelDropsAKeptTokenOnEveryLoad(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	node := lookNode(t, "the page load is not run")
+	script := `
+const els = {};
+const $ = id => els[id] || (els[id] = {style:{}, textContent:"", value:""});
+let me, kept, entered, login, exchanges, signedIn, session;
+const sessionStorage = {getItem: k => k === "kn-token" ? kept : null, removeItem: k => { if(k === "kn-token") kept = null; }};
+function enterApp(){ entered++; }
+function showLogin(){ login++; }
+async function panelRequest(path, opts){
+  if(path === "/api/v1/session/token"){
+    exchanges++;
+    if(JSON.parse(opts.body).token !== "the-token") throw new Error("refused");
+    signedIn = true;
+    return null;
+  }
+  if(session === "fails" && !signedIn) throw new Error("no answer");
+  return {authenticated: signedIn, basic:true, sso:false};
+}
+` + panelFunction(t, page, "boot") + "\n" + panelFunction(t, page, "signInWithToken") + `
+(async () => {
+  const out = {};
+  for(const [name, answer, token] of [["valid", "valid", "the-token"], ["none", "none", "the-token"], ["refused", "none", "old-token"], ["fails", "fails", "the-token"], ["failsRefused", "fails", "old-token"]]){
+    me = null; kept = token; entered = 0; login = 0; exchanges = 0; session = answer; signedIn = answer === "valid";
+    await boot();
+    out[name] = {gone: kept === null, entered, login, exchanges};
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+`
+	out, err := exec.Command(node, "-e", script).Output()
+	if err != nil {
+		t.Fatalf("node: %v", err)
+	}
+	type result struct {
+		Gone                      bool
+		Entered, Login, Exchanges int
+	}
+	var got map[string]result
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for name, want := range map[string]result{
+		"valid":        {Gone: true, Entered: 1},
+		"none":         {Gone: true, Entered: 1, Exchanges: 1},
+		"refused":      {Gone: true, Login: 1, Exchanges: 1},
+		"fails":        {Gone: true, Entered: 1, Exchanges: 1},
+		"failsRefused": {Gone: true, Login: 1, Exchanges: 1},
+	} {
+		if got[name] != want {
+			t.Errorf("%s: %+v, want %+v", name, got[name], want)
+		}
+	}
+}
+
 // An action refused with a command to run instead keeps that command on the
 // page, under the action; another refusal is a toast.
 func TestPanelKeepsTheCommandForAnActionASessionCannotDo(t *testing.T) {
