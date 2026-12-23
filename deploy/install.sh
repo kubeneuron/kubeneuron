@@ -2712,7 +2712,32 @@ if [[ -n $observability ]]; then
 		observability=$(observability_pending)
 	done
 fi
-if [[ -z $observability ]]; then
+
+# Whether an External store accepts the metrics of the Managed Collector: the
+# status and the reason of ObservabilityStoreReady, separated by |, with the
+# status Unreported if the operator has not written it for the current spec.
+# Nothing where the operator does not check it. Only a reason that the operator
+# writes is passed on.
+store_delivery() {
+	local state generation collector store t s o c status=Unreported reason=""
+	state=$(kubectl get kubeneuron "$NAME" -o 'go-template={{.metadata.generation}}|{{.spec.observability.collector.mode}}|{{.spec.observability.store.mode}}{{"\n"}}{{range .status.conditions}}{{.type}}|{{.status}}|{{.observedGeneration}}|{{.reason}}{{"\n"}}{{end}}' 2>/dev/null) || return 0
+	IFS='|' read -r generation collector store <<<"${state%%$'\n'*}"
+	[[ $collector == Managed && $store == External ]] || return 0
+	while IFS='|' read -r t s o c; do
+		[[ $t != ObservabilityStoreReady || $o != "$generation" ]] || status=$s reason=$c
+	done <<<"$state"
+	case $reason in
+		Delivering|DeliveringWithRefusals|NotDelivering|NothingToDeliver|DeliveryUnknown) ;;
+		*) reason="" ;;
+	esac
+	printf '%s|%s\n' "$status" "$reason"
+}
+# The store is the user's and an answer can take minutes: this neither waits
+# for one nor fails without one.
+IFS='|' read -r store_status store_reason < <(store_delivery) || :
+if [[ -z $observability && $store_status == False ]]; then
+	headline=$(printf '\033[1;33mKubeNeuron is Ready; condition ObservabilityStoreReady is False%s.\033[0m' "${store_reason:+, reason $store_reason}")
+elif [[ -z $observability ]]; then
 	headline=$(printf '\033[1;32m✓ KubeNeuron is Ready.\033[0m')
 elif [[ $observability == "otel-collector|"* && $observability != *$'\n'* ]]; then
 	# Only the Collector: the store, its rules and Grafana are available, or
@@ -2788,6 +2813,31 @@ if [[ $(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.observability.grafana
                 kubectl get kubeneuron $NAME -o jsonpath='{.status.conditions}'
 EOF
 fi
+store_condition='{.status.conditions[?(@.type=="ObservabilityStoreReady")]'
+case $store_status in
+	False)
+		cat <<EOF
+  Metrics store external. The condition ObservabilityStoreReady is False${store_reason:+, reason $store_reason}.
+                Its message says what the operator saw:
+                kubectl get kubeneuron $NAME -o jsonpath='$store_condition.message}'
+EOF
+		;;
+	Unknown)
+		cat <<EOF
+  Metrics store external. The operator does not know at this moment whether the store accepts
+                the metrics: condition ObservabilityStoreReady is Unknown${store_reason:+, reason $store_reason}.
+                Read it again later:
+                kubectl get kubeneuron $NAME -o jsonpath='$store_condition.status}{" "}$store_condition.reason}{" "}$store_condition.message}'
+EOF
+		;;
+	Unreported)
+		cat <<EOF
+  Metrics store external. The operator has not reported yet whether the store accepts
+                the metrics. Read the condition ObservabilityStoreReady later:
+                kubectl get kubeneuron $NAME -o jsonpath='$store_condition.status}{" "}$store_condition.reason}{" "}$store_condition.message}'
+EOF
+		;;
+esac
 cat <<EOF
 
   TLS           issued and renewed by the operator; to bring your own,

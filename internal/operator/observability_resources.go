@@ -163,6 +163,31 @@ func collectorConfig(installation *kubeneuronv1alpha1.KubeNeuron) (string, error
 			"exporters":  pipelineExporters,
 		}
 	}
+	// The collector's own telemetry stays inside the pod, but for the
+	// counters the operator reads to say whether an external store accepts
+	// what it is sent. The views serve those and nothing else, with the
+	// exporter's name as the only label: the collector would add the store's
+	// host and path. It takes views only at the level "detailed".
+	telemetryMetrics := map[string]any{"level": "none"}
+	if deliveryWatched(installation) {
+		views := []any{map[string]any{
+			"selector": map[string]any{"instrument_name": "*"},
+			"stream":   map[string]any{"aggregation": map[string]any{"drop": map[string]any{}}},
+		}}
+		for _, name := range []string{sentPointsMetric, failedPointsMetric, queueSizeMetric, uptimeMetric} {
+			views = append(views, map[string]any{
+				"selector": map[string]any{"instrument_name": name},
+				"stream":   map[string]any{"attribute_keys": map[string]any{"included": []string{"exporter"}}},
+			})
+		}
+		telemetryMetrics = map[string]any{
+			"level": "detailed",
+			"views": views,
+			"readers": []any{map[string]any{"pull": map[string]any{"exporter": map[string]any{
+				"prometheus": map[string]any{"host": "0.0.0.0", "port": collectorTelemetryPort},
+			}}}},
+		}
+	}
 	config := map[string]any{
 		"extensions": extensions,
 		"receivers":  receivers,
@@ -171,8 +196,7 @@ func collectorConfig(installation *kubeneuronv1alpha1.KubeNeuron) (string, error
 		"service": map[string]any{
 			"extensions": serviceExtensions,
 			"pipelines":  pipelines,
-			// The collector's own telemetry stays inside the pod.
-			"telemetry": map[string]any{"metrics": map[string]any{"level": "none"}},
+			"telemetry":  map[string]any{"metrics": telemetryMetrics},
 		},
 	}
 	data, err := sigsyaml.Marshal(config)
@@ -269,6 +293,9 @@ func collectorDeployment(installation *kubeneuronv1alpha1.KubeNeuron, image, con
 		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 		VolumeMounts:             []corev1.VolumeMount{{Name: "config", MountPath: "/etc/otelcol", ReadOnly: true}},
 	}
+	if deliveryWatched(installation) {
+		container.Ports = append(container.Ports, corev1.ContainerPort{Name: "telemetry", ContainerPort: collectorTelemetryPort, Protocol: corev1.ProtocolTCP})
+	}
 	volumes := []corev1.Volume{{
 		Name: "config",
 		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
@@ -312,7 +339,7 @@ func collectorDeployment(installation *kubeneuronv1alpha1.KubeNeuron, image, con
 				},
 			},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{"kubeneuron.io/config-digest": configDigest}},
+				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{configDigestAnnotation: configDigest}},
 				Spec: corev1.PodSpec{
 					ServiceAccountName:           collectorName(installation),
 					DeprecatedServiceAccount:     collectorName(installation),
@@ -394,6 +421,9 @@ func agentPodLabels(installation *kubeneuronv1alpha1.KubeNeuron) map[string]stri
 // DNS and the store. An external store's address cannot be named in a
 // NetworkPolicy, so its port is open to any destination.
 //
+// Only the operator is admitted to the collector's own counters, which are
+// served with an external store.
+//
 // The collector may also reach the dcgm-exporter pods it scrapes, on their
 // metrics port only.
 func collectorNetworkPolicy(installation *kubeneuronv1alpha1.KubeNeuron, operatorNamespace string, dcgm *dcgmDiscovery) (*networkingv1.NetworkPolicy, error) {
@@ -413,20 +443,27 @@ func collectorNetworkPolicy(installation *kubeneuronv1alpha1.KubeNeuron, operato
 		}
 		egress = append(egress, networkingv1.NetworkPolicyEgressRule{Ports: []networkingv1.NetworkPolicyPort{tcpPort(port)}})
 	}
+	ingress := []networkingv1.NetworkPolicyIngressRule{{
+		From: []networkingv1.NetworkPolicyPeer{
+			{PodSelector: &metav1.LabelSelector{MatchLabels: resourceLabels(installation, "controller")}},
+			{PodSelector: &metav1.LabelSelector{MatchLabels: agentPodLabels(installation)}},
+			operatorPeer(operatorNamespace),
+		},
+		Ports: []networkingv1.NetworkPolicyPort{tcpPort(collectorOTLPPort)},
+	}}
+	if deliveryWatched(installation) {
+		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
+			From:  []networkingv1.NetworkPolicyPeer{operatorPeer(operatorNamespace)},
+			Ports: []networkingv1.NetworkPolicyPort{tcpPort(collectorTelemetryPort)},
+		})
+	}
 	return &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: collectorName(installation), Namespace: installation.Spec.Namespace, Labels: labels},
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: labels},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
-			Ingress: []networkingv1.NetworkPolicyIngressRule{{
-				From: []networkingv1.NetworkPolicyPeer{
-					{PodSelector: &metav1.LabelSelector{MatchLabels: resourceLabels(installation, "controller")}},
-					{PodSelector: &metav1.LabelSelector{MatchLabels: agentPodLabels(installation)}},
-					operatorPeer(operatorNamespace),
-				},
-				Ports: []networkingv1.NetworkPolicyPort{tcpPort(collectorOTLPPort)},
-			}},
-			Egress: egress,
+			Ingress:     ingress,
+			Egress:      egress,
 		},
 	}, nil
 }

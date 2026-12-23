@@ -7,7 +7,9 @@
 # not run by then are named in the headline and in a last block, with the
 # scheduler's message for a Pod it cannot place, and the exit status stays 0.
 # The same goes for a re-run. Observability that the operator does not run is
-# not waited for and not mentioned. An installation that is not Ready names
+# not waited for and not mentioned, but where the operator runs the Collector
+# and the store is External, the summary says so if the store is not known to
+# accept the metrics. An installation that is not Ready names
 # its Pods that cannot be scheduled and fails. A message of a condition or of
 # the scheduler is one line of plain text, whatever it holds, and a long one
 # is cut at the end of a character, also in the C locale. Runs the installer
@@ -26,7 +28,9 @@ cat >"$tmp/bin/kubectl" <<'MOCK'
 # for the generation before; MESSAGE: the message of the condition of those
 # that are not available. UNSCHEDULED: the Pods that the scheduler cannot
 # place, a line each as the installer's query prints them. NOT_READY: the
-# installation is not Ready. A message is printed as urlquery, the test's
+# installation is not Ready. DELIVERY: the status, generation and reason of
+# ObservabilityStoreReady for the installer's read of an External store,
+# |-separated; none without it. A message is printed as urlquery, the test's
 # function, writes it.
 condition() { # $1 = type, $2 = component, $3 = what the operator calls it
 	if [[ " ${EARLIER:-} " == *" $2 "* ]]; then
@@ -50,7 +54,7 @@ case " $* " in
 *" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
 *'(@.type=="Ready")'*) if [[ -n ${NOT_READY:-} ]]; then echo "2 2 False"; else echo "2 2 True"; fi ;;
 *"{.status.availableReplicas}"*) echo '1 1 1 1 1 1' ;;
-*" get kubeneuron kubeneuron -o go-template={{.metadata.generation}}|{{.spec.observability.collector.mode}}|"*)
+*" get kubeneuron kubeneuron -o go-template={{.metadata.generation}}|{{.spec.observability.collector.mode}}|{{.spec.observability.store.mode}}|"*)
 	polls=$(($(cat "$T/polls" 2>/dev/null || echo 0) + 1))
 	echo "$polls" >"$T/polls"
 	echo "2|$modes"
@@ -60,6 +64,10 @@ case " $* " in
 	condition ObservabilityCollectorReady otel-collector collector
 	condition ObservabilityGrafanaReady grafana grafana
 	echo "AlertDetectionConfigured|True|2|$(urlquery "the managed vmalert evaluates the alerting rules and sends them to the controller")" ;;
+*" get kubeneuron kubeneuron -o go-template={{.metadata.generation}}|{{.spec.observability.collector.mode}}|{{.spec.observability.store.mode}}{{\"\\n\"}}"*)
+	echo "2|${modes%|*}"
+	echo "Ready|True|2|Ready"
+	[[ -z ${DELIVERY:-} ]] || echo "ObservabilityStoreReady|$DELIVERY" ;;
 *" get kubeneuron kubeneuron -o jsonpath={.spec.observability.grafana.mode} "*) echo "${modes##*|}" ;;
 *'{{if ne .status "True"}}'*)
 	if [[ -n ${NOT_READY:-} ]]; then
@@ -226,6 +234,71 @@ for modes in "Disabled|Disabled|Disabled" "External|External|Disabled" "||"; do
 	grep -Fqx "✓ KubeNeuron is Ready." <(plain) || fail "no Ready with observability $modes"
 	if grep -Fq -e WARNING -e "waiting up to" "$tmp/out"; then fail "a wait or a warning for observability $modes"; fi
 	[[ $(pauses) == 0 ]] || fail "the installer paused $(pauses) times with observability $modes"
+done
+
+# An External store that the operator's Collector delivers to: the summary says
+# when the condition is False, in the headline as well, and when nothing is
+# known, and says nothing when it is True. It waits for none of them, and the
+# exit status is 0. A condition for an earlier spec does not count, and a
+# reason that the operator does not write is not printed.
+external() { # $1 = DELIVERY
+	MODES="Managed|External|Disabled" NOT_RUNNING="metrics-store metrics-rules grafana ${2:-}" DELIVERY=$1 install ||
+		fail "the installation with an External store and the condition '$1' ended with an error"
+	[[ -n ${2:-} || $(pauses) == 0 ]] || fail "the installer paused $(pauses) times for an External store with the condition '$1'"
+}
+lines() { # the lines under "Metrics store", without the next entry
+	plain | sed -n '/^  Metrics store /,/^$/p' | sed '/^$/d'
+}
+condition='{.status.conditions[?(@.type=="ObservabilityStoreReady")]'
+read_message="                kubectl get kubeneuron kubeneuron -o jsonpath='$condition.message}'"
+read_all="                kubectl get kubeneuron kubeneuron -o jsonpath='$condition.status}{\" \"}$condition.reason}{\" \"}$condition.message}'"
+for reason in NotDelivering "https://store.example/tenant"; do
+	named=", reason $reason"
+	[[ $reason == NotDelivering ]] || named=""
+	external "False|2|$reason"
+	grep -Fqx "KubeNeuron is Ready; condition ObservabilityStoreReady is False$named." <(plain) || fail "the headline does not say that the store's condition is False ($reason)"
+	if grep -Fq "✓" "$tmp/out"; then fail "a check mark where the store's condition is False"; fi
+	block="  Metrics store external. The condition ObservabilityStoreReady is False$named.
+                Its message says what the operator saw:
+$read_message"
+	[[ $(lines) == "$block" ]] || fail "the lines for a store whose condition is False are not, as they should be:
+$block"
+done
+if grep -Fq store.example "$tmp/out"; then fail "a reason that the operator does not write is printed"; fi
+for reason in DeliveryUnknown NothingToDeliver; do
+	external "Unknown|2|$reason"
+	grep -Fqx "✓ KubeNeuron is Ready." <(plain) || fail "no Ready where the store's condition is Unknown"
+	block="  Metrics store external. The operator does not know at this moment whether the store accepts
+                the metrics: condition ObservabilityStoreReady is Unknown, reason $reason.
+                Read it again later:
+$read_all"
+	[[ $(lines) == "$block" ]] || fail "the lines for a store whose condition is Unknown are not, as they should be:
+$block"
+done
+for delivery in "" "False|1|NotDelivering"; do
+	external "$delivery"
+	grep -Fqx "✓ KubeNeuron is Ready." <(plain) || fail "no Ready where the store's condition is not reported ('$delivery')"
+	block="  Metrics store external. The operator has not reported yet whether the store accepts
+                the metrics. Read the condition ObservabilityStoreReady later:
+$read_all"
+	[[ $(lines) == "$block" ]] || fail "the lines for a store without a condition ('$delivery') are not, as they should be:
+$block"
+done
+for reason in Delivering DeliveringWithRefusals; do
+	external "True|2|$reason"
+	grep -Fqx "✓ KubeNeuron is Ready." <(plain) || fail "no Ready where the store's condition is True"
+	[[ -z $(lines) ]] || fail "a line about an External store that accepts the metrics"
+done
+# The Collector does not run and the condition is False: the headline names the
+# Collector, and the lines about the store stay.
+external "False|2|NotDelivering" otel-collector
+grep -Fqx "KubeNeuron is Ready; the OTel Collector is not." <(plain) || fail "the headline does not name the Collector beside an External store"
+grep -Fqx "  Metrics store external. The condition ObservabilityStoreReady is False, reason NotDelivering." <(plain) || fail "no line about the store beside a Collector that does not run"
+# Without the operator's Collector or with its own store, it is not read.
+for modes in "External|External|Disabled" "Managed|Managed|Managed"; do
+	MODES=$modes DELIVERY="False|2|NotDelivering" install || fail "the installation with observability $modes failed"
+	grep -Fqx "✓ KubeNeuron is Ready." <(plain) || fail "no Ready with observability $modes"
+	[[ -z $(lines) ]] || fail "a line about an External store with observability $modes"
 done
 
 # The installation does not become Ready in 5 minutes because an agent Pod

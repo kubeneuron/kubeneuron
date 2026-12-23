@@ -11,6 +11,10 @@
 // Alertmanager actually delivered each alert to. It opens no incident,
 // runs no remediation and talks to nothing else.
 //
+// With -refuse-authorization <word> a request whose Authorization header
+// holds that word is still stored, but answered 401: a store that does not
+// accept a credential.
+//
 // With -post <url> it is instead a one-shot in-cluster HTTP client: it reads
 // a JSON body from stdin, POSTs it with Content-Type application/json and
 // prints the response body. The harness runs it with `kubectl exec -i` for
@@ -28,6 +32,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -52,6 +57,9 @@ type Sink struct {
 	mu      sync.Mutex
 	records []Record
 	maxBody int64
+	// refuse, when set, is the word in an Authorization header that gets the
+	// request a 401.
+	refuse string
 }
 
 // NewSink returns a sink that keeps bodies up to maxBody bytes.
@@ -100,6 +108,9 @@ func (s *Sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		log.Printf("alertsink: recorded %s %s (%d bytes, %d total)", r.Method, r.URL.Path, len(body), n)
 		w.Header().Set("Content-Type", "application/json")
+		if s.refuse != "" && strings.Contains(rec.Authorization, s.refuse) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
 		_, _ = io.WriteString(w, `{"status":"recorded"}`+"\n")
 	}
 }
@@ -122,6 +133,7 @@ func PostJSON(client *http.Client, url string, body []byte) (int, []byte, error)
 func main() {
 	listen := flag.String("listen", ":8080", "address to serve on")
 	maxBody := flag.Int64("max-body-bytes", 4<<20, "largest request body kept")
+	refuse := flag.String("refuse-authorization", "", "answer 401 to a request whose Authorization header holds this word")
 	post := flag.String("post", "", "one-shot client: POST the JSON on stdin to this URL and print the response body; exits 1 on a non-2xx status")
 	flag.Parse()
 	if *post != "" {
@@ -140,7 +152,9 @@ func main() {
 		}
 		return
 	}
-	server := &http.Server{Addr: *listen, Handler: NewSink(*maxBody), ReadHeaderTimeout: 5 * time.Second}
+	sink := NewSink(*maxBody)
+	sink.refuse = *refuse
+	server := &http.Server{Addr: *listen, Handler: sink, ReadHeaderTimeout: 5 * time.Second}
 	log.Printf("alertsink: recording every request on %s (no action is ever taken)", *listen)
 	log.Fatal(server.ListenAndServe())
 }

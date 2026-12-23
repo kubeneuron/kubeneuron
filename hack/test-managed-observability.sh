@@ -18,7 +18,16 @@
 #     Collector and Grafana send the credential of a Secret made from a file as
 #     written, less the line break at its end; the Collector takes a changed
 #     Secret without a restart; no credential is in a log, an event, the status
-#     or a ConfigMap.
+#     or a ConfigMap;
+#   * ObservabilityStoreReady of that store follows what the store does: False,
+#     and never True before, while it refuses the credential; True once it
+#     accepts the data; False again for a credential that cannot be sent, for a
+#     store that goes away and for an endpoint where nothing listens;
+#   * the page with the Collector's counters holds the series the operator reads
+#     and no address of the store, whether it refuses or accepts the data, and a
+#     pod other than the operator's cannot read it;
+#   * after `kubectl rollout restart`, Grafana and the agents run in new pods,
+#     and Grafana uses the credential and the password that changed before it.
 # Synthetic values, no GPU: wiring, names and delivery, not hardware.
 set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -40,7 +49,9 @@ fixture_spec='NVIDIA A10G:2:1'
 work=$(mktemp -d)
 chmod 700 "$work"
 pf_pid=''
+watch_pid=''
 cleanup() {
+	[[ -z $watch_pid ]] || { kill "$watch_pid" 2>/dev/null || true; wait "$watch_pid" 2>/dev/null || true; }
 	[[ -z $pf_pid ]] || { kill "$pf_pid" 2>/dev/null || true; wait "$pf_pid" 2>/dev/null || true; }
 	"$KUBECTL_BIN" delete kubeneuron "$name" --ignore-not-found --timeout=120s >/dev/null 2>&1 || true
 	"$KUBECTL_BIN" delete gpuplaybooks,gpuremediationpolicies -l "kubeneuron.io/installation=$name" --ignore-not-found >/dev/null 2>&1 || true
@@ -318,7 +329,7 @@ spec:
           image: $fixture_image
           imagePullPolicy: Never
           command: ["/alertsink"]
-          args: ["-listen=:8080", "-max-body-bytes=1"]
+          args: ["-listen=:8080", "-max-body-bytes=1", "-refuse-authorization=refused"]
           ports:
             - {name: http, containerPort: 8080}
           readinessProbe:
@@ -361,9 +372,97 @@ received() {
 		sleep 5
 	done
 }
+# Every state of the store condition, one line each: the generation it speaks
+# of, its status and its reason. jq picks them: kubectl was seen to end a
+# watch that prints a jsonpath range early, without an error.
+"$KUBECTL_BIN" get kubeneuron "$name" --watch -o json 2>/dev/null \
+	> >("$JQ_BIN" --unbuffered -r '.status.conditions[]? | select(.type == "ObservabilityStoreReady") |
+		"\(.observedGeneration) \(.status) \(.reason)"' >"$work/store-states") &
+watch_pid=$!
+# store_condition STATUS REASON SECONDS: the condition of the present
+# generation reaches that state.
+# shellcheck disable=SC2016 # the dollar signs are jq's
+store_condition() {
+	local until=$((SECONDS + $3)) state=''
+	while ((SECONDS < until)); do
+		state=$("$KUBECTL_BIN" get kubeneuron "$name" -o json |
+			"$JQ_BIN" -r '.metadata.generation as $g | .status.conditions[] | select(.type == "ObservabilityStoreReady" and .observedGeneration == $g) | .status + " " + .reason') || state=''
+		[[ $state != "$1 $2" ]] || return 0
+		sleep 5
+	done
+	note "ObservabilityStoreReady is ${state:-not there}, want $1 $2" >&2
+	return 1
+}
+# never_true GENERATION: the watch saw that generation, and never as True.
+never_true() {
+	kill -0 "$watch_pid" 2>/dev/null || fail "the watch on the store condition ended early"
+	local until=$((SECONDS + 15))
+	until grep -q "^$1 False NotDelivering$" "$work/store-states"; do
+		((SECONDS < until)) || return 1
+		sleep 1
+	done
+	! grep -q "^$1 True " "$work/store-states"
+}
+# pods COMPONENT: the UIDs of its pods that are not on their way out.
+pods() {
+	"$KUBECTL_BIN" -n "$namespace" get pod -l "app.kubernetes.io/instance=$name,app.kubernetes.io/component=$1" -o json |
+		"$JQ_BIN" -r '.items[] | select(.metadata.deletionTimestamp == null) | .metadata.uid' | sort
+}
+# restart KIND NAME COMPONENT: kubectl rollout restart, and every pod is a new
+# one. The rollout also ends well when the operator takes the restart back, and
+# the earlier pods then stay: they have to be gone.
+restart() {
+	local earlier now until
+	earlier=$(pods "$3")
+	[[ -n $earlier ]] || fail "no pod of $1/$2 before the restart"
+	"$KUBECTL_BIN" -n "$namespace" rollout restart "$1/$2" >/dev/null
+	"$KUBECTL_BIN" -n "$namespace" rollout status "$1/$2" --timeout=300s >/dev/null ||
+		fail "$1/$2 did not start again after the restart"
+	until=$((SECONDS + 60))
+	while :; do
+		now=$(pods "$3")
+		[[ $(wc -l <<<"$now") -eq $(wc -l <<<"$earlier") && -z $(comm -12 <(echo "$earlier") <(echo "$now")) ]] && break
+		((SECONDS < until)) || fail "the restart of $1/$2 did not replace every pod: before $(xargs <<<"$earlier"), after $(xargs <<<"$now")"
+		sleep 2
+	done
+	note "a restart of $1/$2 replaces its pods: before $(xargs <<<"$earlier"), after $(xargs <<<"$now")"
+}
+# counters_page STATE: what the Collector serves on its counters port, printed
+# without the comments. It is read through the kubelet, which the NetworkPolicy
+# does not stop. Nothing but the series the operator reads, the description of
+# the process and the counters of the page itself, and no label that names the
+# store.
+counters_page() {
+	local port='' until=$((SECONDS + 30)) other
+	"$KUBECTL_BIN" -n "$namespace" port-forward "deployment/$name-otel-collector" :8888 >"$work/forward-counters.log" 2>&1 &
+	pf_pid=$!
+	while ((SECONDS < until)); do
+		port=$(sed -n 's/.*127.0.0.1:\([0-9]*\) -> .*/\1/p' "$work/forward-counters.log" | head -1)
+		[[ -n $port ]] && break
+		sleep 1
+	done
+	[[ -n $port ]] || fail "port-forward to the Collector's counters did not start"
+	curl --silent --show-error --fail --noproxy '*' --max-time 30 "http://127.0.0.1:$port/metrics" >"$work/counters.page" ||
+		fail "the Collector's counters could not be read"
+	kill "$pf_pid" 2>/dev/null || true
+	wait "$pf_pid" 2>/dev/null || true
+	pf_pid=''
+	grep -v '^#' "$work/counters.page" | sed "s/^/counters, $1: /"
+	grep -Eq '^otelcol_exporter_sent_metric_points(_total)?\{exporter="otlp_http/store"\} ' "$work/counters.page" ||
+		fail "the Collector's counters do not say what it sent to the store"
+	other=$(grep -v '^#' "$work/counters.page" | grep -Ev \
+		-e '^otelcol_exporter_(sent_metric_points|send_failed_metric_points)(_total)?\{exporter="[a-z_/]+"\} ' \
+		-e '^otelcol_exporter_queue_size\{exporter="[a-z_/]+"\} ' \
+		-e '^otelcol_process_uptime(_seconds)?(_total)? ' \
+		-e '^target_info\{service_instance_id="[0-9a-f-]{36}",service_name="[a-z0-9-]+",service_version="[0-9.]+"\} ' \
+		-e '^promhttp_metric_handler_errors_total\{cause="[a-z]+"\} ' || true)
+	[[ -z $other ]] || fail "the Collector's counters hold more than the operator reads: $other"
+	! grep -q -e external-store -e canary -e /write "$work/counters.page" || fail "the Collector's counters name the store"
+}
+generation() { "$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.metadata.generation}'; }
 # shellcheck disable=SC2016 # the dollar signs are part of the value
 credential='Bearer canary$$a${HOME}$b,c%2F%ZZ='
-printf '%s\n' "$credential" >"$work/authorization"
+printf 'Bearer canary-refused' >"$work/authorization"
 apply_credential
 store_url=http://external-store.$fixture_namespace.svc:8080
 # shellcheck disable=SC2016 # the dollar signs are jq's
@@ -373,8 +472,12 @@ store_url=http://external-store.$fixture_namespace.svc:8080
 		store: {mode: "External", endpoint: ($url + "/write"), managed: null, authorizationSecretRef: $ref},
 		grafana: {mode: "Managed", datasource: {url: ($url + "/query"), authorizationSecretRef: $ref}}}}}' >"$work/external.json"
 "$KUBECTL_BIN" patch kubeneuron "$name" --type=merge --patch-file "$work/external.json" >/dev/null
-received /write/ "$credential" 300 || fail "the Collector did not send the external store's credential as written"
-
+received /write/ 'Bearer canary-refused' 300 || fail "the Collector did not send the credential the store refuses"
+store_condition False NotDelivering 300 || fail "ObservabilityStoreReady does not say that the store refuses the data"
+never_true "$(generation)" || fail "ObservabilityStoreReady was True for a store that refuses the data"
+note "a store that refuses the credential: ObservabilityStoreReady is False and was never True"
+counters_page "store refuses"
+# Grafana runs with the refused credential before it changes.
 mounted=''
 deadline=$((SECONDS + 300))
 while ((SECONDS < deadline)); do
@@ -386,6 +489,30 @@ done
 [[ $mounted == external-store ]] || fail "the Grafana Deployment does not mount the data source credential"
 "$KUBECTL_BIN" -n "$namespace" rollout status "deployment/$name-grafana" --timeout=300s >/dev/null ||
 	fail "Grafana did not start with the data source credential"
+printf '%s\n' "$credential" >"$work/authorization"
+apply_credential
+received /write/ "$credential" 300 || fail "the Collector did not send the external store's credential as written"
+store_condition True Delivering 300 || fail "ObservabilityStoreReady does not say that the store accepts the data"
+note "a store that accepts the credential: ObservabilityStoreReady is True"
+counters_page "store accepts"
+# The operator just read the counters, so the port serves them; a pod that is
+# not the operator's gets no answer from it.
+collector_ip=$("$KUBECTL_BIN" -n "$namespace" get pod -l "app.kubernetes.io/instance=$name,app.kubernetes.io/component=otel-collector" -o json |
+	"$JQ_BIN" -r '[.items[] | select(.metadata.deletionTimestamp == null)][0].status.podIP')
+[[ -n $collector_ip && $collector_ip != null ]] || fail "the Collector pod has no address"
+if printf '{}' | "$KUBECTL_BIN" -n "$fixture_namespace" exec -i deployment/external-store -- \
+	/alertsink -post "http://$collector_ip:8888/metrics" >"$work/counters.out" 2>"$work/counters.err"; then
+	fail "a pod that is not the operator's read the Collector's counters"
+fi
+grep -Eq 'deadline exceeded|Client.Timeout' "$work/counters.err" ||
+	fail "the read from another pod did not end in a timeout: $(head -c 300 "$work/counters.err")"
+note "the Collector's counters do not answer a pod that is not the operator's"
+
+# Grafana started with the refused credential, and reads it only then: restart
+# it, as docs/install.md says for a changed Secret and a changed password.
+printf '{"stringData":{"admin-password":"canary-password"}}' >"$work/password.json"
+"$KUBECTL_BIN" -n "$namespace" patch secret "$name-grafana-admin" --type=merge --patch-file "$work/password.json" >/dev/null
+restart deployment "$name-grafana" grafana
 "$KUBECTL_BIN" -n "$namespace" port-forward "service/$name-grafana" :3000 >"$work/forward-grafana.log" 2>&1 &
 pf_pid=$!
 grafana_port=''
@@ -435,6 +562,7 @@ while ((SECONDS < deadline)); do
 	sleep 10
 done
 [[ -n $refused ]] || fail "the Collector's log does not name a credential it cannot send"
+store_condition False NotDelivering 420 || fail "ObservabilityStoreReady does not say that nothing reaches the store"
 [[ $(collector_pods) == "$before" ]] || fail "the Collector was replaced or restarted for a changed credential"
 "$KUBECTL_BIN" -n "$namespace" logs "deployment/$name-grafana" >"$work/grafana.log"
 "$KUBECTL_BIN" -n "$namespace" get events -o json >"$work/events.json"
@@ -444,5 +572,28 @@ for file in collector.log grafana.log events.json kubeneuron.json configmaps.jso
 	[[ -s $work/$file ]] || fail "$file is empty, so it proves nothing"
 	! grep -q canary "$work/$file" || fail "$file holds the external store's credential"
 done
+# A store that accepted the data and goes away.
+printf '%s\n' "$credential" >"$work/authorization"
+apply_credential
+store_condition True Delivering 600 || fail "ObservabilityStoreReady does not say that the store accepts the data again"
+"$KUBECTL_BIN" -n "$fixture_namespace" scale deployment/external-store --replicas=0 >/dev/null
+store_condition False NotDelivering 480 || fail "ObservabilityStoreReady does not say that the store went away"
+[[ $("$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.status.conditions[?(@.type=="ObservabilityStoreReady")].message}') == *'keeps retrying'* ]] ||
+	fail "ObservabilityStoreReady does not say that the Collector keeps retrying"
+note "a store that goes away: ObservabilityStoreReady is False"
+# An endpoint where nothing listens, from the start: the Collector counts a
+# failure only when it gives up on a batch, after about five minutes.
+"$KUBECTL_BIN" patch kubeneuron "$name" --type=merge \
+	-p "{\"spec\":{\"observability\":{\"store\":{\"endpoint\":\"http://external-store.$fixture_namespace.svc:8081/write\"}}}}" >/dev/null
+store_condition False NotDelivering 720 || fail "ObservabilityStoreReady does not say that the store cannot be reached"
+never_true "$(generation)" || fail "ObservabilityStoreReady was True for a store that cannot be reached"
+kill "$watch_pid" 2>/dev/null || true
+wait "$watch_pid" 2>/dev/null || true
+watch_pid=''
+# The agents, each on its node.
+"$KUBECTL_BIN" -n "$namespace" get daemonset -l "app.kubernetes.io/instance=$name" -o json |
+	"$JQ_BIN" -r '.items[] | select(.status.desiredNumberScheduled > 0) | .metadata.name + " " + .spec.template.metadata.labels["app.kubernetes.io/component"]' >"$work/agents"
+[[ -s $work/agents ]] || fail "no agent DaemonSet with a pod"
+while read -r agent component <&3; do restart daemonset "$agent" "$component"; done 3<"$work/agents"
 note "external store: the Collector and Grafana send the credential as written; the Collector takes a changed one without a restart; none is in a log, an event, the status or a ConfigMap"
-echo 'managed observability PASS: conditions, store fsGroup, dashboard series, workload labels dropped, alert delivered to the controller, external store credential'
+echo 'managed observability PASS: conditions, store fsGroup, dashboard series, workload labels dropped, alert delivered to the controller, external store credential and condition, restarts'

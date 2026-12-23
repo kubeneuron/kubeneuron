@@ -106,3 +106,29 @@ func TestPostJSONSendsJSONContentType(t *testing.T) {
 		t.Fatal("PostJSON should refuse a non-JSON body")
 	}
 }
+
+func TestSinkRefusesAnAuthorizationWithTheWord(t *testing.T) {
+	sink := NewSink(1)
+	sink.refuse = "refused"
+	srv := httptest.NewServer(sink)
+	defer srv.Close()
+	for value, want := range map[string]int{
+		"":               http.StatusOK,
+		"Bearer good":    http.StatusOK,
+		"Bearer refused": http.StatusUnauthorized,
+	} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/write", strings.NewReader("{}"))
+		req.Header.Set("Authorization", value)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("Authorization %q: status %d, want %d", value, resp.StatusCode, want)
+		}
+	}
+	if n := len(sink.Records()); n != 3 {
+		t.Errorf("recorded %d requests, want all 3", n)
+	}
+}

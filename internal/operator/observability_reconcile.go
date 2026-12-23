@@ -104,7 +104,9 @@ func (r *KubeNeuronReconciler) reconcileObservability(ctx context.Context, insta
 			condition = notReady("DeprecatedVictoriaMetrics",
 				"victoriaMetrics is deprecated and is not used as the metrics destination; set spec.observability.store")
 		}
-		conditions = append(conditions, observabilityCondition{storeReadyCondition, condition})
+		if !deliveryWatched(installation) {
+			conditions = append(conditions, observabilityCondition{storeReadyCondition, condition})
+		}
 	}
 	switch collectorMode(installation) {
 	case kubeneuronv1alpha1.IntegrationModeManaged:
@@ -117,12 +119,19 @@ func (r *KubeNeuronReconciler) reconcileObservability(ctx context.Context, insta
 			return nil, err
 		}
 		conditions = append(conditions, observabilityCondition{collectorReadyCondition, condition})
+		if deliveryWatched(installation) {
+			// After the collector's own step, which its Pods come from.
+			conditions = append(conditions, observabilityCondition{storeReadyCondition, r.storeDelivery(ctx, installation)})
+		} else {
+			r.forgetDelivery(installation.Name)
+		}
 		var gpu *metav1.Condition
 		if dcgmScrapeEnabled(installation) {
 			gpu = r.gpuMetricsStatus(installation, dcgm)
 		}
 		conditions = append(conditions, observabilityCondition{gpuMetricsCondition, gpu})
 	default:
+		r.forgetDelivery(installation.Name)
 		if err := r.removeCollector(ctx, installation); err != nil {
 			return nil, err
 		}

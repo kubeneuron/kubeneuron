@@ -129,6 +129,14 @@ type KubeNeuronReconciler struct {
 	// restarted operator sends them once more.
 	expiryWarningsMu sync.Mutex
 	expiryWarnings   map[expiryWarning]time.Time
+
+	// delivery remembers, by installation, what the reads of a collector's
+	// counters said (see storeDelivery). deliveryRead and deliveryNow stand
+	// in for the HTTP read and the clock in tests.
+	deliveryMu   sync.Mutex
+	delivery     map[string]*deliveryState
+	deliveryRead func(ctx context.Context, url string) ([]byte, error)
+	deliveryNow  func() time.Time
 }
 
 // lastingConflictPasses is how many reconcile passes in a row may end in a
@@ -230,6 +238,9 @@ func (r *KubeNeuronReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err == nil {
 		result, err = r.reconcile(ctx, installation)
 	} else {
+		if apierrors.IsNotFound(err) {
+			r.forgetDelivery(req.Name)
+		}
 		err = client.IgnoreNotFound(err)
 	}
 	if apierrors.IsConflict(err) {
@@ -511,6 +522,11 @@ func withUnsignedLeaves(message string, secrets []string) string {
 }
 
 func settledRequeue(installation *kubeneuronv1alpha1.KubeNeuron) time.Duration {
+	// Nothing tells the operator that a store it does not run stopped
+	// accepting metrics.
+	if deliveryWatched(installation) {
+		return min(deliveryLookPeriod, dcgmRediscoveryPeriod, pkiCheckInterval, 3*inventory.Interval)
+	}
 	// Nothing tells the operator that dcgm-exporter pods came or went: look
 	// again, so the collector's targets follow the GPU nodes.
 	if dcgmScrapeEnabled(installation) {

@@ -515,7 +515,7 @@ func TestReconcileManagedObservabilityAndSwitchAway(t *testing.T) {
 	if err := fakeClient.Get(ctx, request.NamespacedName, &kn); err != nil {
 		t.Fatal(err)
 	}
-	if c := meta.FindStatusCondition(kn.Status.Conditions, storeReadyCondition); c == nil || c.Reason != "External" {
+	if c := meta.FindStatusCondition(kn.Status.Conditions, storeReadyCondition); c == nil || c.Status != metav1.ConditionUnknown || c.Reason != "DeliveryUnknown" {
 		t.Errorf("external store condition = %#v", c)
 	}
 	if c := meta.FindStatusCondition(kn.Status.Conditions, rulesReadyCondition); c != nil {
@@ -536,6 +536,9 @@ func TestReconcileManagedObservabilityAndSwitchAway(t *testing.T) {
 	}
 	if err := fakeClient.Get(ctx, request.NamespacedName, &kn); err != nil {
 		t.Fatal(err)
+	}
+	if c := meta.FindStatusCondition(kn.Status.Conditions, storeReadyCondition); c == nil || c.Reason != "External" {
+		t.Errorf("without a collector there is nothing to read, external store condition = %#v", c)
 	}
 	if c := meta.FindStatusCondition(kn.Status.Conditions, collectorReadyCondition); c != nil {
 		t.Errorf("disabled collector still has a condition: %#v", c)
