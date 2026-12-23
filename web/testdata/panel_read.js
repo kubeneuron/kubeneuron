@@ -113,6 +113,7 @@ async function panel(view, replies = {}, errorBody = privateText) {
       events.click({target: {closest: () => ({dataset: {action, ...data}, closest: () => null})}});
       await settle();
     },
+    async change(id) { events.change({target: {id}}); await settle(); },
     async login() { await $("pwform").submit({preventDefault() {}}); await settle(); },
     text(...names) { return names.map(id => $(id).textContent).join(" "); },
     checkPrivate() {

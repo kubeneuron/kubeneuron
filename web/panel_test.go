@@ -2210,7 +2210,7 @@ const actions = {querySelector:() => ({dataset:{round:"2"}})};
 const els = {dActions: actions}, $ = id => els[id] ??= {style:{}};
 const location = {hash:"#/incidents"};
 const statCard = () => "", renderOverview = () => {}, renderFleet = () => {};
-let impactNotice = null, result, table, finish;
+let impactNotice = null, drawerTurn = 0, result, table, finish;
 function renderIncidents(){
   const row = cache.incidents[0];
   table = row ? rowActions(row, false, !rowPending(row)) : "";

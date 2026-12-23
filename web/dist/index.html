@@ -542,12 +542,18 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
 "use strict";
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// What the page holds before anybody signs in: the views and the drawer as they
+// were loaded, and no data. resetPage goes back to it.
+const emptyPage = ["shell","drawer"].map(id => [id, $(id).innerHTML]);
+const emptyCache = () => ({incidents:[], nodes:[], pause:{paused:false}, readiness:[], candidates:[], healthChecks:[], simulations:[], executionMode:"", autonomy:[], audit:[]});
 let me = {authenticated:false};
-let cache = {incidents:[], nodes:[], pause:{paused:false}, readiness:[], candidates:[], healthChecks:[], simulations:[], executionMode:"", autonomy:[], audit:[]};
+let cache = emptyCache();
 let openIncident = null;
 let drawerRequest = 0;
+let drawerTurn = 0; // changes each time the drawer opens, closes or turns to another incident
 let drawerIncident = null;
-let filter = sessionStorage.getItem("kn-filter") || "active";
+const keptFilter = () => sessionStorage.getItem("kn-filter") || "active";
+let filter = keptFilter();
 
 /* ---------- read state ---------- */
 // One last successful read per section and set of filters. Never let an
@@ -744,15 +750,15 @@ function decidedHeaders(h){
 /* Proxies can supply their own error pages. Only the controller's marked
    text is for display. A fetch or JSON exception can also quote the reply. */
 async function panelRequest(path, opts, {sessionRequired=false, ignoreBody=false}={}){
-  const session = sessionRequired && sessionEnded.epoch;
-  // The session can end while the answer or its body is on the way.
-  const current = () => { if(sessionRequired && session !== sessionEnded.epoch) throw new Error("unauthorized"); };
+  const session = sessionEnded.epoch;
   let resp;
   try { resp = await fetch(path, opts); }
   catch(_){ throw new Error("no answer from the controller"); }
   if(opts.signal?.aborted) throw new Error("no answer from the controller");
-  current();
-  if(sessionRequired && resp.status === 401){ sessionEnded(); throw new Error("unauthorized"); }
+  if(sessionRequired && resp.status === 401){
+    if(session === sessionEnded.epoch) sessionEnded();
+    throw new Error("unauthorized");
+  }
   if(!resp.ok){
     const marked = resp.headers?.get("KubeNeuron-Error") === "v1" &&
       (resp.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase() === "text/plain";
@@ -776,21 +782,29 @@ async function panelRequest(path, opts, {sessionRequired=false, ignoreBody=false
       // Older controllers can still tell us to reload the preview without supplying any display text.
       err.approvalConflict = "request-changed";
     }
-    current();
     throw err;
   }
   if(ignoreBody || (sessionRequired && resp.status === 204)) return null;
   let body;
   try { body = await resp.json(); }
-  catch(_){ current(); throw new Error("The response was not valid JSON."); }
-  current();
+  catch(_){ throw new Error("The response was not valid JSON."); }
   return body;
+}
+/* inSession passes on the outcome of work only while the session in which the
+   work was started lasts. After that it never settles: nothing that waits for
+   it goes on, neither over the sign-in form nor in the next session. */
+function inSession(work){
+  const session = sessionEnded.epoch;
+  return new Promise((resolve, reject) => {
+    const pass = settle => value => { if(session === sessionEnded.epoch) settle(value); };
+    work.then(pass(resolve), pass(reject));
+  });
 }
 async function api(path, method, body, extraHeaders){
   const opts = { method: method || "GET", headers: {} , credentials: "same-origin"};
   if(extraHeaders) Object.assign(opts.headers, extraHeaders);
   if(body){ opts.headers["Content-Type"]="application/json"; opts.body = JSON.stringify(body); }
-  if(opts.method !== "GET") return panelRequest(path, opts, {sessionRequired:true});
+  if(opts.method !== "GET") return inSession(panelRequest(path, opts, {sessionRequired:true}));
   // Bound the whole read, including the body. Abort the network request
   // and retire its result even if the transport ignores cancellation.
   const controller = new AbortController();
@@ -802,15 +816,15 @@ async function api(path, method, body, extraHeaders){
       reject(new Error("no answer from the controller"));
     }, 15000);
   });
-  try { return await Promise.race([panelRequest(path, opts, {sessionRequired:true}), timeout]); }
-  finally { clearTimeout(timer); }
+  return inSession(Promise.race([panelRequest(path, opts, {sessionRequired:true}), timeout])
+    .finally(() => clearTimeout(timer)));
 }
 function actor(){ return me.actor || (me.method === "static-token" ? "token" : "web-panel"); }
 function operationKey(){ return (window.crypto && window.crypto.randomUUID) ? "panel-" + window.crypto.randomUUID() : "panel-" + Date.now() + "-" + Math.random().toString(16).slice(2); }
 async function apiBytes(path, bytes, contentType, headers){
   const opts = {method:"POST", headers:Object.assign({}, headers || {}), body:bytes, credentials:"same-origin"};
   opts.headers["Content-Type"] = contentType;
-  return panelRequest(path, opts, {sessionRequired:true});
+  return inSession(panelRequest(path, opts, {sessionRequired:true}));
 }
 
 /* ---------- auth ---------- */
@@ -839,21 +853,33 @@ async function signInWithToken(value){
   me = await panelRequest("/api/v1/session", {credentials:"same-origin"});
 }
 function showLogin(){ $("login").style.display="flex"; $("shell").style.display="none"; }
+/* resetPage ends all pending work, by the new epoch, and rebuilds the page as
+   it was loaded. It runs when a session ends and when one starts, so nothing
+   that one person saw, typed or chose is left for the next. */
+function resetPage(){
+  sessionEnded.epoch = (sessionEnded.epoch || 0) + 1;
+  hideDrawer();
+  focusMark = null;
+  focusWhenShown = "";
+  for(const [id, html] of emptyPage) $(id).innerHTML = html;
+  $("toasts").innerHTML = $("loginErr").textContent = "";
+  for(const id of ["lu","lp","token"]) $(id).value = "";
+  cache = emptyCache();
+  filter = keptFilter();
+  for(const seen of [panelReads, latestIncidents, decidedRounds]) seen.clear();
+  for(const seen of [topoSeen, impactSeen, impactShowAll]) for(const key of Object.keys(seen)) delete seen[key];
+  pendingRows = new Map();
+  drawerRequest++;
+  drawerIncident = impactNotice = readinessLoading = null;
+  readinessAgain = false;
+  reportPeriod = "";
+  reportFetchedAt = gpuVisibility.at = 0;
+}
 /* A request refused after a sign-in means the session ended: it expired, its
    token was changed, or the controller restarted. */
-function resetReads(){
-  sessionEnded.epoch = (sessionEnded.epoch || 0) + 1;
-  panelReads.clear();
-  latestIncidents.clear();
-  drawerRequest++;
-  pendingRows = new Map();
-  readinessLoading = null;
-  readinessAgain = false;
-}
 function sessionEnded(){
-  resetReads();
-  hideDrawer();
-  $("toasts").innerHTML = "";
+  sessionStorage.removeItem("kn-filter");
+  resetPage();
   if(me.authenticated){ me = {authenticated:false, basic:me.basic, sso:me.sso}; $("loginErr").textContent = "Your session ended. Sign in again."; }
   showLogin();
 }
@@ -878,19 +904,13 @@ function saveToken(){
 }
 async function logout(){
   $("shell").style.display = "none";
-  resetReads();
+  sessionStorage.removeItem("kn-filter");
+  resetPage();
   try { await fetch("/api/v1/logout", {method:"POST", credentials:"same-origin"}); } catch(e){}
   location.reload();
 }
 function enterApp(){
-  resetReads();
-  decidedRounds.clear();
-  for(const seen of [topoSeen, impactSeen]) for(const key of Object.keys(seen)) delete seen[key];
-  impactNotice = null;
-  if(openIncident) closeDrawer();
-  clearDrawerDetails();
-  for(const id of ["previewDetail","autonomyDetail","notificationDrops","gpuVisibility","providerHolds","recoveryReport"]) $(id).textContent = "";
-  reportFetchedAt = gpuVisibility.at = 0;
+  resetPage();
   $("login").style.display="none"; $("shell").style.display="grid";
   const who = me.actor || "token";
   $("whoName").textContent = who.replace(/^user:/,"");
@@ -954,7 +974,21 @@ function dropImpactSeen(id){ for(const k of Object.keys(impactSeen)) if(k.starts
    says so. A reject never waits for the preview. */
 async function decide(id, verb, round){
   if(!(round > 0)) return;
-  const fromDrawer = openIncident === id;
+  const turn = drawerTurn, asked = latestIncidents.get(id);
+  // The read of the preview takes time. Approve goes on only if the drawer is
+  // as it was and the incident still asks for the decision it asked for then.
+  const unchanged = () => {
+    const now = latestIncidents.get(id);
+    return turn === drawerTurn && (!asked || now === asked) &&
+      (!now || (now.state === "AWAITING_APPROVAL" && now.approval_epoch === round && !now.missing && !now.conflict));
+  };
+  // A refusal is shown in the drawer, unless the reader left it or went to
+  // another incident meanwhile.
+  const showRefusal = async (e, notice) => {
+    if(openIncident !== id && turn !== drawerTurn){ toast(e.message, "bad"); return; }
+    impactNotice = notice;
+    if(openIncident === id) await renderDrawer(); else await openDrawer(id);
+  };
   // The POST can establish the decision even if every refresh fails.
   const decided = () => {
     rememberDecision(id, round);
@@ -972,9 +1006,8 @@ async function decide(id, verb, round){
     let unbound = "";
     if(verb === "approve"){
       let seen = impactSeen[id + "#" + round];
-      if(!seen || seen.failed) seen = await readImpact(id, round);
-      // The drawer was closed during the read: its Approve ends with it.
-      if(fromDrawer && openIncident !== id) return;
+      if(!seen || seen.failed) seen = await readImpact(id, round, unchanged);
+      if(!unchanged()) return;
       if(seen.failed || (seen.digest && !seen.shown)){
         impactNotice = {id, verb, round, unread: seen.failed ? "failed" : "unshown"};
         if(openIncident === id) await renderDrawer(); else await openDrawer(id);
@@ -992,14 +1025,12 @@ async function decide(id, verb, round){
   } catch(e){
     if(e.status === 409 && e.approvalConflict === "already-decided"){
       decided();
-      impactNotice = {id, verb, decided: e.decided};
-      if(openIncident === id) await renderDrawer(); else await openDrawer(id);
+      await showRefusal(e, {id, verb, decided: e.decided});
       return;
     }
     if(e.status === 409 && e.approvalConflict === "request-changed"){
       dropImpactSeen(id);
-      impactNotice = {id, verb, text: e.message};
-      if(openIncident === id) await renderDrawer(); else await openDrawer(id);
+      await showRefusal(e, {id, verb, text: e.message});
       return;
     }
     toast(e.message, "bad");
@@ -1049,7 +1080,6 @@ function actionRefused(e, note){
   else toast(e.message, "bad");
 }
 function toast(msg, cls){
-  if(msg === "unauthorized") return; // the session ended; the sign-in form says so
   const el = document.createElement("div");
   el.className = "toast " + (cls||"");
   el.textContent = msg;
@@ -1571,11 +1601,11 @@ async function uploadCandidate(){
   if(!file){ toast("choose a YAML or JSON candidate first", "bad"); return; }
   const claimed=$("candidateActor").value.trim() || actor();
   try {
-    const content=await file.arrayBuffer();
     const type=file.name.toLowerCase().endsWith(".json") ? "application/json" : "application/yaml";
     const query = new URLSearchParams({actor:claimed});
     if($("opsTenant").value.trim()) query.set("tenant", $("opsTenant").value.trim());
     if($("opsCluster").value.trim()) query.set("cluster", $("opsCluster").value.trim());
+    const content=await inSession(file.arrayBuffer());
     const candidate=await apiBytes("/api/v1/candidates?"+query.toString(), content, type, {"Idempotency-Key":operationKey()});
     toast(`candidate ${candidate.id} uploaded`, "good"); await loadOperations(true);
   } catch(e){ toast(e.message, "bad"); }
@@ -1877,6 +1907,7 @@ function keepTabInside(e){
 async function openDrawer(id){
   const opening = !openIncident;
   if(openIncident !== id){
+    drawerTurn++;
     clearDrawerDetails();
     $("dId").textContent = id;
   }
@@ -1892,6 +1923,7 @@ async function openDrawer(id){
 function hideDrawer(){
   if(impactNotice && impactNotice.id === openIncident) impactNotice = null;
   openIncident = null;
+  drawerTurn++;
   $("scrim").classList.remove("open"); $("drawer").classList.remove("open");
   $("drawer").inert = true; $("shell").inert = false;
 }
@@ -2023,14 +2055,16 @@ function renderImpact(p, inc, off, failed){
   </div>${items}`;
 }
 async function retryImpact(id, round){
+  const turn = drawerTurn, unchanged = () => turn === drawerTurn;
   delete impactSeen[id + "#" + round];
-  const seen = await readImpact(id, round);
+  const seen = await readImpact(id, round, unchanged);
+  if(!unchanged()) return;
   // After a good read the notice of the failed one asks to read the preview,
   // or goes when the round has none; a failed retry keeps it.
   if(!seen.failed && impactNotice && impactNotice.id === id && impactNotice.unread === "failed" && impactNotice.round === round){
     impactNotice = seen.digest ? {...impactNotice, unread: "unshown"} : null;
   }
-  if(openIncident === id) await renderDrawer(); else await openDrawer(id);
+  await renderDrawer();
 }
 async function recomputeImpact(id){
   try {
@@ -2536,7 +2570,7 @@ new MutationObserver(restoreFocus).observe(document.body, {childList: true, subt
 // The page has no inline handler at all: its Content-Security-Policy runs
 // only this script.
 $("pwform").addEventListener("submit", doLogin);
-$("reportWindow").addEventListener("change", () => loadRecoveryReport());
+document.addEventListener("change", e => { if(e.target.id === "reportWindow") loadRecoveryReport(); });
 boot();
 </script>
 </body>

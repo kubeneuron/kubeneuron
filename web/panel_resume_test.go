@@ -11,7 +11,7 @@ import (
 // a proxy or an ingress may log, carries no name, and the DELETE no body.
 func TestPanelSendsTheResumeActorInAHeader(t *testing.T) {
 	var got [][3]string
-	panelScript(t, []string{"panelRequest", "api", "actor", "setPause"}, `
+	panelScript(t, []string{"panelRequest", "inSession", "api", "actor", "setPause"}, `
 const me = {actor: "Ann Lee/ops"};
 const calls = [];
 globalThis.fetch = async (path, opts) => { calls.push([opts.method + " " + path, opts.headers["X-KubeNeuron-Actor"] ?? "", opts.body ?? ""]); return {ok: true, status: 204, headers: new Map()}; };
@@ -57,7 +57,7 @@ func TestPanelResumeRetriesWithTheQueryOnlyOnTheNoActorRefusal(t *testing.T) {
 				Calls  []string `json:"calls"`
 				Toasts []string `json:"toasts"`
 			}
-			panelScript(t, []string{"panelRequest", "api", "actor", "setPause"}, `
+			panelScript(t, []string{"panelRequest", "inSession", "api", "actor", "setPause"}, `
 const [status, body, marked] = JSON.parse(process.argv[1]);
 const me = {actor: "", method: "static-token"};
 const calls = [], toasts = [];

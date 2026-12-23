@@ -89,8 +89,18 @@ class Element {
   set value(value) { this.typed = String(value); }
   get textContent() { return this.childNodes.map(n => n.textContent).join(""); }
   set textContent(value) { this.replace([new Text(String(value))]); }
-  get innerHTML() { return this.source ?? ""; }
-  set innerHTML(html) { this.replace(parse(String(html), this.ownerDocument)); this.source = String(html); }
+  // The markup of the content as it is now. As in a browser, what was typed or
+  // chosen is not part of it.
+  get innerHTML() {
+    const encode = s => s.replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+    return this.childNodes.map(n => {
+      if (n instanceof Text) return encode(n.data);
+      const tag = n.tagName.toLowerCase();
+      return `<${[tag, ...[...n.attrs].map(([name, value]) => `${name}="${encode(value)}"`)].join(" ")}>` +
+        (VOID.has(tag) ? "" : `${n.innerHTML}</${tag}>`);
+    }).join("");
+  }
+  set innerHTML(html) { this.replace(parse(String(html), this.ownerDocument)); }
   replace(nodes) {
     const doc = this.ownerDocument;
     const lost = this.childNodes.some(n => n instanceof Element && n.contains(doc.activeElement));

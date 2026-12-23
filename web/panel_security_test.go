@@ -53,10 +53,7 @@ const store = () => { const m = new Map(); return {getItem: k => m.has(k) ? m.ge
 const sessionStorage = store(), localStorage = store();
 const els = {};
 const $ = id => els[id] || (els[id] = {style:{}, textContent:"", value:""});
-let me = {authenticated:false}, drawerRequest = 0;
-const panelReads = new Map([["incidents", {}]]);
-const latestIncidents = new Map();
-let pendingRows = new Map(), readinessLoading = null, readinessAgain = false;
+let me = {authenticated:false};
 const requests = [];
 let signedIn = false;
 async function fetch(path, opts){
@@ -70,8 +67,9 @@ async function fetch(path, opts){
 let entered = 0;
 function enterApp(){ entered++; }
 function showLogin(){}
-function hideDrawer(){}
-` + panelFunction(t, page, "panelRequest") + "\n" + panelFunction(t, page, "boot") + "\n" + panelFunction(t, page, "signInWithToken") + "\n" + panelFunction(t, page, "saveToken") + "\n" + panelFunction(t, page, "actor") + "\n" + panelFunction(t, page, "api") + "\n" + panelFunction(t, page, "resetReads") + "\n" + panelFunction(t, page, "sessionEnded") + `
+let resets = 0;
+function resetPage(){ sessionEnded.epoch = ++resets; }
+` + panelFunction(t, page, "panelRequest") + "\n" + panelFunction(t, page, "inSession") + "\n" + panelFunction(t, page, "boot") + "\n" + panelFunction(t, page, "signInWithToken") + "\n" + panelFunction(t, page, "saveToken") + "\n" + panelFunction(t, page, "actor") + "\n" + panelFunction(t, page, "api") + "\n" + panelFunction(t, page, "sessionEnded") + `
 (async () => {
   const out = {};
   sessionStorage.setItem("kn-token", "the-token");
@@ -84,9 +82,9 @@ function hideDrawer(){}
   out.form = {entered, session: sessionStorage.dump(), local: localStorage.dump(), field: $("token").value};
   await api("/api/v1/incidents");
   out.requests = requests;
-  try { await api("/api/v1/expired"); } catch(e){}
+  await Promise.race([api("/api/v1/expired"), new Promise(r => setTimeout(r, 10))]);
   out.ended = $("loginErr").textContent;
-  out.reset = !me.authenticated && !panelReads.size && drawerRequest === 1;
+  out.reset = !me.authenticated && resets === 1;
   process.stdout.write(JSON.stringify(out));
 })();
 `
@@ -119,7 +117,7 @@ function hideDrawer(){}
 		t.Fatalf("after the form: %+v", got.Form)
 	}
 	if !got.Reset {
-		t.Error("an expired session retained its authentication, pending reads or open drawer request")
+		t.Error("an expired session kept its authentication or the page as it was")
 	}
 	if got.Ended != "Your session ended. Sign in again." {
 		t.Fatalf("a request refused after the sign-in shows %q", got.Ended)
@@ -176,7 +174,7 @@ async function panelRequest(path, opts){
   process.stdout.write(JSON.stringify(out));
 })();
 `
-	out, err := exec.Command(node, "-e", script).Output()
+	out, err := exec.Command(node, "-e", script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
@@ -232,7 +230,7 @@ async function api(){ const e = new Error(answer); e.status = 403; throw e; }
   process.stdout.write(JSON.stringify({kept, after: $("autonomyNote").textContent, toasts}));
 })();
 `
-	out, err := exec.Command(node, "-e", script).Output()
+	out, err := exec.Command(node, "-e", script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
@@ -258,7 +256,7 @@ func TestPanelOnlyShowsMarkedAPIRefusals(t *testing.T) {
 		Reads                     int
 		Conflict, Decision, Actor string
 	}
-	panelScript(t, []string{"panelRequest", "api", "apiBytes", "decidedHeaders", "doLogin", "signInWithToken"}, `
+	panelScript(t, []string{"panelRequest", "inSession", "api", "apiBytes", "decidedHeaders", "doLogin", "signInWithToken"}, `
 const els = {}, $ = id => els[id] || (els[id] = {value:"", textContent:""});
 const out = {errors:{}, ended:0, reads:0};
 function sessionEnded(){ out.ended++; }

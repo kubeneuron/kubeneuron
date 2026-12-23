@@ -76,7 +76,7 @@ async function checkReport(error) {
   }
   // A different window must never inherit the first window's result.
   p.$("reportWindow").value = "24h";
-  await p.$("reportWindow").change();
+  await p.change("reportWindow");
   cleared();
   p.routes[report] = result("new-window");
   await minute(p);

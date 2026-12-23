@@ -344,6 +344,266 @@ const cases = {
       assert.equal(p.$("loginErr").textContent, "Your session ended. Sign in again.");
     }
   },
+  // Whatever waited when the session ended goes no further, neither over the
+  // sign-in form nor in the session of the next person to sign in.
+  async "nothing goes on after the session ended"(html) {
+    const deferred = () => { let ok, fail; const promise = new Promise((a, b) => { ok = a; fail = b; }); return {promise, ok, fail}; };
+    const offline = d => d.fail(new TypeError("synthetic"));
+    const work = {
+      write: {ends: [d => d.ok({}), d => d.ok(409), offline], async start(p, d) {
+        p.context.prompt = () => "";
+        p.routes["incidents/inc-1/acknowledge"] = d.promise;
+        await openByKey(p);
+        await p.click(p.button("dActions", "acknowledge"));
+      }},
+      "row approve": {ends: [d => d.ok(404), d => d.ok({digest: "sha256:cur", unavailable: null}), offline], async start(p, d) {
+        p.routes.impact = d.promise;
+        await p.click(p.button("incRows", "decide", "inc-1"));
+      }},
+      "drawer retry": {ends: [d => d.ok({digest: "sha256:cur", unavailable: null}), offline], async start(p, d) {
+        p.routes.impact = 503;
+        await openByKey(p);
+        p.routes.impact = d.promise;
+        await p.click(p.button("dImpact", "retry-impact"));
+      }},
+      "plan approve": {view: "autonomy", ends: [d => d.ok({id: "p1", resource_version: 1}), d => d.ok(403), offline], async start(p, d) {
+        p.context.prompt = () => "reviewer";
+        p.routes["autonomy/plans/p1"] = d.promise;
+        vm.runInContext('approveAutonomy("p1")', p.context);
+      }},
+      upload: {view: "operations", ends: [d => d.ok(new ArrayBuffer(2)), offline], async start(p, d) {
+        p.$("candidateFile").files = [{name: "plan.json", arrayBuffer: () => d.promise}];
+        vm.runInContext("uploadCandidate()", p.context);
+      }},
+    };
+    for (const [name, {view, ends, start}] of Object.entries(work)) for (const end of ends) for (const how of ["poll", "sign-in"]) {
+      const at = `${name}, outcome ${ends.indexOf(end)}, ${how}`;
+      const p = await panel(html, view || "incidents", {"autonomy/plans": {items: []}});
+      const d = deferred();
+      await start(p, d);
+      await settle();
+      p.routes.incidents = 401;
+      await p.poll();
+      assert.equal(p.$("shell").style.display, "none", at);
+      if (how === "sign-in") {
+        p.routes.incidents = [waiting("inc-1")];
+        p.routes.session = {authenticated: true, basic: true, method: "basic", actor: "user:bob"};
+        await p.context.doLogin({preventDefault() {}});
+        await settle(); await settle();
+        assert.equal(p.$("shell").style.display, "grid", at);
+      }
+      p.routes.list = new Promise(() => {}); // a new read would clear a message again
+      const sent = p.sent.length, asked = [], fetch = p.context.fetch;
+      p.context.fetch = (...args) => { asked.push(args[0]); return fetch(...args); };
+      end(d);
+      for (let i = 0; i < 4; i++) await settle();
+      assert.equal(p.sent.length, sent, at + " sent " + JSON.stringify(p.sent));
+      assert.deepEqual(asked, [], at);
+      assert.equal(p.$("toasts").textContent, "", at);
+      assert(!p.isOpen() && p.$("drawer").inert, at + ": the drawer is open");
+      assert.equal(p.$("shell").style.display, how === "sign-in" ? "grid" : "none", at);
+      if (how === "poll") assert.equal(p.$("loginErr").textContent, "Your session ended. Sign in again.", at);
+    }
+  },
+  // An upload goes to the tenant and cluster that were entered when it was
+  // started, not to what is entered while the file is read.
+  async "upload keeps its scope"(html) {
+    const p = await panel(html, "operations");
+    let finish;
+    p.$("candidateFile").files = [{name: "plan.json", arrayBuffer: () => new Promise(resolve => { finish = resolve; })}];
+    p.$("opsTenant").value = "first";
+    const asked = [], fetch = p.context.fetch;
+    p.context.fetch = (url, opts = {}) => { if (opts.method === "POST") { asked.push(url); opts = {...opts, body: "{}"}; } return fetch(url, opts); };
+    vm.runInContext("uploadCandidate()", p.context);
+    p.$("opsTenant").value = "second";
+    p.$("opsCluster").value = "second";
+    finish(new ArrayBuffer(2));
+    for (let i = 0; i < 4; i++) await settle();
+    assert.equal(asked.length, 1);
+    const query = new URL(asked[0], "http://panel.invalid").searchParams;
+    assert.deepEqual([query.get("tenant"), query.get("cluster")], ["first", null]);
+  },
+  // Its own 401 ends the session of a read an action waits for.
+  async "a refused read ends the action"(html) {
+    for (const [view, route, start] of [
+      ["incidents", "impact", p => p.click(p.button("incRows", "decide", "inc-1"))],
+      ["autonomy", "autonomy/plans/p1", async p => { vm.runInContext('approveAutonomy("p1")', p.context); }],
+    ]) {
+      const p = await panel(html, view, {"autonomy/plans": {items: []}});
+      p.context.prompt = () => "reviewer";
+      p.routes[route] = 401;
+      await start(p);
+      for (let i = 0; i < 4; i++) await settle();
+      assert.equal(p.$("shell").style.display, "none", view);
+      assert.equal(p.$("toasts").textContent, "", view);
+      assert(!p.isOpen() && p.$("drawer").inert, view + ": the drawer is open");
+      assert.equal(p.sent.length, 0);
+    }
+  },
+  // Approve waits for the preview. It is sent only for the request it was
+  // pressed on, from the drawer or the list it was pressed in.
+  async "approve of a request that moved on"(html) {
+    const next = {unchanged: {}, "higher round": {resource_version: 4, approval_epoch: 3},
+      "other state": {resource_version: 4, state: "NEEDS_HUMAN"}, "newer version": {resource_version: 4}, gone: null,
+      reopened: {}, "other incident": {}};
+    for (const from of ["incRows", "dActions"]) for (const [name, change] of Object.entries(next)) {
+      if (name === "reopened" && from === "incRows") continue;
+      const p = await panel(html, "incidents", {impact: 503});
+      if (from === "dActions") await openByKey(p);
+      let finish;
+      p.routes.impact = new Promise(resolve => { finish = resolve; });
+      await p.click(p.button(from, "decide", "inc-1"));
+      p.routes.impact = 503;
+      if (name === "reopened") { await p.press("Escape"); await openByKey(p); }
+      else if (name === "other incident") { if (p.isOpen()) await p.press("Escape"); await openByKey(p, "inc-2"); }
+      else {
+        const rest = p.routes.incidents.slice(1);
+        p.routes.incidents = change ? [{...p.routes.incidents[0], ...change}, ...rest] : rest;
+        await p.poll();
+      }
+      const shown = p.$("dId").textContent;
+      finish(404);
+      await settle(); await settle();
+      assert.deepEqual(p.sent.map(s => s.body.park_epoch), name === "unchanged" ? [2] : [], from + ", " + name);
+      if (name !== "unchanged") assert.equal(p.$("toasts").textContent, "", from + ", " + name);
+      if (name === "other incident") assert(p.isOpen() && p.$("dId").textContent === shown, "the drawer turned to " + p.$("dId").textContent);
+      else if (from === "incRows") assert(!p.isOpen(), name + " opened the drawer");
+    }
+  },
+  // Retry reads the preview again; the reader may leave the drawer meanwhile.
+  async "retry from a drawer that was left"(html) {
+    for (const left of [false, "Escape", "inc-2"]) {
+      const p = await panel(html, "incidents", {impact: 503});
+      await openByKey(p);
+      let finish;
+      p.routes.impact = new Promise(resolve => { finish = resolve; });
+      await p.click(p.button("dImpact", "retry-impact"));
+      if (left) await p.press("Escape");
+      if (left === "inc-2") await openByKey(p, "inc-2");
+      const focus = p.focus;
+      finish({schema: "impact-preview/v1", digest: "sha256:cur", unavailable: null});
+      await settle(); await settle();
+      assert.equal(p.isOpen(), left !== "Escape", "left by " + left);
+      if (left) p.at(focus, "left by " + left);
+      if (left !== "Escape") assert.equal(p.$("dId").textContent, left || "inc-1");
+      if (!left) assert(!p.button("dImpact", "retry-impact"), "the preview is not shown");
+    }
+  },
+  // A 409 opens the drawer to say why, but not over what the reader went to.
+  async "a refused decision after leaving the drawer"(html) {
+    for (const conflict of ["already-decided", "request-changed"]) for (const left of [false, "Escape", "inc-2"]) {
+      const p = await panel(html);
+      p.routes.marked = {"KubeNeuron-Error": "v1", "Content-Type": "text/plain", "X-Approval-Conflict": conflict};
+      await openByKey(p);
+      let finish;
+      p.routes["incidents/inc-1/approve"] = new Promise(resolve => { finish = resolve; });
+      await p.click(p.button("dActions", "decide"));
+      assert.equal(p.sent.length, 1);
+      if (left) await p.press("Escape");
+      if (left === "inc-2") await openByKey(p, "inc-2");
+      finish(409);
+      await settle(); await settle();
+      const at = conflict + ", left by " + left;
+      assert.equal(p.isOpen(), left !== "Escape", at);
+      if (p.isOpen()) assert.equal(p.$("dId").textContent, left || "inc-1", at);
+      assert.equal(p.$("toasts").textContent, left ? "refused inc-1" : "", at);
+    }
+  },
+  // The end of a session leaves the page as it was loaded: whatever alice saw,
+  // typed or chose in any view is gone before anybody signs in.
+  async "a session leaves nothing behind"(html) {
+    const views = ["overview", "incidents", "fleet", "readiness", "operations", "autonomy", "audit"];
+    const fresh = createDocument(html.slice(html.indexOf("<body>") + 6, html.indexOf("<script>")));
+    const all = p => [...p.document.body.descendants()];
+    const look = p => ["shell", "drawer", "toasts"].map(id => p.$(id).innerHTML).join("\n");
+    const more = {
+      "runtime-config": {execution_mode: "dry-run"},
+      "nodes/worker-1/readiness": {topology: {topology: "alice-topology", device_actions: "eligible"}},
+      "autonomy/plans": {items: [{id: "alice-plan", state: "Draft"}]}, candidates: {items: [{id: "alice-candidate", state: "Valid"}]},
+      "health-checks": {items: []}, simulations: {items: []},
+      "provider-holds": {holds: [{line: "alice-hold"}]}, "inventory-summary": {unselectedText: "alice-inventory"},
+      session: {authenticated: true, basic: true, method: "basic", actor: "user:alice"},
+    };
+    const bob = {authenticated: true, basic: true, method: "basic", actor: "user:bob"};
+    // What the page holds out of sight.
+    const held = p => vm.runInContext(`JSON.stringify({cache, filter, panelReads: [...panelReads.keys()],
+      latestIncidents: [...latestIncidents.keys()], decidedRounds: [...decidedRounds], pendingRows: [...pendingRows.keys()],
+      topoSeen, impactSeen, impactShowAll, impactNotice, openIncident, drawerIncident, readinessLoading, readinessAgain,
+      reportPeriod, reportFetchedAt, gpuVisibilityAt: gpuVisibility.at, focusWhenShown, focusMark: !!focusMark})`, p.context);
+    // What bob is shown in each view while the first answers are on their way.
+    const hang = {...more, session: bob, list: new Promise(() => {}), nodes: new Promise(() => {})};
+    for (const name of ["runtime-config", "autonomy/plans", "candidates", "provider-holds", "inventory-summary"]) hang[name] = hang.list;
+    async function walk(p) {
+      const seen = {};
+      for (const view of views) {
+        p.context.location.hash = "#/" + view;
+        for (let i = 0; i < 4; i++) await settle();
+        seen[view] = look(p);
+      }
+      return seen;
+    }
+    const p = await panel(html, "overview", more);
+    const stored = {};
+    Object.assign(p.context.sessionStorage, {setItem: (k, v) => { stored[k] = v; }, removeItem: k => { delete stored[k]; }, getItem: k => stored[k] ?? null});
+    const seen = Object.values(await walk(p)).join("\n");
+    for (const value of ["alice-topology", "alice-plan", "alice-candidate", "alice-hold", "alice-inventory", "inc-1", "worker-1"]) {
+      assert(seen.includes(value), "the page never showed " + value);
+    }
+    p.context.location.hash = "#/incidents";
+    await settle();
+    await p.click(p.$("chips").querySelectorAll("button").find(b => b.dataset.filter === "all"));
+    assert.equal(stored["kn-filter"], "all");
+    p.context.prompt = () => "";
+    await openByKey(p);
+    await p.click(p.button("dActions", "acknowledge"));
+    vm.runInContext('impactNotice = {id: "inc-2", verb: "approve", text: "alice"}; impactShowAll["inc-1#2"] = true; decidedRounds.set("inc-1", 2); focusWhenShown = "healthNode"', p.context);
+    let typed = 0;
+    for (const el of all(p)) {
+      if (["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName)) { el.value = "alice"; el.checked = true; typed++; }
+      else if (el.id && !el.children.length && el.id !== "loginErr" && (p.$("shell").contains(el) || p.$("drawer").contains(el))) el.textContent = "alice";
+      if (el.id && el.tagName !== "BODY" && !["login", "shell", "drawer", "scrim"].includes(el.id)) el.setAttribute("aria-invalid", "true");
+    }
+    assert(typed > 25, "only " + typed + " controls");
+    p.$("candidateFile").files = [{name: "alice.json"}];
+    const unused = JSON.parse(held(await panel(html, "overview", {session: {authenticated: false, basic: true}})));
+    const used = JSON.parse(held(p));
+    for (const name of ["cache", "filter", "panelReads", "latestIncidents", "decidedRounds", "pendingRows", "topoSeen", "impactSeen",
+      "impactShowAll", "impactNotice", "openIncident", "drawerIncident", "reportPeriod", "reportFetchedAt", "gpuVisibilityAt", "focusWhenShown"]) {
+      assert.notDeepEqual(used[name], unused[name], name + " was not in use");
+    }
+    p.routes.incidents = 401;
+    await p.poll();
+    assert.deepEqual(JSON.parse(held(p)), unused);
+    assert.equal(p.$("shell").style.display, "none");
+    assert.deepEqual(stored, {});
+    assert(fresh.getElementById("drawer").inert, "the drawer takes the focus before the first sign-in");
+    for (const id of ["shell", "drawer", "toasts"]) assert.equal(p.$(id).innerHTML, fresh.getElementById(id).innerHTML, id);
+    const loaded = [...fresh.body.descendants()];
+    assert.equal(all(p).length, loaded.length);
+    all(p).forEach((el, i) => {
+      if (["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName)) {
+        assert.deepEqual([el.id, el.value, el.files.length], [loaded[i].id, loaded[i].value, 0]);
+        if (p.$("shell").contains(el)) assert.equal(el.checked, loaded[i].checked, el.id);
+      }
+    });
+    // Bob is shown what a page loaded afresh shows, before any answer is there.
+    p.context.location.hash = "#/overview";
+    await settle();
+    Object.assign(p.routes, hang, {incidents: []});
+    p.$("lp").value = "bob's password";
+    await p.context.doLogin({preventDefault() {}});
+    await settle();
+    assert.equal(p.$("shell").style.display, "grid");
+    assert.equal(p.$("lp").value, "", "the password stays in the sign-in form");
+    const other = await panel(html, "overview", {...hang, incidents: []});
+    assert.deepEqual(await walk(p), await walk(other));
+    // The selector of the report still works on the rebuilt page.
+    const asked = [], fetch = p.context.fetch;
+    p.context.fetch = (...args) => { asked.push(args[0]); return fetch(...args); };
+    p.$("reportWindow").value = "7d";
+    p.$("reportWindow").dispatch("change");
+    assert(asked.some(url => url.includes("report/recovery?window=7d")), "the selector of the report does nothing");
+  },
   // Two GPUs of one node with a long name have IDs that differ only at the
   // end. The row's button and the message after an action give the whole ID.
   async "whole incident IDs"(html) {

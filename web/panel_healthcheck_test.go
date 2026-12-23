@@ -167,7 +167,7 @@ func TestPanelHealthCheckHintRefusedSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	realAPI := panelFunction(t, string(raw), "panelRequest") + "\n" + strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
+	realAPI := panelFunction(t, string(raw), "panelRequest") + "\n" + panelFunction(t, string(raw), "inSession") + "\n" + strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
 	var got []struct {
 		Hidden, Loaded bool
 		Toasts         [][2]string
@@ -192,7 +192,8 @@ for (const status of [403, 401]) {
     return {status: refused ? status : 200, ok: !refused, headers: {get: () => null},
       text: async () => "refused", json: async () => ({items: [{id: p}]})};
   };
-  await loadOperations();
+  // The reads of an ended session never settle.
+  await Promise.race([loadOperations(), new Promise(done => setTimeout(done, 20))]);
   out.push({Hidden: $("healthDryRun").classes.has("hide"), Loaded: Array.isArray(cache.candidates) && cache.candidates.length === 1, Toasts: toasts.slice(), Ended: ended});
 }
 process.stdout.write(JSON.stringify(out));
@@ -311,7 +312,7 @@ func TestPanelHealthCheckShowsAStoppedRunAndARoleRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	realAPI := panelFunction(t, string(raw), "panelRequest") + "\n" + strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
+	realAPI := panelFunction(t, string(raw), "panelRequest") + "\n" + panelFunction(t, string(raw), "inSession") + "\n" + strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
 	const roles = "this request needs the KubeNeuron role <operator>; see docs"
 	var got []struct {
 		Toasts [][2]string
@@ -375,7 +376,7 @@ func TestPanelHealthCheckClearsTheNoteOnAMissingField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	realAPI := panelFunction(t, string(raw), "panelRequest") + "\n" + strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
+	realAPI := panelFunction(t, string(raw), "panelRequest") + "\n" + panelFunction(t, string(raw), "inSession") + "\n" + strings.Replace(panelFunction(t, string(raw), "api"), "async function api(", "async function realApi(", 1)
 	const roles = "this request needs the KubeNeuron role <operator>; see docs"
 	var got []struct {
 		Toasts [][2]string
