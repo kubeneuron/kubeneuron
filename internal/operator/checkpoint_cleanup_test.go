@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -630,5 +632,22 @@ func TestCheckpointCleanupMessageFitsAnEvent(t *testing.T) {
 	message := checkpointCleanupNotReportedMessage(time.Now())
 	if eventNote(message) != message {
 		t.Fatalf("the message has %d bytes, an Event takes %d", len(message), maxEventNote)
+	}
+}
+
+// The uninstall removes the requests that no controller is left to remove. It
+// is a shell script with its own copy of the keys, so the copy is compared.
+func TestUninstallKnowsTheCheckpointRequestKeys(t *testing.T) {
+	script, err := os.ReadFile("../../deploy/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list, found := strings.Cut(string(script), "\ncheckpoint_request_keys=(")
+	list, _, closed := strings.Cut(list, ")")
+	if !found || !closed {
+		t.Fatal("deploy/install.sh has no checkpoint_request_keys list")
+	}
+	if got := strings.Fields(list); !slices.Equal(got, checkpoint.RequestAnnotations) {
+		t.Errorf("deploy/install.sh removes %q, the controller %q", got, checkpoint.RequestAnnotations)
 	}
 }

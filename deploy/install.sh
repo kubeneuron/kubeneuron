@@ -439,6 +439,68 @@ operator_without_affinity() {
 	[[ $operator != kubeneuron-operator$'\t' ]] || echo kubeneuron-operator
 }
 
+# The keys of a checkpoint request, as the controller writes them on a Pod.
+checkpoint_request_keys=(kubeneuron.io/checkpoint-requested-at kubeneuron.io/checkpoint-deadline-at
+	kubeneuron.io/checkpoint-incident kubeneuron.io/checkpoint-reason kubeneuron.io/checkpoint-next-action)
+# Prints the namespace and the name of each Pod that carries one.
+checkpoint_request_pods='{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-incident)]}{.metadata.namespace} {.metadata.name}{"\n"}{end}'
+checkpoint_request_of_others="A request can belong to another KubeNeuron installation, and that one still needs it. Remove it only if no remaining installation has its incident: kubeneuronctl incidents show <incident>."
+
+# remove_checkpoint_requests removes the checkpoint request from each Pod that
+# carries one: the controller that would do it is gone. While another
+# installation remains ($1 is not empty), it changes nothing, as the request
+# can be that one's. It prints each Pod where a request is left, with the
+# command that removes it; that stops no uninstall. The API server refuses the
+# write when the Pod is another one or its request changed since it was read.
+remove_checkpoint_requests() {
+	local others=$1 pods namespace pod snapshot request incident attempt removed=0 left=""
+	if ! pods=$(kubectl get pods -A -o jsonpath="$checkpoint_request_pods"); then
+		say "Could not list the Pods in all namespaces, so a checkpoint request can be left on some of them. The first command lists these Pods, the second removes the request from one:"
+		printf '  %s\n' "kubectl get pods -A -o jsonpath='$checkpoint_request_pods'" \
+			"kubectl annotate pod -n <namespace> <pod> ${checkpoint_request_keys[*]/%/-}"
+		[[ -z $others ]] || say "$checkpoint_request_of_others"
+		return 0
+	fi
+	while read -r namespace pod; do
+		[[ -n $pod ]] || continue
+		incident="unknown"
+		for attempt in 1 2; do
+			snapshot=$(kubectl -n "$namespace" get pod "$pod" --ignore-not-found -o json) || break
+			# The incident on the first line, if it is plain, and the patch on
+			# the second; nothing for a Pod that no longer carries a request.
+			request=$(jq -r --args '(.metadata.annotations // {}) as $a |
+				select($a | has("kubeneuron.io/checkpoint-incident")) |
+				[$ARGS.positional[] | select(. as $key | $a | has($key))] as $keys |
+				def path: "/metadata/annotations/" + gsub("/"; "~1");
+				($a["kubeneuron.io/checkpoint-incident"] | if test("^[a-zA-Z0-9._-]+$") then . else "unknown" end),
+				([{op: "test", path: "/metadata/uid", value: .metadata.uid}] +
+					[$keys[] | {op: "test", path: path, value: $a[.]}] +
+					[$keys[] | {op: "remove", path: path}] | tojson)' "${checkpoint_request_keys[@]}" <<<"$snapshot") || break
+			[[ -n $request ]] || continue 2
+			incident=${request%%$'\n'*}
+			[[ -z $others ]] || break
+			if kubectl -n "$namespace" patch pod "$pod" --type=json -p "${request#*$'\n'}" >/dev/null; then
+				removed=$((removed + 1))
+				continue 2
+			fi
+		done
+		left+="  Pod $namespace/$pod, incident $incident:"$'\n'
+		left+="  kubectl annotate pod -n $namespace $pod ${checkpoint_request_keys[*]/%/-}"$'\n'
+	done <<<"$pods"
+	case $removed in
+	0) ;;
+	1) say "Removed the checkpoint request from 1 Pod." ;;
+	*) say "Removed the checkpoint request from $removed Pods." ;;
+	esac
+	[[ -n $left ]] || return 0
+	if [[ -n $others ]]; then
+		say "These Pods carry a checkpoint request, and this uninstall left it on them. $checkpoint_request_of_others The command under a Pod removes its request:"
+	else
+		say "Could not remove the checkpoint request from these Pods. No KubeNeuron controller is left to do it. The command under a Pod removes its request:"
+	fi
+	printf '%s' "$left"
+}
+
 report_interrupted_cleanup() {
 	local status=$1 node remaining=""
 	while IFS= read -r node; do
@@ -693,9 +755,9 @@ if ((UNINSTALL)); then
 		[[ -z $controller_deployment && -z $controller_pods ]] && break
 		if ((SECONDS >= deadline)); then
 			if ((DELETE_DATA)); then
-				remaining="on the nodes, the journal directory label, the agent data, the NVIDIA GPU Operator components, the Karpenter do-not-disrupt annotation and the list of uncordon and taint commands; then the installation's playbooks, policies and Secrets, and the PVCs"
+				remaining="the checkpoint requests on Pods; on the nodes, the journal directory label, the agent data, the NVIDIA GPU Operator components, the Karpenter do-not-disrupt annotation and the list of uncordon and taint commands; then the installation's playbooks, policies and Secrets, and the PVCs"
 			else
-				remaining="on the nodes, the journal directory label, the NVIDIA GPU Operator components, the Karpenter do-not-disrupt annotation and the list of uncordon and taint commands; then the installation's playbooks, policies and Secrets"
+				remaining="the checkpoint requests on Pods; on the nodes, the journal directory label, the NVIDIA GPU Operator components, the Karpenter do-not-disrupt annotation and the list of uncordon and taint commands; then the installation's playbooks, policies and Secrets"
 			fi
 			die "installation $NAME is removed, but its controller is still present in namespace $NS after 120 seconds, so the uninstall stopped before its remaining steps: $remaining. Check: kubectl -n $NS get deployment $NAME-controller and kubectl -n $NS get pods -l $controller_selector. Run the uninstall again once they are gone."
 		fi
@@ -741,6 +803,8 @@ if ((UNINSTALL)); then
 			say "Agent data in /var/lib/kube-neuron was retained because another KubeNeuron installation may use the same directory."
 		fi
 	fi
+	cleanup_step="removing the checkpoint requests from Pods"
+	remove_checkpoint_requests "$remaining_installations"
 	cleanup_step="reading the node list"
 	nodes=$(kubectl get nodes -o json)
 	if ((DELETE_DATA)) && [[ -z $remaining_installations ]]; then
