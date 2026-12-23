@@ -319,7 +319,7 @@ func TestAnExpiringOrUnreadableCASaysWhatToDo(t *testing.T) {
 
 // With issuer External the operator reads no signing key, so a CA it issued
 // before is judged by its certificate alone: a CA Secret without a key is not
-// "unreadable".
+// "unreadable". What it says of a labelled Secret is what it says of any other.
 func TestExternalIssuerJudgesAManagedCAByItsCertificate(t *testing.T) {
 	now := time.Now()
 	installation := pkiInstallation()
@@ -327,21 +327,34 @@ func TestExternalIssuerJudgesAManagedCAByItsCertificate(t *testing.T) {
 	for _, signing := range signingKeyRoles {
 		delete(existing, signing)
 	}
-	plan, err := planUnissued(installation, existing, now.Add(time.Hour))
-	if err != nil || len(plan.Warnings) != 0 || len(plan.Secrets) != 0 {
-		t.Fatalf("planUnissued() = %+v, %v; want nothing to say about healthy material", plan, err)
+	if plan := planUnissued(installation, existing, now.Add(time.Hour)); len(plan.Warnings) != 0 || len(plan.Secrets) != 0 {
+		t.Fatalf("planUnissued() = %+v; want nothing to say about healthy material", plan)
 	}
-	var rotation *CARotationRequiredError
-	if _, err := planUnissued(installation, existing, now.Add(pki.CALifetime-20*24*time.Hour)); !errors.As(err, &rotation) ||
-		rotation.Reason != "authority is expiring or expired" {
-		t.Fatalf("planUnissued() near the CA's expiry: %v, want it reported as expiring", err)
+	names, _ := pkiSecretNames(installation)
+	warning := func(role PKIRole, key, expires string) string {
+		notAfter, err := pki.NotAfter(existing[role].Data[key])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("The certificate in Secret %s %s on %s. The operator does not renew it, because spec.tls.issuer is External. "+
+			"Make sure that something else does.", names[role], expires, notAfter.UTC().Format(time.RFC3339))
+	}
+	leaves := []string{warning(RoleServer, corev1.TLSCertKey, "expires"), warning(RoleClient, corev1.TLSCertKey, "expires")}
+	if plan := planUnissued(installation, existing, now.Add(pki.LeafLifetime-20*24*time.Hour)); !slices.Equal(plan.Warnings, leaves) {
+		t.Fatalf("near the leaves' expiry: %q\nwant %q", plan.Warnings, leaves)
+	}
+	all := []string{warning(RoleServerCA, "ca.crt", "expires"), warning(RoleClientCA, "ca.crt", "expires"),
+		warning(RoleServer, corev1.TLSCertKey, "expired"), warning(RoleClient, corev1.TLSCertKey, "expired")}
+	if plan := planUnissued(installation, existing, now.Add(pki.CALifetime-20*24*time.Hour)); !slices.Equal(plan.Warnings, all) {
+		t.Fatalf("near the CAs' expiry: %q\nwant %q", plan.Warnings, all)
 	}
 	broken := existing[RoleClientCA].DeepCopy()
 	broken.Data["ca.crt"] = []byte("garbage")
 	existing[RoleClientCA] = broken
-	if _, err := planUnissued(installation, existing, now); !errors.As(err, &rotation) ||
-		rotation.Reason != "authority material is unreadable" {
-		t.Fatalf("planUnissued() with a broken CA: %v, want it reported as unreadable", err)
+	unreadable := []string{"The operator cannot read the certificate in Secret " + names[RoleClientCA] +
+		". The operator does not renew it, because spec.tls.issuer is External."}
+	if plan := planUnissued(installation, existing, now); !slices.Equal(plan.Warnings, unreadable) {
+		t.Fatalf("with a broken CA: %q\nwant %q", plan.Warnings, unreadable)
 	}
 }
 

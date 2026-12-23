@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -338,8 +339,10 @@ func TestForeignMaterialIsWarnedAboutAndNeverReplaced(t *testing.T) {
 	if len(plan.Warnings) == 0 {
 		t.Fatal("an expiring certificate nobody renews has to be reported")
 	}
-	if !strings.Contains(plan.Warnings[0], "nothing will renew it") {
-		t.Fatalf("warning = %q, want it to say the material is unmanaged", plan.Warnings[0])
+	if want := "The certificate in Secret kubeneuron-agent-client-ca expires on " + authority.NotAfter().UTC().Format(time.RFC3339) +
+		". The operator does not renew it, because the Secret does not have the label kubeneuron.io/managed-pki=true. " +
+		"Make sure that something else does."; plan.Warnings[0] != want {
+		t.Fatalf("warning = %q\nwant %q", plan.Warnings[0], want)
 	}
 	// The agent leaf under that foreign authority must not be issued either:
 	// it would not chain to what the fleet is told to trust.
@@ -492,9 +495,10 @@ func TestManagedCANotRotatedYearsBeforeExpiry(t *testing.T) {
 }
 
 // A migrated (unmanaged) CA with a leftover KubeNeuron-managed leaf beneath it
-// must be warned about: the operator cannot renew the leaf (it does not hold the
-// signing CA), and staying silent would let the leaf expire at 90 days and take
-// the fleet's mTLS down with no notice.
+// must be warned about when it comes close to its expiry: the operator cannot
+// renew the leaf (it does not hold the signing CA), and staying silent would let
+// the leaf expire at 90 days and take the fleet's mTLS down with no notice.
+// Before that there is nothing to say: something else may renew it.
 func TestManagedLeafUnderUnmanagedCAIsWarned(t *testing.T) {
 	now := time.Now()
 	installation := pkiInstallation()
@@ -517,21 +521,42 @@ func TestManagedLeafUnderUnmanagedCAIsWarned(t *testing.T) {
 		Data:       map[string][]byte{corev1.TLSCertKey: leaf.CertPEM, corev1.TLSPrivateKeyKey: leaf.KeyPEM},
 	}
 
-	plan, err := planPKI(installation, pkiInputs{RoleClientCA: unmanagedCA, RoleClient: managedLeaf}, now)
+	notAfter, err := pki.NotAfter(leaf.CertPEM)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if secretsByName(plan)["kubeneuron-agent-tls"] != nil {
-		t.Fatal("a leaf under an unmanaged CA must not be reissued — the operator does not hold that signer")
-	}
-	warned := false
-	for _, w := range plan.Warnings {
-		if strings.Contains(w, "kubeneuron-agent-tls") && strings.Contains(w, "signing CA is not managed") {
-			warned = true
-		}
-	}
-	if !warned {
-		t.Fatalf("a managed leaf under an unmanaged CA must be warned about; warnings = %v", plan.Warnings)
+	const why = "The operator does not renew it, because its CA Secret kubeneuron-agent-client-ca does not have the label kubeneuron.io/managed-pki=true."
+	broken := managedLeaf.DeepCopy()
+	broken.Data[corev1.TLSCertKey] = []byte("garbage")
+	for _, tc := range []struct {
+		name string
+		leaf *corev1.Secret
+		at   time.Time
+		want []string
+	}{
+		{name: "far from its expiry", leaf: managedLeaf, at: now},
+		{name: "31 days before", leaf: managedLeaf, at: notAfter.Add(-31 * 24 * time.Hour)},
+		{name: "29 days before", leaf: managedLeaf, at: notAfter.Add(-29 * 24 * time.Hour), want: []string{
+			"The certificate in Secret kubeneuron-agent-tls expires on " + notAfter.UTC().Format(time.RFC3339) + ". " + why +
+				" Make sure that something else does."}},
+		{name: "expired", leaf: managedLeaf, at: notAfter, want: []string{
+			"The certificate in Secret kubeneuron-agent-tls expired on " + notAfter.UTC().Format(time.RFC3339) + ". " + why +
+				" Make sure that something else does."}},
+		{name: "unreadable", leaf: broken, at: now, want: []string{
+			"The operator cannot read the certificate in Secret kubeneuron-agent-tls. " + why}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := planPKI(installation, pkiInputs{RoleClientCA: unmanagedCA, RoleClient: tc.leaf}, tc.at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if secretsByName(plan)["kubeneuron-agent-tls"] != nil {
+				t.Fatal("a leaf under an unmanaged CA must not be reissued — the operator does not hold that signer")
+			}
+			if !slices.Equal(plan.Warnings, tc.want) {
+				t.Fatalf("warnings = %q\nwant %q", plan.Warnings, tc.want)
+			}
+		})
 	}
 }
 

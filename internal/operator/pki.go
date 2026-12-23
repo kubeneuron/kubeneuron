@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
@@ -84,7 +86,8 @@ func signingKeyNames(names map[PKIRole]string) map[PKIRole]string {
 type PKIPlan struct {
 	// Secrets are the objects to create or update.
 	Secrets []*corev1.Secret
-	// Warnings describe material the operator does not manage and cannot renew.
+	// Warnings are about certificates the operator does not renew, and that are
+	// close to their expiry or that it cannot read.
 	Warnings []string
 	// Unsigned says, per leaf Secret the operator does not manage, that the CA
 	// the operator issued did not sign it, and what to do.
@@ -225,11 +228,7 @@ func (r *KubeNeuronReconciler) ReconcilePKI(
 	if err := r.setLeavesNotSigned(ctx, installation, plan.Unsigned); err != nil {
 		return PKIReconcileResult{}, err
 	}
-	for _, warning := range plan.Warnings {
-		// Loud, because nothing else will ever say it: material the operator
-		// does not own has no renewal path at all.
-		r.event(installation, corev1.EventTypeWarning, "TLSMaterialExpiring", warning)
-	}
+	r.sendExpiryWarnings(installation, plan.Warnings, now)
 	for _, wanted := range plan.Secrets {
 		if err := r.ensurePKISecret(ctx, installation, wanted); err != nil {
 			return PKIReconcileResult{}, err
@@ -248,6 +247,66 @@ func (r *KubeNeuronReconciler) ReconcilePKI(
 		result.Unsigned = append(result.Unsigned, leaf.Secret)
 	}
 	return result, nil
+}
+
+// expiryWarningEvery is how long the operator does not repeat a
+// TLSMaterialExpiring Event that says the same. It is below the hour for which
+// an API server keeps an Event by default, so kubectl get events shows the
+// warning for as long as it holds.
+const expiryWarningEvery = 50 * time.Minute
+
+// maxExpiryWarnings bounds the sent warnings the operator remembers. An
+// installation has at most four at a time.
+const maxExpiryWarnings = 1024
+
+// expiryWarning is one warning about one installation. The message names the
+// Secret and the date, so a renewed certificate that comes close to its expiry
+// is a new warning.
+type expiryWarning struct {
+	installation types.UID
+	message      string
+}
+
+// sendExpiryWarnings sends each warning as a TLSMaterialExpiring Event, at most
+// once in expiryWarningEvery. The reconcile runs every few minutes, and the
+// client library limits the Events of one object, whatever their reason: a
+// warning in each pass could keep back the others. It limits no other Event.
+func (r *KubeNeuronReconciler) sendExpiryWarnings(installation *kubeneuronv1alpha1.KubeNeuron, warnings []string, now time.Time) {
+	for _, message := range warnings {
+		if r.expiryWarningDue(expiryWarning{installation: installation.UID, message: message}, now) {
+			r.event(installation, corev1.EventTypeWarning, "TLSMaterialExpiring", message)
+		}
+	}
+}
+
+// expiryWarningDue reports whether warning is to be sent now, and remembers it
+// if so. When there is no room it forgets the oldest one, which is then sent
+// again early: a warning is never kept back for lack of room.
+func (r *KubeNeuronReconciler) expiryWarningDue(warning expiryWarning, now time.Time) bool {
+	r.expiryWarningsMu.Lock()
+	defer r.expiryWarningsMu.Unlock()
+	// Before zero, the clock was set back since.
+	if since := now.Sub(r.expiryWarnings[warning]); since >= 0 && since < expiryWarningEvery {
+		return false
+	}
+	maps.DeleteFunc(r.expiryWarnings, func(_ expiryWarning, sent time.Time) bool {
+		return now.Sub(sent) >= expiryWarningEvery
+	})
+	if len(r.expiryWarnings) >= maxExpiryWarnings {
+		var oldest expiryWarning
+		var at time.Time
+		for other, sent := range r.expiryWarnings {
+			if at.IsZero() || sent.Before(at) {
+				oldest, at = other, sent
+			}
+		}
+		delete(r.expiryWarnings, oldest)
+	}
+	if r.expiryWarnings == nil {
+		r.expiryWarnings = map[expiryWarning]time.Time{}
+	}
+	r.expiryWarnings[warning] = now
+	return true
 }
 
 // readPKISecrets reads the Secrets in names into existing. A Secret that does
@@ -299,33 +358,10 @@ func (r *KubeNeuronReconciler) reconcileUnissuedPKI(
 	if err := r.setSigningKeysRetained(ctx, installation, retained); err != nil {
 		return PKIReconcileResult{}, err
 	}
-	plan, err := planUnissued(installation, existing, now)
-	var rotation *CARotationRequiredError
-	switch {
-	case errors.As(err, &rotation):
-		// Not ours to rotate.
-		//
-		// A CA that needs rotating blocks the ENTIRE reconcile — no
-		// ConfigMap, Deployment or DaemonSet converges — which is right when
-		// the operator issued the material and must not replace a trust root
-		// in place. It is not right for an installation that switched away
-		// from Issuer: Operator while its old Secret still carries the
-		// managed-pki label: the operator has been told explicitly not to
-		// manage that material, and freezing config compilation over it is
-		// acting on something it does not own.
-		//
-		// Report it the way every other unmanaged-material problem is
-		// reported — a warning naming what is aging — and let the rest of the
-		// reconcile proceed.
-		r.event(installation, corev1.EventTypeWarning, "TLSCARotationRequired", rotation.Error())
-		r.event(installation, corev1.EventTypeWarning, "TLSMaterialExpiring", rotation.Error())
-	case err != nil:
-		return PKIReconcileResult{}, err
-	default:
-		for _, warning := range plan.Warnings {
-			r.event(installation, corev1.EventTypeWarning, "TLSMaterialExpiring", warning)
-		}
-	}
+	// A CA the operator issued before the switch to External is reported like
+	// any other: it must not stop the reconcile, as it does while the operator
+	// issues the material.
+	r.sendExpiryWarnings(installation, planUnissued(installation, existing, now).Warnings, now)
 	revision, err := r.tlsRevision(ctx, installation, existing, nil)
 	if err != nil {
 		return PKIReconcileResult{}, err
@@ -833,7 +869,7 @@ func planPKI(installation *kubeneuronv1alpha1.KubeNeuron, existing pkiInputs, no
 			plan.Rotated = true
 		}
 	} else {
-		warnOrphanedManagedLeaf(existing, names, RoleServer, plan)
+		warnLeafUnderUnmanagedCA(existing, names, RoleServer, plan, now)
 	}
 	if clientCA != nil {
 		leaf, reissued, err := leafFor(installation, existing, names, RoleClient, clientCA, clientCAIssued, plan, now, func() (pki.Material, error) {
@@ -847,36 +883,25 @@ func planPKI(installation *kubeneuronv1alpha1.KubeNeuron, existing pkiInputs, no
 			plan.Rotated = true
 		}
 	} else {
-		warnOrphanedManagedLeaf(existing, names, RoleClient, plan)
+		warnLeafUnderUnmanagedCA(existing, names, RoleClient, plan, now)
 	}
 	return plan, nil
 }
 
-// warnOrphanedManagedLeaf reports a KubeNeuron-managed leaf that sits under a CA
-// this operator does not manage. authorityFor returns a nil authority for an
-// unmanaged (migrated, or externally supplied) CA, so planPKI skips the leaf
-// beneath it entirely — meaning a leftover managed leaf would be neither renewed
-// nor mentioned and would silently expire at its 90-day mark, taking fleet mTLS
-// down with it. The operator cannot renew it (it does not hold that CA's signing
-// key), so the honest outcome is a loud, recurring warning rather than silence.
-func warnOrphanedManagedLeaf(existing pkiInputs, names map[PKIRole]string, role PKIRole, plan *PKIPlan) {
+// warnLeafUnderUnmanagedCA reports the leaf under a CA that the operator does
+// not manage. authorityFor returns a nil authority for such a CA, so planPKI
+// skips the leaf beneath it, whoever issued it: the operator does not hold that
+// CA's signing key.
+func warnLeafUnderUnmanagedCA(existing pkiInputs, names map[PKIRole]string, role PKIRole, plan *PKIPlan, now time.Time) {
 	secret, present := existing[role]
-	if !present || !isManagedPKI(secret) {
+	if !present {
 		return
 	}
-	certPEM := secret.Data[corev1.TLSCertKey]
-	if len(certPEM) == 0 {
-		return
+	why := withoutManagedLabel
+	if isManagedPKI(secret) {
+		why = fmt.Sprintf("its CA Secret %s does not have the label %s=true", names[leafAuthorities[role]], managedPKILabel)
 	}
-	if notAfter, err := pki.NotAfter(certPEM); err == nil {
-		plan.Warnings = append(plan.Warnings, fmt.Sprintf(
-			"Secret %s is a KubeNeuron-managed certificate but its signing CA is not managed by KubeNeuron; nothing will renew it and it expires %s",
-			names[role], notAfter.UTC().Format(time.RFC3339)))
-		return
-	}
-	plan.Warnings = append(plan.Warnings, fmt.Sprintf(
-		"Secret %s is a KubeNeuron-managed certificate but its signing CA is not managed by KubeNeuron; nothing will renew it and its material is unreadable",
-		names[role]))
+	warnNotRenewed(plan, names[role], secret.Data[corev1.TLSCertKey], why, now)
 }
 
 // authorityFor loads or creates the signer for a role. A nil authority means
@@ -904,7 +929,7 @@ func authorityFor(
 	secret, present := existing[role]
 	signing := existing[signingKeyRoles[role]]
 	if present && !isManagedPKI(secret) {
-		warnUnmanagedExpiring(plan, names[role], secret.Data[certKey], now)
+		warnNotRenewed(plan, names[role], secret.Data[certKey], withoutManagedLabel, now)
 		return nil, false, nil
 	}
 	if !present && signing == nil {
@@ -995,67 +1020,56 @@ func loadAuthority(bundle []byte, signing *corev1.Secret, legacyKey []byte) (*pk
 }
 
 // planUnissued is planPKI for an installation whose material someone else
-// owns: it only warns. It reads no signing key, so it judges a CA the operator
-// issued before by its certificate alone.
-func planUnissued(installation *kubeneuronv1alpha1.KubeNeuron, existing pkiInputs, now time.Time) (*PKIPlan, error) {
+// owns: it only warns. It reads no signing key, and the label says nothing
+// here: cert-manager can keep a certificate in a Secret the operator made.
+func planUnissued(installation *kubeneuronv1alpha1.KubeNeuron, existing pkiInputs, now time.Time) *PKIPlan {
 	plan := &PKIPlan{}
 	names, ok := pkiSecretNames(installation)
 	if !ok {
-		return plan, nil
+		return plan
 	}
 	keys := pkiCAKeys(installation)
-	pairs := []struct{ ca, leaf PKIRole }{{RoleServerCA, RoleServer}, {RoleClientCA, RoleClient}}
-	managedCA := map[PKIRole]bool{}
-	for _, pair := range pairs {
-		secret, present := existing[pair.ca]
-		switch {
-		case !present:
-			// What planPKI would issue, so its leaves are judged as under a
-			// managed CA.
-			managedCA[pair.ca] = true
-		case !isManagedPKI(secret):
-			warnUnmanagedExpiring(plan, names[pair.ca], secret.Data[keys[pair.ca]], now)
-		default:
-			certPEM := secret.Data[keys[pair.ca]]
-			// Without a key, loading a readable CA fails on the key alone.
-			if _, err := pki.LoadAuthority(pki.Material{CertPEM: certPEM}); !errors.Is(err, pki.ErrKeyMismatch) {
-				return nil, &CARotationRequiredError{Secret: names[pair.ca], Reason: "authority material is unreadable"}
-			}
-			if pki.RenewalDue(certPEM, now) {
-				return nil, &CARotationRequiredError{Secret: names[pair.ca], Reason: "authority is expiring or expired"}
-			}
-			managedCA[pair.ca] = true
+	keys[RoleServer], keys[RoleClient] = corev1.TLSCertKey, corev1.TLSCertKey
+	for _, role := range []PKIRole{RoleServerCA, RoleClientCA, RoleServer, RoleClient} {
+		if secret, present := existing[role]; present {
+			warnNotRenewed(plan, names[role], secret.Data[keys[role]], "spec.tls.issuer is External", now)
 		}
 	}
-	for _, pair := range pairs {
-		if !managedCA[pair.ca] {
-			warnOrphanedManagedLeaf(existing, names, pair.leaf, plan)
-			continue
-		}
-		if secret, present := existing[pair.leaf]; present && !isManagedPKI(secret) {
-			warnUnmanagedExpiring(plan, names[pair.leaf], secret.Data[corev1.TLSCertKey], now)
-		}
-	}
-	return plan, nil
+	return plan
 }
 
-// warnUnmanagedExpiring warns about material the operator did not issue, and
-// so cannot renew, once it is close to expiry.
+// withoutManagedLabel is why the operator does not renew a certificate while
+// it issues the material of the installation.
+const withoutManagedLabel = "the Secret does not have the label " + managedPKILabel + "=true"
+
+// warnNotRenewed warns about a certificate that the operator does not renew,
+// once it is close to expiry, or when it cannot be read. Whether something else
+// renews it, as cert-manager does, the operator does not know.
 //
 // It uses the absolute-lead-capped predicate, not the bare 1/3-life fraction:
 // an externally supplied 10-year CA has less than a third of its life left for
-// its final ~3.3 years, and NeedsRenewal would emit a scary "nothing will renew
-// it" warning on every reconcile for years before it actually matters.
-// RenewalDue only fires near real expiry.
-func warnUnmanagedExpiring(plan *PKIPlan, name string, certPEM []byte, now time.Time) {
+// its final ~3.3 years, and NeedsRenewal would warn for years before it actually
+// matters. RenewalDue only fires near real expiry.
+func warnNotRenewed(plan *PKIPlan, name string, certPEM []byte, why string, now time.Time) {
 	if len(certPEM) == 0 {
 		return
 	}
-	if notAfter, err := pki.NotAfter(certPEM); err == nil && pki.RenewalDue(certPEM, now) {
+	notAfter, err := pki.NotAfter(certPEM)
+	if err != nil {
 		plan.Warnings = append(plan.Warnings, fmt.Sprintf(
-			"Secret %s was not issued by KubeNeuron and expires %s; nothing will renew it",
-			name, notAfter.UTC().Format(time.RFC3339)))
+			"The operator cannot read the certificate in Secret %s. The operator does not renew it, because %s.", name, why))
+		return
 	}
+	if !pki.RenewalDue(certPEM, now) {
+		return
+	}
+	expires := "expires"
+	if !now.Before(notAfter) {
+		expires = "expired"
+	}
+	plan.Warnings = append(plan.Warnings, fmt.Sprintf(
+		"The certificate in Secret %s %s on %s. The operator does not renew it, because %s. Make sure that something else does.",
+		name, expires, notAfter.UTC().Format(time.RFC3339), why))
 }
 
 // leafAuthorities pairs each leaf with the CA the other side verifies it with.
@@ -1078,7 +1092,10 @@ func leafFor(
 ) (pki.Material, bool, error) {
 	secret, present := existing[role]
 	if present && !isManagedPKI(secret) {
-		warnUnmanagedExpiring(plan, names[role], secret.Data[corev1.TLSCertKey], now)
+		// checkUnmanagedLeaf reports a certificate that cannot be read.
+		if _, err := pki.NotAfter(secret.Data[corev1.TLSCertKey]); err == nil {
+			warnNotRenewed(plan, names[role], secret.Data[corev1.TLSCertKey], withoutManagedLabel, now)
+		}
 		checkUnmanagedLeaf(plan, secret, names[role], names[leafAuthorities[role]], authority.CertPEM, installation.Spec.Namespace)
 		return pki.Material{}, false, nil
 	}

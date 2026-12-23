@@ -120,6 +120,11 @@ type KubeNeuronReconciler struct {
 	// ended in a write conflict.
 	conflictsMu sync.Mutex
 	conflicts   map[types.NamespacedName]conflictRun
+
+	// expiryWarnings says when each TLSMaterialExpiring Event was last sent. A
+	// restarted operator sends them once more.
+	expiryWarningsMu sync.Mutex
+	expiryWarnings   map[expiryWarning]time.Time
 }
 
 // lastingConflictPasses is how many reconcile passes in a row may end in a
