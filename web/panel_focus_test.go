@@ -117,6 +117,30 @@ func TestPanelOperationsFieldsFitTheirHints(t *testing.T) {
 	}
 }
 
+// The rows become blocks at a window width of 1200 px and less. The width was
+// chosen from measurements in a browser; this test only keeps it.
+func TestPanelTablesStackAtTheMeasuredWidth(t *testing.T) {
+	raw, err := dist.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	block := regexp.MustCompile(`(?s)\n@media \(max-width:1200px\)\{\n(.*?)\n\}\n`).FindStringSubmatch(page)
+	if block == nil {
+		t.Fatal("no rules for 1200 px and less")
+	}
+	for _, rule := range []string{
+		`.acts,.acts tbody{display:block}`,
+		`.acts thead{display:none}`,
+		`.acts tr{display:grid;`,
+		`.acts td:not([colspan])::before{display:block;`,
+	} {
+		if !strings.Contains(block[1], rule) || strings.Count(page, rule) != 1 {
+			t.Errorf("%s is not a rule for 1200 px and less only", rule)
+		}
+	}
+}
+
 // Every select and file field of the panel has a name of its own. A text field
 // without a label is named by its placeholder.
 func TestPanelFieldsHaveNames(t *testing.T) {
