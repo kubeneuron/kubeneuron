@@ -413,6 +413,32 @@ func TestRequestAnnotationsKeepSubSecondWindows(t *testing.T) {
 	}
 }
 
+// The step is read back only when the value names the request's own incident:
+// v1.0.0-rc.2 leaves the value of an earlier request beside the one it writes.
+func TestARequestNamesItsStep(t *testing.T) {
+	at := time.Date(2026, 8, 5, 11, 2, 13, 0, time.UTC)
+	req := Request{IncidentID: "inc-1", RequestedAt: at, DeadlineAt: at.Add(time.Minute), Step: "act-1"}
+	if got := req.Annotations()[AnnotationStep]; got != "inc-1/act-1" {
+		t.Fatalf("written as %q", got)
+	}
+	if parsed, ok := ParseRequest(req.Annotations()); !ok || parsed != req {
+		t.Fatalf("round trip = %+v, want %+v", parsed, req)
+	}
+	req.Step = ""
+	if value, written := req.Annotations()[AnnotationStep]; written {
+		t.Fatalf("a request without a step writes %q", value)
+	}
+	for value, want := range map[string]string{
+		"inc-1/act-1": "act-1", "": "", "inc-1/": "", "inc-1": "", "act-1": "", "inc-10/act-1": "", "inc-0/act-1": "", "/act-1": "",
+	} {
+		ann := req.Annotations()
+		ann[AnnotationStep] = value
+		if parsed, ok := ParseRequest(ann); !ok || parsed.Step != want {
+			t.Errorf("%q is read as step %q (request %v), want %q", value, parsed.Step, ok, want)
+		}
+	}
+}
+
 func TestParseRequestRejectsIncompleteStamps(t *testing.T) {
 	for name, ann := range map[string]map[string]string{
 		"nil":                nil,

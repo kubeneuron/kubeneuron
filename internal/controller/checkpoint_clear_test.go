@@ -428,7 +428,9 @@ func TestCheckpointRequestGoesDuringTheWait(t *testing.T) {
 	step := &disruptivePlaybook().Steps[0]
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
 	defer cancel()
-	c.coordinateCheckpoint(ctx, inc, step, "drain", nil)
+	if _, err := c.coordinateCheckpoint(ctx, inc, step, "drain", nil); err != nil {
+		t.Fatal(err)
+	}
 	if plat.observes["train"] == 0 {
 		t.Fatal("the step did not wait")
 	}
@@ -446,7 +448,7 @@ func TestCheckpointRequestWithALostAnswerGoes(t *testing.T) {
 		plat.stamp(stampOf(w.Name, req.IncidentID))
 		return checkpoint.Request{}, context.DeadlineExceeded
 	}
-	_, outcome := c.requestCheckpoint(t.Context(), plat, enabledPolicy(), inc, "n1", optedIn("train", true), checkpoint.Request{IncidentID: inc.ID})
+	_, outcome := c.requestCheckpoint(t.Context(), plat, enabledPolicy(), inc, "n1", optedIn("train", true), checkpoint.Request{IncidentID: inc.ID}, time.Time{})
 	if outcome != checkpoint.OutcomeUnreachable {
 		t.Fatalf("outcome = %q", outcome)
 	}
@@ -689,7 +691,7 @@ func TestAwaitedCheckpointRequestStaysUntilTheWaitEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	tr, outcome := c.requestCheckpoint(ctx, plat, enabledPolicy(), inc, "n1", optedIn("train", true),
-		checkpoint.Request{IncidentID: inc.ID, RequestedAt: clock.Now(), DeadlineAt: clock.Now().Add(time.Hour)})
+		checkpoint.Request{IncidentID: inc.ID, RequestedAt: clock.Now(), DeadlineAt: clock.Now().Add(time.Hour)}, time.Time{})
 	if outcome != "" || !tr.foreign {
 		t.Fatalf("tracked %+v, outcome %q; want the other incident's request honored", tr, outcome)
 	}
@@ -801,7 +803,7 @@ func TestNoCheckpointRequestFromAnEndedStep(t *testing.T) {
 	c, inc, _ := checkpointFixture(t, plat, enabledPolicy())
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := c.stampCheckpoint(ctx, plat, enabledPolicy(), "n1", optedIn("train", true), checkpoint.Request{IncidentID: inc.ID}); !errors.Is(err, context.Canceled) {
+	if _, err := c.stampCheckpoint(ctx, plat, enabledPolicy(), "n1", optedIn("train", true), checkpoint.Request{IncidentID: inc.ID}, time.Time{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stampCheckpoint() error = %v", err)
 	}
 	if calls := plat.Calls(); len(calls) != 0 {
@@ -815,7 +817,7 @@ func TestNoCheckpointRequestAfterTheSwitchOff(t *testing.T) {
 	c, inc, _ := checkpointFixture(t, plat, enabledPolicy())
 	pinned := c.pinRuntimeConfig(t.Context())
 	c.mutateRuntimeConfig(func(rc *RuntimeConfig) { rc.Checkpoint.Enabled = false })
-	_, outcome := c.requestCheckpoint(pinned, plat, enabledPolicy(), inc, "n1", optedIn("train", true), checkpoint.Request{IncidentID: inc.ID})
+	_, outcome := c.requestCheckpoint(pinned, plat, enabledPolicy(), inc, "n1", optedIn("train", true), checkpoint.Request{IncidentID: inc.ID}, time.Time{})
 	if outcome != checkpoint.OutcomeSkipped {
 		t.Fatalf("outcome = %q, want skipped", outcome)
 	}

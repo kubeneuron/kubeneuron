@@ -87,7 +87,7 @@ func TestASecondRequestWaitsForItsOwnAnswer(t *testing.T) {
 			})
 		}
 
-		s := c.coordinateCheckpoint(t.Context(), inc, evictStep(), "evict_gpu_workload", []platform.Workload{optedIn("trainer", true)})
+		s, _ := c.coordinateCheckpoint(t.Context(), inc, evictStep(), "evict_gpu_workload", []platform.Workload{optedIn("trainer", true)})
 
 		want, state := checkpoint.OutcomeExpired, ""
 		if answers {
@@ -116,7 +116,7 @@ func TestTheRequestRowNamesARemovalOnlyWhenThereWasOne(t *testing.T) {
 	pod.answers = true
 	c.platform = podAPIPlatform(t, pod.client)
 
-	s := c.coordinateCheckpoint(t.Context(), inc, evictStep(), "evict_gpu_workload", []platform.Workload{optedIn("trainer", true)})
+	s, _ := c.coordinateCheckpoint(t.Context(), inc, evictStep(), "evict_gpu_workload", []platform.Workload{optedIn("trainer", true)})
 	if s.counts[checkpoint.OutcomeAcknowledged] != 1 {
 		t.Fatalf("counts = %v, want one answer", s.counts)
 	}

@@ -60,7 +60,7 @@ func TestANewRequestRemovesTheEarlierAnswerInTheSameWrite(t *testing.T) {
 			maps.Copy(want, checkpointRequest("inc-1").Annotations())
 			want[checkpoint.AnnotationInstallation] = checkpoint.InstallationMark("cr-1", "inc-1")
 
-			got, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))
+			got, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"), time.Time{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,7 +109,7 @@ func TestANewRequestLeavesEveryOtherState(t *testing.T) {
 				client := fake.NewSimpleClientset(p1)
 				p := &Platform{client: client}
 
-				got, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))
+				got, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"), time.Time{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -137,7 +137,7 @@ func TestTheAnswerToTheRequestInForceStays(t *testing.T) {
 			p := &Platform{client: client}
 			patches, _ := recordPatches(client)
 
-			got, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), req)
+			got, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), req, time.Time{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -178,14 +178,14 @@ func TestANewRequestIsRefusedWhenTheStateMovedMeanwhile(t *testing.T) {
 				return gets == 1, read.DeepCopy(), nil
 			})
 
-			got, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(read), checkpointRequest("inc-1"))
+			got, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(read), checkpointRequest("inc-1"), time.Time{})
 			if err == nil || got.AnswerRemoved {
 				t.Fatalf("in force = %+v, err = %v; want the write refused", got, err)
 			}
 			if live := livePod(t, client, "training", "trainer"); !maps.Equal(live.Annotations, moved.Annotations) {
 				t.Fatalf("annotations = %v, want nothing written", live.Annotations)
 			}
-			got, err = p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(read), checkpointRequest("inc-1"))
+			got, err = p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(read), checkpointRequest("inc-1"), time.Time{})
 			if err != nil || got.AnswerRemoved != tc.removed {
 				t.Fatalf("second call: in force = %+v, err = %v; want removed = %v", got, err, tc.removed)
 			}
@@ -218,5 +218,82 @@ func TestNoOtherWriteTouchesTheState(t *testing.T) {
 			t.Fatalf("cleared = %v, err = %v", cleared, err)
 		}
 		check("the removal of the request")
+	}
+}
+
+// The pod carries a request of this very incident. The step it names says
+// whether it is the one that is asked for, whatever the clocks were. A request
+// that names none, as an earlier release wrote it, is the step's own when it was
+// made after the step had started. A caller that knows no start takes it as its
+// own.
+func TestARequestOfAnEarlierStepIsReplaced(t *testing.T) {
+	made := checkpointNow.Add(-20 * time.Minute)
+	set := func(key, value string) func(map[string]string) {
+		return func(a map[string]string) { a[key] = value }
+	}
+	for _, tc := range []struct {
+		name    string
+		step    string
+		started time.Time
+		change  func(map[string]string)
+		isNew   bool
+	}{
+		{"another step, and the start is known", "act-0", made.Add(time.Nanosecond), nil, true},
+		{"another step, by a clock that was ahead", "act-0", made.Add(-time.Hour), nil, true},
+		{"another step, and no start is known", "act-0", time.Time{}, nil, true},
+		{"another step, and no time of the request is known", "act-0", time.Time{}, set(checkpoint.AnnotationRequestedAt, "then"), true},
+		{"this step", "act-1", made.Add(-time.Second), nil, false},
+		{"this step, by a clock that was behind", "act-1", made.Add(time.Hour), nil, false},
+		{"no step, made before the step", "", made.Add(time.Nanosecond), nil, true},
+		{"no step, made as the step started", "", made, nil, false},
+		{"no step, made by the step", "", made.Add(-time.Second), nil, false},
+		{"no step, and no start is known", "", time.Time{}, nil, false},
+		{"no step, and no time of the request is known", "", checkpointNow, set(checkpoint.AnnotationRequestedAt, "then"), false},
+		{"the step of another incident's request, made before the step", "", made.Add(time.Nanosecond), set(checkpoint.AnnotationStep, "inc-0/act-1"), true},
+		{"the step of another incident's request, made by the step", "", made.Add(-time.Second), set(checkpoint.AnnotationStep, "inc-0/act-0"), false},
+	} {
+		for _, live := range []bool{true, false} {
+			for _, state := range []string{checkpoint.StateCompleteFor("inc-1"), checkpoint.StateCompleteFor("inc-0"), "in-progress"} {
+				t.Run(tc.name+"/"+state, func(t *testing.T) {
+					earlier := checkpointRequest("inc-1")
+					earlier.Step, earlier.RequestedAt, earlier.DeadlineAt = tc.step, made, checkpointNow.Add(-10*time.Minute)
+					if live {
+						earlier.DeadlineAt = checkpointNow.Add(time.Minute)
+					}
+					carried := earlier.Annotations()
+					if tc.change != nil {
+						tc.change(carried)
+					}
+					p1 := podWithAnswer(carried, state)
+					client := fake.NewSimpleClientset(p1)
+					p := &Platform{client: client}
+					patches, _ := recordPatches(client)
+					req := checkpointRequest("inc-1")
+
+					got, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), req, tc.started)
+					if err != nil {
+						t.Fatal(err)
+					}
+					removed := tc.isNew && state == checkpoint.StateCompleteFor("inc-1")
+					deadline := earlier.DeadlineAt
+					if tc.isNew {
+						deadline = req.DeadlineAt
+					}
+					if got.AnswerRemoved != removed || !got.DeadlineAt.Equal(deadline) || *patches > 1 || (tc.isNew && got.Request != req) {
+						t.Fatalf("live %v: in force = %+v, patches = %d; want deadline %v, removed %v", live, got, *patches, deadline, removed)
+					}
+					after := livePod(t, client, "training", "trainer").Annotations
+					if onPod, ok := checkpoint.ParseRequest(after); !ok || !onPod.DeadlineAt.Equal(deadline) {
+						t.Fatalf("live %v: request on the pod = %+v, want deadline %v", live, onPod, deadline)
+					}
+					if step := after[checkpoint.AnnotationStep]; step != "inc-1/act-1" {
+						t.Fatalf("live %v: the request on the pod names the step %q, want the one that asked", live, step)
+					}
+					if left, ok := after[checkpoint.AnnotationState]; ok == removed || (ok && left != state) {
+						t.Fatalf("live %v: state = %q (present %v), want removed %v", live, left, ok, removed)
+					}
+				})
+			}
+		}
 	}
 }

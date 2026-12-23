@@ -123,6 +123,9 @@ func TestCloudRefusalHoldsStepWithoutEscalation(t *testing.T) {
 	if got.State != types.StateEvaluating || got.Playbook != book || got.StepIndex != index {
 		t.Fatalf("refusal changed ladder or advanced step: %+v", got)
 	}
+	if _, ok := c.unreadTrailOf(got); ok {
+		t.Fatal("the refusal is taken for a hold of a step that could not read its trail")
+	}
 	for _, call := range p.Calls() {
 		if strings.HasPrefix(call, "drain ") {
 			t.Fatal("refusal reached drain")

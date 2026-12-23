@@ -52,7 +52,11 @@ func openAnother(t *testing.T, c *Controller, id string, change func(*types.Inci
 
 func drainWait(t *testing.T, c *Controller, inc *types.Incident) map[checkpoint.Outcome]int {
 	t.Helper()
-	return c.coordinateCheckpoint(t.Context(), inc, &disruptivePlaybook().Steps[1], "drain", nil).counts
+	s, err := c.coordinateCheckpoint(t.Context(), inc, &disruptivePlaybook().Steps[1], "drain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.counts
 }
 
 func assertOutcomes(t *testing.T, got, want map[checkpoint.Outcome]int) {
@@ -172,7 +176,7 @@ func TestSwitchOffLeavesARequestWrittenAfterTheList(t *testing.T) {
 	pass()
 	switchCoordination(c, true)
 	req := checkpoint.Request{IncidentID: fixtureIncidentID, RequestedAt: startedAt, DeadlineAt: startedAt.Add(time.Minute)}
-	if _, err := c.stampCheckpoint(t.Context(), plat, enabledPolicy(), "n1", optedIn("train", true), req); err != nil {
+	if _, err := c.stampCheckpoint(t.Context(), plat, enabledPolicy(), "n1", optedIn("train", true), req, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	switchCoordination(c, false)
@@ -449,7 +453,7 @@ func TestRestartAfterTheSwitchOffWaitsForTheEvictedWorkloads(t *testing.T) {
 	plat.ask(stampOf("idle", inc.ID), "n1", deadline)
 	plat.observe = func(w platform.Workload, _ int) checkpoint.Observation { return stampedAck(w, inc.ID, deadline) }
 	step := &playbook.Step{Name: "evict", Action: "platform.evict_gpu_workload"}
-	got := c.coordinateCheckpoint(t.Context(), inc, step, "evict_gpu_workload", []platform.Workload{holder})
+	got, _ := c.coordinateCheckpoint(t.Context(), inc, step, "evict_gpu_workload", []platform.Workload{holder})
 	assertOutcomes(t, got.counts, map[checkpoint.Outcome]int{checkpoint.OutcomeAcknowledged: 1})
 	if want := []string{"list stamps", "observe training/holder"}; !slices.Equal(plat.Calls(), want) {
 		t.Fatalf("calls = %v, want %v", plat.Calls(), want)
@@ -567,7 +571,7 @@ func TestStampAfterTheSwitchOffKeepsTheRequestInForce(t *testing.T) {
 			w := optedIn("train", true)
 			maps.Copy(w.Annotations, tc.live.Annotations())
 			fresh := checkpoint.Request{IncidentID: fixtureIncidentID, DeadlineAt: startedAt.Add(5 * time.Minute)}
-			got, err := c.stampCheckpoint(t.Context(), plat, enabledPolicy(), "n1", w, fresh)
+			got, err := c.stampCheckpoint(t.Context(), plat, enabledPolicy(), "n1", w, fresh, time.Time{})
 			if !errors.Is(err, tc.want) || !got.DeadlineAt.Equal(tc.deadline) {
 				t.Fatalf("got %+v, %v; want deadline %v, %v", got, err, tc.deadline, tc.want)
 			}
@@ -608,7 +612,7 @@ func TestCheckpointWindowIsOneAcrossTheSwitch(t *testing.T) {
 	c.checkpointNow = func() time.Time { clock.Advance(time.Second); return clock.Now() }
 
 	request := checkpoint.Request{IncidentID: inc.ID, RequestedAt: clock.Now(), DeadlineAt: clock.Now().Add(3 * time.Minute), Reason: "ecc-dbe", NextAction: "platform.drain"}
-	if _, err := c.stampCheckpoint(t.Context(), plat, enabledPolicy(), "n1", optedIn("train", true), request); err != nil {
+	if _, err := c.stampCheckpoint(t.Context(), plat, enabledPolicy(), "n1", optedIn("train", true), request, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	asked := annotations()

@@ -142,8 +142,12 @@ type checkpointPlatform struct {
 	groups  func(namespace, group string, limit int) ([]platform.Workload, bool, error)
 	members []platform.Workload
 
-	requests  map[string]int
-	observes  map[string]int
+	requests map[string]int
+	observes map[string]int
+	// stepStarts is the step start each request came with.
+	stepStarts []time.Time
+	// steps is the step each request names.
+	steps     []string
 	advised   []checkpoint.Advisory
 	withdrawn []string
 
@@ -321,8 +325,10 @@ func (p *checkpointPlatform) WithdrawAdvisory(ctx context.Context, _ checkpoint.
 
 func (p *checkpointPlatform) Name() string { return "checkpoint-test" }
 
-func (p *checkpointPlatform) RequestCheckpoint(ctx context.Context, _ checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request) (platform.CheckpointInForce, error) {
+func (p *checkpointPlatform) RequestCheckpoint(ctx context.Context, _ checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request, stepStarted time.Time) (platform.CheckpointInForce, error) {
 	p.mu.Lock()
+	p.stepStarts = append(p.stepStarts, stepStarted)
+	p.steps = append(p.steps, req.Step)
 	if p.requests == nil {
 		p.requests = map[string]int{}
 	}

@@ -113,6 +113,15 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		c.deferStepFor(inc, step, metrics.DeferNodePaused, holdCause{pauseUnreadable: unreadable})
 		return nil
 	}
+	// Nor does a step whose audit trail still cannot be read start again.
+	ctx, unread := c.retryUnreadTrail(ctx, inc)
+	if unread {
+		if inc.State == types.StateAwaitingApproval {
+			// The approval stays, and its round shows why the step waits.
+			c.holds.note(inc.ID, heldNote{step: step.Name, action: step.Action, text: step.Name + " held: " + errStepStartUnread.Error()})
+		}
+		return nil
+	}
 	// So does an approved agent step whose agent does not start for missing
 	// host tooling; the evaluating walk judged it before approval was asked.
 	if inc.State == types.StateAwaitingApproval && agentStep(step) {
@@ -177,7 +186,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		// accelerator evidence gate below — rather than turning a passing blip
 		// into a terminal quarantine. Fail closed only if resolution stays
 		// impossible past the bounded deadline.
-		if time.Since(inc.StateChangedAt) < c.verifyEvidenceDeadline(ctx) {
+		if time.Since(c.evidenceSince(inc)) < c.verifyEvidenceDeadline(ctx) {
 			c.deferStepFor(inc, step, metrics.DeferConfinement, holdCause{undecided: true})
 			c.log.Info("destructive-step confinement: node labels unavailable, holding",
 				"incident", inc.ID, "node", inc.Target.Node, "step", step.Name, "reason", reason)
@@ -200,7 +209,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		want, _ := profileAction(step)
 		return c.handOverNotAllowedStep(ctx, inc, stepNotAllowedError{playbook: inc.Playbook, node: inc.Target.Node, profile: profile, step: step.Name, action: want}, step)
 	case stepUnresolved:
-		if time.Since(inc.StateChangedAt) < c.verifyEvidenceDeadline(ctx) {
+		if time.Since(c.evidenceSince(inc)) < c.verifyEvidenceDeadline(ctx) {
 			c.deferStepFor(inc, step, metrics.DeferProfileAction, holdCause{undecided: true})
 			c.log.Info("runtime profile check: cannot tell yet whether the profile allows the step, holding",
 				"incident", inc.ID, "node", inc.Target.Node, "step", step.Name, "reason", reason)
@@ -357,7 +366,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		alsoEntries = []*types.AuditEntry{also}
 	}
 	if err := c.transitionWithAudit(ctx, inc, types.StateExecuting, actor, step.Name,
-		auditStepStartResult(step.Action), step.Params, wire, false, alsoEntries); err != nil {
+		auditStepStartResult(step.Action), stepStartParams(inc, step), wire, false, alsoEntries); err != nil {
 		if warning {
 			return err
 		}
@@ -394,10 +403,11 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 // escalation, or quarantine. Runs outside the reconcile goroutine, against
 // the engine snapshot that admitted the step.
 func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *types.Incident, step *playbook.Step) {
+	began := c.checkpointNowFunc()()
 	result, err := c.executeStep(ctx, inc, step)
 	// Even if the outcome write below fails, retain the original cause.
 	if err != nil {
-		if errors.Is(err, errNodePaused) || errors.Is(err, errCloudRecoveryUnavailable) || errors.Is(err, errSuccessorDeletePending) || errors.Is(err, errHandoverUnsaved) {
+		if errors.Is(err, errNodePaused) || errors.Is(err, errCloudRecoveryUnavailable) || errors.Is(err, errSuccessorDeletePending) || errors.Is(err, errHandoverUnsaved) || errors.Is(err, errStepStartUnread) {
 			c.log.Info("step held", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
 		} else if !errors.Is(err, cloud.ErrIdentityChanged) && !bundleScriptMissing(step, result) {
 			c.log.Warn("step failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
@@ -449,10 +459,14 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 	}
 	// A recorded add-first delete is confirmed from the pool, by the
 	// reconcile pass, and its step is not run again. Nor is a step whose
-	// hand-over is not saved: the next pass saves it.
-	if errors.Is(err, errCloudRecoveryUnavailable) || errors.Is(err, errSuccessorDeletePending) || errors.Is(err, errHandoverUnsaved) {
+	// hand-over is not saved: the next pass saves it. A step that could not
+	// read the audit trail before its checkpoint requests has done nothing yet
+	// and starts again.
+	if errors.Is(err, errCloudRecoveryUnavailable) || errors.Is(err, errSuccessorDeletePending) || errors.Is(err, errHandoverUnsaved) || errors.Is(err, errStepStartUnread) {
 		held := errCloudRecoveryUnavailable.Error()
 		switch {
+		case errors.Is(err, errStepStartUnread):
+			held = errStepStartUnread.Error()
 		case errors.Is(err, errHandoverUnsaved):
 			held = errHandoverUnsaved.Error()
 		case errors.Is(err, errSuccessorDeletePending):
@@ -460,6 +474,8 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		}
 		if holdErr := c.transition(ctx, inc, types.StateEvaluating, "system", step.Name, held, withDetail(step.Params, stepFailureDetail(err))); holdErr != nil {
 			c.log.Error("cloud recovery hold transition failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(holdErr))
+		} else if errors.Is(err, errStepStartUnread) {
+			c.holdUnreadTrail(inc.ID, actionID(inc), step, began, err)
 		}
 		return
 	}
@@ -909,11 +925,12 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 	node := inc.Target.Node
 	reason := cordonReason(inc)
 	// The checkpoint coordination pre-phase of the two disruption steps. It
-	// runs inside this step's own goroutine and budget, returns no error, and
-	// changes nothing about the disruption that follows: a workload that opted
-	// in is told and given a bounded deadline, then drained or evicted exactly
-	// as before. With the policy disabled (the default) nobody is asked, and
-	// only a request from before the switch-off is still waited for.
+	// runs inside this step's own goroutine and budget and changes nothing
+	// about the disruption that follows: a workload that opted in is told and
+	// given a bounded deadline, then drained or evicted exactly as before. Its
+	// one error holds the step before anything was asked or disrupted. With the
+	// policy disabled (the default) nobody is asked, and only a request from
+	// before the switch-off is still waited for.
 	if c.successorStep(ctx, inc, step) {
 		if err := c.awaitSuccessor(ctx, inc, step.Name); err != nil {
 			return nil, stepNotStarted{err}
@@ -930,7 +947,9 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 			return nil, err
 		}
 	}
-	c.coordinateCheckpoint(ctx, inc, step, op, evictSet)
+	if _, err := c.coordinateCheckpoint(ctx, inc, step, op, evictSet); err != nil {
+		return nil, stepNotStarted{err}
+	}
 	// Checkpoint coordination can wait long enough for native repair or a node
 	// replacement. Re-read evidence after that wait, before any disruption.
 	if err := c.requireCloudRecovery(ctx, inc, step); err != nil {

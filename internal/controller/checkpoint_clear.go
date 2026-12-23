@@ -225,7 +225,7 @@ func (r *checkpointStamps) listed(at time.Time) {
 // The switch is read live, not from the configuration the step is pinned to:
 // once coordination is off, nothing is written. A request that is already on
 // the workload stays in force until its deadline.
-func (c *Controller) stampCheckpoint(ctx context.Context, checkpointer platform.WorkloadCheckpointer, policy checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request) (platform.CheckpointInForce, error) {
+func (c *Controller) stampCheckpoint(ctx context.Context, checkpointer platform.WorkloadCheckpointer, policy checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request, stepStarted time.Time) (platform.CheckpointInForce, error) {
 	r := &c.checkpointStamps
 	r.stamping.RLock()
 	defer r.stamping.RUnlock()
@@ -246,7 +246,7 @@ func (c *Controller) stampCheckpoint(ctx context.Context, checkpointer platform.
 		return platform.CheckpointInForce{Request: live}, platform.ErrCheckpointForeignRequest
 	}
 	r.note(platform.ListedStamp{StampedWorkload: s})
-	inForce, err := checkpointer.RequestCheckpoint(ctx, policy, node, w, req)
+	inForce, err := checkpointer.RequestCheckpoint(ctx, policy, node, w, req, stepStarted)
 	if err == nil {
 		r.note(platform.ListedStamp{StampedWorkload: s, Request: inForce.Request})
 	}

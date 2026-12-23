@@ -448,7 +448,7 @@ operator_without_affinity() {
 # writes them on a Pod.
 checkpoint_keys=(kubeneuron.io/checkpoint-requested-at kubeneuron.io/checkpoint-deadline-at
 	kubeneuron.io/checkpoint-incident kubeneuron.io/checkpoint-reason kubeneuron.io/checkpoint-next-action
-	kubeneuron.io/checkpoint-installation
+	kubeneuron.io/checkpoint-installation kubeneuron.io/checkpoint-step
 	kubeneuron.io/checkpoint-advisory kubeneuron.io/checkpoint-advisory-at kubeneuron.io/checkpoint-advisory-incident
 	kubeneuron.io/checkpoint-advisory-round kubeneuron.io/checkpoint-advisory-reason
 	kubeneuron.io/checkpoint-advisory-next-action kubeneuron.io/checkpoint-advisory-installation

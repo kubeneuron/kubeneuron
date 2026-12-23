@@ -953,12 +953,22 @@ type WorkloadCheckpointer interface {
 	// the caller's clock and the only "now" the adapter uses.
 	//
 	// The request in force on the object is returned. It is req, except that a
-	// well-formed stamp of the SAME incident already on the object resolves the
-	// deadline to the earlier of the two (checkpoint.ResolveDeadline), so a
-	// controller restart resumes its window rather than granting a new one;
-	// when that resolution leaves the object already correct nothing is
-	// written. Such a request is the one already made, and an answer to it
-	// stays. Any other request that is written is a new one.
+	// well-formed stamp of the SAME incident and the same step already on the
+	// object resolves the deadline to the earlier of the two
+	// (checkpoint.ResolveDeadline), so a controller restart resumes its window
+	// rather than granting a new one; when that resolution leaves the object
+	// already correct nothing is written. Such a request is the one already
+	// made, and an answer to it stays. Any other request that is written is a
+	// new one.
+	//
+	// Whether a stamp of the same incident is this step's is read from the step
+	// in both requests (checkpoint.Request.Step). One of an earlier step, whose
+	// window is over, does not hold this one.
+	//
+	// stepStarted is when the step that asks first started. It decides only on a
+	// stamp that names no step, which a release up to v1.0.0-rc.2 wrote: such a
+	// stamp is an earlier step's when it was requested before that time. The
+	// zero time takes it as this step's.
 	//
 	// On error nothing has been written. The error wraps one of
 	// ErrCheckpointScope, ErrCheckpointWorkloadGone,
@@ -973,7 +983,7 @@ type WorkloadCheckpointer interface {
 	// carries none of those values; the caller must treat the returned
 	// request as tenant-controlled data and never log or audit it. On every
 	// other error the returned request is the zero value.
-	RequestCheckpoint(ctx context.Context, policy checkpoint.Policy, node string, w Workload, req checkpoint.Request) (CheckpointInForce, error)
+	RequestCheckpoint(ctx context.Context, policy checkpoint.Policy, node string, w Workload, req checkpoint.Request, stepStarted time.Time) (CheckpointInForce, error)
 
 	// ObserveCheckpoint reads the live workload for checkpoint.Classify. The
 	// observation is pure: a read failure sets Err; a missing object is not

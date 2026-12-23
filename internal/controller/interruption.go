@@ -992,12 +992,14 @@ func (c *Controller) holdInterruptionStep(ctx context.Context, inc *types.Incide
 // node's interruption would stop to checkpoint before the deadline the cloud
 // announced, less a margin. It only stamps the requests; the answers are read
 // by the interruption poller until that deadline. It never fails the step: a
-// warning that reached nobody is recorded as such.
+// warning that reached nobody is recorded as such, and one that cannot read the
+// incident's audit trail is held and tried again.
 func (c *Controller) warnCheckpoint(ctx context.Context, inc *types.Incident) (*types.ActionResult, error) {
-	notices, err := c.interruptionNotices(ctx, inc)
+	trail, _, err := c.stepTrail(ctx, inc)
 	if err != nil {
-		return nil, err
+		return nil, stepNotStarted{err}
 	}
+	notices, _ := recordedInterruptions(trail)
 	notice, ok := urgentNotice(notices)
 	if !ok {
 		return okResult(inc, "no interruption that takes the node is announced; nothing was asked"), nil
@@ -1034,14 +1036,15 @@ func (c *Controller) warnCheckpoint(ctx context.Context, inc *types.Incident) (*
 	if len(candidates) == 0 {
 		return outcome("no-jobs", fmt.Sprintf("no workload on %s takes part in checkpoint coordination; %d listed", inc.Target.Node, listed))
 	}
+	stepStarted := firstStepStart(trail, actionID(inc))
 	asked := 0
 	var names []string
 	for _, w := range candidates {
 		req := checkpoint.Request{
 			IncidentID: inc.ID, RequestedAt: now, DeadlineAt: deadline,
-			Reason: inc.Class, NextAction: "cloud." + string(notice.Kind),
+			Reason: inc.Class, NextAction: "cloud." + string(notice.Kind), Step: actionID(inc),
 		}
-		if _, got := c.requestCheckpoint(ctx, checkpointer, policy, inc, inc.Target.Node, w, req); got == "" {
+		if _, got := c.requestCheckpoint(ctx, checkpointer, policy, inc, inc.Target.Node, w, req, stepStarted); got == "" {
 			asked++
 			names = append(names, checkpointWorkloadID(w))
 		}

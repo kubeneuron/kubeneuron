@@ -1698,7 +1698,7 @@ func (c *Controller) recoverOrphanedExecution(ctx context.Context, inc *types.In
 	if resumed, err := c.resumeQueuedStep(ctx, inc); resumed || err != nil {
 		return err
 	}
-	return c.transition(ctx, inc, types.StateEvaluating, "system", "recover",
+	return c.transition(ctx, inc, types.StateEvaluating, "system", stepRecoverAction,
 		"controller restarted mid-step; re-evaluating (idempotent action IDs)", nil)
 }
 
@@ -1975,6 +1975,10 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 	// And what the controller knows of a provider hold: the incident no
 	// longer waits where it did.
 	c.forgetProviderHold(inc.ID)
+	// A request for approval is about the held step: its hold goes on.
+	if to != types.StateAwaitingApproval {
+		c.forgetUnreadTrail(inc.ID)
+	}
 	// Scheduler feedback rides on the committed transition, never on the
 	// attempt: a node must not be marked degraded by a transition that lost its
 	// conflict check and never happened.

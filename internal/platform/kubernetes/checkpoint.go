@@ -38,6 +38,7 @@ var checkpointRequestKeys = map[string]struct{}{
 	checkpoint.AnnotationReason:       {},
 	checkpoint.AnnotationNextAction:   {},
 	checkpoint.AnnotationInstallation: {},
+	checkpoint.AnnotationStep:         {},
 }
 
 // ConfigureInstallation names the installation this platform acts for. Without
@@ -69,13 +70,16 @@ func (p *Platform) ownCheckpoint(pod *corev1.Pod, key, incidentID string) bool {
 // it is about to change, so an object that moved between the read and the
 // write is rejected by the apiserver rather than overwritten.
 //
+// A request of the same incident that an earlier step made is over with that
+// step: this one is new, with its own deadline.
+//
 // A new request asks for a new answer. When the pod still carries the answer
 // to an earlier request of the same incident, that answer reads exactly like
 // the one now asked for, so the write that makes the new request removes it.
 //
 // No clock is consulted here: req.RequestedAt is the caller's now, which is
 // also what decides whether a request from another incident is still live.
-func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request) (platform.CheckpointInForce, error) {
+func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request, stepStarted time.Time) (platform.CheckpointInForce, error) {
 	if err := checkpointScope(policy, node, w); err != nil {
 		return platform.CheckpointInForce{}, err
 	}
@@ -95,7 +99,8 @@ func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Poli
 
 	inForce, isNew := req, true
 	if existing, ok := checkpoint.ParseRequest(pod.Annotations); ok {
-		if existing.IncidentID != req.IncidentID {
+		switch {
+		case existing.IncidentID != req.IncidentID:
 			if existing.DeadlineAt.After(req.RequestedAt) {
 				// The error names the workload only. The foreign incident ID
 				// and deadline are annotation values on the object, which a
@@ -108,7 +113,9 @@ func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Poli
 					platform.ErrCheckpointForeignRequest, w.Namespace, w.Name)
 			}
 			// An expired stamp of an earlier incident is residue, not a hold.
-		} else {
+		case ofEarlierStep(existing, req, stepStarted):
+			// So is the stamp of an earlier step of this incident.
+		default:
 			isNew = false
 			inForce.DeadlineAt = checkpoint.ResolveDeadline(req.DeadlineAt, req.IncidentID, &existing)
 			if !existing.RequestedAt.IsZero() {
@@ -149,6 +156,17 @@ func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Poli
 		return platform.CheckpointInForce{}, fmt.Errorf("checkpoint: stamping %s/%s: %w", w.Namespace, w.Name, err)
 	}
 	return platform.CheckpointInForce{Request: inForce, AnswerRemoved: removed}, nil
+}
+
+// ofEarlierStep reports whether existing, a request of the same incident as
+// req, was made by another step than req. The step is part of both. Only a
+// request of a release that did not write it is told by its time instead: it is
+// an earlier step's when it was made before the step that asks now started.
+func ofEarlierStep(existing, req checkpoint.Request, stepStarted time.Time) bool {
+	if existing.Step != "" {
+		return existing.Step != req.Step
+	}
+	return !existing.RequestedAt.IsZero() && existing.RequestedAt.Before(stepStarted)
 }
 
 // ObserveCheckpoint reads the exact pod live and reports what

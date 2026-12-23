@@ -54,6 +54,11 @@ const (
 	// AnnotationInstallation is written by KubeNeuron: the InstallationMark of
 	// the request.
 	AnnotationInstallation = "kubeneuron.io/checkpoint-installation"
+	// AnnotationStep is written by KubeNeuron: the step attempt that made the
+	// request, as "<incident>/<action ID>". Releases up to v1.0.0-rc.2 do not
+	// know the key and leave an old value beside the request they write. The
+	// incident in it is how ParseRequest tells that value from the request's own.
+	AnnotationStep = "kubeneuron.io/checkpoint-step"
 
 	// AnnotationState is patched back by a workload that stays alive after
 	// checkpointing. Only the value StateCompleteFor renders for the incident
@@ -73,7 +78,7 @@ const (
 // removes together.
 var RequestAnnotations = []string{
 	AnnotationRequestedAt, AnnotationDeadlineAt, AnnotationIncident, AnnotationReason, AnnotationNextAction,
-	AnnotationInstallation,
+	AnnotationInstallation, AnnotationStep,
 }
 
 // InstallationMark says which installation wrote the request or the notice of
@@ -433,6 +438,10 @@ type Request struct {
 	// Reason is the problem class; NextAction the disruption that follows.
 	Reason     types.ProblemClass
 	NextAction string
+	// Step is the action ID of the step attempt that made the request. It
+	// stays the same when that step is held or the controller restarts. It is
+	// empty for a request of a release that did not write it.
+	Step string
 }
 
 // TimestampLayout is the wire format of the two timestamps a request stamps:
@@ -446,13 +455,17 @@ const TimestampLayout = time.RFC3339Nano
 // Annotations renders the request as the annotation set to patch. Every key
 // satisfies IsOwnedAnnotation; timestamps are TimestampLayout.
 func (r Request) Annotations() map[string]string {
-	return map[string]string{
+	annotations := map[string]string{
 		AnnotationRequestedAt: r.RequestedAt.UTC().Format(TimestampLayout),
 		AnnotationDeadlineAt:  r.DeadlineAt.UTC().Format(TimestampLayout),
 		AnnotationIncident:    r.IncidentID,
 		AnnotationReason:      string(r.Reason),
 		AnnotationNextAction:  r.NextAction,
 	}
+	if r.Step != "" {
+		annotations[AnnotationStep] = r.IncidentID + "/" + r.Step
+	}
+	return annotations
 }
 
 // ParseRequest reads a previously stamped request back off a workload. It
@@ -478,6 +491,9 @@ func ParseRequest(annotations map[string]string) (Request, bool) {
 	}
 	if requested, err := time.Parse(time.RFC3339, annotations[AnnotationRequestedAt]); err == nil {
 		req.RequestedAt = requested
+	}
+	if step, own := strings.CutPrefix(annotations[AnnotationStep], incident+"/"); own {
+		req.Step = step
 	}
 	return req, true
 }

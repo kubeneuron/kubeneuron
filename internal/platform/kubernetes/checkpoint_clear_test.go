@@ -380,7 +380,7 @@ func TestCheckpointStampsCarryTheMarkOfTheInstallation(t *testing.T) {
 	p.ConfigureInstallation("cr-1")
 	later := checkpointRequest("inc-1")
 	later.RequestedAt, later.DeadlineAt = later.RequestedAt.Add(time.Minute), later.DeadlineAt.Add(time.Minute)
-	if _, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(pod), later); err != nil {
+	if _, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(pod), later, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.AdviseCheckpoint(context.Background(), advisoryPolicy(), "n1", listedWorkload(pod), checkpointAdvisory("inc-1", 1)); err != nil {

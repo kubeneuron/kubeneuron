@@ -71,6 +71,7 @@ func checkpointRequest(incident string) checkpoint.Request {
 		DeadlineAt:  checkpointDeadline,
 		Reason:      types.ProblemClass("ecc-dbe"),
 		NextAction:  "platform.drain",
+		Step:        "act-1",
 	}
 }
 
@@ -137,7 +138,7 @@ func TestRequestCheckpointWritesOnlyOperatorOwnedRequestKeys(t *testing.T) {
 	p.ConfigureInstallation("cr-1")
 	patches, last := recordPatches(client)
 
-	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))
+	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"), time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +219,7 @@ func TestRequestCheckpointCreatesTheAnnotationMapWhenAbsent(t *testing.T) {
 	p := &Platform{client: client}
 	_, last := recordPatches(client)
 
-	if _, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1")); err != nil {
+	if _, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"), time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	var ops []map[string]any
@@ -258,7 +259,7 @@ func TestRequestCheckpointRefusesOutOfScopeWithoutPatching(t *testing.T) {
 			w, pol := listedWorkload(p1), checkpointPolicy()
 			tc.mutate(&w, &pol)
 
-			got, err := p.RequestCheckpoint(context.Background(), pol, tc.node, w, checkpointRequest("inc-1"))
+			got, err := p.RequestCheckpoint(context.Background(), pol, tc.node, w, checkpointRequest("inc-1"), time.Time{})
 			if !errors.Is(err, platform.ErrCheckpointScope) {
 				t.Fatalf("err = %v, want ErrCheckpointScope", err)
 			}
@@ -281,7 +282,7 @@ func TestRequestCheckpointReportsAMissingPodWithoutPatching(t *testing.T) {
 	p := &Platform{client: client}
 	patches, _ := recordPatches(client)
 
-	_, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))
+	_, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"), time.Time{})
 	if !errors.Is(err, platform.ErrCheckpointWorkloadGone) {
 		t.Fatalf("err = %v, want ErrCheckpointWorkloadGone", err)
 	}
@@ -300,7 +301,7 @@ func TestRequestCheckpointNeverPatchesAnotherNamespace(t *testing.T) {
 	p := &Platform{client: client}
 	patches, _ := recordPatches(client)
 
-	_, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))
+	_, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"), time.Time{})
 	if !errors.Is(err, platform.ErrCheckpointScope) || *patches != 0 {
 		t.Fatalf("err = %v, patches = %d; want a scope refusal and no write", err, *patches)
 	}
@@ -317,7 +318,7 @@ func TestRequestCheckpointDoesNotOverwriteALiveForeignRequest(t *testing.T) {
 	p := &Platform{client: client}
 	patches, _ := recordPatches(client)
 
-	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))
+	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"), time.Time{})
 	if !errors.Is(err, platform.ErrCheckpointForeignRequest) {
 		t.Fatalf("err = %v, want ErrCheckpointForeignRequest", err)
 	}
@@ -361,7 +362,7 @@ func TestRequestCheckpointReturnsTheLiveForeignRequestNotTheListed(t *testing.T)
 	p := &Platform{client: client}
 	patches, _ := recordPatches(client)
 
-	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listed, checkpointRequest("inc-1"))
+	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listed, checkpointRequest("inc-1"), time.Time{})
 	if !errors.Is(err, platform.ErrCheckpointForeignRequest) || *patches != 0 {
 		t.Fatalf("err = %v, patches = %d; want ErrCheckpointForeignRequest and no write", err, *patches)
 	}
@@ -386,7 +387,7 @@ func TestRequestCheckpointReturnsZeroRequestOnOtherErrors(t *testing.T) {
 	p1 := trainingPod()
 	client := fake.NewSimpleClientset()
 	p := &Platform{client: client}
-	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))
+	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"), time.Time{})
 	if !errors.Is(err, platform.ErrCheckpointWorkloadGone) || inForce != (platform.CheckpointInForce{}) {
 		t.Fatalf("got (%+v, %v), want the zero request with ErrCheckpointWorkloadGone", inForce, err)
 	}
@@ -407,7 +408,7 @@ func TestForeignRequestErrorCarriesNoAnnotationValue(t *testing.T) {
 	p := &Platform{client: client}
 	patches, _ := recordPatches(client)
 
-	_, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))
+	_, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"), time.Time{})
 	if !errors.Is(err, platform.ErrCheckpointForeignRequest) || *patches != 0 {
 		t.Fatalf("err = %v, patches = %d; want ErrCheckpointForeignRequest and no write", err, *patches)
 	}
@@ -433,7 +434,7 @@ func TestRequestCheckpointReplacesAnExpiredForeignRequest(t *testing.T) {
 	client := fake.NewSimpleClientset(p1)
 	p := &Platform{client: client}
 
-	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))
+	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"), time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +462,7 @@ func TestRequestCheckpointResumesTheSameIncidentWithoutExtending(t *testing.T) {
 	later := original
 	later.RequestedAt = checkpointNow.Add(3 * time.Minute)
 	later.DeadlineAt = checkpointDeadline.Add(3 * time.Minute)
-	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), later)
+	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), later, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +487,7 @@ func TestRequestCheckpointShortensTheSameIncidentDeadline(t *testing.T) {
 
 	shorter := original
 	shorter.DeadlineAt = checkpointDeadline.Add(-2 * time.Minute)
-	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), shorter)
+	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), shorter, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +518,7 @@ func TestRequestCheckpointSurfacesAWriteConflict(t *testing.T) {
 				return true, nil, tc.err
 			})
 
-			got, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))
+			got, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"), time.Time{})
 			if !errors.Is(err, platform.ErrCheckpointConflict) {
 				t.Fatalf("err = %v, want ErrCheckpointConflict", err)
 			}
@@ -544,7 +545,7 @@ func TestRequestCheckpointGuardRejectsAReplacementRacingTheWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))
+	_, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"), time.Time{})
 	if err == nil {
 		t.Fatal("a UID test that fails must reject the write")
 	}
@@ -611,7 +612,7 @@ func TestRequestCheckpointRefusesAMalformedRequestBeforeReading(t *testing.T) {
 			req, pol := checkpointRequest("inc-1"), pol.Clone()
 			tc.mutate(&req, &pol)
 
-			got, err := p.RequestCheckpoint(context.Background(), pol, "n1", listedWorkload(p1), req)
+			got, err := p.RequestCheckpoint(context.Background(), pol, "n1", listedWorkload(p1), req, time.Time{})
 			if !errors.Is(err, errCheckpointRequestInvalid) {
 				t.Fatalf("err = %v, want errCheckpointRequestInvalid", err)
 			}
@@ -638,7 +639,7 @@ func TestRequestCheckpointAcceptsAWindowExactlyAtMaxWait(t *testing.T) {
 	req := checkpointRequest("inc-1")
 	req.DeadlineAt = req.RequestedAt.Add(pol.MaxWait)
 
-	inForce, err := p.RequestCheckpoint(context.Background(), pol, "n1", listedWorkload(p1), req)
+	inForce, err := p.RequestCheckpoint(context.Background(), pol, "n1", listedWorkload(p1), req, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +667,7 @@ func TestRequestCheckpointKeepsAnExpiredSameIncidentDeadline(t *testing.T) {
 	p := &Platform{client: client}
 	patches, _ := recordPatches(client)
 
-	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))
+	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"), time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -946,7 +947,7 @@ func TestAcknowledgementIsBoundToTheStampedIncidentAcrossARestart(t *testing.T) 
 	resumed := original
 	resumed.RequestedAt = checkpointNow.Add(2 * time.Minute)
 	resumed.DeadlineAt = checkpointDeadline.Add(2 * time.Minute)
-	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), resumed)
+	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), resumed, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -966,7 +967,7 @@ func TestAcknowledgementIsBoundToTheStampedIncidentAcrossARestart(t *testing.T) 
 	later := checkpointRequest("inc-2")
 	later.RequestedAt = checkpointDeadline.Add(time.Minute)
 	later.DeadlineAt = later.RequestedAt.Add(5 * time.Minute)
-	inForce2, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(livePod(t, client, "training", "trainer")), later)
+	inForce2, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(livePod(t, client, "training", "trainer")), later, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -996,7 +997,7 @@ func TestRequestCheckpointStampsASubSecondWindowExactly(t *testing.T) {
 	req.RequestedAt = checkpointNow.Add(250 * time.Millisecond)
 	req.DeadlineAt = req.RequestedAt.Add(500 * time.Millisecond)
 
-	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), req)
+	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), req, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1017,7 +1018,7 @@ func TestRequestCheckpointStampsASubSecondWindowExactly(t *testing.T) {
 	resumed := req
 	resumed.RequestedAt = req.RequestedAt.Add(100 * time.Millisecond)
 	resumed.DeadlineAt = resumed.RequestedAt.Add(5 * time.Minute)
-	again, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(live), resumed)
+	again, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(live), resumed, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}

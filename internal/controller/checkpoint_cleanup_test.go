@@ -474,7 +474,7 @@ func TestCleanupIsNotReportedDuringAWrite(t *testing.T) {
 	}
 	written := make(chan error, 1)
 	go func() {
-		_, err := c.stampCheckpoint(context.Background(), plat, enabledPolicy(), "n1", optedIn("train", true), checkpoint.Request{IncidentID: inc.ID})
+		_, err := c.stampCheckpoint(context.Background(), plat, enabledPolicy(), "n1", optedIn("train", true), checkpoint.Request{IncidentID: inc.ID}, time.Time{})
 		written <- err
 	}()
 	<-writing
@@ -491,7 +491,7 @@ func TestCleanupIsNotReportedDuringAWrite(t *testing.T) {
 	assertReported(t, kube, firstSwitchOff)
 
 	// No step that starts now writes one.
-	if _, err := c.stampCheckpoint(t.Context(), plat, enabledPolicy(), "n1", optedIn("train", true), checkpoint.Request{IncidentID: inc.ID}); !errors.Is(err, errCheckpointSwitchedOff) {
+	if _, err := c.stampCheckpoint(t.Context(), plat, enabledPolicy(), "n1", optedIn("train", true), checkpoint.Request{IncidentID: inc.ID}, time.Time{}); !errors.Is(err, errCheckpointSwitchedOff) {
 		t.Fatalf("a request after the switch-off: %v", err)
 	}
 	assertStamps(t, plat)
