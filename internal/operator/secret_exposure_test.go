@@ -610,9 +610,9 @@ func TestNoPodLetsItsNodeReadMoreThanItUses(t *testing.T) {
 				kn := testKubeNeuron()
 				kn.Spec.TLS = kubeneuronv1alpha1.TLSSpec{
 					Issuer:            kubeneuronv1alpha1.TLSIssuerExternal,
-					ServerSecretRef:   &kubeneuronv1alpha1.SecretReference{Name: "fleet-controller-tls"},
+					ServerSecretRef:   &kubeneuronv1alpha1.SecretReference{Name: "fleet-cert-manager-controller-tls"},
 					ServerCASecretRef: &kubeneuronv1alpha1.SecretReference{Name: "fleet-server-ca-bundle"},
-					ClientSecretRef:   &kubeneuronv1alpha1.SecretReference{Name: "fleet-agent-tls"},
+					ClientSecretRef:   &kubeneuronv1alpha1.SecretReference{Name: "fleet-cert-manager-agent-tls"},
 					ClientCASecretRef: &kubeneuronv1alpha1.SecretReference{Name: "fleet-client-ca-bundle"},
 				}
 				serverCA, clientCA := authority("kubeneuron-server-ca-fleet"), authority("kubeneuron-client-ca-fleet")
@@ -628,8 +628,8 @@ func TestNoPodLetsItsNodeReadMoreThanItUses(t *testing.T) {
 				return kn, append(owned(),
 					issuer("kubeneuron-server-ca", serverCA),
 					issuer("kubeneuron-client-ca", clientCA),
-					keyPair("fleet-controller-tls", server(serverCA, "fleet-controller."+namespace+".svc"), serverCA),
-					keyPair("fleet-agent-tls", agentLeaf, clientCA),
+					keyPair("fleet-cert-manager-controller-tls", server(serverCA, "fleet-controller."+namespace+".svc"), serverCA),
+					keyPair("fleet-cert-manager-agent-tls", agentLeaf, clientCA),
 					secret("fleet-server-ca-bundle", map[string][]byte{"ca.crt": serverCA.CertPEM}),
 					secret("fleet-client-ca-bundle", map[string][]byte{"ca.crt": clientCA.CertPEM}))
 			},

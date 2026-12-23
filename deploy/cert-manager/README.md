@@ -8,8 +8,12 @@ export NAME=<kubeneuron name> NAMESPACE=<spec.namespace>
 export ROOT_UID=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.uid}')
 envsubst < kubeneuron-pki.yaml | kubectl apply -f -
 kubectl -n "$NAMESPACE" wait --for=condition=Ready \
-  certificate/${NAME}-controller-tls certificate/${NAME}-agent-tls --timeout=120s
+  certificate/${NAME}-cert-manager-controller-tls \
+  certificate/${NAME}-cert-manager-agent-tls --timeout=120s
 ```
+
+This changes nothing in a running installation: its certificates are used
+only once `spec.tls` names them, below.
 
 Then copy each CA certificate, without its key, into a Secret of its own,
 and reference these Secrets from `spec.tls`:
@@ -24,9 +28,9 @@ kubectl -n "$NAMESPACE" get secret kubeneuron-client-ca -o jsonpath='{.data.ca\.
 ```yaml
 tls:
   issuer: External
-  serverSecretRef:   {name: ${NAME}-controller-tls}
+  serverSecretRef:   {name: ${NAME}-cert-manager-controller-tls}
   serverCASecretRef: {name: ${NAME}-server-ca-bundle}
-  clientSecretRef:   {name: ${NAME}-agent-tls}
+  clientSecretRef:   {name: ${NAME}-cert-manager-agent-tls}
   clientCASecretRef: {name: ${NAME}-client-ca-bundle}
 ```
 
@@ -34,6 +38,14 @@ Each reference names its own Secret: the operator refuses two references to
 the same Secret. These CA Secrets hold only `ca.crt`. The CA keys stay in
 cert-manager's Secrets kubeneuron-server-ca and kubeneuron-client-ca in this
 namespace; no Pod refers to them.
+
+**Secret names:** do not let cert-manager write to a Secret that the operator
+issued, such as `${NAME}-controller-tls` or `${NAME}-agent-tls`. While
+`spec.tls.issuer` is `Operator`, the operator and cert-manager then keep
+replacing each other's certificate, and the controller restarts each time and
+does not become ready. Earlier versions of this example used these two names.
+An installation that already runs with `issuer: External` and them can keep
+them.
 
 **CA renewal:** cert-manager renews each CA certificate when it is 2/3
 through its duration

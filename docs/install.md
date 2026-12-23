@@ -792,11 +792,11 @@ kubeneuron-agent-client-ca-signing-key`.
 
 !!! tip "cert-manager convenience path"
     [`deploy/cert-manager/`](https://github.com/kubeneuron/kubeneuron/tree/main/deploy/cert-manager)
-    automates the four Secrets with two dedicated in-cluster CAs and
-    auto-renewing 90-day leaves (renewed 35 days out, ahead of the 30-day
-    expiry alert). Leaf renewal still needs a workload rollout to take
-    effect; CA rotation deliberately stays the manual expand/contract
-    procedure above.
+    sets up two dedicated in-cluster CAs and auto-renewing 90-day leaves
+    (renewed 35 days out, ahead of the 30-day expiry alert); its README shows
+    how to copy the two CA certificates for `spec.tls`. When a leaf is
+    renewed, the operator rolls the workload that mounts it. CA rotation
+    deliberately stays the manual expand/contract procedure above.
 
 ## 4. Tokens and notifications
 

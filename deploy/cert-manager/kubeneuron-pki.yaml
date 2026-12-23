@@ -18,6 +18,10 @@
 # Secrets carry ca.crt too, but a CA reference must not name them: the
 # operator refuses a spec.tls in which two references name the same Secret.
 #
+# The leaf Secrets are not named <name>-controller-tls and <name>-agent-tls:
+# under issuer Operator the operator issues those two itself and would keep
+# overwriting what cert-manager writes there, and cert-manager the reverse.
+#
 # Renewal: cert-manager rotates the Secrets in place. No restart is needed:
 # the operator rolls the workloads that mount the Secret at its next
 # reconcile. renewBefore is set five days ahead of the 30-day
@@ -95,10 +99,10 @@ spec:
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: ${NAME}-controller-tls
+  name: ${NAME}-cert-manager-controller-tls
   namespace: ${NAMESPACE}
 spec:
-  secretName: ${NAME}-controller-tls
+  secretName: ${NAME}-cert-manager-controller-tls
   duration: 2160h    # 90 days
   renewBefore: 840h  # 35 days — renews before the 30-day expiry alert fires
   usages: ["server auth"]
@@ -118,10 +122,10 @@ spec:
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: ${NAME}-agent-tls
+  name: ${NAME}-cert-manager-agent-tls
   namespace: ${NAMESPACE}
 spec:
-  secretName: ${NAME}-agent-tls
+  secretName: ${NAME}-cert-manager-agent-tls
   duration: 2160h    # 90 days — inside the enforced 100-day ceiling
   renewBefore: 840h
   usages: ["client auth"]
