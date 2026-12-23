@@ -378,3 +378,11 @@ func TestExpiryWarningsAreBounded(t *testing.T) {
 		t.Fatalf("%d warnings remembered after expiryWarningEvery, want the one just sent", len(r.expiryWarnings))
 	}
 }
+
+// An API server keeps an Event for an hour by default. The repeat comes with
+// the first pass after expiryWarningEvery, so both together stay below it.
+func TestAnExpiryWarningIsRepeatedBeforeItsEventExpires(t *testing.T) {
+	if last := expiryWarningEvery + settledRequeue(&kubeneuronv1alpha1.KubeNeuron{}); last >= time.Hour {
+		t.Fatalf("the warning is repeated after up to %s, and its Event is gone after %s", last, time.Hour)
+	}
+}
