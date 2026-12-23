@@ -16,6 +16,7 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
+	"github.com/kubeneuron/kubeneuron/internal/telemetry"
 )
 
 // The managed collector and store run third-party images, referenced by
@@ -38,7 +39,7 @@ const (
 	// header into the collector; otlpAuthorizationEnv carries the external
 	// collector's into the components.
 	storeAuthorizationEnv = "KUBENEURON_STORE_AUTHORIZATION"
-	otlpAuthorizationEnv  = "KUBENEURON_OTLP_AUTHORIZATION"
+	otlpAuthorizationEnv  = telemetry.AuthorizationEnv
 	telemetryNodeEnv      = "KUBENEURON_TELEMETRY_NODE"
 )
 
@@ -80,8 +81,10 @@ func telemetryEnv(installation *kubeneuronv1alpha1.KubeNeuron) []corev1.EnvVar {
 			",kubeneuron.installation=" + installation.Name + ",k8s.node.name=$(" + telemetryNodeEnv + ")"},
 	}
 	if auth != nil {
-		// Declared before its use: Kubernetes expands $(VAR) only from
-		// variables listed earlier.
+		// The components send otlpAuthorizationEnv as it is. The standard
+		// variable is for images from before that, which an upgrade runs
+		// with this operator for a while. Declared before its use:
+		// Kubernetes expands $(VAR) only from variables listed earlier.
 		env = append(env,
 			corev1.EnvVar{Name: otlpAuthorizationEnv, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: auth.Name}, Key: auth.Key,

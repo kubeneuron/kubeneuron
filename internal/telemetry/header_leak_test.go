@@ -54,3 +54,32 @@ func TestMalformedHeadersAreReportedWithoutTheirValue(t *testing.T) {
 		}
 	}
 }
+
+// The operator sets the standard variable next to AuthorizationEnv. A value
+// that does not fit the format of the first is no error when the second
+// carries it.
+func TestAuthorizationIsNotReportedAsMalformed(t *testing.T) {
+	const child = "KUBENEURON_TEST_AUTHORIZATION_CHILD"
+	if os.Getenv(child) != "" {
+		reg := testRegistry()
+		stop := Start(t.Context(), Options{Gatherer: reg, Registerer: reg,
+			Log: slog.New(slog.NewTextHandler(os.Stderr, nil))})
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_ = stop(ctx)
+		return
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), child+"=1", "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:1",
+		AuthorizationEnv+"=Bearer canary,canary%ZZ", headersEnv+"=Authorization=Bearer canary,canary%ZZ")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "OTLP metrics export enabled") {
+		t.Fatalf("the exporter did not start:\n%s", out)
+	}
+	if strings.Contains(string(out), "canary") || strings.Contains(string(out), "parse headers") || strings.Contains(string(out), "escape header value") {
+		t.Errorf("the log reports a usable credential:\n%s", out)
+	}
+}

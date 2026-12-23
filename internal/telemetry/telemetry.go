@@ -50,6 +50,10 @@ const (
 	// errorLogInterval rate-limits export error logs; the failure counter
 	// still counts every failure.
 	errorLogInterval = time.Minute
+	// AuthorizationEnv holds the whole Authorization header for the
+	// Collector, as written in the user's Secret.
+	AuthorizationEnv = "KUBENEURON_OTLP_AUTHORIZATION"
+	headersEnv       = "OTEL_EXPORTER_OTLP_HEADERS"
 )
 
 // Options configures Start.
@@ -134,6 +138,28 @@ func configured(getenv func(string) string) (bool, error) {
 	return true, nil
 }
 
+// authorizationHeaders passes the value of AuthorizationEnv to the exporter as
+// the Authorization header. OTEL_EXPORTER_OTLP_HEADERS cannot carry any value:
+// its format splits at commas and decodes percent escapes.
+func authorizationHeaders(getenv func(string) string) ([]otlpmetrichttp.Option, error) {
+	// White space around a header value is not part of it, and a Secret made
+	// from a file often ends in a newline.
+	value := strings.TrimSpace(getenv(AuthorizationEnv))
+	if value == "" {
+		return nil, nil
+	}
+	if strings.ContainsFunc(value, func(r rune) bool { return r != '\t' && (r < ' ' || r == 0x7f) }) {
+		return nil, fmt.Errorf("%s has a control character, such as a line break", AuthorizationEnv)
+	}
+	// The operator still sets the standard variable from the same Secret, for
+	// images that do not read AuthorizationEnv. The exporter would report a
+	// value that does not fit the format, although the option replaces it.
+	if err := os.Unsetenv(headersEnv); err != nil {
+		return nil, fmt.Errorf("unset %s: %w", headersEnv, err)
+	}
+	return []otlpmetrichttp.Option{otlpmetrichttp.WithHeaders(map[string]string{"Authorization": value})}, nil
+}
+
 func start(ctx context.Context, o Options) (Shutdown, error) {
 	if o.Gatherer == nil || o.Registerer == nil {
 		return nil, errors.New("telemetry: Gatherer and Registerer are required")
@@ -155,7 +181,11 @@ func start(ctx context.Context, o Options) (Shutdown, error) {
 
 	// The exporter reads the remaining OTEL_EXPORTER_OTLP_* variables itself:
 	// endpoint, headers, certificates, insecure, timeout.
-	exp, err := otlpmetrichttp.New(ctx)
+	headers, err := authorizationHeaders(o.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	exp, err := otlpmetrichttp.New(ctx, headers...)
 	if err != nil {
 		return nil, fmt.Errorf("OTLP exporter: %w", err)
 	}
