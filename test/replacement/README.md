@@ -184,8 +184,10 @@ worker must withdraw its one request and hand the incident to a person, with
 the node neither cordoned nor replaced. The reason names the quota and its
 region, `incidents show` and `successor_facts` say that the cloud refused a new
 node, the audit records the step as `not started`, and the handover and its
-notification say that nothing was changed. The command the handover ends with
-resolves the incident. A second fault on the node then opens a new incident,
+notification say that nothing was changed. The refused request leaves GKE's
+record of the pool's size one above the pool: the case waits until KubeNeuron
+has had it set back, once, and requires the `pool size` line that says so. The
+command the handover ends with resolves the incident. A second fault on the node then opens a new incident,
 and the policy holds its first step for its `nodeCooldown` after the refused
 attempt. CI runs this case on every pull request.
 

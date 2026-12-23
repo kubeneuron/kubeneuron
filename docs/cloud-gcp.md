@@ -588,8 +588,9 @@ no write, `being recorded with GKE` once it has started one,
 See [Notification delivery](operations.md#notification-delivery) for how the
 notice is sent.
 
-Checked in unit tests with a simulated GKE; this has not run on a cluster or on
-GKE.
+Checked in unit tests with a simulated GKE. The write after a refused request
+for a node is also checked in a kind cluster with a simulated GKE. This has not
+run on GKE.
 
 ### Before the delete is sent
 

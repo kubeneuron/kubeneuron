@@ -10,7 +10,12 @@
         "operation": "op-1",
         "pool": "gpu",
         "outcome": "capacity-denied",
-        "reason": "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."
+        "reason": "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider.",
+        "pool_size": {
+          "state": "set",
+          "size": "1 node per zone",
+          "sends": 1
+        }
       }
     },
     "audit": [
@@ -47,6 +52,18 @@
         "params": {
           "cause": "step cordon failed: add-first replacement: replacement capacity unavailable: The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider. Node replacement-test-worker was not cordoned or drained"
         }
+      },
+      {
+        "from_state": "NEEDS_HUMAN",
+        "to_state": "NEEDS_HUMAN",
+        "action": "successor-size-intent",
+        "result": "operation op-1: recording the size of node pool gpu with GKE: 1 node per zone"
+      },
+      {
+        "from_state": "NEEDS_HUMAN",
+        "to_state": "NEEDS_HUMAN",
+        "action": "successor-size-set",
+        "result": "operation op-1: GKE has the size of node pool gpu on record: 1 node per zone"
       }
     ],
     "successor_facts": [
@@ -57,6 +74,10 @@
       {
         "label": "why",
         "text": "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."
+      },
+      {
+        "label": "pool size",
+        "text": "recorded with GKE: 1 node per zone"
       }
     ]
   },
@@ -117,6 +138,6 @@
     },
     "spec": {}
   },
-  "show": "id:        inc-quota\nstate:     NEEDS_HUMAN\nsuccessor: none, the cloud refused a new node in pool gpu (capacity-denied, operation op-1)\nwhy:       The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider.\n\naudit trail:\n",
+  "show": "id:        inc-quota\nstate:     NEEDS_HUMAN\nsuccessor: none, the cloud refused a new node in pool gpu (capacity-denied, operation op-1)\nwhy:       The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider.\npool size: recorded with GKE: 1 node per zone\n\naudit trail:\n",
   "uid": "original"
 }

@@ -10,7 +10,12 @@
         "operation": "op-1",
         "pool": "gpu",
         "outcome": "capacity-denied",
-        "reason": "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."
+        "reason": "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider.",
+        "pool_size": {
+          "state": "set",
+          "size": "1 node per zone",
+          "sends": 1
+        }
       }
     },
     "audit": [
@@ -50,6 +55,18 @@
         "action": "quarantine",
         "result": "Nothing was changed: node replacement-test-worker still runs and is not cordoned, and KubeNeuron withdrew its request for a new node in pool gpu. The cloud refused the new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. KubeNeuron does not try again for this incident. Check whether the node needs repair meanwhile, and request an increase of this quota from the cloud provider. After this incident is closed, a later signal for the node opens a new incident and a new attempt under its policy. An Automatic policy starts that attempt no sooner than its nodeCooldown after this one. To close this incident, run: kubeneuronctl resolve inc-quota",
         "details_withheld": true
+      },
+      {
+        "from_state": "NEEDS_HUMAN",
+        "to_state": "NEEDS_HUMAN",
+        "action": "successor-size-intent",
+        "result": "operation op-1: recording the size of node pool gpu with GKE: 1 node per zone"
+      },
+      {
+        "from_state": "NEEDS_HUMAN",
+        "to_state": "NEEDS_HUMAN",
+        "action": "successor-size-set",
+        "result": "operation op-1: GKE has the size of node pool gpu on record: 1 node per zone"
       }
     ],
     "successor_facts": [
@@ -60,6 +77,10 @@
       {
         "label": "why",
         "text": "The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider."
+      },
+      {
+        "label": "pool size",
+        "text": "recorded with GKE: 1 node per zone"
       }
     ]
   },
@@ -126,6 +147,6 @@
     },
     "spec": {}
   },
-  "show": "id:        inc-quota\nstate:     NEEDS_HUMAN\nsuccessor: none, the cloud refused a new node in pool gpu (capacity-denied, operation op-1)\nwhy:       The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider.\n\naudit trail:\n",
+  "show": "id:        inc-quota\nstate:     NEEDS_HUMAN\nsuccessor: none, the cloud refused a new node in pool gpu (capacity-denied, operation op-1)\nwhy:       The cloud refused a new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up. Request an increase of this quota from the cloud provider.\npool size: recorded with GKE: 1 node per zone\n\naudit trail:\n",
   "uid": "original"
 }

@@ -16,8 +16,15 @@ notified() {
     jq -sRe --arg id "$id" 'any(split("\n")[] | fromjson?; .msg=="incident notification" and .incident==$id and .kind=="needs_human")' \
       "$EVIDENCE_DIR/quota-controller.log" >/dev/null
 }
+# The refused request raised the size GKE has on record. KubeNeuron sets it back
+# in passes after the handover, and until then incidents show has another line.
+# shellcheck disable=SC2329
+pool_size_settled() {
+  api "incidents/$id" >"$audit" && jq -e '.incident.successor.pool_size.state | . != "pending" and . != "sending"' "$audit" >/dev/null
+}
 wait_until handed_over
 wait_until notified
+wait_until pool_size_settled
 KUBENEURONCTL_TOKEN=$token "${ctl[@]}" incidents show "$id" >"$EVIDENCE_DIR/quota-show.txt"
 "${k[@]}" get node "$worker" -o json >"$EVIDENCE_DIR/quota-node.json"
 api "incidents/$id" >"$audit"
