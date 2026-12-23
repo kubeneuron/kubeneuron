@@ -2109,7 +2109,7 @@ let openIncident = "fixture", drawerRequest = 0;
 const calls = [];
 const api = () => new Promise((resolve, reject) => calls.push({resolve,reject}));
 const elements = {};
-const $ = key => elements[key] ??= {innerHTML:"", set textContent(text){this.innerHTML=text}};
+const $ = key => elements[key] ??= {style:{}, innerHTML:"", set textContent(text){this.innerHTML=text}};
 const actions = $("dActions");
 actions.innerHTML = "Approve Reject";
 $("dTl").innerHTML = "old timeline";

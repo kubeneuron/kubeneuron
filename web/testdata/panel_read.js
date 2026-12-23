@@ -274,6 +274,52 @@ async function staleApproval() {
   check(true);
 }
 
+async function drawerState() {
+  const previous = {...incident("previous"), state: "RESOLVED"};
+  const next = {...incident("next"), state: "NEEDS_HUMAN"};
+  const p = await panel("incidents", {incidents: [previous, next], "incidents/previous": {incident: previous, audit: []}});
+  const badge = p.$("dState");
+  function checkEmpty() {
+    assert.equal(p.text("dId"), next.id);
+    assert.equal(badge.textContent, "");
+    assert.equal(badge.className, "", "an empty pill still draws a status dot");
+    for (const key of ["dActions", "dMeta", "dImpactNotice", "dImpact", "dLadder", "dClosed", "dTl"]) {
+      assert.equal(p.$(key).innerHTML, "", key);
+    }
+    assert.equal(p.$("dImpactNotice").style.display, "none");
+  }
+  await p.click("open-incident", {id: previous.id});
+  assert.equal(badge.className, "pill RESOLVED");
+  p.$("dImpactNotice").style.display = "block";
+  p.$("dImpactNotice").textContent = "previous notice";
+  let late, deny;
+  p.routes["incidents/previous"] = new Promise(resolve => { late = resolve; });
+  await p.poll();
+  await p.click("close-drawer");
+  p.routes["incidents/next"] = new Promise(resolve => { deny = resolve; });
+  await p.click("open-incident", {id: next.id});
+  checkEmpty();
+  late({incident: previous, audit: []});
+  await settle();
+  checkEmpty();
+  deny(403);
+  await settle();
+  checkEmpty();
+  assert.equal(p.text("dLoadError"), "Access denied");
+
+  p.routes["incidents/next"] = {incident: previous, audit: []};
+  await p.poll();
+  checkEmpty();
+  p.routes["incidents/next"] = {incident: next, audit: []};
+  await p.poll();
+  assert.equal(badge.className, "pill NEEDS_HUMAN");
+  assert.equal(badge.textContent, "NEEDS HUMAN");
+  p.routes["incidents/next"] = 503;
+  await p.poll();
+  checkEmpty();
+  p.checkPrivate();
+}
+
 async function storeWarning(key, id) {
   const warning = {paused: true, [key]: true};
   const p = await panel("overview", {pause: warning});
@@ -406,6 +452,7 @@ async function main() {
   await storeWarning("store_older", "storeOlder");
   await storeWarning("store_other", "storeOther");
   await staleApproval();
+  await drawerState();
   await competingReads();
   await partialOverview();
   await filters();

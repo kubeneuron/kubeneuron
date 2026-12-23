@@ -446,7 +446,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
 <div id="scrim" data-action="close-drawer"></div>
 <div id="drawer">
   <div class="dhead">
-    <div class="row1"><span class="pill" id="dState">—</span>
+    <div class="row1"><span id="dState"></span>
       <span class="grow"></span><button class="linkish" data-action="close-drawer">✕ close</button></div>
     <div class="mt-5 mono" id="dId"></div>
     <div class="c-warn" id="dLoadError" role="status"></div>
@@ -1614,6 +1614,9 @@ async function loadView(view){
 
 /* ---------- drawer ---------- */
 function clearDrawerDetails(){
+  // The pill draws a status dot even without text.
+  $("dState").className = "";
+  $("dImpactNotice").style.display = "none";
   for(const key of ["dState","dLoadError","dActions","dMeta","dImpactNotice","dImpact","dLadder","dClosed","dTl"]) $(key).textContent = "";
 }
 async function openDrawer(id){
