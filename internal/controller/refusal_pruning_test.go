@@ -98,6 +98,102 @@ func TestNewRefusalSurvivesAnOlderListing(t *testing.T) {
 	checkRefusals(t, c, key, map[releaseHold]int{{"n1", key}: 1})
 }
 
+// refuseDuringListing returns a hook for a listing during which two refusals
+// arrive: one restarts the count of a key that already had one, the other
+// counts a new key. The listing names neither, and check wants both counts.
+func refuseDuringListing(t *testing.T, c *Controller, group string, counted, added releaseHold) (listing, check func()) {
+	t.Helper()
+	c.failedReleases.add(counted.node, counted.owner)
+	c.failedReleases.add("gone", group)
+	listed := false
+	listing = func() {
+		listed = true
+		c.failedReleases.reset(counted.node, counted.owner)
+		c.failedReleases.add(counted.node, counted.owner)
+		c.failedReleases.add(added.node, added.owner)
+	}
+	check = func() {
+		t.Helper()
+		if !listed {
+			t.Fatal("the pass did not list anything")
+		}
+		checkRefusals(t, c, group, map[releaseHold]int{counted: 1, added: 1})
+	}
+	return listing, check
+}
+
+type listingHoldsPlatform struct {
+	*refusingRecordsPlatform
+	listing func()
+}
+
+func (p *listingHoldsPlatform) UncordonedByHand(context.Context) ([]platform.CordonedNode, error) {
+	p.listing()
+	return nil, nil
+}
+
+func TestNewManualUncordonRefusalSurvivesAnOlderListing(t *testing.T) {
+	p := &listingHoldsPlatform{refusingRecordsPlatform: &refusingRecordsPlatform{}}
+	c, _, _ := recordRefusalController(t, p, 0)
+	const key = droppedHoldsKey
+	var check func()
+	p.listing, check = refuseDuringListing(t, c, key, releaseHold{"node-a", key}, releaseHold{"node-b", key})
+	c.releaseHoldsUncordonedByHand(t.Context())
+	check()
+}
+
+type listingTaintPlatform struct {
+	*refusingTaintPlatform
+	listing func()
+}
+
+func (p *listingTaintPlatform) DegradedTaintedNodes(context.Context) ([]string, error) {
+	p.listing()
+	return nil, nil
+}
+
+func TestNewTaintRemovalRefusalSurvivesAnOlderListing(t *testing.T) {
+	c, _, taints, _, _ := refusingTaintFixture(t, 0)
+	p := &listingTaintPlatform{refusingTaintPlatform: taints}
+	c.platform = p
+	const key = degradedTaintRemovalKey
+	var check func()
+	p.listing, check = refuseDuringListing(t, c, key, releaseHold{"n1", key}, releaseHold{"n2", key})
+	c.reconcileTaintSnapshot(t.Context(), nil)
+	check()
+}
+
+type listingIncidentStore struct {
+	store.Store
+	listing func()
+}
+
+func (s *listingIncidentStore) ListIncidents(context.Context, store.IncidentFilter) ([]*types.Incident, error) {
+	s.listing()
+	return nil, nil
+}
+
+func TestNewSuccessorRefusalSurvivesAnOlderListing(t *testing.T) {
+	st := &listingIncidentStore{}
+	c := New(st, nil, nil, nil, nil, newSuccessorPlatform(), nil, nil, slog.New(slog.DiscardHandler))
+	const key = successorSweepRefusals
+	var check func()
+	st.listing, check = refuseDuringListing(t, c, key, releaseHold{"inc-a", key}, releaseHold{"inc-b", key})
+	c.sweepSuccessors(t.Context())
+	check()
+}
+
+func TestNewInterruptionRefusalSurvivesAnOlderListing(t *testing.T) {
+	c, real, id, _, _ := endedInterruptionFixture(t, func(int) error { return nil })
+	st := &listingIncidentStore{Store: real}
+	c.store = st
+	const key = endedInterruptionRefusals
+	var check func()
+	st.listing, check = refuseDuringListing(t, c, key, releaseHold{"n1", key + id}, releaseHold{"n2", key + "inc-b"})
+	c.pollInterruptions(t.Context())
+	check()
+}
+
 type failedRefusalList struct{ store.Store }
 
 func (*failedRefusalList) ListIncidents(context.Context, store.IncidentFilter) ([]*types.Incident, error) {
