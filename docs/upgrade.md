@@ -216,10 +216,12 @@ Before you upgrade:
   to compare. A script that waits for `True` must allow for `Unknown`, and
   one that matches the reason `External` finds it no longer. The upgrade
   changes the collector's configuration and replaces its Pod once; the
-  collector then serves its delivery counters on port 8888 of its Pod, to
-  the operator alone. If a policy of your own limits what the operator's Pod
-  may connect to, allow port 8888 of the collector's Pods, or the condition
-  stays `Unknown`. If you set
+  collector then serves its delivery counters on port 8888 of its Pod. Its
+  NetworkPolicy admits only the operator there; where the cluster's network
+  plugin does not enforce NetworkPolicy, any Pod that can reach the
+  collector's Pod can read them. If a policy of your own limits what the
+  operator's Pod may connect to, allow port 8888 of the collector's Pods, or
+  the condition stays `Unknown`. If you set
   `--otel-collector-image` on the operator, see
   [Metrics path](install.md#metrics-path-specobservability) for what the
   image must report. A script that matches the line `✓ KubeNeuron is Ready.`
