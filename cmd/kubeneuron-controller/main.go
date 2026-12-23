@@ -449,7 +449,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		go func() {
 			tick := time.NewTicker(time.Hour)
 			defer tick.Stop()
-			runRetention(ctx, ctrl.FirstJanitorPass(), tick.C, leading.Load, pass.run)
+			runRetention(ctx, ctrl.FirstJanitorPass(), tick.C, leading.Load, pass.run, log)
 		}()
 	}
 
@@ -1207,14 +1207,20 @@ func (p *retentionPass) run(ctx context.Context) {
 // The first pass waits for the janitors' first pass. A cordon whose incident is
 // pruned before the janitor saw it resolved looks exactly like one the store
 // never knew, and the janitor keeps those for a human instead of releasing
-// them. A janitor pass that never completes must not stop retention for good,
-// so the first tick starts it as well.
-func runRetention(ctx context.Context, firstJanitorPass <-chan struct{}, tick <-chan time.Time, leading func() bool, prune func(context.Context)) {
-	select {
-	case <-ctx.Done():
-		return
-	case <-firstJanitorPass:
-	case <-tick:
+// them. As long as no janitor pass completes, nothing is pruned, and every
+// tick says so.
+func runRetention(ctx context.Context, firstJanitorPass <-chan struct{}, tick <-chan time.Time, leading func() bool, prune func(context.Context), log *slog.Logger) {
+	for waiting := true; waiting; {
+		select {
+		case <-ctx.Done():
+			return
+		case <-firstJanitorPass:
+			waiting = false
+		case <-tick:
+			if leading() {
+				log.Warn("store retention waits and deletes nothing: since it started leading, the controller could not yet read every node hold, checkpoint request and checkpoint notice with its incident")
+			}
+		}
 	}
 	for {
 		if leading() {

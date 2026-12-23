@@ -631,8 +631,7 @@ func (c *Controller) runJanitors(ctx context.Context) {
 		stampsSeen := c.clearCheckpointStamps(passCtx)
 		stampsSeen = c.finishCheckpointCoordination(passCtx) && stampsSeen
 		// Retention waits for a pass that saw every cordon, taint and
-		// checkpoint stamp; after a pass that could not list them it starts
-		// on its own next tick.
+		// checkpoint stamp. A pass that could not list them does not count.
 		if cordonsSeen && taintsSeen && stampsSeen {
 			c.firstJanitorPassOnce.Do(func() { close(c.firstJanitorPass) })
 		}

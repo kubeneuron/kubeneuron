@@ -18,18 +18,20 @@ import (
 )
 
 // retentionRun drives runRetention with channels the test controls and reports
-// each prune on pruned.
-func retentionRun(t *testing.T, leading bool) (firstPass chan struct{}, tick chan time.Time, pruned chan struct{}) {
+// each prune on pruned. stop ends it, after which logs may be read.
+func retentionRun(t *testing.T, leading bool) (firstPass chan struct{}, tick chan time.Time, pruned chan struct{}, logs *bytes.Buffer, stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	firstPass, tick, pruned = make(chan struct{}), make(chan time.Time), make(chan struct{}, 8)
+	logs = &bytes.Buffer{}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runRetention(ctx, firstPass, tick, func() bool { return leading }, func(context.Context) { pruned <- struct{}{} })
+		runRetention(ctx, firstPass, tick, func() bool { return leading }, func(context.Context) { pruned <- struct{}{} }, slog.New(slog.NewTextHandler(logs, nil)))
 	}()
-	t.Cleanup(func() { cancel(); <-done })
-	return firstPass, tick, pruned
+	stop = func() { cancel(); <-done }
+	t.Cleanup(stop)
+	return firstPass, tick, pruned, logs, stop
 }
 
 func expectPrune(t *testing.T, pruned chan struct{}, want bool, why string) {
@@ -50,26 +52,43 @@ func expectPrune(t *testing.T, pruned chan struct{}, want bool, why string) {
 // incident's cordon the janitor has not yet released would lose the only row
 // that says it may be released.
 func TestRetentionWaitsForTheFirstJanitorPass(t *testing.T) {
-	firstPass, tick, pruned := retentionRun(t, true)
+	firstPass, tick, pruned, logs, stop := retentionRun(t, true)
 	expectPrune(t, pruned, false, "before the janitors' first pass")
 	close(firstPass)
 	expectPrune(t, pruned, true, "after the janitors' first pass")
 	tick <- time.Now()
 	expectPrune(t, pruned, true, "on the next tick")
+	stop()
+	if strings.Contains(logs.String(), "store retention waits") {
+		t.Fatalf("says that it waits although no tick came before the janitors' first pass:\n%s", logs)
+	}
 }
 
-// A janitor pass that never completes must not stop retention for good.
-func TestRetentionStartsOnTheFirstTickWithoutAJanitorPass(t *testing.T) {
-	_, tick, pruned := retentionRun(t, true)
+// No tick stands in for the janitors' first pass. Retention says on each one
+// that it still waits, and prunes as soon as the pass is done.
+func TestRetentionSaysOnEveryTickThatItStillWaits(t *testing.T) {
+	firstPass, tick, pruned, logs, stop := retentionRun(t, true)
 	tick <- time.Now()
-	expectPrune(t, pruned, true, "on the first tick with no janitor pass")
+	tick <- time.Now()
+	expectPrune(t, pruned, false, "on a tick before the janitors' first pass")
+	close(firstPass)
+	expectPrune(t, pruned, true, "after the janitors' first pass")
+	stop()
+	if n := strings.Count(logs.String(), "store retention waits"); n != 2 {
+		t.Fatalf("lines that say it waits = %d, want one for each tick:\n%s", n, logs)
+	}
 }
 
 func TestRetentionPrunesOnlyWhileLeading(t *testing.T) {
-	firstPass, tick, pruned := retentionRun(t, false)
+	firstPass, tick, pruned, logs, stop := retentionRun(t, false)
+	tick <- time.Now()
 	close(firstPass)
 	tick <- time.Now()
 	expectPrune(t, pruned, false, "on a replica that does not lead")
+	stop()
+	if logs.Len() != 0 {
+		t.Fatalf("a replica that does not lead logged:\n%s", logs)
+	}
 }
 
 // A pass prunes with the windows the controller applies, and logs once when
