@@ -880,14 +880,20 @@ accepted it. `kubeneuronctl incidents show <id>` shows
 `notice: sent <time>`, `pending`, `not sent (no notification channel)`, or
 `not sent (the operation was settled first)` where the settlement command ran
 before a channel accepted the notice.
-Without a notification channel, only the audit trail and
-`kubeneuronctl incidents show` record the kept machine. On an incident that
+Without a notification channel, the notice is written to the controller log;
+a controller that restarts, or cannot save the result right after the line,
+writes it again. The audit trail gets a `successor-notice-skipped` entry
+without the notice text, and `kubeneuronctl incidents show` shows the kept
+machine with `notice: not sent (no notification channel)`. On an incident that
 is still open, the command settles a replacement from an earlier attempt, and
 the incident goes on. For a replacement from the current attempt, or one
 without an operation ID, it also resolves the incident.
 
 A `pool_size_not_recorded` notice is sent again in the same way until a
-notification channel has accepted it, also while automation is paused. When the
+notification channel has accepted it, also while automation is paused. Without
+a notification channel it is written to the controller log, and the audit
+trail gets a `successor-notice-skipped` entry; the notice of an earlier
+attempt of the incident then leaves the incident's record. When the
 same incident starts another replacement before that, the notice stays queued
 with its own words and commands and gets one more sentence in front, which says
 that another replacement started and that you should check the pool's size
