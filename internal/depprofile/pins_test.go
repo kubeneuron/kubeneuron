@@ -438,36 +438,123 @@ func TestObservabilityFixtureMatchesLock(t *testing.T) {
 // The images the scripts, the manifests and the examples share are named in
 // one version: an update that misses a copy fails here.
 func TestSharedImagesHaveOneVersion(t *testing.T) {
-	root := repoRoot(t) + string(filepath.Separator)
-	ref := regexp.MustCompile(`\b(busybox|curlimages/curl|postgres):([0-9][A-Za-z0-9._-]*@sha256:[0-9a-f]{64})`)
-	found := map[string]map[string][]string{}
-	for _, dir := range []string{".github", "build", "config", "configs", "deploy", "docs", "examples", "hack", "internal", "test"} {
-		err := filepath.WalkDir(root+dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || !d.Type().IsRegular() {
-				return err
-			}
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			for _, m := range ref.FindAllStringSubmatch(string(b), -1) {
-				if found[m[1]] == nil {
-					found[m[1]] = map[string][]string{}
-				}
-				file := strings.TrimPrefix(path, root)
-				if at := found[m[1]][m[2]]; !slices.Contains(at, file) {
-					found[m[1]][m[2]] = append(at, file)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	found := sharedImageRefs(t, repoRoot(t))
 	for _, name := range []string{"busybox", "curlimages/curl", "postgres"} {
 		if len(found[name]) != 1 {
 			t.Errorf("%s is named in %d versions, want 1: %v", name, len(found[name]), found[name])
 		}
+	}
+}
+
+var (
+	sharedImageRE     = regexp.MustCompile(`\b(busybox|curlimages/curl|postgres):([0-9][A-Za-z0-9._-]*@sha256:[0-9a-f]{64})`)
+	releasedSectionRE = regexp.MustCompile(`(?m)^## \[v?[0-9]`)
+)
+
+// sharedImageMaxBytes keeps built binaries out of the scan. Every text file
+// in the tree is smaller.
+const sharedImageMaxBytes = 4 << 20
+
+// sharedImageRefs finds the shared images named with a digest anywhere under
+// root: image name -> tag and digest -> files. It reads every folder except
+// the ones listed here, so a new folder is covered without a change. A
+// released section of CHANGELOG.md keeps the version it was released with.
+func sharedImageRefs(t *testing.T, root string) map[string]map[string][]string {
+	t.Helper()
+	// Git's own data, dependencies, build output and local state.
+	skipAnywhere := []string{".git", "node_modules", "vendor"}
+	skipAtRoot := []string{".claude", ".idea", ".vscode", "bin", "dist", "site"}
+
+	found := map[string]map[string][]string{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		file, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if slices.Contains(skipAnywhere, d.Name()) || slices.Contains(skipAtRoot, file) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if info.Size() > sharedImageMaxBytes {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if file == "CHANGELOG.md" {
+			if at := releasedSectionRE.FindIndex(b); at != nil {
+				b = b[:at[0]]
+			}
+		}
+		for _, m := range sharedImageRE.FindAllStringSubmatch(string(b), -1) {
+			if found[m[1]] == nil {
+				found[m[1]] = map[string][]string{}
+			}
+			if at := found[m[1]][m[2]]; !slices.Contains(at, file) {
+				found[m[1]][m[2]] = append(at, file)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// A copy counts wherever it is, in a folder nobody listed too. Dependencies,
+// build output, local state, large files and released changelog sections do
+// not count.
+func TestSharedImageRefsCoverTheWholeTree(t *testing.T) {
+	root := t.TempDir()
+	ref := func(tag string) string { return "image: busybox:" + tag + "@sha256:" + strings.Repeat("a", 64) + "\n" }
+	large := strings.Repeat("x", sharedImageMaxBytes) + "\n"
+	for file, content := range map[string]string{
+		"Makefile":                 ref("1.1"),
+		"cmd/tool/main.go":         ref("1.2"),
+		"web/dist/index.html":      ref("1.3"),
+		"new-folder/bin/job.yaml":  ref("1.4"),
+		"CHANGELOG.md":             "## [Unreleased]\n" + ref("1.5") + "## [v1.0.0] - 2026-01-01\n" + ref("9.1"),
+		".git/config":              ref("9.2"),
+		"web/node_modules/a/b.yml": ref("9.3"),
+		"vendor/a/b.go":            ref("9.4"),
+		"bin/tool":                 ref("9.5"),
+		"dist/install.yaml":        ref("9.6"),
+		"site/index.html":          ref("9.7"),
+		".claude/copy/job.yaml":    ref("9.8"),
+		".idea/job.xml":            ref("9.9"),
+		".vscode/tasks.json":       ref("9.10"),
+		"cmd/tool/tool":            large + ref("9.11"),
+	} {
+		path := filepath.Join(root, file)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	for version, files := range sharedImageRefs(t, root)["busybox"] {
+		tag, _, _ := strings.Cut(version, "@")
+		got = append(got, tag+" "+strings.Join(files, ","))
+	}
+	sort.Strings(got)
+	want := []string{"1.1 Makefile", "1.2 cmd/tool/main.go", "1.3 web/dist/index.html", "1.4 new-folder/bin/job.yaml", "1.5 CHANGELOG.md"}
+	if !slices.Equal(got, want) {
+		t.Errorf("found %q, want %q", got, want)
 	}
 }
