@@ -58,8 +58,10 @@ type successorPlatform struct {
 	successorAllocatable int64
 	successorWorkload    bool
 	releaseErr           error
-	replaceErr           error
-	replaceAttempts      int
+	// releaseFinds: the release is the first to see the new machine.
+	releaseFinds    bool
+	replaceErr      error
+	replaceAttempts int
 	// oldGPUs is what the replaced node advertises; dropAfterPlan sets it to
 	// 0 once the operation is planned. prepareErrs / nodeErrs: transient
 	// failures of the next requested-phase polls and successor node reads.
@@ -219,6 +221,9 @@ func (p *successorPlatform) ReleaseSuccessor(_ context.Context, s cloud.Successo
 	defer p.mu.Unlock()
 	if p.releaseErr != nil {
 		return p.releaseErr
+	}
+	if p.releaseFinds && s.Phase != cloud.SuccessorCreated {
+		return firstSeen(s)
 	}
 	p.released = append(p.released, s)
 	return nil
@@ -729,7 +734,7 @@ func TestAddFirstQuotaRefusalNamesTheQuota(t *testing.T) {
 }
 
 // Where the ladder ends after the cloud refused the successor and nothing
-// ran, the handover says first that the node is as it was, then what the
+// ran, the handover says first that no step acted on the node, then what the
 // cloud refused and what to do, and ends with the command. The cause stays in
 // the audit, and the notification carries only the handover.
 func TestAddFirstRefusalHandsOverAnUnchangedNode(t *testing.T) {
@@ -757,7 +762,7 @@ func TestAddFirstRefusalHandsOverAnUnchangedNode(t *testing.T) {
 			id := openOn(t, c, "n1")
 			inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State.Halted() })
 			entries := trail(t, st, id)
-			want := fmt.Sprintf("Nothing was changed: node n1 still runs and is not cordoned, and KubeNeuron withdrew its request for a new node in pool %s. %s "+
+			want := fmt.Sprintf("No step of this incident cordoned, drained or otherwise changed node n1. KubeNeuron withdrew its request for a new node in pool %s. %s "+
 				"KubeNeuron does not try again for this incident. %s After this incident is closed, a later signal for the node opens a new incident and a new attempt under its policy. "+
 				"An Automatic policy starts that attempt no sooner than its nodeCooldown after this one. To close this incident, run: kubeneuronctl resolve %s",
 				inc.Successor.Pool, tc.refused, tc.check, id)
@@ -781,6 +786,87 @@ func TestAddFirstRefusalHandsOverAnUnchangedNode(t *testing.T) {
 			}
 			if !notified {
 				t.Errorf("no notification carries the handover %q: %+v", want, notifier.events)
+			}
+		})
+	}
+}
+
+// After a refusal the handover tells of a machine that appeared all the same,
+// and of the size GKE keeps on record, only where each applies.
+func TestAddFirstRefusalTellsOfTheMachineAndTheRecordedSize(t *testing.T) {
+	const machine = " A machine appeared in the pool after the request. KubeNeuron asked the cloud to delete it, if it was not already deleted; the cloud may have billed it."
+	for _, appeared := range []bool{false, true} {
+		for _, sized := range []bool{false, true} {
+			t.Run(fmt.Sprintf("appeared=%t,sized=%t", appeared, sized), func(t *testing.T) {
+				p := newSizedPlatform()
+				p.capacity = &capacityreason.Failure{Reason: capacityreason.Unavailable, Cause: errors.New("stockout")}
+				p.releaseFinds = appeared
+				var c *Controller
+				var st *sqlite.Store
+				if sized {
+					c, st, _ = sizedFixture(t, p, "")
+				} else {
+					c, st, _ = successorFixture(t, recoverymode.Automatic, p.successorPlatform, "")
+				}
+				id := openOn(t, c, "n1")
+				inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State.Halted() })
+				entries := trail(t, st, id)
+				if s := inc.Successor; s == nil || s.Outcome != types.SuccessorCapacityDenied || (s.PoolSize != nil) != sized || (s.Phase == cloud.SuccessorCreated) != appeared {
+					t.Fatalf("successor = %+v%s", s, dump(entries))
+				}
+				want := "No step of this incident cordoned, drained or otherwise changed node n1. KubeNeuron withdrew its request for a new node in pool train."
+				if appeared {
+					want += machine
+				}
+				if sized {
+					want += " The refused request can leave the size GKE has on record for the node pool above the pool's size. What KubeNeuron does about it is in the pool size line of kubeneuronctl incidents show " + id + "; the line is not shown when the check found the size already right."
+				}
+				want += " " + capacityreason.Unavailable.Guidance() + " KubeNeuron does not try again for this incident."
+				var got string
+				for _, e := range entries {
+					if e.Action == "quarantine" {
+						got = e.Result
+					}
+				}
+				if inc.State != types.StateNeedsHuman || !strings.HasPrefix(got, want) {
+					t.Fatalf("handover %q, want it to start with %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+// The handover of a refused successor speaks for the whole incident, so it is
+// given only when the trail shows that no action ran.
+func TestAddFirstRefusalSpeaksOfTheNodeOnlyWithACleanTrail(t *testing.T) {
+	ctx := t.Context()
+	plain := handover{What: "The ladder ended.", Check: "Then run", Command: "plain"}
+	refused := failure{denied: &deniedSuccessor{pool: "train", why: "No capacity."}}
+	for name, tc := range map[string]struct {
+		ran, unread, own bool
+	}{
+		"nothing ran":     {own: true},
+		"a cordon ran":    {ran: true},
+		"an unread trail": {unread: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, st, _ := successorFixture(t, recoverymode.Automatic, newSuccessorPlatform(), "")
+			inc := mustIncident(t, st, openOn(t, c, "n1"))
+			if tc.ran {
+				if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), Actor: "controller", Action: "cordon", Result: auditStepOutcomePrefix + auditExecutingPrefix + "platform.cordon"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.unread {
+				c.store = successorLogAuditFailure{st}
+			}
+			h := c.ladderEnd(ctx, inc, refused, plain)
+			if tc.own {
+				if !strings.HasPrefix(h.What, "No step of this incident cordoned, drained or otherwise changed node n1.") || h.Command != resolveCommand(inc.ID) {
+					t.Fatalf("handover = %+v", h)
+				}
+			} else if h.What != plain.What || h.Command != plain.Command {
+				t.Fatalf("handover = %+v, want %+v", h, plain)
 			}
 		})
 	}

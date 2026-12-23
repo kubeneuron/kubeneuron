@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # An add-first replacement whose new node the GKE pool refused for GPU quota
-# (quota-refused.sh): the request was withdrawn once, the node is as it was,
-# and the incident, its notification and incidents show say what the cloud
+# (quota-refused.sh): the request was withdrawn once, no step acted on the
+# node, and the incident, its notification and incidents show say what the cloud
 # refused. The request had raised the size GKE has on record, and KubeNeuron had
 # GKE set it back to the pool's own size with one write. The incident route leaves the handover's cause out; the
 # diagnostics route (.diagnostics) has it. Where a check does not hold, the
@@ -10,7 +10,8 @@
 | .detail.incident as $inc
 | .detail.audit as $audit
 | "none, the cloud refused a new node in pool gpu (capacity-denied, operation \($inc.successor.operation))" as $successor
-| ("Nothing was changed: node \($inc.target.node) still runs and is not cordoned, and KubeNeuron withdrew its request for a new node in pool gpu."
+| ("No step of this incident cordoned, drained or otherwise changed node \($inc.target.node). KubeNeuron withdrew its request for a new node in pool gpu."
+  + " The refused request can leave the size GKE has on record for the node pool above the pool's size. What KubeNeuron does about it is in the pool size line of kubeneuronctl incidents show \($inc.id); the line is not shown when the check found the size already right."
   + " The cloud refused the new node: quota PREEMPTIBLE_NVIDIA_T4_GPUS in region us-central1 is used up."
   + " KubeNeuron does not try again for this incident."
   + " Check whether the node needs repair meanwhile, and request an increase of this quota from the cloud provider."

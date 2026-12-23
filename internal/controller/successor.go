@@ -23,6 +23,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/shell"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -756,7 +757,12 @@ func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, 
 		if inc.Successor.Outcome != types.SuccessorCapacityDenied {
 			return stepErr
 		}
-		return deniedSuccessor{pool: inc.Successor.Pool, why: why, quota: capacityreason.QuotaOf(err), err: stepErr}
+		return deniedSuccessor{
+			pool: inc.Successor.Pool, why: why, quota: capacityreason.QuotaOf(err), err: stepErr,
+			// releaseSuccessor ends the operation as released in this phase only.
+			released:   inc.Successor.Phase == cloud.SuccessorCreated,
+			sizeRecord: inc.Successor.PoolSize != nil,
+		}
 	case errors.Is(err, cloud.ErrNeedsOperator):
 		if serr := c.handOverSuccessor(ctx, inc, err); serr != nil {
 			return serr
@@ -1592,19 +1598,30 @@ func (c *Controller) keepSweptSuccessor(ctx context.Context, inc *types.Incident
 // run. The ladder goes on as after any failed step; where it ends, the
 // handover says what the cloud refused (deniedSuccessorHandover). why is the
 // operator's next action, and quota the quota the cloud named, or nil.
+// released says that a machine appeared after the request and KubeNeuron asked
+// the cloud to delete it; sizeRecord, that the replacement keeps a record of
+// setting the size the cloud has for the pool.
 type deniedSuccessor struct {
-	pool, why string
-	quota     *capacityreason.NamedQuota
-	err       error
+	pool, why            string
+	quota                *capacityreason.NamedQuota
+	released, sizeRecord bool
+	err                  error
 }
 
 func (e deniedSuccessor) Error() string { return e.err.Error() }
 func (e deniedSuccessor) Unwrap() error { return e.err }
 
 // deniedSuccessorHandover hands inc over once the cloud refused its
-// successor and no action of the incident ran, so the node is as it was.
+// successor and no step of the incident acted on the node. It says nothing of
+// the node's state: only what KubeNeuron did and asked for.
 func deniedSuccessorHandover(inc *types.Incident, d deniedSuccessor) handover {
-	what := fmt.Sprintf("Nothing was changed: node %s still runs and is not cordoned, and KubeNeuron withdrew its request for a new node in pool %s.", inc.Target.Node, d.pool)
+	what := fmt.Sprintf("No step of this incident cordoned, drained or otherwise changed node %s. KubeNeuron withdrew its request for a new node in pool %s.", inc.Target.Node, d.pool)
+	if d.released {
+		what += " A machine appeared in the pool after the request. KubeNeuron asked the cloud to delete it, if it was not already deleted; the cloud may have billed it."
+	}
+	if d.sizeRecord {
+		what += fmt.Sprintf(" The refused request can leave the size GKE has on record for the node pool above the pool's size. What KubeNeuron does about it is in the pool size line of kubeneuronctl incidents show %s; the line is not shown when the check found the size already right.", shell.Quote(inc.ID))
+	}
 	check := "KubeNeuron does not try again for this incident. Check whether the node needs repair meanwhile"
 	if d.quota != nil {
 		what += " The cloud refused the new node: " + d.quota.UsedUp() + "."

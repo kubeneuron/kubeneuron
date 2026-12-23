@@ -865,15 +865,19 @@ A node with no accelerators on record is held as unavailable before anything
 is requested.
 
 **No capacity.** If the pool has no capacity or quota for one more node,
-KubeNeuron withdraws its request, and the old node is not cordoned or
-drained. When KubeNeuron can confirm that what it requested was removed,
-the operation ends as `capacity-denied`. The incident's reason says what
-the cloud refused; on GKE it names the quota and region that Compute Engine
-named. The ladder then goes on as after any failed step. Where it ends, if
-no step of the incident had acted on the node, the handover says that
-nothing was changed and what the cloud refused. When KubeNeuron cannot
-confirm that what it requested was removed, the replacement needs an
-operator, as described next.
+KubeNeuron withdraws its request, and this step does not cordon or drain the
+old node. When KubeNeuron can confirm that what it requested was removed, the
+operation ends as `capacity-denied`. The incident's reason says what the cloud
+refused; on GKE it names the quota and region that Compute Engine named. The
+ladder then goes on as after any failed step. Where it ends, if no step of the
+incident had acted on the node, the handover says that no step of the incident
+changed the node, that KubeNeuron withdrew its request, and what the cloud
+refused. If a machine appeared after the request, it says that KubeNeuron asked
+the cloud to delete it and that the cloud may have billed it. On GKE it can add
+that the refused request can leave the size GKE has on record for the node pool
+above the pool's size, and it points to the `pool size` line of `kubeneuronctl
+incidents show`. When KubeNeuron cannot confirm that what it requested was
+removed, the replacement needs an operator, as described next.
 
 **Needs an operator** (`successor-needs-operator`). KubeNeuron stops changing
 the pool and records why when:

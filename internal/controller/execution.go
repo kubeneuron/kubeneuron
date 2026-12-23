@@ -1504,7 +1504,8 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 
 // ladderEnd is h, the handover where the ladder ends, unless the cloud
 // refused the failed step's successor and no action of the incident ran:
-// then it is the handover that says the node is as it was, with h's audit.
+// then it is the handover that says no step of the incident acted on the
+// node, with h's audit.
 // While a removal of the node's machine is past its plan and not settled,
 // it gives the settlement command: a plain resolve would leave the removal
 // open and the node's repair claimed.
