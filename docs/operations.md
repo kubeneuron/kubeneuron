@@ -2432,11 +2432,16 @@ controller asks no workload any more. A step that already waits for a
 checkpoint keeps its request and its deadline: the workload can still answer,
 and the step goes on at the answer or at the deadline, as before. The
 controller removes that request when its incident is resolved, expired or
-superseded, when the incident goes to a person, or after the deadline. An
-incident about a cloud interruption keeps its request until the deadline the
-cloud provider gave, unless it is resolved. Every other request of the
-installation is removed and every advisory notice is withdrawn in the
-controller's next pass; a Pod that refuses the write is tried again.
+superseded, when the incident goes to a person, or after the deadline. A
+request that no step waits for stays too while its deadline has not passed
+and its incident is open and not with a person; the controller removes it
+after the deadline, if it still has the right to patch Pods then (see below).
+An incident about a cloud interruption keeps its request until the deadline
+that the controller gave the workloads for that interruption, unless it is
+resolved. From its next pass the
+controller removes every other request of the installation and withdraws
+every advisory notice that still stands; a Pod that refuses the write is
+tried again in later passes.
 
 The controller needs `patch` on Pods for this, so the operator does not
 remove the controller's ServiceAccount from the
@@ -2454,8 +2459,10 @@ operator writes a `Warning` Event with the reason
 `CheckpointCleanupPending` on the KubeNeuron resource. The condition message
 has the command that lists the Pods that carry a request or a notice and the
 command that removes both from a Pod; what a Pod in that list carries can
-belong to another installation. The condition goes once the controller
-reports later. Read the condition with:
+belong to another installation, so make the checks under
+[Upgrading from v1.0.0-rc.2](upgrade.md#upgrading-from-v100-rc2) before you
+run it. The condition goes once the controller reports later. Read the
+condition with:
 
 ```sh
 kubectl get kubeneuron <name> -o jsonpath='{.status.conditions[?(@.type=="CheckpointCleanupPending")]}'

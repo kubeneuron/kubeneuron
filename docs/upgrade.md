@@ -1230,18 +1230,26 @@ and wrote no installation mark. After the upgrade the controller clears a
 request or notice without a mark through its incident, when the workflow
 store still knows that incident. One whose incident the store no longer
 knows stays: the request, also after its deadline has passed (the shipped
-examples ignore it from then), and the notice standing, without an end. A notice from
+examples ignore it from then); a notice that was not withdrawn stays standing,
+without an end, and a withdrawn one stays withdrawn. A notice from
 before the upgrade gets its mark only when its next round is written. This
 lists the Pods that carry a request or a notice, with the incident each
-names:
+names. A notice line ends with the time of the notice and, when the Pod has
+one, the time of a withdrawal. The notice is withdrawn when the withdrawal is
+not before the time of the notice; an earlier withdrawal belongs to an
+earlier round, and the notice stands:
 
 ```sh
-kubectl get pods -A -o jsonpath='{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-incident)]}{.metadata.namespace} {.metadata.name} request {.metadata.annotations.kubeneuron\.io/checkpoint-incident}{"\n"}{end}{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-advisory-incident)]}{.metadata.namespace} {.metadata.name} notice {.metadata.annotations.kubeneuron\.io/checkpoint-advisory-incident} {.metadata.annotations.kubeneuron\.io/checkpoint-advisory-withdrawn-at}{"\n"}{end}'
+kubectl get pods -A -o jsonpath='{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-incident)]}{.metadata.namespace} {.metadata.name} request {.metadata.annotations.kubeneuron\.io/checkpoint-incident}{"\n"}{end}{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-advisory-incident)]}{.metadata.namespace} {.metadata.name} notice {.metadata.annotations.kubeneuron\.io/checkpoint-advisory-incident} {.metadata.annotations.kubeneuron\.io/checkpoint-advisory-at} {.metadata.annotations.kubeneuron\.io/checkpoint-advisory-withdrawn-at}{"\n"}{end}'
 ```
 
-Check each incident with `kubeneuronctl incidents show <incident>`. Where no
-installation in the cluster has it, this removes the request and the notice
-from the Pod:
+The command below removes both the request and the notice from a Pod, and a
+Pod can carry a request of one incident and a notice of another. Before you
+run it, read the Pod's request and notice as they are then and check every
+incident they name with every KubeNeuron installation in the cluster:
+`kubeneuronctl incidents show <incident>`. Run it only if none of the
+installations has any of these incidents. If you cannot identify a record or
+cannot make every check, leave both:
 
 ```sh
 kubectl annotate pod -n <namespace> <pod> kubeneuron.io/checkpoint-requested-at- kubeneuron.io/checkpoint-deadline-at- kubeneuron.io/checkpoint-incident- kubeneuron.io/checkpoint-reason- kubeneuron.io/checkpoint-next-action- kubeneuron.io/checkpoint-installation- kubeneuron.io/checkpoint-advisory- kubeneuron.io/checkpoint-advisory-at- kubeneuron.io/checkpoint-advisory-incident- kubeneuron.io/checkpoint-advisory-round- kubeneuron.io/checkpoint-advisory-reason- kubeneuron.io/checkpoint-advisory-next-action- kubeneuron.io/checkpoint-advisory-installation- kubeneuron.io/checkpoint-advisory-withdrawn-at-
