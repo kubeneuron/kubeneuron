@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -20,25 +21,28 @@ import (
 )
 
 // stampListPage is the page size of the cluster-wide read behind
-// ListCheckpointRequests. No server-side selector matches an annotation, so
+// ListCheckpointStamps. No server-side selector matches an annotation, so
 // the filter is here, and only what it keeps is held from one page to the next.
 const stampListPage = 500
 
-// ListCheckpointRequests implements platform.WorkloadCheckpointer.
-func (p *Platform) ListCheckpointRequests(ctx context.Context) ([]platform.StampedWorkload, error) {
+// ListCheckpointStamps implements platform.WorkloadCheckpointer.
+func (p *Platform) ListCheckpointStamps(ctx context.Context) ([]platform.StampedWorkload, error) {
 	var stamped []platform.StampedWorkload
 	opts := metav1.ListOptions{Limit: stampListPage}
 	for {
 		list, err := p.client.CoreV1().Pods(metav1.NamespaceAll).List(ctx, opts)
 		if err != nil {
-			return nil, fmt.Errorf("checkpoint: listing the pods that carry a request: %w", err)
+			return nil, fmt.Errorf("checkpoint: listing the pods that carry a request or a notice: %w", err)
 		}
 		for i := range list.Items {
 			pod := &list.Items[i]
-			if incident := stampedIncident(pod); incident != "" {
-				stamped = append(stamped, platform.StampedWorkload{
-					Namespace: pod.Namespace, Name: pod.Name, UID: string(pod.UID), IncidentID: incident,
-				})
+			s := platform.StampedWorkload{Namespace: pod.Namespace, Name: pod.Name, UID: string(pod.UID)}
+			if s.IncidentID = stampedIncident(pod); s.IncidentID != "" {
+				stamped = append(stamped, s)
+			}
+			if adv, ok := standingAdvisory(pod); ok {
+				s.IncidentID, s.Round = adv.IncidentID, adv.Round
+				stamped = append(stamped, s)
 			}
 		}
 		if opts.Continue = list.Continue; opts.Continue == "" {
@@ -54,21 +58,67 @@ func (p *Platform) ListCheckpointRequests(ctx context.Context) ([]platform.Stamp
 // that tests the identity of the object and the value of every key it removes,
 // so a request that a newer incident stamped after the read is never removed.
 func (p *Platform) ClearCheckpointRequest(ctx context.Context, s platform.StampedWorkload) (bool, error) {
-	if s.Namespace == "" || s.Name == "" || s.UID == "" || s.IncidentID == "" {
-		return false, fmt.Errorf("%w: the request to remove names no workload, UID or incident", platform.ErrCheckpointScope)
+	if s.Round != 0 {
+		return false, fmt.Errorf("%w: a notice is withdrawn, not removed", platform.ErrCheckpointScope)
 	}
-	pod, err := p.client.CoreV1().Pods(s.Namespace).Get(ctx, s.Name, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("checkpoint: reading %s/%s: %w", s.Namespace, s.Name, err)
+	pod, err := p.stampedPod(ctx, s)
+	if err != nil || pod == nil || stampedIncident(pod) != s.IncidentID {
+		return false, err
 	}
-	if string(pod.UID) != s.UID || stampedIncident(pod) != s.IncidentID {
+	return p.patchStampedPod(ctx, s, "removing the request from", checkpointClearPatch(pod))
+}
+
+// WithdrawStampedAdvisory implements platform.WorkloadCheckpointer.
+//
+// The write tests the identity of the object, the incident and round as they
+// were read, and the withdrawal key it sets, so a newer notice is never
+// withdrawn. The node is not tested: the UID already names one object, and a
+// notice stays on it whatever happened to its node.
+func (p *Platform) WithdrawStampedAdvisory(ctx context.Context, s platform.StampedWorkload, at time.Time) (bool, error) {
+	if s.Round <= 0 || at.IsZero() {
+		return false, fmt.Errorf("%w: the notice to withdraw names no round or time", platform.ErrCheckpointScope)
+	}
+	pod, err := p.stampedPod(ctx, s)
+	if err != nil || pod == nil {
+		return false, err
+	}
+	adv, ok := standingAdvisory(pod)
+	if !ok || adv.IncidentID != s.IncidentID || adv.Round != s.Round {
 		return false, nil
 	}
+	ops := []map[string]any{{"op": "test", "path": "/metadata/uid", "value": string(pod.UID)}}
+	for _, key := range []string{checkpoint.AnnotationAdvisoryIncident, checkpoint.AnnotationAdvisoryRound} {
+		ops = append(ops, annotationTestOp(key, pod.Annotations[key], true))
+	}
+	key := checkpoint.AnnotationAdvisoryWithdrawnAt
+	old, present := pod.Annotations[key]
+	ops = append(ops, annotationTestOp(key, old, present),
+		setAnnotationOp(key, checkpoint.WithdrawalAnnotations(withdrawalTime(adv, at))[key]))
+	return p.patchStampedPod(ctx, s, "withdrawing the notice on", ops)
+}
 
-	patch, err := json.Marshal(checkpointClearPatch(pod))
+// stampedPod reads the exact object s names. It is nil without an error when
+// that object is gone or was replaced.
+func (p *Platform) stampedPod(ctx context.Context, s platform.StampedWorkload) (*corev1.Pod, error) {
+	if s.Namespace == "" || s.Name == "" || s.UID == "" || s.IncidentID == "" {
+		return nil, fmt.Errorf("%w: the stamp names no workload, UID or incident", platform.ErrCheckpointScope)
+	}
+	pod, err := p.client.CoreV1().Pods(s.Namespace).Get(ctx, s.Name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("checkpoint: reading %s/%s: %w", s.Namespace, s.Name, err)
+	case string(pod.UID) != s.UID:
+		return nil, nil
+	}
+	return pod, nil
+}
+
+// patchStampedPod sends ops to the object s names. It reports false without
+// an error when the object is gone by then.
+func (p *Platform) patchStampedPod(ctx context.Context, s platform.StampedWorkload, what string, ops []map[string]any) (bool, error) {
+	patch, err := json.Marshal(ops)
 	if err != nil {
 		return false, err
 	}
@@ -79,7 +129,7 @@ func (p *Platform) ClearCheckpointRequest(ctx context.Context, s platform.Stampe
 		case apierrors.IsInvalid(err), apierrors.IsConflict(err):
 			return false, fmt.Errorf("%w: %s/%s: %v", platform.ErrCheckpointConflict, s.Namespace, s.Name, err)
 		}
-		return false, fmt.Errorf("checkpoint: removing the request from %s/%s: %w", s.Namespace, s.Name, err)
+		return false, fmt.Errorf("checkpoint: %s %s/%s: %w", what, s.Namespace, s.Name, err)
 	}
 	return true, nil
 }
@@ -89,6 +139,22 @@ func (p *Platform) ClearCheckpointRequest(ctx context.Context, s platform.Stampe
 // no request to honor, but its keys are still there to remove.
 func stampedIncident(pod *corev1.Pod) string {
 	return strings.TrimSpace(pod.Annotations[checkpoint.AnnotationIncident])
+}
+
+// standingAdvisory is the advisory in force on pod, if there is one.
+func standingAdvisory(pod *corev1.Pod) (checkpoint.Advisory, bool) {
+	adv, ok := checkpoint.ParseAdvisory(pod.Annotations)
+	return adv, ok && !checkpoint.IsAdvisoryWithdrawn(pod.Annotations)
+}
+
+// withdrawalTime is at, or the time of the advisory itself when at is before
+// it: a withdrawal older than its notice does not count, and the notice may
+// come from a controller whose clock was ahead of this one's.
+func withdrawalTime(adv checkpoint.Advisory, at time.Time) time.Time {
+	if at.Before(adv.AdvisedAt) {
+		return adv.AdvisedAt
+	}
+	return at
 }
 
 // checkpointClearPatch removes the request keys that pod carries. All tests

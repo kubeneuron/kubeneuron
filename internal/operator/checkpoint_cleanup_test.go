@@ -242,15 +242,16 @@ func TestCheckpointRightGoesAtTheLimitWithoutAReport(t *testing.T) {
 	rig.reconcile()
 	rig.assertBound(false)
 	left := rig.assertCondition(checkpointCleanupNotReported)
-	for _, key := range checkpoint.RequestAnnotations {
+	for _, key := range slices.Concat(checkpoint.RequestAnnotations, checkpoint.AdvisoryAnnotations) {
 		if !strings.Contains(left.Message, " "+key+"-") {
 			t.Errorf("the command does not remove %s: %s", key, left.Message)
 		}
 	}
 	rig.reconcile()
 	rig.assertBound(false)
-	if events := rig.cleanupEvents(); len(events) != 1 || !strings.HasPrefix(events[0], corev1.EventTypeWarning) {
-		t.Fatalf("events = %q, want one warning", events)
+	if events := rig.cleanupEvents(); len(events) != 1 || !strings.HasPrefix(events[0], corev1.EventTypeWarning) ||
+		!strings.Contains(events[0], "has the commands") {
+		t.Fatalf("events = %q, want one warning that names the condition", events)
 	}
 
 	// The controller is back, and either found nothing or someone ran the
@@ -594,10 +595,11 @@ func TestCheckpointCleanupDoesNotRestartTheController(t *testing.T) {
 	}
 }
 
-// The printed command lists the Pods that carry a request, and only those.
+// The printed command lists the Pods that carry a request or a notice, and only
+// those.
 func TestCheckpointCleanupMessageListsThePods(t *testing.T) {
 	message := checkpointCleanupNotReportedMessage(time.Now())
-	if !strings.Contains(message, "-o jsonpath='"+checkpointRequestTemplate+"'") {
+	if !strings.Contains(message, "-o jsonpath='"+checkpointStampTemplate+"'") {
 		t.Fatalf("message = %q", message)
 	}
 	pod := func(name string, annotations map[string]any) any {
@@ -611,43 +613,49 @@ func TestCheckpointCleanupMessageListsThePods(t *testing.T) {
 		pod("plain", nil),
 		pod("other", map[string]any{"example.com/owner": "a"}),
 		pod("train", map[string]any{checkpoint.AnnotationIncident: "inc-1", "example.com/owner": "a"}),
-		pod("eval", map[string]any{checkpoint.AnnotationIncident: "inc-2"}),
+		pod("eval", map[string]any{checkpoint.AnnotationIncident: "inc-2", checkpoint.AnnotationAdvisoryIncident: "inc-3"}),
+		pod("told", map[string]any{checkpoint.AnnotationAdvisoryIncident: "inc-4", checkpoint.AnnotationAdvisoryWithdrawnAt: "2026-09-29T10:00:00Z"}),
 	}}
 	// kubectl allows missing keys by default.
 	parser := jsonpath.New("pods").AllowMissingKeys(true)
-	if err := parser.Parse(checkpointRequestTemplate); err != nil {
+	if err := parser.Parse(checkpointStampTemplate); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
 	if err := parser.Execute(&out, list); err != nil {
 		t.Fatal(err)
 	}
-	if want := "ml train inc-1\nml eval inc-2\n"; out.String() != want {
+	if want := "ml train request inc-1\nml eval request inc-2\nml eval notice inc-3 \nml told notice inc-4 2026-09-29T10:00:00Z\n"; out.String() != want {
 		t.Fatalf("listed %q, want %q", out.String(), want)
 	}
 }
 
-// The Event holds the whole text: the commands are at its end.
-func TestCheckpointCleanupMessageFitsAnEvent(t *testing.T) {
-	message := checkpointCleanupNotReportedMessage(time.Now())
+// The commands have no room in an Event, so it names the condition that has
+// them, and an Event holds that whole text.
+func TestCheckpointCleanupEventPointsToTheCondition(t *testing.T) {
+	message := checkpointCleanupNotReportedEvent(time.Now())
 	if eventNote(message) != message {
 		t.Fatalf("the message has %d bytes, an Event takes %d", len(message), maxEventNote)
 	}
+	if !strings.Contains(message, checkpointCleanupCondition) || strings.Contains(message, "kubectl") {
+		t.Fatalf("message = %q", message)
+	}
 }
 
-// The uninstall removes the requests that no controller is left to remove. It
-// is a shell script with its own copy of the keys, so the copy is compared.
-func TestUninstallKnowsTheCheckpointRequestKeys(t *testing.T) {
+// The uninstall removes the requests and notices that no controller is left to
+// follow up. It is a shell script with its own copy of the keys, so the copy is compared.
+func TestUninstallKnowsTheCheckpointKeys(t *testing.T) {
 	script, err := os.ReadFile("../../deploy/install.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, list, found := strings.Cut(string(script), "\ncheckpoint_request_keys=(")
+	_, list, found := strings.Cut(string(script), "\ncheckpoint_keys=(")
 	list, _, closed := strings.Cut(list, ")")
 	if !found || !closed {
-		t.Fatal("deploy/install.sh has no checkpoint_request_keys list")
+		t.Fatal("deploy/install.sh has no checkpoint_keys list")
 	}
-	if got := strings.Fields(list); !slices.Equal(got, checkpoint.RequestAnnotations) {
-		t.Errorf("deploy/install.sh removes %q, the controller %q", got, checkpoint.RequestAnnotations)
+	want := slices.Concat(checkpoint.RequestAnnotations, checkpoint.AdvisoryAnnotations)
+	if got := strings.Fields(list); !slices.Equal(got, want) {
+		t.Errorf("deploy/install.sh removes %q, the controller writes %q", got, want)
 	}
 }

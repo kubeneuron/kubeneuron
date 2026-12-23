@@ -5,6 +5,7 @@ package operator
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,10 +21,11 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
 )
 
-// When spec.safety.checkpointCoordination is switched off, requests of open
-// incidents can still be on Pods, and only the right that the switch takes
-// away can remove them. So the binding to the checkpoint role stays until the
-// controller reports that it removed them, or until a time limit.
+// When spec.safety.checkpointCoordination is switched off, requests and
+// standing notices of open incidents can still be on Pods, and only the right
+// that the switch takes away can remove the ones and withdraw the others. So
+// the binding to the checkpoint role stays until the controller reports that
+// it did, or until a time limit.
 //
 // The condition CheckpointCleanupPending is the record of that: while it is
 // InProgress the binding stays, and its transition time is the start of the
@@ -76,7 +78,7 @@ func checkpointCleanupToken(installation *kubeneuronv1alpha1.KubeNeuron) string 
 }
 
 // setCheckpointCleanupRequest tells the controller, on its inventory summary,
-// whether to remove the requests.
+// whether to remove the requests and withdraw the notices.
 func setCheckpointCleanupRequest(installation *kubeneuronv1alpha1.KubeNeuron, summary *corev1.ConfigMap) {
 	token := checkpointCleanupToken(installation)
 	if token == "" {
@@ -160,7 +162,7 @@ func (r *KubeNeuronReconciler) setCheckpointCleanup(ctx context.Context, install
 		return fmt.Errorf("set condition %s: %w", checkpointCleanupCondition, err)
 	}
 	if wanted.Reason == checkpointCleanupNotReported && current.Reason != wanted.Reason {
-		r.event(installation, corev1.EventTypeWarning, checkpointCleanupCondition, wanted.Message)
+		r.event(installation, corev1.EventTypeWarning, checkpointCleanupCondition, checkpointCleanupNotReportedEvent(wanted.LastTransitionTime.Time))
 	}
 	return nil
 }
@@ -216,23 +218,37 @@ func (r *KubeNeuronReconciler) unbindCheckpointRole(ctx context.Context, install
 }
 
 func checkpointCleanupRunningMessage(start time.Time) string {
-	return fmt.Sprintf("Checkpoint coordination is off. The controller removes the checkpoint requests of this installation from Pods. "+
-		"It keeps the right to patch Pods until it reports that none is left, but not longer than until %s.",
+	return fmt.Sprintf("Checkpoint coordination is off. The controller removes the checkpoint requests of this installation from Pods and withdraws its advisory notices. "+
+		"It keeps the right to patch Pods until it reports that both are done, but not longer than until %s.",
 		start.Add(checkpointCleanupLimit).UTC().Format(time.RFC3339))
 }
 
-// checkpointRequestTemplate prints the Pods that carry a request, and the
-// incident each request names.
-const checkpointRequestTemplate = `{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-incident)]}` +
-	`{.metadata.namespace} {.metadata.name} {.metadata.annotations.kubeneuron\.io/checkpoint-incident}{"\n"}{end}`
+// checkpointStampTemplate prints the Pods that carry a request or a notice,
+// the incident each names and, for a notice, when it was withdrawn.
+const checkpointStampTemplate = `{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-incident)]}` +
+	`{.metadata.namespace} {.metadata.name} request {.metadata.annotations.kubeneuron\.io/checkpoint-incident}{"\n"}{end}` +
+	`{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-advisory-incident)]}` +
+	`{.metadata.namespace} {.metadata.name} notice {.metadata.annotations.kubeneuron\.io/checkpoint-advisory-incident}` +
+	` {.metadata.annotations.kubeneuron\.io/checkpoint-advisory-withdrawn-at}{"\n"}{end}`
+
+func checkpointCleanupOverdue(start time.Time) string {
+	return fmt.Sprintf("Checkpoint coordination is off, and the controller no longer has the right to patch Pods. "+
+		"It did not report by %s that it removed every checkpoint request and withdrew every advisory notice, so Pods can still carry one. ",
+		start.Add(checkpointCleanupLimit).UTC().Format(time.RFC3339))
+}
 
 func checkpointCleanupNotReportedMessage(start time.Time) string {
-	return fmt.Sprintf("Checkpoint coordination is off, and the controller no longer has the right to patch Pods. "+
-		"It did not report by %s that it removed every checkpoint request, so Pods can still carry one. "+
-		"This lists them, with the incident that each request names: kubectl get pods -A -o jsonpath='%s'. "+
-		"This removes a request: kubectl annotate pod -n <namespace> <pod> %s-. "+
-		"A Pod in the list can carry the request of another installation. "+
-		"This condition goes once the controller reports that none of this installation is left.",
-		start.Add(checkpointCleanupLimit).UTC().Format(time.RFC3339), checkpointRequestTemplate,
-		strings.Join(checkpoint.RequestAnnotations, "- "))
+	return checkpointCleanupOverdue(start) + fmt.Sprintf("This lists them, with the incident that each names: kubectl get pods -A -o jsonpath='%s'. "+
+		"A notice with a time after its incident is withdrawn already. "+
+		"This removes the request and the notice from a Pod: kubectl annotate pod -n <namespace> <pod> %s-. "+
+		"What a Pod in the list carries can be of another installation. "+
+		"This condition goes once the controller reports that nothing of this installation is left to do.",
+		checkpointStampTemplate, strings.Join(slices.Concat(checkpoint.RequestAnnotations, checkpoint.AdvisoryAnnotations), "- "))
+}
+
+// checkpointCleanupNotReportedEvent leaves the commands to the condition: an
+// Event has no room for them.
+func checkpointCleanupNotReportedEvent(start time.Time) string {
+	return checkpointCleanupOverdue(start) + fmt.Sprintf("The message of condition %s has the commands that list these Pods and remove both.",
+		checkpointCleanupCondition)
 }

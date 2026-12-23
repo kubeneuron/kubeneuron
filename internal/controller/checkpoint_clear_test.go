@@ -65,7 +65,7 @@ func TestCheckpointRequestGoesWhenTheIncidentStops(t *testing.T) {
 			plat.stamp(stampOf("train", fixtureIncidentID))
 			plat.stamp(stampOf("peer", fixtureIncidentID))
 			setIncidentState(t, c, fixtureIncidentID, state)
-			if !c.clearCheckpointRequests(t.Context()) {
+			if !c.clearCheckpointStamps(t.Context()) {
 				t.Fatal("the pass did not see every request")
 			}
 			assertStamps(t, plat)
@@ -86,7 +86,7 @@ func TestCheckpointRequestStaysWhileTheIncidentGoesOn(t *testing.T) {
 			plat.stamp(stampOf("train", fixtureIncidentID))
 			setIncidentState(t, c, fixtureIncidentID, state)
 			for range 3 {
-				if !c.clearCheckpointRequests(t.Context()) {
+				if !c.clearCheckpointStamps(t.Context()) {
 					t.Fatal("the pass did not see every request")
 				}
 				clock.Advance(2 * time.Hour)
@@ -105,9 +105,9 @@ func TestCheckpointRequestOfAnIncidentNeverSeenClosedStays(t *testing.T) {
 	c, _, _ := checkpointFixture(t, plat, enabledPolicy())
 	plat.stamp(stampOf("train", fixtureIncidentID))
 	setIncidentState(t, c, fixtureIncidentID, types.StateExecuting)
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	c.store = &forgetfulStore{Store: c.store}
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat, stampOf("train", fixtureIncidentID))
 	assertNotCleared(t, plat)
 }
@@ -119,7 +119,7 @@ func TestNoCheckpointRemovalWhileCoordinationIsOff(t *testing.T) {
 	switchCoordination(c, false)
 	plat.stamp(stampOf("train", fixtureIncidentID))
 	setIncidentState(t, c, fixtureIncidentID, types.StateResolved)
-	if !c.clearCheckpointRequests(t.Context()) {
+	if !c.clearCheckpointStamps(t.Context()) {
 		t.Fatal("a feature that is off kept store retention waiting")
 	}
 	if calls := plat.Calls(); len(calls) != 0 {
@@ -142,7 +142,7 @@ func TestCheckpointRequestOfAnotherOwnerStays(t *testing.T) {
 	}
 	plat.stamp(stampOf("a", "inc-other-installation"))
 	plat.stamp(stampOf("b", "inc-sim"))
-	if !c.clearCheckpointRequests(t.Context()) {
+	if !c.clearCheckpointStamps(t.Context()) {
 		t.Fatal("the pass did not see every request")
 	}
 	assertStamps(t, plat, stampOf("a", "inc-other-installation"), stampOf("b", "inc-sim"))
@@ -156,14 +156,14 @@ func TestCheckpointRequestGoesDuringTheWait(t *testing.T) {
 	plat := &checkpointPlatform{}
 	plat.workloads = []platform.Workload{optedIn("train", true)}
 	c, inc, clock := checkpointFixture(t, plat, enabledPolicy())
-	if !c.clearCheckpointRequests(t.Context()) {
+	if !c.clearCheckpointStamps(t.Context()) {
 		t.Fatal("the pass did not see every request")
 	}
 	plat.observe = func(w platform.Workload, pass int) checkpoint.Observation {
 		if pass == 1 {
 			assertStamps(t, plat, stampOf("train", fixtureIncidentID))
 			setIncidentState(t, c, fixtureIncidentID, types.StateResolved)
-			c.clearCheckpointRequests(t.Context())
+			c.clearCheckpointStamps(t.Context())
 			assertStamps(t, plat)
 		}
 		clock.Advance(time.Hour)
@@ -176,7 +176,7 @@ func TestCheckpointRequestGoesDuringTheWait(t *testing.T) {
 	if plat.observes["train"] == 0 {
 		t.Fatal("the step did not wait")
 	}
-	if n := strings.Count(strings.Join(plat.Calls(), "\n"), "list requests"); n != 1 {
+	if n := strings.Count(strings.Join(plat.Calls(), "\n"), "list stamps"); n != 1 {
 		t.Fatalf("read every workload %d times, want once", n)
 	}
 }
@@ -185,7 +185,7 @@ func TestCheckpointRequestGoesDuringTheWait(t *testing.T) {
 func TestCheckpointRequestWithALostAnswerGoes(t *testing.T) {
 	plat := &checkpointPlatform{}
 	c, inc, _ := checkpointFixture(t, plat, enabledPolicy())
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	plat.request = func(w platform.Workload, req checkpoint.Request, _ int) (checkpoint.Request, error) {
 		plat.stamp(stampOf(w.Name, req.IncidentID))
 		return checkpoint.Request{}, context.DeadlineExceeded
@@ -195,7 +195,7 @@ func TestCheckpointRequestWithALostAnswerGoes(t *testing.T) {
 		t.Fatalf("outcome = %q", outcome)
 	}
 	setIncidentState(t, c, inc.ID, types.StateResolved)
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat)
 }
 
@@ -221,18 +221,18 @@ func TestFailedCheckpointRequestRemovalIsRetried(t *testing.T) {
 			plat.stamp(stampOf("train", fixtureIncidentID))
 			setIncidentState(t, c, fixtureIncidentID, types.StateResolved)
 
-			if !c.clearCheckpointRequests(t.Context()) {
+			if !c.clearCheckpointStamps(t.Context()) {
 				t.Fatal("a failed removal kept store retention waiting")
 			}
 			assertStamps(t, plat, stampOf("train", fixtureIncidentID))
 			c.store = &forgetfulStore{Store: c.store}
-			c.clearCheckpointRequests(t.Context())
-			c.clearCheckpointRequests(t.Context())
+			c.clearCheckpointStamps(t.Context())
+			c.clearCheckpointStamps(t.Context())
 			assertStamps(t, plat)
 			if n := strings.Count(logs.String(), "could not remove a request"); n != 1 {
 				t.Fatalf("logged the failure %d times, want once:\n%s", n, logs.String())
 			}
-			c.clearCheckpointRequests(t.Context())
+			c.clearCheckpointStamps(t.Context())
 			if n := plat.clears[stampOf("train", fixtureIncidentID)]; n != 3 {
 				t.Fatalf("%d removals, want no more after the one that worked", n)
 			}
@@ -253,11 +253,11 @@ func TestAnotherListKeepsWhatIsKnownOfACheckpointRequest(t *testing.T) {
 	c, _, clock := checkpointFixture(t, plat, enabledPolicy())
 	plat.stamp(stampOf("train", fixtureIncidentID))
 	setIncidentState(t, c, fixtureIncidentID, types.StateResolved)
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat, stampOf("train", fixtureIncidentID))
 	c.store = &forgetfulStore{Store: c.store}
 	clock.Advance(checkpointListEvery)
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat)
 }
 
@@ -315,7 +315,7 @@ func TestResumedIncidentKeepsItsCheckpointRequest(t *testing.T) {
 	plat.stamp(stampOf("train", fixtureIncidentID))
 	setIncidentState(t, c, fixtureIncidentID, types.StateExecuting)
 	c.store = &staleStore{Store: c.store, listed: types.StateNeedsHuman}
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat, stampOf("train", fixtureIncidentID))
 	assertNotCleared(t, plat)
 }
@@ -334,12 +334,12 @@ func TestCheckpointRequestStaysWhenTheIncidentCannotBeRead(t *testing.T) {
 			working := c.store
 			broken.Store = working
 			c.store = broken
-			if seen := c.clearCheckpointRequests(t.Context()); seen != (broken.listErr == nil) {
+			if seen := c.clearCheckpointStamps(t.Context()); seen != (broken.listErr == nil) {
 				t.Fatalf("seen = %v", seen)
 			}
 			assertStamps(t, plat, stampOf("train", fixtureIncidentID))
 			c.store = working
-			c.clearCheckpointRequests(t.Context())
+			c.clearCheckpointStamps(t.Context())
 			assertStamps(t, plat)
 		})
 	}
@@ -380,13 +380,13 @@ func TestCheckpointRequestsAreListedAgain(t *testing.T) {
 	plat := &checkpointPlatform{}
 	c, _, clock := checkpointFixture(t, plat, enabledPolicy())
 	setIncidentState(t, c, fixtureIncidentID, types.StateResolved)
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	plat.stamp(stampOf("train", fixtureIncidentID))
 	clock.Advance(checkpointListEvery - time.Second)
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat, stampOf("train", fixtureIncidentID))
 	clock.Advance(time.Second)
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat)
 }
 
@@ -414,17 +414,17 @@ func TestAwaitedCheckpointRequestStaysUntilTheWaitEnds(t *testing.T) {
 	if outcome != "" || !tr.foreign {
 		t.Fatalf("tracked %+v, outcome %q; want the other incident's request honored", tr, outcome)
 	}
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat, first)
 
 	cancel()
-	for deadline := time.Now().Add(10 * time.Second); c.checkpointRequests.isAwaited(first); {
+	for deadline := time.Now().Add(10 * time.Second); c.checkpointStamps.isAwaited(first); {
 		if time.Now().After(deadline) {
 			t.Fatal("the request is still awaited after the step ended")
 		}
 		time.Sleep(time.Millisecond)
 	}
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat)
 }
 
@@ -437,14 +437,14 @@ func TestCheckpointRemovalDoesNotWaitForAWrite(t *testing.T) {
 	setIncidentState(t, c, fixtureIncidentID, types.StateResolved)
 	var logs bytes.Buffer
 	c.log = slog.New(slog.NewTextHandler(&logs, nil))
-	c.checkpointRequests.stamping.RLock()
-	c.clearCheckpointRequests(t.Context())
+	c.checkpointStamps.stamping.RLock()
+	c.clearCheckpointStamps(t.Context())
 	assertNotCleared(t, plat)
 	if logs.Len() != 0 {
 		t.Fatalf("logged: %s", logs.String())
 	}
-	c.checkpointRequests.stamping.RUnlock()
-	c.clearCheckpointRequests(t.Context())
+	c.checkpointStamps.stamping.RUnlock()
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat)
 }
 
@@ -465,7 +465,7 @@ func TestCheckpointRemovalIsBounded(t *testing.T) {
 		}
 		checked[strings.Fields(call)[0]] = true
 	}
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	if !checked["list"] || !checked["clear"] {
 		t.Fatalf("calls seen: %v", checked)
 	}
@@ -489,23 +489,23 @@ func TestCloudInterruptionKeepsItsRequestUntilTheDeadline(t *testing.T) {
 	plat.stamp(stamp)
 
 	setIncidentState(t, c, inc.ID, types.StateNeedsHuman)
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat, stamp)
 	// A deadline that cannot be read is not one that has passed.
 	working := c.store
 	c.store = &staleStore{Store: working, listed: types.StateNeedsHuman, trailErr: errors.New("store is down")}
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat, stamp)
 	c.store = working
 	setIncidentState(t, c, inc.ID, types.StateResolved)
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat)
 
 	plat.stamp(stamp)
-	c.checkpointRequests.note(stamp)
+	c.checkpointStamps.note(stamp)
 	setIncidentState(t, c, inc.ID, types.StateNeedsHuman)
 	clock.Advance(time.Minute)
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat)
 }
 

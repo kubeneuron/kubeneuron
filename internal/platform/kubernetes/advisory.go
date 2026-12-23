@@ -50,7 +50,8 @@ var (
 // object at a time and it is the current round's. A withdrawal left by an
 // earlier round is cleared by the new stamp only in the sense that the
 // advisory keys now name a round the withdrawal does not belong to; the
-// withdrawn-at key itself is not touched.
+// withdrawn-at key itself is not touched. The new stamp is therefore always
+// dated after it, also when a controller whose clock was ahead wrote it.
 func (p *Platform) AdviseCheckpoint(ctx context.Context, policy checkpoint.Policy, node string, w platform.Workload, adv checkpoint.Advisory) error {
 	if err := checkpointScope(policy, node, w); err != nil {
 		return err
@@ -73,6 +74,9 @@ func (p *Platform) AdviseCheckpoint(ctx context.Context, policy checkpoint.Polic
 	}
 	if existing, ok := checkpoint.ParseAdvisory(pod.Annotations); ok && adv.SameRound(existing) {
 		return nil // this round's notice is already on the object
+	}
+	if last, err := time.Parse(time.RFC3339, pod.Annotations[checkpoint.AnnotationAdvisoryWithdrawnAt]); err == nil && !adv.AdvisedAt.After(last) {
+		adv.AdvisedAt = last.Add(time.Nanosecond)
 	}
 	desired := adv.Annotations()
 	for key := range desired {
@@ -119,7 +123,7 @@ func (p *Platform) WithdrawAdvisory(ctx context.Context, policy checkpoint.Polic
 	if checkpoint.IsAdvisoryWithdrawn(pod.Annotations) {
 		return false, nil
 	}
-	desired := checkpoint.WithdrawalAnnotations(at)
+	desired := checkpoint.WithdrawalAnnotations(withdrawalTime(existing, at))
 	for key := range desired {
 		if _, allowed := checkpointWithdrawalKeys[key]; !allowed || !checkpoint.IsOwnedAnnotation(key) {
 			return false, fmt.Errorf("checkpoint advisory: refusing to write annotation %q on %s/%s: not the withdrawal key", key, w.Namespace, w.Name)

@@ -987,7 +987,8 @@ type WorkloadCheckpointer interface {
 	// confinement. An object carrying no such advisory, or one already
 	// withdrawn, is left exactly as it is and reported withdrawn=false with a
 	// nil error: there was nothing to withdraw. The advisory keys are never
-	// removed, and no workload-owned key is ever touched.
+	// removed, and no workload-owned key is ever touched. The time written is
+	// never earlier than the advisory's own, whichever clock wrote that.
 	WithdrawAdvisory(ctx context.Context, policy checkpoint.Policy, node string, w Workload, incidentID string, round int, at time.Time) (withdrawn bool, err error)
 
 	// ListGroupMembers lists the live workloads of one checkpoint group: the
@@ -999,12 +1000,14 @@ type WorkloadCheckpointer interface {
 	// its Node. Nothing is written.
 	ListGroupMembers(ctx context.Context, policy checkpoint.Policy, namespace, group string, limit int) (members []Workload, truncated bool, err error)
 
-	// ListCheckpointRequests lists every workload in the cluster that carries
-	// a checkpoint request, whichever incident it names, finished workloads
-	// included. No policy narrows it: a request stays on its workload after
-	// the namespace left the allowlist or the feature was switched off, and
-	// this is how it is found again. Nothing is written.
-	ListCheckpointRequests(ctx context.Context) ([]StampedWorkload, error)
+	// ListCheckpointStamps lists every checkpoint request and every advisory
+	// in force on a workload in the cluster, whichever incident it names,
+	// finished workloads included. A workload that carries both is listed
+	// twice; a withdrawn advisory is not listed. No policy narrows it: a stamp
+	// stays on its workload after the namespace left the allowlist or the
+	// feature was switched off, and this is how it is found again. Nothing is
+	// written.
+	ListCheckpointStamps(ctx context.Context) ([]StampedWorkload, error)
 
 	// ClearCheckpointRequest removes the operator-owned request keys from the
 	// exact object s names, while the request on it still belongs to
@@ -1018,16 +1021,27 @@ type WorkloadCheckpointer interface {
 	// ErrCheckpointConflict when the object changed between the read and the
 	// write; any error may be retried.
 	ClearCheckpointRequest(ctx context.Context, s StampedWorkload) (cleared bool, err error)
+
+	// WithdrawStampedAdvisory is WithdrawAdvisory for the exact object and
+	// notice s names, wherever the object is and whatever the policy says now.
+	// An object that is gone, was replaced, or carries no advisory of that
+	// incident and round in force is left as it is and reported
+	// withdrawn=false with a nil error. Errors are those of
+	// ClearCheckpointRequest.
+	WithdrawStampedAdvisory(ctx context.Context, s StampedWorkload, at time.Time) (withdrawn bool, err error)
 }
 
-// StampedWorkload is a workload that carries a checkpoint request, and the
-// incident that request names. IncidentID is an annotation value: whoever may
-// write the object may have written it, so it is only ever looked up.
+// StampedWorkload is one stamp of the checkpoint protocol on a workload: the
+// request that names IncidentID, or, when Round is positive, the advisory of
+// that approval round of it. IncidentID and Round are annotation values:
+// whoever may write the object may have written them, so they are only ever
+// looked up.
 type StampedWorkload struct {
 	Namespace  string
 	Name       string
 	UID        string
 	IncidentID string
+	Round      int
 }
 
 // Whether the device is actually free is deliberately not asked here. A

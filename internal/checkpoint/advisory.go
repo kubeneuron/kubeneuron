@@ -36,16 +36,24 @@ const (
 	// AnnotationAdvisoryNextAction is the disruption that may follow, in the
 	// same wire form a request uses ("platform.drain").
 	AnnotationAdvisoryNextAction = "kubeneuron.io/checkpoint-advisory-next-action"
-	// AnnotationAdvisoryWithdrawnAt is written, best effort, when the round
-	// ended without the disruption: rejected, expired or resolved by hand.
-	// The advisory keys stay on the object as history; this one says the
-	// notice no longer stands.
+	// AnnotationAdvisoryWithdrawnAt is written when the notice no longer
+	// stands: the round ended without the disruption (rejected, expired or
+	// resolved by hand), the incident ended with the workload still there, or
+	// advisories were switched off. The other advisory keys stay on the object
+	// as history.
 	AnnotationAdvisoryWithdrawnAt = "kubeneuron.io/checkpoint-advisory-withdrawn-at"
 
 	// AdvisoryValue is the only value of AnnotationAdvisory that means an
 	// advisory is in force.
 	AdvisoryValue = "true"
 )
+
+// AdvisoryAnnotations are the keys of an advisory and of its withdrawal. The
+// controller never removes them from a workload; an uninstall does.
+var AdvisoryAnnotations = []string{
+	AnnotationAdvisory, AnnotationAdvisoryAt, AnnotationAdvisoryIncident, AnnotationAdvisoryRound,
+	AnnotationAdvisoryReason, AnnotationAdvisoryNextAction, AnnotationAdvisoryWithdrawnAt,
+}
 
 // Advisory budget bounds. The budget is the whole of what an advisory round
 // may spend on listing and stamping; the park is already committed when the
@@ -90,8 +98,8 @@ const (
 	// AdvisoryStamped: the notice is on the object (or already was, for this
 	// incident and round, which counts the same).
 	AdvisoryStamped AdvisoryOutcome = "stamped"
-	// AdvisoryWithdrawn: the round ended without the disruption and the
-	// withdrawal was stamped.
+	// AdvisoryWithdrawn: the notice no longer stood and the withdrawal was
+	// stamped.
 	AdvisoryWithdrawn AdvisoryOutcome = "withdrawn"
 	// AdvisoryUnreachable: the stamp (or the withdrawal) could not be written
 	// within the budget, or the object could not be read.
@@ -204,11 +212,11 @@ func (a Advisory) SameRound(existing Advisory) bool {
 // advisory can be withdrawn; a withdrawn-at key with no advisory beside it is
 // residue and reads as false. So is a withdrawal OLDER than the advisory's
 // own stamp: the withdrawn-at key is left in place when a later round stamps
-// the object (KubeNeuron never deletes a protocol key it wrote), and a
+// the object (the controller never deletes an advisory key it wrote), and a
 // withdrawal that predates the notice belongs to the round before it, not to
-// this one. The two timestamps come from the same controller clock, and a
-// withdrawal is only ever written after its stamp, so "not before" is the
-// test; an advisory whose stamp time did not parse keeps the old reading.
+// this one. A controller never dates a withdrawal before its notice, nor a new
+// notice at or before the withdrawal that is already there, so "not before" is
+// the test; an advisory whose stamp time did not parse keeps the old reading.
 func IsAdvisoryWithdrawn(annotations map[string]string) bool {
 	adv, ok := ParseAdvisory(annotations)
 	if !ok {
@@ -226,7 +234,7 @@ func IsAdvisoryWithdrawn(annotations map[string]string) bool {
 
 // WithdrawalAnnotations renders the one key a withdrawal writes. The advisory
 // keys themselves are left in place: they are the record of which round was
-// advised, and KubeNeuron never deletes a protocol key it wrote.
+// advised, and the controller never deletes an advisory key it wrote.
 func WithdrawalAnnotations(at time.Time) map[string]string {
 	return map[string]string{
 		AnnotationAdvisoryWithdrawnAt: at.UTC().Format(TimestampLayout),

@@ -31,7 +31,8 @@ import (
 // re-park is a new round and a new stamp, and a restart that re-runs a round
 // finds its own stamp and writes nothing. The round ends without the
 // disruption when the incident leaves AWAITING_APPROVAL anywhere but into
-// its step's execution; the notice is then withdrawn, best effort.
+// its step's execution; the notice is then withdrawn at once, with one
+// attempt. checkpoint_clear.go withdraws what is still standing later.
 
 const (
 	auditActionAdvisory         = "checkpoint-advisory"
@@ -138,7 +139,7 @@ func (c *Controller) adviseCheckpoint(ctx context.Context, inc *types.Incident) 
 	var stamped, unreachable []string
 	for _, w := range candidates {
 		id := checkpointWorkloadID(w)
-		if err := checkpointer.AdviseCheckpoint(roundCtx, policy, inc.Target.Node, w, adv); err != nil {
+		if err := c.stampAdvisory(roundCtx, checkpointer, policy, inc.Target.Node, w, adv); err != nil {
 			unreachable = append(unreachable, id)
 			metrics.CheckpointAdvisories.WithLabelValues(string(checkpoint.AdvisoryUnreachable)).Inc()
 			if !errors.Is(err, platform.ErrCheckpointWorkloadGone) {
@@ -159,9 +160,10 @@ func (c *Controller) adviseCheckpoint(ctx context.Context, inc *types.Incident) 
 }
 
 // withdrawCheckpointAdvisories withdraws the notices of the given round on
-// the incident's node after the round ended without its disruption. It is
-// best effort end to end: a listing or a stamp that fails is logged and
-// counted, and nothing that already happened to the incident depends on it.
+// the incident's node after the round ended without its disruption. A
+// listing or a stamp that fails here is logged and counted, and nothing that
+// already happened to the incident depends on it; the janitor pass tries
+// again (clearCheckpointStamps).
 // An incident opened in DryRun stamped nothing, so there is nothing to
 // withdraw. The live DryRun gate is deliberately NOT consulted here: a notice
 // this incident stamped while the installation was Enabled must not be left
@@ -198,10 +200,14 @@ func (c *Controller) withdrawCheckpointAdvisories(ctx context.Context, inc *type
 			continue
 		}
 		if !policy.AllowsNamespace(w.Namespace) {
-			continue // a stamp the policy could not have written; not ours to touch
+			continue // the policy no longer covers it; clearCheckpointStamps withdraws it
 		}
 		id := checkpointWorkloadID(w)
+		// Under the lock of stampAdvisory, so that the janitor pass does not
+		// write the same withdrawal between this one's read and its patch.
+		c.checkpointStamps.stamping.RLock()
 		done, err := checkpointer.WithdrawAdvisory(roundCtx, policy, inc.Target.Node, w, inc.ID, round, at)
+		c.checkpointStamps.stamping.RUnlock()
 		switch {
 		case err != nil:
 			unreachable = append(unreachable, id)
@@ -217,7 +223,7 @@ func (c *Controller) withdrawCheckpointAdvisories(ctx context.Context, inc *type
 	if len(withdrawn) == 0 && len(unreachable) == 0 {
 		return // nothing of this round was standing; no row for a non-event
 	}
-	result := fmt.Sprintf("round %d: withdrew %d advisory notice(s) %s", round, len(withdrawn), checkpointJoin(withdrawn))
+	result := withdrawalResult(round, withdrawn)
 	if len(unreachable) > 0 {
 		result += fmt.Sprintf("; %d unreachable %s", len(unreachable), checkpointJoin(unreachable))
 	}

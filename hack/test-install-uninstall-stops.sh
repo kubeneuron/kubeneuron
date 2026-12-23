@@ -5,7 +5,7 @@
 # names the installation, the PVC or the object it was deleting and the next
 # step, in every state it can print in, the line on the operator that
 # the installations that remain leave without its affinity, and what it does
-# with the checkpoint requests on Pods. kubectl is a stub; the clock of the
+# with the checkpoint requests and notices on Pods. kubectl is a stub; the clock of the
 # 120-second waits is advanced by a stubbed sleep.
 #
 #   hack/test-install-uninstall-stops.sh
@@ -41,8 +41,10 @@ mkdir "$tmp/bin"
 #                     with INSTANCE (default kubeneuron) and managed by MANAGER
 #                     (default kubeneuron-operator, - for no label). PVC may be
 #                     several claims joined by +. fail: the list fails
-#   REQUESTS          Pods that carry a checkpoint request, separated by
-#                     spaces, each NAMESPACE/POD:INCIDENT[:STATE]: forbidden
+#   REQUESTS          Pods that carry a checkpoint request, a notice or both,
+#                     separated by spaces, each NAMESPACE/POD:INCIDENT[:STATE],
+#                     where INCIDENT is ID for a request, /ID for a notice and
+#                     ID/ID for both: forbidden
 #                     refuses every patch, moved the first one, gone has no
 #                     Pod any more, cleared no request any more, unreadable
 #                     fails the read. fail: the list fails
@@ -87,11 +89,15 @@ case " $* " in
 	jq -n --arg nodes "${AGENT_NODES:-}" '{items:[$nodes | splits(" ") | select(length > 0) |
 		{metadata:{ownerReferences:[{controller:true,kind:"DaemonSet",uid:"agent-ds"}]}, spec:{nodeName:.}}]}' ;;
 *" get pods -l "*"component in "*" -o name "*) ;;
-*" get pods -A -o jsonpath={range .items[?(@.metadata.annotations.kubeneuron\\.io/checkpoint-incident)]}{.metadata.namespace} {.metadata.name}{\"\\n\"}{end} "*)
+*" get pods -A -o jsonpath={range .items[?(@.metadata.annotations.kubeneuron\\.io/checkpoint-incident)]}{.metadata.namespace} {.metadata.name}{\"\\n\"}{end}{range .items[?(@.metadata.annotations.kubeneuron\\.io/checkpoint-advisory-incident)]}{.metadata.namespace} {.metadata.name}{\"\\n\"}{end} "*)
 	[[ ${REQUESTS:-} != fail ]] || { echo "Error from server (Forbidden): pods is forbidden" >&2; exit 1; }
 	for request in ${REQUESTS:-}; do
-		request=${request%%:*}
-		echo "${request%/*} ${request#*/}"
+		IFS=: read -r pod incident _ <<<"$request"
+		[[ $incident == /* ]] || echo "${pod%/*} ${pod#*/}"
+	done
+	for request in ${REQUESTS:-}; do
+		IFS=: read -r pod incident _ <<<"$request"
+		[[ $incident != */* ]] || echo "${pod%/*} ${pod#*/}"
 	done ;;
 *" get pod "*" --ignore-not-found -o json "*|*" patch pod "*" --type=json -p "*)
 	for request in ${REQUESTS:-}; do
@@ -105,8 +111,10 @@ case " $* " in
 		unreadable) echo "Error from server (InternalError): read failed" >&2; exit 1 ;;
 		cleared) echo '{"metadata":{"uid":"uid-pod","annotations":{"team":"ml"}}}' ;;
 		*) jq -n --arg incident "$incident" --arg reads "$(cat "$s/patched-$5" 2>/dev/null)" '{metadata:{uid:"uid-pod", annotations:{team:"ml",
-			"kubeneuron.io/checkpoint":"true", "kubeneuron.io/checkpoint-state":"started:x",
-			"kubeneuron.io/checkpoint-incident":$incident, "kubeneuron.io/checkpoint-reason":("a \"quoted\" reason" + $reads)}}}' ;;
+			"kubeneuron.io/checkpoint":"true", "kubeneuron.io/checkpoint-state":"started:x"}
+			+ ($incident | split("/") |
+				(if .[0] == "" then {} else {"kubeneuron.io/checkpoint-incident":.[0], "kubeneuron.io/checkpoint-reason":("a \"quoted\" reason" + $reads)} end)
+				+ (if .[1] then {"kubeneuron.io/checkpoint-advisory-incident":.[1], "kubeneuron.io/checkpoint-advisory-withdrawn-at":"a time"} else {} end))}}' ;;
 		esac
 	elif [[ $state == forbidden || ( $state == moved && ! -e $s/patched-$5 ) ]]; then
 		printf ' of a later read' >"$s/patched-$5"
@@ -205,8 +213,8 @@ pvc_deleting="PVC kube-neuron/kubeneuron-controller-state is already being delet
 pvc_deleting_no_root="PVC kube-neuron/kubeneuron-controller-state is already being deleted and there is no installation kubeneuron, so this run changed nothing. The PVC stays while a Pod uses it, and while it is there with no installation, every run stops here. Once the PVC is gone, run the uninstall again."
 pvc_not_ours="PVC kube-neuron/kubeneuron-controller-state is not owned by or retained for installation kubeneuron; this run changed nothing. To see its owners and annotations: kubectl -n kube-neuron get pvc kubeneuron-controller-state -o jsonpath='{.metadata.ownerReferences}{\"\\n\"}{.metadata.annotations}'"
 root_stays="Installation kubeneuron is still there 120 seconds after it was deleted. To see its finalizers: kubectl get kubeneuron kubeneuron -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone; until then a new run stops and changes nothing."
-controller_stays="installation kubeneuron is removed, but its controller is still present in namespace kube-neuron after 120 seconds, so the uninstall stopped before its remaining steps: the checkpoint requests on Pods; on the nodes, the journal directory label, the NVIDIA GPU Operator components, the Karpenter do-not-disrupt annotation and the list of uncordon and taint commands; then the installation's playbooks, policies and Secrets. Check: kubectl -n kube-neuron get deployment kubeneuron-controller and kubectl -n kube-neuron get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,app.kubernetes.io/managed-by=kubeneuron-operator. Run the uninstall again once they are gone."
-controller_stays_data="installation kubeneuron is removed, but its controller is still present in namespace kube-neuron after 120 seconds, so the uninstall stopped before its remaining steps: the checkpoint requests on Pods; on the nodes, the journal directory label, the agent data, the NVIDIA GPU Operator components, the Karpenter do-not-disrupt annotation and the list of uncordon and taint commands; then the installation's playbooks, policies and Secrets, and the PVCs. Check: kubectl -n kube-neuron get deployment kubeneuron-controller and kubectl -n kube-neuron get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,app.kubernetes.io/managed-by=kubeneuron-operator. Run the uninstall again once they are gone."
+controller_stays="installation kubeneuron is removed, but its controller is still present in namespace kube-neuron after 120 seconds, so the uninstall stopped before its remaining steps: the checkpoint requests and notices on Pods; on the nodes, the journal directory label, the NVIDIA GPU Operator components, the Karpenter do-not-disrupt annotation and the list of uncordon and taint commands; then the installation's playbooks, policies and Secrets. Check: kubectl -n kube-neuron get deployment kubeneuron-controller and kubectl -n kube-neuron get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,app.kubernetes.io/managed-by=kubeneuron-operator. Run the uninstall again once they are gone."
+controller_stays_data="installation kubeneuron is removed, but its controller is still present in namespace kube-neuron after 120 seconds, so the uninstall stopped before its remaining steps: the checkpoint requests and notices on Pods; on the nodes, the journal directory label, the agent data, the NVIDIA GPU Operator components, the Karpenter do-not-disrupt annotation and the list of uncordon and taint commands; then the installation's playbooks, policies and Secrets, and the PVCs. Check: kubectl -n kube-neuron get deployment kubeneuron-controller and kubectl -n kube-neuron get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,app.kubernetes.io/managed-by=kubeneuron-operator. Run the uninstall again once they are gone."
 # not_released OPERATOR_NAMESPACES
 not_released() {
 	echo "the operator did not release PVC kube-neuron/kubeneuron-controller-state for retention within 120 seconds; installation kubeneuron was NOT removed and nothing was deleted. Check the installation's conditions: kubectl get kubeneuron kubeneuron -o jsonpath='{.status.conditions}', and the operator log: kubectl -n <namespace> logs deploy/kubeneuron-operator (operator namespace: $1). Then run the uninstall again."
@@ -440,12 +448,12 @@ for resource in gpuplaybooks gpuremediationpolicies; do
 		fail "own-objects-unread: does not say that $resource with the labels of another installation were not checked"
 done
 
-# The controller that removes a checkpoint request when its incident ends is
-# gone. The last installation's uninstall removes the requests, each as it was
-# read; what it could not remove it prints with the command, and it still
+# The controller that removes a checkpoint request and withdraws a notice when
+# their incident ends is gone. The last installation's uninstall removes both,
+# each as it was read; what it could not remove it prints with the command, and it still
 # ends. While another installation remains, it changes none of them.
-keys="kubeneuron.io/checkpoint-requested-at- kubeneuron.io/checkpoint-deadline-at- kubeneuron.io/checkpoint-incident- kubeneuron.io/checkpoint-reason- kubeneuron.io/checkpoint-next-action-"
-of_others="A request can belong to another KubeNeuron installation, and that one still needs it. Remove it only if no remaining installation has its incident: kubeneuronctl incidents show <incident>."
+keys="kubeneuron.io/checkpoint-requested-at- kubeneuron.io/checkpoint-deadline-at- kubeneuron.io/checkpoint-incident- kubeneuron.io/checkpoint-reason- kubeneuron.io/checkpoint-next-action- kubeneuron.io/checkpoint-advisory- kubeneuron.io/checkpoint-advisory-at- kubeneuron.io/checkpoint-advisory-incident- kubeneuron.io/checkpoint-advisory-round- kubeneuron.io/checkpoint-advisory-reason- kubeneuron.io/checkpoint-advisory-next-action- kubeneuron.io/checkpoint-advisory-withdrawn-at-"
+of_others="A request or notice can belong to another KubeNeuron installation, and that one can still need it. Remove it only if no remaining installation has its incident: kubeneuronctl incidents show <incident>."
 root_writes=("annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes")
 # patch_of NAMESPACE/POD INCIDENT [REASON END]: the write that removes a request
 patch_of() {
@@ -461,36 +469,36 @@ expect_lines() {
 	[[ $(plain_out "$1") == *$'\n'"$2"$'\n'* ]] || { cat "$tmp/$1.out" >&2; fail "$1: missing: $2"; }
 }
 requests no-requests
-if grep -F 'checkpoint request' "$tmp/no-requests.out" "$tmp/no-requests.err" >&2; then fail "no-requests: a line on checkpoint requests"; fi
+if grep -F -e 'checkpoint request' -e notice "$tmp/no-requests.out" "$tmp/no-requests.err" >&2; then fail "no-requests: a line on checkpoint requests"; fi
 REQUESTS='ml/train-0:inc-1' requests one-request
 expect_mutations one-request "${root_writes[@]}" "$(patch_of ml/train-0 inc-1)"
-expect_lines one-request "==> Removed the checkpoint request from 1 Pod."
+expect_lines one-request "==> Removed the checkpoint request or notice from 1 Pod."
 if grep -F 'pod/train-0' "$tmp/one-request.out" "$tmp/one-request.err" >&2; then fail "one-request: the output of kubectl patch is shown"; fi
 # One that changed after it was read is read again. One that is gone by then,
 # with its Pod or without it, is not mentioned.
 REQUESTS='ml/train-0:inc-1 ml/moved:inc-2:moved ml/gone:inc-3:gone ml/cleared:inc-4:cleared' requests requests-removed
-expect_mutations requests-removed "${root_writes[@]}" "$(patch_of ml/train-0 inc-1)" "$(patch_of ml/moved inc-2 ' of a later read')"
-expect_lines requests-removed "==> Removed the checkpoint request from 2 Pods."
+expect_mutations requests-removed "${root_writes[@]}" "$(patch_of ml/moved inc-2 ' of a later read')" "$(patch_of ml/train-0 inc-1)"
+expect_lines requests-removed "==> Removed the checkpoint request or notice from 2 Pods."
 if grep -F -e 'ml/' -e 'Could not' "$tmp/requests-removed.out" >&2; then fail "requests-removed: named a Pod with no request left"; fi
 # An incident that is not a plain ID is text somebody else wrote: not printed.
 REQUESTS='ml/denied:inc-1:forbidden ml/train-0:inc-2 ops/unread:inc-3:unreadable ops/odd:a;id:forbidden' requests requests-left
 expect_mutations requests-left "${root_writes[@]}" "$(patch_of ml/train-0 inc-2)"
-expect_lines requests-left "==> Removed the checkpoint request from 1 Pod.
-==> Could not remove the checkpoint request from these Pods. No KubeNeuron controller is left to do it. The command under a Pod removes its request:
+expect_lines requests-left "==> Removed the checkpoint request or notice from 1 Pod.
+==> Could not remove the checkpoint request or notice from these Pods. No KubeNeuron controller is left to do it. The command under a Pod removes both from it:
   Pod ml/denied, incident inc-1:
   kubectl annotate pod -n ml denied $keys
-  Pod ops/unread, incident unknown:
-  kubectl annotate pod -n ops unread $keys
   Pod ops/odd, incident unknown:
-  kubectl annotate pod -n ops odd $keys"
+  kubectl annotate pod -n ops odd $keys
+  Pod ops/unread, incident unknown:
+  kubectl annotate pod -n ops unread $keys"
 REMAINING=$remaining REQUESTS='ml/train-0:inc-1 ml/gone:inc-2:gone' requests requests-of-others
 expect_mutations requests-of-others "annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
-expect_lines requests-of-others "==> These Pods carry a checkpoint request, and this uninstall left it on them. $of_others The command under a Pod removes its request:
+expect_lines requests-of-others "==> These Pods carry a checkpoint request or notice, and this uninstall left it on them. $of_others The command under a Pod removes both from it:
   Pod ml/train-0, incident inc-1:
   kubectl annotate pod -n ml train-0 $keys"
 if grep -F 'ml/gone' "$tmp/requests-of-others.out" >&2; then fail "requests-of-others: named a Pod that is gone"; fi
-unlisted="==> Could not list the Pods in all namespaces, so a checkpoint request can be left on some of them. The first command lists these Pods, the second removes the request from one:
-  kubectl get pods -A -o jsonpath='{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-incident)]}{.metadata.namespace} {.metadata.name}{\"\\n\"}{end}'
+unlisted="==> Could not list the Pods in all namespaces, so a checkpoint request or notice can be left on some of them. The first command lists these Pods, the second removes both from one:
+  kubectl get pods -A -o jsonpath='{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-incident)]}{.metadata.namespace} {.metadata.name}{\"\\n\"}{end}{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-advisory-incident)]}{.metadata.namespace} {.metadata.name}{\"\\n\"}{end}'
   kubectl annotate pod -n <namespace> <pod> $keys"
 REQUESTS=fail requests requests-unlisted
 expect_lines requests-unlisted "$unlisted"
@@ -498,6 +506,28 @@ if grep -F 'another KubeNeuron installation' "$tmp/requests-unlisted.out" >&2; t
 REMAINING=$remaining REQUESTS=fail requests requests-unlisted-others
 expect_lines requests-unlisted-others "$unlisted
 ==> $of_others"
+# A notice goes the same way, withdrawn or not, alone or with the request of
+# another incident. A Pod that has both is written and named once.
+notice_test='{"op":"test","path":"/metadata/annotations/kubeneuron.io~1checkpoint-advisory-incident","value":"inc-9"},{"op":"test","path":"/metadata/annotations/kubeneuron.io~1checkpoint-advisory-withdrawn-at","value":"a time"}'
+notice_removal='{"op":"remove","path":"/metadata/annotations/kubeneuron.io~1checkpoint-advisory-incident"},{"op":"remove","path":"/metadata/annotations/kubeneuron.io~1checkpoint-advisory-withdrawn-at"}'
+both=$(patch_of ml/both inc-1)
+both=${both/',{"op":"remove"'/",$notice_test,{\"op\":\"remove\""}
+both="${both%]},$notice_removal]"
+REQUESTS='ml/both:inc-1/inc-9 ml/notice:/inc-9' requests notices-removed
+expect_mutations notices-removed "${root_writes[@]}" "$both" \
+	"patch ml/notice [{\"op\":\"test\",\"path\":\"/metadata/uid\",\"value\":\"uid-pod\"},$notice_test,$notice_removal]"
+expect_lines notices-removed "==> Removed the checkpoint request or notice from 2 Pods."
+REMAINING=$remaining REQUESTS='ml/both:inc-1/inc-9 ml/notice:/inc-9 ml/odd:inc-1/a;id ml/same:inc-9/inc-9' requests notices-of-others
+expect_mutations notices-of-others "annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
+expect_lines notices-of-others "  Pod ml/both, incident inc-1 and inc-9:
+  kubectl annotate pod -n ml both $keys
+  Pod ml/notice, incident inc-9:
+  kubectl annotate pod -n ml notice $keys
+  Pod ml/odd, incident inc-1 and unknown:
+  kubectl annotate pod -n ml odd $keys
+  Pod ml/same, incident inc-9:
+  kubectl annotate pod -n ml same $keys"
+if [[ $(grep -Fc 'Pod ml/both' "$tmp/notices-of-others.out") != 1 ]]; then fail "notices-of-others: a Pod with both is named twice"; fi
 # A run after the installation is gone removes them too, as one that deletes
 # the data does; a run that stops before the controller is gone removes none.
 ROOT='' PVC='' REQUESTS='ml/train-0:inc-1' run requests-root-gone

@@ -300,9 +300,9 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kuben
 	}
 	cleanupErr := r.continueCheckpointCleanup(ctx, &installation, time.Now())
 	if cleanupErr != nil {
-		cleanupErr = stepFailed("continue the clean-up of checkpoint requests", cleanupErr)
+		cleanupErr = stepFailed("continue the clean-up of checkpoint requests and notices", cleanupErr)
 		// The pass can end before it returns this one.
-		ctrl.LoggerFrom(ctx).Error(cleanupErr, "the clean-up of checkpoint requests did not move on")
+		ctrl.LoggerFrom(ctx).Error(cleanupErr, "the clean-up of checkpoint requests and notices did not move on")
 	}
 	denied := !installation.Spec.Safety.NodeLevelActions || !r.AllowNodeLevelActions
 	var reason, message string
@@ -430,7 +430,7 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kuben
 		return fail(cleanupErr)
 	}
 	if err := r.startCheckpointCleanup(ctx, &installation, time.Now()); err != nil {
-		return fail(stepFailed("start the clean-up of checkpoint requests", err))
+		return fail(stepFailed("start the clean-up of checkpoint requests and notices", err))
 	}
 	if err := r.ensureInventorySummary(ctx, &installation); err != nil {
 		return fail(stepFailed("reconcile inventory summary", err))

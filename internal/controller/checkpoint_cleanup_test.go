@@ -102,7 +102,7 @@ func TestSwitchOffRemovesEveryCheckpointRequest(t *testing.T) {
 	plat.stamp(stampOf("foreign", "inc-other-installation"))
 	plat.stamp(stampOf("open", fixtureIncidentID))
 	plat.stamp(stampOf("simulated", "inc-sim"))
-	c.checkpointRequests.await(t.Context(), stampOf("awaited", fixtureIncidentID))
+	c.checkpointStamps.await(t.Context(), stampOf("awaited", fixtureIncidentID))
 
 	c.finishCheckpointCoordination(t.Context())
 	assertStamps(t, plat, stampOf("foreign", "inc-other-installation"), stampOf("simulated", "inc-sim"))
@@ -214,7 +214,7 @@ func TestCleanupIsNotReportedBeforeEveryRequestIsGone(t *testing.T) {
 			assertReported(t, kube, "")
 
 			if restart {
-				c.checkpointRequests = checkpointRequests{}
+				c.checkpointStamps = checkpointStamps{}
 			}
 			broken = false
 			c.finishCheckpointCoordination(t.Context())
@@ -222,7 +222,7 @@ func TestCleanupIsNotReportedBeforeEveryRequestIsGone(t *testing.T) {
 			assertReported(t, kube, firstSwitchOff)
 			lists := 0
 			for _, call := range plat.Calls() {
-				if call == "list requests" {
+				if call == "list stamps" {
 					lists++
 				}
 			}
@@ -247,7 +247,7 @@ func TestSwitchOffRemovesTheRequestOfAnIncidentPastRetention(t *testing.T) {
 		}
 		return nil
 	}
-	c.clearCheckpointRequests(t.Context())
+	c.clearCheckpointStamps(t.Context())
 	assertStamps(t, plat, stampOf("train", fixtureIncidentID))
 
 	c.store = &forgetfulStore{Store: c.store}
@@ -316,10 +316,10 @@ func TestCleanupIsNotReportedDuringAWrite(t *testing.T) {
 func TestCleanupIsNotReportedWhileTheLockOfAWriteIsHeld(t *testing.T) {
 	plat := &checkpointPlatform{}
 	c, _, kube := cleanupFixture(t, plat, firstSwitchOff)
-	c.checkpointRequests.stamping.RLock()
+	c.checkpointStamps.stamping.RLock()
 	c.finishCheckpointCoordination(t.Context())
 	assertReported(t, kube, "")
-	c.checkpointRequests.stamping.RUnlock()
+	c.checkpointStamps.stamping.RUnlock()
 	c.finishCheckpointCoordination(t.Context())
 	assertReported(t, kube, firstSwitchOff)
 }
@@ -405,7 +405,7 @@ func TestCleanupIsBounded(t *testing.T) {
 		seen = append(seen, call)
 	}
 	c.finishCheckpointCoordination(t.Context())
-	if !slices.Contains(seen, "list requests") || len(seen) != 2 {
+	if !slices.Contains(seen, "list stamps") || len(seen) != 2 {
 		t.Fatalf("calls = %v", seen)
 	}
 }

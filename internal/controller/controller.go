@@ -221,9 +221,9 @@ type Controller struct {
 	// it.
 	checkpointNow  func() time.Time
 	checkpointPoll time.Duration
-	// checkpointRequests is what this process knows of the checkpoint
-	// requests on workloads (checkpoint_clear.go).
-	checkpointRequests checkpointRequests
+	// checkpointStamps is what this process knows of the checkpoint requests
+	// and notices on workloads (checkpoint_clear.go).
+	checkpointStamps checkpointStamps
 
 	// signalNodeRead runs after ingest read a signal's Node, or skipped the
 	// read, and before the transaction that takes the signal. It is nil in
@@ -619,12 +619,12 @@ func (c *Controller) runJanitors(ctx context.Context) {
 		c.resolveAgentDownOnReportingNodes(passCtx)
 		c.releaseRepairsOfClosedIncidents(passCtx)
 		c.pollInterruptions(passCtx)
-		requestsSeen := c.clearCheckpointRequests(passCtx)
+		stampsSeen := c.clearCheckpointStamps(passCtx)
 		c.finishCheckpointCoordination(passCtx)
 		// Retention waits for a pass that saw every cordon, taint and
-		// checkpoint request; after a pass that could not list them it starts
+		// checkpoint stamp; after a pass that could not list them it starts
 		// on its own next tick.
-		if cordonsSeen && taintsSeen && requestsSeen {
+		if cordonsSeen && taintsSeen && stampsSeen {
 			c.firstJanitorPassOnce.Do(func() { close(c.firstJanitorPass) })
 		}
 	wait:

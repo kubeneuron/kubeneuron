@@ -329,3 +329,44 @@ func TestWithdrawAdvisoryIsGuardedByIncidentAndRound(t *testing.T) {
 		t.Fatal("round 2's notice was withdrawn by round 1's request")
 	}
 }
+
+// A clock that is behind the one that wrote the stamp before does not turn a
+// new notice into a withdrawn one, or a withdrawal into none.
+func TestAdvisoryAndWithdrawalAreOrderedAcrossClocks(t *testing.T) {
+	pod := trainingPod()
+	client := fake.NewSimpleClientset(pod)
+	p := &Platform{client: client}
+	w := listedWorkload(pod)
+	advise := func(round int, at, want time.Time) {
+		t.Helper()
+		adv := checkpointAdvisory("inc-1", round)
+		adv.AdvisedAt = at
+		if err := p.AdviseCheckpoint(context.Background(), advisoryPolicy(), "n1", w, adv); err != nil {
+			t.Fatal(err)
+		}
+		live := livePod(t, client, "training", "trainer").Annotations
+		if got, ok := checkpoint.ParseAdvisory(live); !ok || got.Round != round || checkpoint.IsAdvisoryWithdrawn(live) {
+			t.Fatalf("round %d is not in force: %v", round, live)
+		} else if !got.AdvisedAt.Equal(want) {
+			t.Fatalf("round %d is dated %s, want %s", round, got.AdvisedAt, want)
+		}
+	}
+	withdraw := func(round int, at time.Time) {
+		t.Helper()
+		withdrawn, err := p.WithdrawAdvisory(context.Background(), advisoryPolicy(), "n1", w, "inc-1", round, at)
+		if err != nil || !withdrawn {
+			t.Fatalf("withdrawn = %v, err = %v", withdrawn, err)
+		}
+		if live := livePod(t, client, "training", "trainer").Annotations; !checkpoint.IsAdvisoryWithdrawn(live) {
+			t.Fatalf("round %d is still in force: %v", round, live)
+		}
+	}
+	advise(1, checkpointNow, checkpointNow)
+	withdraw(1, checkpointNow.Add(-time.Hour))
+	advise(2, checkpointNow, checkpointNow.Add(time.Nanosecond))
+	withdraw(2, checkpointNow.Add(time.Hour))
+	advise(3, checkpointNow.Add(time.Minute), checkpointNow.Add(time.Hour+time.Nanosecond))
+	withdraw(3, checkpointNow.Add(2*time.Hour))
+	advise(4, checkpointNow.Add(3*time.Hour), checkpointNow.Add(3*time.Hour))
+	withdraw(4, checkpointNow.Add(4*time.Hour))
+}

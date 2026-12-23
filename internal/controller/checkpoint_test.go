@@ -147,8 +147,9 @@ type checkpointPlatform struct {
 	advised   []checkpoint.Advisory
 	withdrawn []string
 
-	// stamped is what ListCheckpointRequests finds: a request that went out
-	// adds itself, a removal takes it off. clear scripts a removal's error.
+	// stamped is what ListCheckpointStamps finds: a request or a notice that
+	// went out adds itself, a removal or a withdrawal takes it off. clear
+	// scripts the error of either.
 	stamped  map[platform.StampedWorkload]bool
 	stampErr error
 	clear    func(s platform.StampedWorkload, attempt int) error
@@ -168,12 +169,12 @@ func (p *checkpointPlatform) stamps() []platform.StampedWorkload {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.SortedFunc(maps.Keys(p.stamped), func(a, b platform.StampedWorkload) int {
-		return strings.Compare(a.Name+"/"+a.IncidentID, b.Name+"/"+b.IncidentID)
+		return strings.Compare(fmt.Sprint(a.Name, "/", a.IncidentID, "/", a.Round), fmt.Sprint(b.Name, "/", b.IncidentID, "/", b.Round))
 	})
 }
 
-func (p *checkpointPlatform) ListCheckpointRequests(ctx context.Context) ([]platform.StampedWorkload, error) {
-	p.record(ctx, "list requests")
+func (p *checkpointPlatform) ListCheckpointStamps(ctx context.Context) ([]platform.StampedWorkload, error) {
+	p.record(ctx, "list stamps")
 	p.mu.Lock()
 	err := p.stampErr
 	p.mu.Unlock()
@@ -184,7 +185,22 @@ func (p *checkpointPlatform) ListCheckpointRequests(ctx context.Context) ([]plat
 }
 
 func (p *checkpointPlatform) ClearCheckpointRequest(ctx context.Context, s platform.StampedWorkload) (bool, error) {
+	if s.Round != 0 {
+		return false, platform.ErrCheckpointScope
+	}
 	p.record(ctx, "clear "+s.Namespace+"/"+s.Name+" "+s.IncidentID)
+	return p.clearStamp(ctx, s)
+}
+
+func (p *checkpointPlatform) WithdrawStampedAdvisory(ctx context.Context, s platform.StampedWorkload, at time.Time) (bool, error) {
+	if s.Round <= 0 || at.IsZero() {
+		return false, platform.ErrCheckpointScope
+	}
+	p.record(ctx, fmt.Sprintf("withdraw %s/%s %s round %d", s.Namespace, s.Name, s.IncidentID, s.Round))
+	return p.clearStamp(ctx, s)
+}
+
+func (p *checkpointPlatform) clearStamp(ctx context.Context, s platform.StampedWorkload) (bool, error) {
 	if p.blocked(ctx, "clear") {
 		return false, ctx.Err()
 	}
@@ -204,6 +220,10 @@ func (p *checkpointPlatform) ClearCheckpointRequest(ctx context.Context, s platf
 	return found, nil
 }
 
+func noticeOn(w platform.Workload, incidentID string, round int) platform.StampedWorkload {
+	return platform.StampedWorkload{Namespace: w.Namespace, Name: w.Name, UID: w.UID, IncidentID: incidentID, Round: round}
+}
+
 func (p *checkpointPlatform) AdviseCheckpoint(ctx context.Context, _ checkpoint.Policy, node string, w platform.Workload, adv checkpoint.Advisory) error {
 	p.record(ctx, fmt.Sprintf("advise %s/%s@%s round %d", w.Namespace, w.Name, node, adv.Round))
 	if p.blocked(ctx, "advise") {
@@ -216,7 +236,10 @@ func (p *checkpointPlatform) AdviseCheckpoint(ctx context.Context, _ checkpoint.
 	}
 	p.mu.Lock()
 	p.advised = append(p.advised, adv)
+	// The object carries one notice, the last.
+	maps.DeleteFunc(p.stamped, func(s platform.StampedWorkload, _ bool) bool { return s.UID == w.UID && s.Round > 0 })
 	p.mu.Unlock()
+	p.stamp(noticeOn(w, adv.IncidentID, adv.Round))
 	return nil
 }
 
@@ -252,6 +275,7 @@ func (p *checkpointPlatform) WithdrawAdvisory(ctx context.Context, _ checkpoint.
 	}
 	p.mu.Lock()
 	p.withdrawn = append(p.withdrawn, w.Namespace+"/"+w.Name)
+	delete(p.stamped, noticeOn(w, incidentID, round))
 	p.mu.Unlock()
 	return true, nil
 }
