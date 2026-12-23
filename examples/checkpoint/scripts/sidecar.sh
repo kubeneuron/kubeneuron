@@ -8,6 +8,11 @@
 #   advisory  -> SIGUSR1  "checkpoint when convenient; a disruption may follow"
 #   request   -> SIGUSR2  "checkpoint now; the deadline is on the Pod"
 #
+# A request whose deadline has passed is ignored: nobody waits for it any
+# more, and it can stay on the Pod after its incident. The node's clock
+# decides, so a node whose clock is ahead by more than the wait ignores
+# requests that are still open.
+#
 # After a request, the sidecar waits for the trainer to write its checkpoint
 # marker and exit; the Pod leaving is the acknowledgement. It never patches
 # anything and never asks for more time: there is nothing to ask.
@@ -37,8 +42,15 @@ value() {
 	sed -n "s|^$1=\"\(.*\)\"\$|\1|p" "$ANNOTATIONS" 2>/dev/null | head -n1
 }
 
+seconds_of() {
+	# 2026-08-05T11:10:13.5Z -> 20260805111013, a number to compare; nothing
+	# for a value that is not a UTC RFC 3339 time, the form KubeNeuron writes.
+	printf '%s\n' "$1" |
+		sed -n 's/^\([0-9]\{4\}\)-\([0-9][0-9]\)-\([0-9][0-9]\)T\([0-9][0-9]\):\([0-9][0-9]\):\([0-9][0-9]\)\(\.[0-9]*\)\{0,1\}Z$/\1\2\3\4\5\6/p'
+}
+
 advised=""
-requested=""
+ignored=""
 while :; do
 	incident_adv=$(value 'kubeneuron.io/checkpoint-advisory-incident')
 	round=$(value 'kubeneuron.io/checkpoint-advisory-round')
@@ -49,8 +61,14 @@ while :; do
 	fi
 	incident_req=$(value 'kubeneuron.io/checkpoint-incident')
 	deadline=$(value 'kubeneuron.io/checkpoint-deadline-at')
-	if [ -n "$incident_req" ] && [ -n "$deadline" ] && [ "$requested" != "$incident_req" ]; then
-		requested="$incident_req"
+	until=$(seconds_of "$deadline")
+	if [ -n "$incident_req" ] && [ -n "$until" ] && [ "$until" -lt "$(date -u +%Y%m%d%H%M%S)" ]; then
+		# Say it once; a later request has another deadline.
+		if [ "$ignored" != "$incident_req/$deadline" ]; then
+			ignored="$incident_req/$deadline"
+			echo "sidecar: ignoring the request for incident $incident_req: its deadline $deadline has passed"
+		fi
+	elif [ -n "$incident_req" ] && [ -n "$until" ]; then
 		echo "sidecar: request for incident $incident_req, deadline $deadline - asking the trainer to checkpoint now"
 		if pid=$(trainer_pid); then kill -USR2 "$pid" || true; fi
 		# Wait for the marker, then let the trainer finish; the Pod exiting is

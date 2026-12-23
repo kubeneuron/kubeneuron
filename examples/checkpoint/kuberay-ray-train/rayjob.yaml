@@ -77,6 +77,20 @@ data:
             pass
         return ""
 
+    def live_request():
+        # The incident of the request on this Pod, or "" when there is none or
+        # its deadline has passed: nobody waits for that one any more, and it
+        # can stay on the Pod after its incident. This node's clock decides.
+        # The deadline is RFC 3339 in UTC, with or without a fraction.
+        deadline = annotation("kubeneuron.io/checkpoint-deadline-at")
+        try:
+            until = time.strptime(deadline[:19], "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            return ""
+        if not deadline.endswith("Z") or until[:6] < time.gmtime()[:6]:
+            return ""
+        return annotation("kubeneuron.io/checkpoint-incident")
+
     def acknowledge(incident):
         # complete:<incident> on this Pod is the acknowledgement KubeNeuron reads.
         sa = "/var/run/secrets/kubernetes.io/serviceaccount"
@@ -118,9 +132,8 @@ data:
             # broadcast is itself a barrier that keeps the workers in lockstep.
             seen = None
             if rank == 0:
-                req = annotation("kubeneuron.io/checkpoint-incident")
                 seen = {"advisory": annotation("kubeneuron.io/checkpoint-advisory-incident"),
-                        "request": req if req and annotation("kubeneuron.io/checkpoint-deadline-at") else ""}
+                        "request": live_request()}
             seen = broadcast_from_rank_zero(seen)
             if seen["request"]:
                 save(step)

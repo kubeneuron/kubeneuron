@@ -454,9 +454,26 @@ for needle in ("kubeneuron.io/checkpoint-advisory-incident", "kubeneuron.io/chec
                "application/merge-patch+json", "FailureConfig", "Checkpoint.from_directory"):
     assert needle in src, needle
 assert "use_gpu=False" in src
+# The two functions that read a request, run as they ship: one whose deadline
+# has passed, or that has no usable deadline, is no request.
+import os, tempfile, time
+reader = {"os": os, "time": time}
+exec(compile(ast.Module([n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name in ("annotation", "live_request")], []), "train.py", "exec"), reader)
+stamp = lambda offset: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + offset))
+with tempfile.NamedTemporaryFile("w", suffix=".annotations") as f:
+    reader["ANNOTATIONS"] = f.name
+    for deadline, want in ((stamp(120) + "Z", "inc-1"), (stamp(120) + ".123456789Z", "inc-1"),
+                           (stamp(-5) + "Z", ""), (stamp(-5) + ".999999999Z", ""),
+                           ("", ""), ("soon", ""), (stamp(120) + "+05:00", "")):
+        f.seek(0)
+        f.truncate()
+        f.write('kubeneuron.io/checkpoint="true"\nkubeneuron.io/checkpoint-deadline-at="%s"\nkubeneuron.io/checkpoint-incident="inc-1"\n' % deadline)
+        f.flush()
+        got = reader["live_request"]()
+        assert got == want, f"deadline {deadline!r}: request {got!r}, want {want!r}"
 PY
 	}
-	assert_true "rayjob.yaml: workers opted in as group ray-train-checkpoint, head not and with no Ray CPU, get+patch Role, train.py reads advisory/request and acknowledges" ray_shape
+	assert_true "rayjob.yaml: workers opted in as group ray-train-checkpoint, head not and with no Ray CPU, get+patch Role, train.py reads advisory/request, ignores a request past its deadline and acknowledges" ray_shape
 	local d ok=0
 	for d in "$EXAMPLES_DIR"/plain-job "$EXAMPLES_DIR"/kueue-job "$EXAMPLES_DIR"/kuberay-ray-train "$EXAMPLES_DIR"; do
 		tr -s '\n>' '  ' <"$d/README.md" | grep -qF -- "$DISCLAIMER" || { ok=1; printf 'missing disclaimer: %s\n' "$d/README.md" >&2; }
@@ -508,8 +525,17 @@ PY
 		sleep 3
 		assert_true "sidecar ignores a checkpoint-incident key without a deadline" test_fails grep -q 'sidecar: request for' "$work/sidecar.log"
 		assert_true "trainer is still alive after the deadline-less key" kill -0 "$tpid"
+		# Nor is one whose deadline has passed, and it must not hide the next
+		# request of the same incident.
 		printf '%s\n' 'kubeneuron.io/checkpoint="true"' 'kubeneuron.io/checkpoint-incident="inc-local-1"' \
-			'kubeneuron.io/checkpoint-deadline-at="2026-01-01T00:03:00Z"' 'kubeneuron.io/checkpoint-next-action="platform.drain"' >"$work/annotations"
+			'kubeneuron.io/checkpoint-deadline-at="2026-01-01T00:03:00.5Z"' 'kubeneuron.io/checkpoint-next-action="platform.drain"' >"$work/annotations"
+		assert_true "sidecar names a request whose deadline has passed" wait_log "$work/sidecar.log" 'sidecar: ignoring the request for incident inc-local-1: its deadline 2026-01-01T00:03:00.5Z has passed' 10
+		sleep 3
+		assert_true "sidecar names it once" test "$(grep -c 'sidecar: ignoring' "$work/sidecar.log")" -eq 1
+		assert_true "sidecar does not act on a request whose deadline has passed" test_fails grep -q 'sidecar: request for' "$work/sidecar.log"
+		assert_true "trainer is still alive after the request whose deadline has passed" kill -0 "$tpid"
+		printf '%s\n' 'kubeneuron.io/checkpoint="true"' 'kubeneuron.io/checkpoint-incident="inc-local-1"' \
+			"kubeneuron.io/checkpoint-deadline-at=\"$(date -u -d '+3 minutes' +%FT%T.%NZ)\"" 'kubeneuron.io/checkpoint-next-action="platform.drain"' >"$work/annotations"
 		assert_true "sidecar logs the request and signals the trainer" wait_log "$work/sidecar.log" 'sidecar: request for incident inc-local-1' 10
 		local trc=0 src=0
 		deadline=$((SECONDS + 15))
