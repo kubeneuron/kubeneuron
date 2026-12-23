@@ -315,14 +315,51 @@ func TestSwitchOffRemembersTheIncidentsItSawClosed(t *testing.T) {
 			if tc.listed != "" {
 				c.store = &staleStore{Store: working, listed: tc.listed, getErr: tc.getErr}
 			}
-			// Retention may start: the pass has seen the stamp it leaves.
-			if !c.finishCheckpointCoordination(t.Context()) {
-				t.Error("a pass that failed to clear a stamp says that it did not see every one")
+			// Retention may start after a failed write: the pass has read the
+			// stamp it leaves, and its incident.
+			if seen := c.finishCheckpointCoordination(t.Context()); seen != (tc.getErr == nil) {
+				t.Errorf("seen = %v", seen)
 			}
 			assertStamps(t, plat, tc.stamp)
 			assertReported(t, kube, "")
 
 			c.store = &forgetfulStore{Store: working}
+			c.finishCheckpointCoordination(t.Context())
+			assertStamps(t, plat)
+			assertReported(t, kube, firstSwitchOff)
+		})
+	}
+}
+
+// What one read says of an incident holds for each of its stamps. A read that
+// fails for the next one does not leave that stamp to nobody.
+func TestSwitchOffRemembersAClosedIncidentForEachStamp(t *testing.T) {
+	for _, listed := range []types.IncidentState{types.StateResolved, types.StateExecuting} {
+		t.Run(string(listed), func(t *testing.T) {
+			plat := &checkpointPlatform{}
+			c, _, kube := cleanupFixture(t, plat, firstSwitchOff)
+			stamps := []platform.StampedWorkload{
+				stampOf("a", fixtureIncidentID), stampOf("b", fixtureIncidentID), noticeStamp("c", fixtureIncidentID, 1),
+			}
+			for _, s := range stamps {
+				plat.stamp(s)
+			}
+			setIncidentState(t, c, fixtureIncidentID, types.StateResolved)
+			working := c.store
+			reads := &staleStore{Store: working, listed: listed}
+			c.store = reads
+			plat.clear = func(platform.StampedWorkload, int) error {
+				reads.getErr = errors.New("store is down")
+				return errors.New("the API server does not answer")
+			}
+			if c.finishCheckpointCoordination(t.Context()) {
+				t.Error("a pass that could not read an incident says it did")
+			}
+			assertStamps(t, plat, stamps...)
+			assertReported(t, kube, "")
+
+			c.store = &forgetfulStore{Store: working}
+			plat.clear = nil
 			c.finishCheckpointCoordination(t.Context())
 			assertStamps(t, plat)
 			assertReported(t, kube, firstSwitchOff)

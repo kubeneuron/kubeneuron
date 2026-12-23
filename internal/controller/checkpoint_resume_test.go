@@ -165,8 +165,8 @@ func TestSwitchOffLeavesARequestWrittenAfterTheList(t *testing.T) {
 	c, _, _, _ := switchedOff(t, plat)
 	pass := func() {
 		t.Helper()
-		if err := c.clearEveryCheckpointStamp(t.Context(), plat, firstSwitchOff); err != nil {
-			t.Fatal(err)
+		if seen, err := c.clearEveryCheckpointStamp(t.Context(), plat, firstSwitchOff); err != nil || !seen {
+			t.Fatalf("seen = %v, %v", seen, err)
 		}
 	}
 	pass()
@@ -220,7 +220,7 @@ func TestSwitchOffDuringTheWait(t *testing.T) {
 					deadline = plat.requested[train].Request.DeadlineAt
 					switchCoordination(c, false)
 				}
-				if err := c.clearEveryCheckpointStamp(t.Context(), plat, firstSwitchOff); err != nil {
+				if _, err := c.clearEveryCheckpointStamp(t.Context(), plat, firstSwitchOff); err != nil {
 					t.Error(err)
 				}
 				if left := plat.stamps(); len(left) != 1 {
@@ -248,7 +248,7 @@ func TestSwitchOffDuringTheWait(t *testing.T) {
 				t.Fatalf("went on at %v, deadline %v", now, deadline)
 			}
 			clock.Advance(checkpointLastLook)
-			if err := c.clearEveryCheckpointStamp(t.Context(), plat, firstSwitchOff); err != nil {
+			if _, err := c.clearEveryCheckpointStamp(t.Context(), plat, firstSwitchOff); err != nil {
 				t.Fatal(err)
 			}
 			assertStamps(t, plat)

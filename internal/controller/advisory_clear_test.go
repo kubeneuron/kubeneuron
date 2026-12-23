@@ -231,7 +231,9 @@ func TestAdvisoriesStayUnlessTheyAreSwitchedOffForGood(t *testing.T) {
 			}
 			c.ConfigurePublishedConfig(kube.CoreV1().ConfigMaps("kube-neuron"), "fleet")
 			switchAdvisories(c, false)
-			c.clearCheckpointStamps(t.Context())
+			if seen := c.clearCheckpointStamps(t.Context()); seen != (maps != nil) {
+				t.Errorf("seen = %v", seen)
+			}
 			assertStamps(t, plat, notice)
 			assertNotWithdrawn(t, plat)
 		})

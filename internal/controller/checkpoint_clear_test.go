@@ -514,6 +514,29 @@ func TestResumedIncidentKeepsItsCheckpointRequest(t *testing.T) {
 	assertNotCleared(t, plat)
 }
 
+// A pass that lists an incident as closed knows its stamps as ours, also when
+// it can read the incident no second time and retention deletes it before the
+// next pass.
+func TestCheckpointPassRemembersTheIncidentsItListedClosed(t *testing.T) {
+	for name, stamp := range map[string]platform.StampedWorkload{
+		"request": stampOf("train", fixtureIncidentID),
+		"notice":  noticeStamp("train", fixtureIncidentID, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			plat := &checkpointPlatform{}
+			c, _, _ := checkpointFixture(t, plat, enabledPolicy())
+			plat.stamp(stamp)
+			working := c.store
+			c.store = &staleStore{Store: working, listed: types.StateResolved, getErr: errors.New("store is down")}
+			c.clearCheckpointStamps(t.Context())
+			assertStamps(t, plat, stamp)
+			c.store = &forgetfulStore{Store: working}
+			c.clearCheckpointStamps(t.Context())
+			assertStamps(t, plat)
+		})
+	}
+}
+
 // A store that does not answer says nothing about an incident.
 func TestCheckpointRequestStaysWhenTheIncidentCannotBeRead(t *testing.T) {
 	for name, broken := range map[string]*staleStore{
@@ -528,8 +551,8 @@ func TestCheckpointRequestStaysWhenTheIncidentCannotBeRead(t *testing.T) {
 			working := c.store
 			broken.Store = working
 			c.store = broken
-			if seen := c.clearCheckpointStamps(t.Context()); seen != (broken.listErr == nil) {
-				t.Fatalf("seen = %v", seen)
+			if c.clearCheckpointStamps(t.Context()) {
+				t.Fatal("a pass that could not read an incident says it did")
 			}
 			assertStamps(t, plat, stampOf("train", fixtureIncidentID))
 			c.store = working
@@ -693,7 +716,9 @@ func TestCloudInterruptionKeepsItsRequestUntilTheDeadline(t *testing.T) {
 	// A deadline that cannot be read is not one that has passed.
 	working := c.store
 	c.store = &staleStore{Store: working, listed: types.StateNeedsHuman, trailErr: errors.New("store is down")}
-	c.clearCheckpointStamps(t.Context())
+	if c.clearCheckpointStamps(t.Context()) {
+		t.Error("a pass that could not read the deadline says it did")
+	}
 	assertStamps(t, plat, stamp)
 	c.store = working
 	setIncidentState(t, c, inc.ID, types.StateResolved)

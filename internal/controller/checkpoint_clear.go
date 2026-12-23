@@ -60,6 +60,12 @@ var (
 	errCheckpointClearBusy = errors.New("a checkpoint request or notice is being written")
 )
 
+// checkpointUnread is the error of a read without which nobody knows whether a
+// stamp is over.
+type checkpointUnread struct{ error }
+
+func (e checkpointUnread) Unwrap() error { return e.error }
+
 // checkpointStamps is what this process knows of the stamps in the
 // cluster. The zero value is ready to use.
 type checkpointStamps struct {
@@ -126,13 +132,25 @@ func (r *checkpointStamps) snapshot() map[platform.StampedWorkload]stampNote {
 	return maps.Clone(r.known)
 }
 
-// settled records that the incident of s was read closed or with a person.
-func (r *checkpointStamps) settled(s platform.StampedWorkload) {
+// settled records that incidents were read closed or with a person. That holds
+// for every stamp of theirs, whichever of them the read was for.
+func (r *checkpointStamps) settled(incidents ...*types.Incident) {
+	ids := map[string]bool{}
+	for _, inc := range incidents {
+		if inc.State.Halted() && !inc.DryRun {
+			ids[inc.ID] = true
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if n, ok := r.known[s]; ok {
-		n.ours = true
-		r.known[s] = n
+	for s, n := range r.known {
+		if ids[s.IncidentID] {
+			n.ours = true
+			r.known[s] = n
+		}
 	}
 }
 
@@ -281,7 +299,12 @@ func (c *Controller) clearCheckpointStamps(ctx context.Context) bool {
 		c.log.Warn("reading the incidents of checkpoint requests and notices failed, keeping them", "err", err)
 		return false
 	}
-	noticesOff := c.noticesSwitchedOff(ctx, known)
+	r.settled(slices.Collect(maps.Values(incidents))...)
+	noticesOff, err := c.noticesSwitchedOff(ctx, known)
+	if err != nil {
+		c.log.Warn("reading whether checkpoint notices are switched off failed, keeping them", "err", stepLogError(err))
+	}
+	seen := err == nil
 	over := func(ctx context.Context, s platform.StampedWorkload, inc *types.Incident) (bool, error) {
 		if s.Round > 0 && noticesOff && c.advisoriesOff() {
 			return true, nil
@@ -299,30 +322,28 @@ func (c *Controller) clearCheckpointStamps(ctx context.Context) bool {
 			r.forget(s)
 			continue
 		case inc == nil || inc.State.Halted():
-			r.settled(s)
+			// Nobody follows it up.
 		case s.Round == 0 || !noticesOff && !c.advisoryOutlived(ctx, s, inc):
 			continue
 		}
-		cleared, err := c.clearCheckpointStamp(ctx, checkpointer, s, over)
-		if err != nil {
-			c.logCheckpointClear(s, err)
-		}
+		cleared, read := c.tryClearCheckpointStamp(ctx, checkpointer, s, over)
+		seen = seen && read
 		withdrawn.add(s, inc, cleared)
 	}
 	c.auditWithdrawnNotices(ctx, withdrawn)
-	return true
+	return seen
 }
 
 // noticesSwitchedOff says whether every notice in known has to be withdrawn
 // because advisories are switched off while coordination stays on. An older
 // configuration can have them off too, with one that has them on still to be
 // loaded.
-func (c *Controller) noticesSwitchedOff(ctx context.Context, known map[platform.StampedWorkload]stampNote) bool {
+func (c *Controller) noticesSwitchedOff(ctx context.Context, known map[platform.StampedWorkload]stampNote) (bool, error) {
 	if !c.advisoriesOff() || !hasNotice(known) {
-		return false
+		return false, nil
 	}
 	notLoaded, err := c.publishedConfigNotLoaded(ctx)
-	return err == nil && !notLoaded
+	return err == nil && !notLoaded, err
 }
 
 func hasNotice(known map[platform.StampedWorkload]stampNote) bool {
@@ -445,13 +466,15 @@ func (c *Controller) clearCheckpointStamp(ctx context.Context, checkpointer plat
 		// The caller knows the stamp as our own, also without its incident.
 		inc = nil
 	case err != nil:
-		return false, err
-	case inc.State.Halted():
+		return false, checkpointUnread{err}
+	default:
 		// It may have closed since the pass read its incidents.
-		r.settled(s)
+		r.settled(inc)
 	}
-	if ok, err := over(ctx, s, inc); err != nil || !ok {
-		return false, err
+	if ok, err := over(ctx, s, inc); err != nil {
+		return false, checkpointUnread{err}
+	} else if !ok {
+		return false, nil
 	}
 	did := "checkpoint: removed a request that nobody follows up any more"
 	if s.Round > 0 {
@@ -471,6 +494,18 @@ func (c *Controller) clearCheckpointStamp(ctx context.Context, checkpointer plat
 		c.log.Info(did, "incident", s.IncidentID, "workload", s.Namespace+"/"+s.Name)
 	}
 	return cleared, nil
+}
+
+// tryClearCheckpointStamp is clearCheckpointStamp for a pass, which goes on
+// after an error. read is false when a read failed, so that the pass did not
+// learn whether the stamp is over.
+func (c *Controller) tryClearCheckpointStamp(ctx context.Context, checkpointer platform.WorkloadCheckpointer, s platform.StampedWorkload, over func(context.Context, platform.StampedWorkload, *types.Incident) (bool, error)) (cleared, read bool) {
+	cleared, err := c.clearCheckpointStamp(ctx, checkpointer, s, over)
+	if err != nil {
+		c.logCheckpointClear(s, err)
+	}
+	var unread checkpointUnread
+	return cleared, !errors.As(err, &unread)
 }
 
 // finishCheckpointCoordination clears every stamp of this installation once
@@ -521,12 +556,14 @@ func (c *Controller) finishCheckpointCoordination(ctx context.Context) bool {
 	if !asked {
 		return true
 	}
-	if err := c.clearEveryCheckpointStamp(ctx, checkpointer, switchOff); err != nil {
+	seen, err := c.clearEveryCheckpointStamp(ctx, checkpointer, switchOff)
+	if err != nil {
 		c.log.Warn("clearing the checkpoint requests and notices after coordination was switched off failed, will retry", "err", stepLogError(err))
 		return false
 	}
+	// A stamp whose incident could not be read is still known.
 	if !c.checkpointStamps.noneLeft() || !c.checkpointsOff() {
-		return true
+		return seen
 	}
 	if cm.Data == nil {
 		cm.Data = map[string]string{}
@@ -556,13 +593,14 @@ func (c *Controller) advisoriesOff() bool {
 // clearEveryCheckpointStamp clears every stamp of this installation, those of
 // the incidents it knows and those that carry its mark, but for a request that
 // still stands (checkpointRequestStands). The workloads are read once for each
-// switch-off: no stamp is written after it.
-func (c *Controller) clearEveryCheckpointStamp(ctx context.Context, checkpointer platform.WorkloadCheckpointer, switchOff string) error {
+// switch-off: no stamp is written after it. It reports false when a read failed
+// that a stamp depends on.
+func (c *Controller) clearEveryCheckpointStamp(ctx context.Context, checkpointer platform.WorkloadCheckpointer, switchOff string) (seen bool, err error) {
 	r := &c.checkpointStamps
 	if !r.wasListedFor(switchOff) {
 		stamped, err := checkpointer.ListCheckpointStamps(ctx)
 		if err != nil {
-			return err
+			return false, err
 		}
 		r.note(stamped...)
 		r.setListedFor(switchOff)
@@ -570,8 +608,10 @@ func (c *Controller) clearEveryCheckpointStamp(ctx context.Context, checkpointer
 	known := r.snapshot()
 	incidents, err := c.checkpointIncidents(ctx, slices.Collect(maps.Keys(known)))
 	if err != nil {
-		return err
+		return false, err
 	}
+	r.settled(slices.Collect(maps.Values(incidents))...)
+	seen = true
 	over := func(ctx context.Context, s platform.StampedWorkload, inc *types.Incident) (bool, error) {
 		if !c.checkpointsOff() {
 			return false, nil
@@ -587,17 +627,12 @@ func (c *Controller) clearEveryCheckpointStamp(ctx context.Context, checkpointer
 			r.forget(s)
 			continue
 		}
-		if inc == nil || inc.State.Halted() {
-			r.settled(s)
-		}
-		cleared, err := c.clearCheckpointStamp(ctx, checkpointer, s, over)
-		if err != nil {
-			c.logCheckpointClear(s, err)
-		}
+		cleared, read := c.tryClearCheckpointStamp(ctx, checkpointer, s, over)
+		seen = seen && read
 		withdrawn.add(s, inc, cleared)
 	}
 	c.auditWithdrawnNotices(ctx, withdrawn)
-	return nil
+	return seen, nil
 }
 
 // checkpointLastLook is how long a request stays after its deadline. A step
