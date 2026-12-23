@@ -40,7 +40,8 @@ async function panel(html, view = "incidents", more = {}) {
     else if (Object.hasOwn(routes, route)) data = routes[route];
     data = await data;
     const status = typeof data === "number" ? data : 200;
-    return {ok: status === 200, status, headers: {get: () => null}, json: async () => data, text: async () => JSON.stringify(data)};
+    return {ok: status === 200, status, headers: {get: name => status !== 200 && routes.marked?.[name] || null},
+      json: async () => { await routes.body; return data; }, text: async () => { await routes.body; return "refused inc-1"; }};
   }
   const events = {};
   const storage = {getItem: () => null, setItem() {}, removeItem() {}};
@@ -294,6 +295,31 @@ const cases = {
     assert.equal(p.$("shell").style.display, "none");
     assert(!p.isOpen() && p.$("drawer").inert, "the drawer stays over the sign-in form");
     assert(!p.$("shell").inert);
+  },
+  // An answer whose body is still on the way when the session ends is not
+  // shown: neither the message of an action nor the text of a refusal.
+  async "a late body after the session ended"(html) {
+    for (const refused of [false, true]) {
+      const p = await panel(html);
+      p.context.prompt = () => "";
+      await openByKey(p);
+      let arrive;
+      p.routes.body = new Promise(resolve => { arrive = resolve; });
+      if (refused) {
+        p.routes.marked = {"KubeNeuron-Error": "v1", "Content-Type": "text/plain"};
+        p.routes["incidents/inc-1/acknowledge"] = 409;
+      }
+      await p.click(p.button("dActions", "acknowledge"));
+      assert.equal(p.sent.length, 1);
+      assert.equal(p.$("toasts").textContent, "", "the body has not arrived yet");
+      p.routes.incidents = 401;
+      await p.poll();
+      assert.equal(p.$("shell").style.display, "none");
+      arrive();
+      await settle(); await settle();
+      assert.equal(p.$("toasts").textContent, "unauthorized");
+      assert(!p.isOpen() && p.$("drawer").inert);
+    }
   },
   // Two GPUs of one node with a long name have IDs that differ only at the
   // end. The row's button and the message after an action give the whole ID.

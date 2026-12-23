@@ -11,6 +11,9 @@ __harness.done = (async () => {
   };
   const list = v => (Array.isArray(v) ? v : []);
   me = {authenticated: true, basic: true, sso: true, actor: H.marker("session.actor"), method: H.marker("session.method")};
+  // The page signs in on its own when it loads; let that finish first, as a
+  // new sign-in drops the answers that are still on the way.
+  for (let i = 0; i < 20; i++) await Promise.resolve();
   await run("enterApp", () => enterApp());
   await run("load", async () => {
     cache.pause = await api("/api/v1/pause");

@@ -745,11 +745,13 @@ function decidedHeaders(h){
    text is for display. A fetch or JSON exception can also quote the reply. */
 async function panelRequest(path, opts, {sessionRequired=false, ignoreBody=false}={}){
   const session = sessionRequired && sessionEnded.epoch;
+  // The session can end while the answer or its body is on the way.
+  const current = () => { if(sessionRequired && session !== sessionEnded.epoch) throw new Error("unauthorized"); };
   let resp;
   try { resp = await fetch(path, opts); }
   catch(_){ throw new Error("no answer from the controller"); }
   if(opts.signal?.aborted) throw new Error("no answer from the controller");
-  if(sessionRequired && session !== sessionEnded.epoch) throw new Error("unauthorized");
+  current();
   if(sessionRequired && resp.status === 401){ sessionEnded(); throw new Error("unauthorized"); }
   if(!resp.ok){
     const marked = resp.headers?.get("KubeNeuron-Error") === "v1" &&
@@ -774,11 +776,15 @@ async function panelRequest(path, opts, {sessionRequired=false, ignoreBody=false
       // Older controllers can still tell us to reload the preview without supplying any display text.
       err.approvalConflict = "request-changed";
     }
+    current();
     throw err;
   }
   if(ignoreBody || (sessionRequired && resp.status === 204)) return null;
-  try { return await resp.json(); }
-  catch(_){ throw new Error("The response was not valid JSON."); }
+  let body;
+  try { body = await resp.json(); }
+  catch(_){ current(); throw new Error("The response was not valid JSON."); }
+  current();
+  return body;
 }
 async function api(path, method, body, extraHeaders){
   const opts = { method: method || "GET", headers: {} , credentials: "same-origin"};
