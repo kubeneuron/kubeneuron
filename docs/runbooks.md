@@ -389,9 +389,10 @@ could not be listed.
    `kubectl -n <ns> logs deploy/<name>-controller | grep -F 'checkpoint advisory: stamp failed'`.
    A workload that was gone by then counts as unreachable and logs nothing.
 2. In that log, `forbidden` means the controller lost `pods: patch`: the operator binds
-   it to the ClusterRole `kubeneuron-controller-checkpoint` only while
-   `checkpointCoordination.enabled` is true; check that it is still true on
-   the KubeNeuron. The operator logs a compile only when it fails, so its log
+   it to the ClusterRole `kubeneuron-controller-checkpoint` while
+   `checkpointCoordination.enabled` is true and, after a switch-off, while
+   the condition `CheckpointCleanupPending` has the reason `InProgress`;
+   check that it is still true on the KubeNeuron. The operator logs a compile only when it fails, so its log
    does not show the change that removed the grant. A context deadline means `advisory.budget` (default
    10s, ceiling 60s) is too short for the number of opted-in Pods on the
    node.

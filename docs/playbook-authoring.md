@@ -218,14 +218,19 @@ spec:
               fieldPath: metadata.annotations
 ```
 
-**KubeNeuron requests** by patching five annotations onto that Pod, and the
+**KubeNeuron requests** by patching six annotations onto that Pod, and the
 Downward API volume above delivers them to the container with **no RBAC at
 all**: the trainer polls `/etc/podinfo/annotations` for
 `kubeneuron.io/checkpoint-deadline-at` (an absolute RFC 3339 time),
 `kubeneuron.io/checkpoint-reason` (the problem class),
 `kubeneuron.io/checkpoint-next-action` (`platform.drain` or
-`platform.evict_gpu_workload`), `kubeneuron.io/checkpoint-incident`, and
-`kubeneuron.io/checkpoint-requested-at`. The kubelet refreshes the file on
+`platform.evict_gpu_workload`), `kubeneuron.io/checkpoint-incident`,
+`kubeneuron.io/checkpoint-requested-at`, and
+`kubeneuron.io/checkpoint-installation` (the mark of the installation that
+asked, `<installation UID>/<incident>`; a trainer does not need it). The
+controller removes the six keys when the incident is resolved, expired or
+superseded or goes to a person, so a request can stay on the Pod after its
+deadline: treat a request whose deadline has passed as over. The kubelet refreshes the file on
 its sync loop, not instantly; budget for that when choosing a short
 `checkpoint-max-wait`.
 
@@ -304,6 +309,7 @@ kubeneuron.io/checkpoint-advisory-incident:    "inc-8f2a"
 kubeneuron.io/checkpoint-advisory-round:       "3"              # the approval round
 kubeneuron.io/checkpoint-advisory-reason:      "ecc-dbe"
 kubeneuron.io/checkpoint-advisory-next-action: "platform.drain"
+kubeneuron.io/checkpoint-advisory-installation: "<installation UID>/inc-8f2a"
 ```
 
 Before an `EvictGPUWorkload`, the advisory decides GPU use as the step does; a
@@ -316,9 +322,10 @@ deadline still arrives at the disruption step exactly as above. One stamp
 goes out per Pod per approval round (a re-park is a new round and a new
 stamp; a controller restart finds its own stamp and writes nothing). If the
 round ends without the disruption — rejected, expired, resolved by hand —
-the controller stamps `kubeneuron.io/checkpoint-advisory-withdrawn-at`, best
-effort; the advisory keys stay as the record of which round was advised, and
-no workload-owned key is ever removed. A trainer reading its own annotations
+the controller stamps `kubeneuron.io/checkpoint-advisory-withdrawn-at` and
+tries again in later passes if that write failed; the advisory keys stay as
+the record of which round was advised, and no workload-owned key is ever
+removed. A trainer reading its own annotations
 should treat the advisory as "checkpoint if you can" and the request as "you
 have until this time". Dry-run stamps nothing and audits how many Pods it
 would have advised. The advisory uses the same allowlist, Pod-identity

@@ -1887,7 +1887,15 @@ step.
 ## Store retention
 
 Once an hour the controller deletes old records from the workflow store, on
-SQLite and on PostgreSQL. Two periods in the KubeNeuron resource set what it
+SQLite and on PostgreSQL. After a start of the controller or a change of
+leader it deletes nothing until it has once read every node hold (cordon and
+taint) and, while checkpoint coordination is on or its clean-up after a
+switch-off is not yet reported done, every checkpoint request and every
+advisory notice together with its incident. A pass in which one of these reads failed does not count, and the
+wait has no time limit. While it lasts, the controller logs once an hour the
+warning `store retention waits and deletes nothing: since it started leading,
+the controller could not yet read every node hold, checkpoint request and
+checkpoint notice with its incident`. Two periods in the KubeNeuron resource set what it
 keeps:
 
 ```yaml
@@ -2252,13 +2260,14 @@ operator's rollout guide.
 - The operator binds the controller to the ClusterRole
   `kubeneuron-controller-checkpoint`, which grants `patch` on core `pods`,
   cluster-wide, because RBAC cannot narrow a patch to an annotation prefix or
-  a namespace list. The controller confines itself in code to the five
+  a namespace list. The controller confines itself in code to the six
   `kubeneuron.io/checkpoint-*` request keys, on Pods in the allowlisted
   namespaces, on the incident's node, and only after re-checking the live
   Pod's UID. With `groups.crossNode: true` it also patches group peers on
   other nodes, and with `advisory.enabled` it also writes the
-  `kubeneuron.io/checkpoint-advisory*` keys. Disabling the policy removes the
-  controller from that binding on the next reconcile.
+  `kubeneuron.io/checkpoint-advisory*` keys. After the policy is disabled the
+  controller stays in that binding while it clears up; without a report the
+  operator removes it after 40 minutes. See "Disabling and rollback" below.
 - Every `Drain` and `EvictGPUWorkload` on a node with an eligible Pod may
   now pause for up to `maxWait` (default 15m, ceiling 30m) before
   disrupting, once per step. The wait also fits inside the step's own
@@ -2275,7 +2284,9 @@ approval with a disruption downstream, eligible Pods are stamped with the
 `kubeneuron_checkpoint_advisories_total{outcome}` and audited as one
 `checkpoint-advisory` row naming up to five advised and up to five
 unreachable Pods, and a round that ends without its disruption withdraws the
-notice best effort (`checkpoint-advisory-withdraw`). In `DryRun` no notice is
+notice (`checkpoint-advisory-withdraw`); a withdrawal that failed is tried
+again in later passes, and a notice of an earlier round is also withdrawn
+when the incident waits in a later round with no disruption ahead. In `DryRun` no notice is
 stamped; a notice stamped before a switch to `DryRun` is still withdrawn. The
 protocol is in [playbook authoring](playbook-authoring.md).
 
@@ -2416,14 +2427,44 @@ same reason and may be missing from the trail; the `skipped` count is not.
   very short waits may be consumed by that delay.
 
 **Disabling and rollback.** Set `enabled: false` or remove the block. The
-compiled configuration drops the policy, the controller stops waiting on the
-next config reload, and on the next reconcile the operator removes the
-controller's ServiceAccount from the `<name>-controller-checkpoint`
-ClusterRoleBinding. That binding points at the
-`kubeneuron-controller-checkpoint` ClusterRole, the only rule that lets the
-controller `patch` Pods; the binding and the ClusterRole themselves stay. Request annotations already stamped on
-Pods are durable history: they are harmless, nothing reads them once the
-policy is off, and they need no cleanup. Disable the policy before rolling
+compiled configuration drops the policy, and from the next config reload the
+controller asks no workload any more. A step that already waits for a
+checkpoint keeps its request and its deadline: the workload can still answer,
+and the step goes on at the answer or at the deadline, as before. The
+controller removes that request when its incident is resolved, expired or
+superseded, when the incident goes to a person, or after the deadline. An
+incident about a cloud interruption keeps its request until the deadline the
+cloud provider gave, unless it is resolved. Every other request of the
+installation is removed and every advisory notice is withdrawn in the
+controller's next pass; a Pod that refuses the write is tried again.
+
+The controller needs `patch` on Pods for this, so the operator does not
+remove the controller's ServiceAccount from the
+`<name>-controller-checkpoint` ClusterRoleBinding at once. It sets the
+condition `CheckpointCleanupPending` on the KubeNeuron resource to `True`
+with the reason `InProgress`; the message names the time at which the right
+ends without a report, 40 minutes after the operator recorded the
+switch-off. When the controller reports that no request and no standing
+notice of the installation is left on a Pod, the operator removes the
+ServiceAccount from the binding and removes the condition; it does not wait
+for that time. If the operator has read no report by that time, it removes
+the ServiceAccount from the binding all the same and tries again if the API
+server refuses that change. The reason then is `NotReported`, and the
+operator writes a `Warning` Event with the reason
+`CheckpointCleanupPending` on the KubeNeuron resource. The condition message
+has the command that lists the Pods that carry a request or a notice and the
+command that removes both from a Pod; what a Pod in that list carries can
+belong to another installation. The condition goes once the controller
+reports later. Read the condition with:
+
+```sh
+kubectl get kubeneuron <name> -o jsonpath='{.status.conditions[?(@.type=="CheckpointCleanupPending")]}'
+```
+
+The binding points at the `kubeneuron-controller-checkpoint` ClusterRole,
+the only rule that lets the controller `patch` Pods; the binding and the
+ClusterRole themselves stay. Switching only `advisory.enabled` off withdraws
+the notices and leaves the controller in the binding. Disable the policy before rolling
 back to a release that does not understand it.
 
 ## PostgreSQL workflow store (HA installations)

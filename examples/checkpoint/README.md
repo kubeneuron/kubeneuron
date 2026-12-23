@@ -21,7 +21,7 @@ reads them through the downward API:
 | the workload | `kubeneuron.io/checkpoint-max-wait` | asks for a shorter wait; never a longer one |
 | the workload | `kubeneuron.io/checkpoint-group` | names its gang (a DNS label); peers in the same namespace get the same request |
 | KubeNeuron | `kubeneuron.io/checkpoint-advisory-*` | *advisory*: the incident parked for approval and a disruption may follow — checkpoint if you can; no deadline (v0.8.0) |
-| KubeNeuron | `kubeneuron.io/checkpoint-requested-at`, `-deadline-at`, `-incident`, `-reason`, `-next-action` | *request*: checkpoint now; the disruption follows no later than the deadline — earlier once every asked workload has answered or left, and regardless of the answer |
+| KubeNeuron | `kubeneuron.io/checkpoint-requested-at`, `-deadline-at`, `-incident`, `-reason`, `-next-action`, `-installation` | *request*: checkpoint now; the disruption follows no later than the deadline — earlier once every asked workload has answered or left, and regardless of the answer |
 | the workload | `kubeneuron.io/checkpoint-state: complete:<incident>` | acknowledges when it stays alive (needs `patch` on its own Pod); a Pod that exits acknowledges by leaving |
 
 The two Job examples share one sidecar pattern (`scripts/sidecar.sh`):
@@ -33,6 +33,13 @@ example's worker Pods never exit on their own, so the training loop
 acknowledges with the state annotation instead, using the workload's own
 Role. The trainer never learns how to extend the deadline because there is
 no way to.
+
+The examples ignore a request whose deadline has passed: nobody waits for it
+any more, and it can stay on the Pod until its incident ends or goes to a person. The
+clock of
+the node decides, so on a node whose clock is ahead by more than the wait a
+request that is still open is ignored too, and so is a deadline that is not
+a UTC RFC 3339 time.
 
 | Example | Shows | Needs |
 |---|---|---|

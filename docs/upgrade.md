@@ -1223,6 +1223,33 @@ count before the replacement is not known. See
 Read from the code and checked in unit tests with a simulated GKE; not run on
 GKE.
 
+### Checkpoint requests and notices written before the upgrade
+
+v1.0.0-rc.1 and v1.0.0-rc.2 never removed a checkpoint request from a Pod
+and wrote no installation mark. After the upgrade the controller clears a
+request or notice without a mark through its incident, when the workflow
+store still knows that incident. One whose incident the store no longer
+knows stays: the request, also after its deadline has passed (the shipped
+examples ignore it from then), and the notice standing, without an end. A notice from
+before the upgrade gets its mark only when its next round is written. This
+lists the Pods that carry a request or a notice, with the incident each
+names:
+
+```sh
+kubectl get pods -A -o jsonpath='{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-incident)]}{.metadata.namespace} {.metadata.name} request {.metadata.annotations.kubeneuron\.io/checkpoint-incident}{"\n"}{end}{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-advisory-incident)]}{.metadata.namespace} {.metadata.name} notice {.metadata.annotations.kubeneuron\.io/checkpoint-advisory-incident} {.metadata.annotations.kubeneuron\.io/checkpoint-advisory-withdrawn-at}{"\n"}{end}'
+```
+
+Check each incident with `kubeneuronctl incidents show <incident>`. Where no
+installation in the cluster has it, this removes the request and the notice
+from the Pod:
+
+```sh
+kubectl annotate pod -n <namespace> <pod> kubeneuron.io/checkpoint-requested-at- kubeneuron.io/checkpoint-deadline-at- kubeneuron.io/checkpoint-incident- kubeneuron.io/checkpoint-reason- kubeneuron.io/checkpoint-next-action- kubeneuron.io/checkpoint-installation- kubeneuron.io/checkpoint-advisory- kubeneuron.io/checkpoint-advisory-at- kubeneuron.io/checkpoint-advisory-incident- kubeneuron.io/checkpoint-advisory-round- kubeneuron.io/checkpoint-advisory-reason- kubeneuron.io/checkpoint-advisory-next-action- kubeneuron.io/checkpoint-advisory-installation- kubeneuron.io/checkpoint-advisory-withdrawn-at-
+```
+
+Read from the code and checked in unit tests; not run as an upgrade from
+v1.0.0-rc.2.
+
 ## Upgrading from v1.0.0-rc.1
 
 With managed observability and no dcgm-exporter namespace in the KubeNeuron

@@ -342,7 +342,9 @@ The rule: **a workload may influence how it dies, never whether.**
   policy adds **`pods: patch` cluster-wide**, through the ClusterRole
   `kubeneuron-controller-checkpoint`, because RBAC cannot restrict a patch to
   one annotation prefix or to a list of namespaces. The operator binds the
-  controller to that role only when the policy is enabled; an installation that never asked for coordination keeps
+  controller to that role when the policy is enabled and, after it is
+  disabled, until the controller reports its clean-up done or 40 minutes
+  have passed; an installation that never asked for coordination keeps
   the exact read-only verbs. The controller enforces in code what RBAC
   cannot: the live pod is read first and must be in an allowlisted namespace,
   on the incident's node, and the exact UID that was listed; the write is a
@@ -422,9 +424,9 @@ does not invent that number. The honest artifact is "N disruptions, M coordinate
 | `internal/platform/baremetal` | Does not implement the optional interface; coordination is skipped, counted as `skipped`. |
 | `internal/controller/checkpoint.go` | The pre-phase: budget and reserve, candidate filtering, one per-workload deadline each from a common request time, the bounded observation loop up to the latest deadline, foreign-request handling, audit rows, metrics. Called from `executePlatformStep` before `drain` / `evict_gpu_workload`; the dry-run projection from `executeStep`. |
 | `api/v1alpha1/types.go`, `config/crd/bases`, `deploy/helm/kubeneuron/crds` | `spec.safety.checkpointCoordination` with its CEL bounds. |
-| `internal/operator/config_snapshot.go`, `internal/config` | The block compiles into the runtime snapshot (only when enabled), so it is digest-covered; the controller hot-reloads the new snapshot in place from its mounted ConfigMap, without a restart or a rollout, and both layers re-validate it. Separately, the operator binds the controller to the checkpoint ClusterRole, or removes it from that binding, when the block toggles (see `controller_rbac.go` below). |
+| `internal/operator/config_snapshot.go`, `internal/config` | The block compiles into the runtime snapshot (only when enabled), so it is digest-covered; the controller hot-reloads the new snapshot in place from its mounted ConfigMap, without a restart or a rollout, and both layers re-validate it. Separately, the operator binds the controller to the checkpoint ClusterRole when the block is switched on, and removes it from that binding after a switch-off once the controller reports its clean-up done or the time limit ends (see `controller_rbac.go` and `checkpoint_cleanup.go`). |
 | `internal/controller/runtimeconfig.go`, `cmd/kubeneuron-controller/reload.go` | The compiled policy reaches the controller's runtime config; an invalid enabled policy is refused whole. |
-| `internal/operator/controller_rbac.go`, `internal/operator/resources.go` | The ClusterRoleBinding `<name>-controller-checkpoint` names the controller only when the policy is enabled; `config/rbac/controller_roles.yaml` and the Helm chart bring the ClusterRole `kubeneuron-controller-checkpoint`, and the operator may only read and bind it. |
+| `internal/operator/controller_rbac.go`, `internal/operator/resources.go` | The ClusterRoleBinding `<name>-controller-checkpoint` names the controller when the policy is enabled and during the clean-up after a switch-off (condition `CheckpointCleanupPending`); `config/rbac/controller_roles.yaml` and the Helm chart bring the ClusterRole `kubeneuron-controller-checkpoint`, and the operator may only read and bind it. |
 | `internal/metrics/metrics.go` | The two series and the `checkpoint_wait` deferral reason. |
 | `deploy/grafana/kubeneuron-dashboard.json` | Two panels: requests by outcome, wait p50/p90. |
 | `test/integration/cel-admission.sh` | Server-side CEL cases for the block's bounds. |
