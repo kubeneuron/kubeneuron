@@ -100,10 +100,10 @@ func grafanaDatasourceAuthorization(installation *kubeneuronv1alpha1.KubeNeuron)
 }
 
 // grafanaStartScript starts Grafana with the Authorization header in its
-// environment, without the line break a Secret made from a file ends with:
-// with a line break in the header Grafana sends no query. The shell drops the
-// "\n"s, the script the "\r" of a file from Windows. Without a credential it
-// stops, and it never prints one.
+// environment, without white space and line breaks at its ends, as the
+// collector sends the store's: a Secret made from a file ends with a line
+// break, and with one in the header Grafana sends no query. Without a
+// credential it stops, and it never prints one.
 const grafanaStartScript = `set -eu
 authorization=$(cat ` + grafanaAuthorizationDir + `/authorization 2>/dev/null) || authorization=
 case $authorization in
@@ -113,7 +113,8 @@ case $authorization in
 	exit 1
 	;;
 esac
-` + grafanaAuthorizationEnv + `=${authorization%"$(printf '\r')"}
+authorization=${authorization#"${authorization%%[![:space:]]*}"}
+` + grafanaAuthorizationEnv + `=${authorization%"${authorization##*[![:space:]]}"}
 export ` + grafanaAuthorizationEnv + `
 exec /run.sh`
 
