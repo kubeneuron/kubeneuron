@@ -235,7 +235,13 @@ Pass credentials for the Collector in `OTEL_EXPORTER_OTLP_HEADERS` (for
 example `Authorization=Bearer ...`), never in the endpoint URL: an export
 error is logged with the URL it was sent to. Take the value of that
 variable from a Secret (`valueFrom.secretKeyRef`): a literal `value:` is
-stored in the Deployment object itself.
+stored in the Deployment object itself. This is for the operator's own
+export. For the controller and the agents, the operator passes the credential
+of `spec.observability.collector.authorizationSecretRef` itself, and they
+send it as written in the Secret. In `OTEL_EXPORTER_OTLP_HEADERS` a comma
+separates headers and a `%` starts a percent escape, as in the OpenTelemetry
+specification: write a comma that belongs to the value as `%2C` and a `%` as
+`%25`.
 
 Telemetry never holds a process up. An unsupported value (another exporter or
 protocol) is logged and the process runs without export. At most one batch is

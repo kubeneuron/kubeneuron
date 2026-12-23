@@ -329,7 +329,13 @@ operator; see [Metrics path](#metrics-path-specobservability).
   `otlp.promote_resource_attributes`.
 - **Credentials never go in the URL.** `authorizationSecretRef` names a
   Secret key in the installation namespace whose value is the whole
-  `Authorization` header, for example `Bearer <token>`.
+  `Authorization` header, for example `Bearer <token>`. With an `External`
+  collector, the controller and the agents send the value as written, without
+  white space or a line break at its ends. With a line break inside the value
+  they do not export, and their log line `OTLP metrics export disabled: could
+  not start` names the variable `KUBENEURON_OTLP_AUTHORIZATION`, not the
+  value. A running Pod keeps the value it started with: after you change the
+  Secret, restart the controller and the agents.
 - **An external collector with a Managed store is rejected**: the external
   collector decides where metrics go. With an external collector the
   store's `endpoint` is not used.
