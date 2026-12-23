@@ -199,6 +199,7 @@ API is `v1alpha1`.
 - The panel's incident list said `nothing here — the fleet is healthy` whenever the chosen filter had no rows, also under the Closed filter while other incidents were open. After a read that succeeded it now says `No incidents to show.` when the All filter has no rows and `No incidents match this filter.` for any other filter.
 - After a refresh of the panel's incident list failed, **Approve** and **Reject** stayed on the rows read earlier. The list now removes them when a refresh fails. It offers them again only after the list has loaded and a new read of the incident's details confirms the approval round that waits for a decision. **Acknowledge** and **Resolve** stay on the row.
 - On a narrow screen the panel hid the name of the signed-in person and the sign-out button. Both now stay in the navigation.
+- In the panel's incident drawer, when another incident was opened and its detail had not loaded yet or the read failed, the drawer went on showing the incident opened before: its ID, state and details, and its **Approve** and **Reject** buttons when that incident was awaiting approval. The drawer now shows the ID of the incident that was chosen and, until that incident's own detail has been read, no state mark, no details and no action buttons. Reproduced with the panel pages of v1.0.0-rc.1 and v1.0.0-rc.2 and simulated responses; no decision was sent.
 
 ## [v1.0.0-rc.3]
 
