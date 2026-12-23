@@ -183,6 +183,50 @@ func (a *Authority) VerifyLeaf(certPEM []byte) error {
 	return nil
 }
 
+// SignedBy reports whether a CA in the PEM bundle signed the first certificate
+// of chainPEM, directly or through other certificates of chainPEM: the chain a
+// TLS peer that trusts bundlePEM would build. Like VerifyLeaf it judges the
+// signatures alone, not expiry or what the certificate is for. The error says
+// that chainPEM does not begin with a readable certificate.
+func SignedBy(chainPEM, bundlePEM []byte) (bool, error) {
+	if _, err := NotAfter(chainPEM); err != nil {
+		return false, err
+	}
+	chain, authorities := certificates(chainPEM), certificates(bundlePEM)
+	pending, seen := []*x509.Certificate{chain[0]}, map[int]bool{0: true}
+	for len(pending) > 0 {
+		child := pending[0]
+		pending = pending[1:]
+		for _, authority := range authorities {
+			if child.CheckSignatureFrom(authority) == nil {
+				return true, nil
+			}
+		}
+		for i, parent := range chain {
+			if !seen[i] && child.CheckSignatureFrom(parent) == nil {
+				seen[i] = true
+				pending = append(pending, parent)
+			}
+		}
+	}
+	return false, nil
+}
+
+// certificates are the readable certificates of a PEM bundle, in its order.
+func certificates(bundlePEM []byte) []*x509.Certificate {
+	var out []*x509.Certificate
+	for {
+		var block *pem.Block
+		block, bundlePEM = pem.Decode(bundlePEM)
+		if block == nil {
+			return out
+		}
+		if cert, err := x509.ParseCertificate(block.Bytes); err == nil {
+			out = append(out, cert)
+		}
+	}
+}
+
 // IssueServer signs a serving certificate for the given DNS names.
 func (a *Authority) IssueServer(commonName string, dnsNames []string, now time.Time) (Material, error) {
 	return a.issue(commonName, now, func(template *x509.Certificate) {

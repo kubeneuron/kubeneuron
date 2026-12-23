@@ -86,6 +86,9 @@ type PKIPlan struct {
 	Secrets []*corev1.Secret
 	// Warnings describe material the operator does not manage and cannot renew.
 	Warnings []string
+	// Unsigned says, per leaf Secret the operator does not manage, that the CA
+	// the operator issued did not sign it, and what to do.
+	Unsigned []unsignedLeaf
 	// Rotated is true when any managed certificate was reissued, which the
 	// caller uses to roll the workloads that mounted the old one.
 	Rotated bool
@@ -97,6 +100,8 @@ type PKIPlan struct {
 type PKIReconcileResult struct {
 	Revisions TLSRevisions
 	Rotated   bool
+	// Unsigned names the leaf Secrets that TLSMaterialValid=False is about.
+	Unsigned []string
 }
 
 // TLSRevisions carries one digest per managed workload, each hashing exactly
@@ -190,7 +195,7 @@ func (r *KubeNeuronReconciler) ReconcilePKI(
 ) (PKIReconcileResult, error) {
 	names, complete := pkiSecretNames(installation)
 	if !complete {
-		return PKIReconcileResult{}, nil
+		return PKIReconcileResult{}, r.setLeavesNotSigned(ctx, installation, nil)
 	}
 	existing := pkiInputs{}
 	if err := r.readPKISecrets(ctx, installation, names, existing); err != nil {
@@ -217,6 +222,9 @@ func (r *KubeNeuronReconciler) ReconcilePKI(
 		}
 		return PKIReconcileResult{}, err
 	}
+	if err := r.setLeavesNotSigned(ctx, installation, plan.Unsigned); err != nil {
+		return PKIReconcileResult{}, err
+	}
 	for _, warning := range plan.Warnings {
 		// Loud, because nothing else will ever say it: material the operator
 		// does not own has no renewal path at all.
@@ -235,7 +243,11 @@ func (r *KubeNeuronReconciler) ReconcilePKI(
 	if err != nil {
 		return PKIReconcileResult{}, err
 	}
-	return PKIReconcileResult{Revisions: revision, Rotated: plan.Rotated}, nil
+	result := PKIReconcileResult{Revisions: revision, Rotated: plan.Rotated}
+	for _, leaf := range plan.Unsigned {
+		result.Unsigned = append(result.Unsigned, leaf.Secret)
+	}
+	return result, nil
 }
 
 // readPKISecrets reads the Secrets in names into existing. A Secret that does
@@ -273,6 +285,11 @@ func (r *KubeNeuronReconciler) reconcileUnissuedPKI(
 		return PKIReconcileResult{}, err
 	}
 	if err := r.setSigningKeyNotMoved(ctx, installation, unmoved); err != nil {
+		return PKIReconcileResult{}, err
+	}
+	// Whether someone else's CA signed someone else's leaf is not the
+	// operator's to judge.
+	if err := r.setLeavesNotSigned(ctx, installation, nil); err != nil {
 		return PKIReconcileResult{}, err
 	}
 	retained, err := r.retainedSigningKeys(ctx, installation, names)
@@ -441,6 +458,95 @@ func (r *KubeNeuronReconciler) setSigningKeyNotMoved(
 		}
 	}
 	return nil
+}
+
+// unsignedLeaf is a leaf Secret the operator does not manage and the CA it
+// issued did not sign.
+type unsignedLeaf struct {
+	Secret string
+	// Message says so, and what to do. It holds nothing of the certificate.
+	Message string
+}
+
+// leafNotSignedReason is the reason of TLSMaterialValid=False while the
+// operator issues the CAs and a leaf Secret it does not manage holds no
+// certificate of theirs, for example one that cert-manager wrote, or one kept
+// from before an uninstall. The operator never replaces such a Secret, and the
+// agents and the controller do not accept the certificate, so nothing connects
+// until somebody deletes the Secret. Unlike CARotationRequired it does not
+// stop the reconcile.
+const leafNotSignedReason = "LeafNotSignedByCA"
+
+// setLeavesNotSigned sets TLSMaterialValid=False to what to do about the
+// leaves, one per line, with a Warning Event for each line it did not hold
+// before, and removes it when none is left. A condition of another reason is
+// not its own to remove: see setTLSMaterialCondition.
+func (r *KubeNeuronReconciler) setLeavesNotSigned(
+	ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, leaves []unsignedLeaf,
+) error {
+	current := meta.FindStatusCondition(installation.Status.Conditions, tlsMaterialValidCondition)
+	if current != nil && current.Reason != leafNotSignedReason {
+		current = nil
+	}
+	before := installation.DeepCopy()
+	if len(leaves) == 0 {
+		if current == nil {
+			return nil
+		}
+		meta.RemoveStatusCondition(&installation.Status.Conditions, tlsMaterialValidCondition)
+		if err := r.Status().Patch(ctx, installation, client.MergeFrom(before)); err != nil {
+			return fmt.Errorf("clear condition %s: %w", tlsMaterialValidCondition, err)
+		}
+		return nil
+	}
+	var lines, said []string
+	for _, leaf := range leaves {
+		lines = append(lines, leaf.Message)
+	}
+	message := strings.Join(lines, "\n")
+	if current != nil {
+		if current.Message == message && current.ObservedGeneration == installation.Generation {
+			return nil
+		}
+		said = strings.Split(current.Message, "\n")
+	}
+	meta.SetStatusCondition(&installation.Status.Conditions, metav1.Condition{
+		Type:               tlsMaterialValidCondition,
+		Status:             metav1.ConditionFalse,
+		Reason:             leafNotSignedReason,
+		Message:            message,
+		ObservedGeneration: installation.Generation,
+	})
+	if err := r.Status().Patch(ctx, installation, client.MergeFrom(before)); err != nil {
+		return fmt.Errorf("set condition %s: %w", tlsMaterialValidCondition, err)
+	}
+	for _, line := range lines {
+		if !slices.Contains(said, line) {
+			r.event(installation, corev1.EventTypeWarning, leafNotSignedReason, line)
+		}
+	}
+	return nil
+}
+
+// checkUnmanagedLeaf adds to the plan what to do about the certificate in
+// secret, which the operator does not manage, unless a CA of the bundle that
+// the other side trusts signed it.
+func checkUnmanagedLeaf(plan *PKIPlan, secret *corev1.Secret, name, caName string, bundle []byte, namespace string) {
+	signed, err := pki.SignedBy(secret.Data[corev1.TLSCertKey], bundle)
+	if signed {
+		return
+	}
+	problem := fmt.Sprintf("The CA in Secret %s did not sign the certificate in Secret %s", caName, name)
+	if err != nil {
+		problem = fmt.Sprintf("Secret %s holds no readable certificate in %s", name, corev1.TLSCertKey)
+	}
+	plan.Unsigned = append(plan.Unsigned, unsignedLeaf{Secret: name, Message: fmt.Sprintf(
+		"%s, so agents cannot connect with it. "+
+			"The operator does not replace a Secret without the label %s=true. "+
+			"For the operator to issue this one, delete the cert-manager Certificate that writes it, if any, "+
+			"then run: kubectl -n %s delete secret %s. "+
+			"To use your own CA, set spec.tls.issuer to External and name its Secrets in spec.tls.",
+		problem, managedPKILabel, namespace, name)})
 }
 
 // mismatchedKeyMessage is what to do about a key in the CA Secret bundle that
@@ -716,7 +822,7 @@ func planPKI(installation *kubeneuronv1alpha1.KubeNeuron, existing pkiInputs, no
 	}
 
 	if serverCA != nil {
-		leaf, reissued, err := leafFor(existing, names, RoleServer, serverCA, serverCAIssued, plan, now, func() (pki.Material, error) {
+		leaf, reissued, err := leafFor(installation, existing, names, RoleServer, serverCA, serverCAIssued, plan, now, func() (pki.Material, error) {
 			return serverCA.IssueServer(controllerDNS, []string{controllerDNS}, now)
 		})
 		if err != nil {
@@ -730,7 +836,7 @@ func planPKI(installation *kubeneuronv1alpha1.KubeNeuron, existing pkiInputs, no
 		warnOrphanedManagedLeaf(existing, names, RoleServer, plan)
 	}
 	if clientCA != nil {
-		leaf, reissued, err := leafFor(existing, names, RoleClient, clientCA, clientCAIssued, plan, now, func() (pki.Material, error) {
+		leaf, reissued, err := leafFor(installation, existing, names, RoleClient, clientCA, clientCAIssued, plan, now, func() (pki.Material, error) {
 			return clientCA.IssueClient(installation.Name+"-agent", identity, now)
 		})
 		if err != nil {
@@ -952,8 +1058,15 @@ func warnUnmanagedExpiring(plan *PKIPlan, name string, certPEM []byte, now time.
 	}
 }
 
+// leafAuthorities pairs each leaf with the CA the other side verifies it with.
+var leafAuthorities = map[PKIRole]PKIRole{
+	RoleServer: RoleServerCA,
+	RoleClient: RoleClientCA,
+}
+
 // leafFor decides whether a leaf must be reissued.
 func leafFor(
+	installation *kubeneuronv1alpha1.KubeNeuron,
 	existing pkiInputs,
 	names map[PKIRole]string,
 	role PKIRole,
@@ -966,6 +1079,7 @@ func leafFor(
 	secret, present := existing[role]
 	if present && !isManagedPKI(secret) {
 		warnUnmanagedExpiring(plan, names[role], secret.Data[corev1.TLSCertKey], now)
+		checkUnmanagedLeaf(plan, secret, names[role], names[leafAuthorities[role]], authority.CertPEM, installation.Spec.Namespace)
 		return pki.Material{}, false, nil
 	}
 	if present && !authorityChanged && !pki.NeedsRenewal(secret.Data[corev1.TLSCertKey], now) {

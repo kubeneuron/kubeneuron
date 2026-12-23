@@ -475,6 +475,9 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kuben
 	if len(missingRoles) > 0 {
 		ready, readinessMessage = false, missingControllerClusterRolesMessage(missingRoles)
 	}
+	if !ready && len(pkiResult.Unsigned) > 0 {
+		readinessMessage = withUnsignedLeaves(readinessMessage, pkiResult.Unsigned)
+	}
 	if childStatusErr != nil {
 		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, childStatusErr)
 	}
@@ -485,6 +488,17 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kuben
 		return ctrl.Result{RequeueAfter: reconcileRetry}, nil
 	}
 	return ctrl.Result{RequeueAfter: settledRequeue(&installation)}, nil
+}
+
+// withUnsignedLeaves points from the Ready message to the condition that says
+// what to do about the leaf Secrets the operator does not replace. A pod that
+// never becomes ready does not tell that its certificate is the reason.
+func withUnsignedLeaves(message string, secrets []string) string {
+	if message == "" {
+		message = runtimeUnavailableMessage
+	}
+	return fmt.Sprintf("%s. The condition %s says what to do about Secret %s",
+		strings.TrimSuffix(message, "."), tlsMaterialValidCondition, strings.Join(secrets, " and Secret "))
 }
 
 func settledRequeue(installation *kubeneuronv1alpha1.KubeNeuron) time.Duration {
@@ -663,6 +677,10 @@ func managedObjectReady(installation *kubeneuronv1alpha1.KubeNeuron, object clie
 	return true, ""
 }
 
+// runtimeUnavailableMessage is the message of Ready=False when nothing more
+// exact is known.
+const runtimeUnavailableMessage = "controller or agents are not yet available"
+
 func (r *KubeNeuronReconciler) updateStatus(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, snapshot *Snapshot, validationErr error, runtimeReady bool, runtimeMessage string, observability ...observabilityCondition) error {
 	before := installation.DeepCopy()
 	installation.Status.ObservedGeneration = installation.Generation
@@ -745,7 +763,7 @@ func (r *KubeNeuronReconciler) updateStatus(ctx context.Context, installation *k
 		reason := "RuntimeUnavailable"
 		message := runtimeMessage
 		if message == "" {
-			message = "controller or agents are not yet available"
+			message = runtimeUnavailableMessage
 		}
 		if runtimeReady {
 			status = metav1.ConditionTrue
@@ -766,6 +784,14 @@ func (r *KubeNeuronReconciler) updateStatus(ctx context.Context, installation *k
 	}
 	return r.Status().Patch(ctx, installation, client.MergeFrom(before))
 }
+
+// tlsMaterialValidCondition is False while the TLS material needs a person:
+// with the reason CARotationRequired from setTLSMaterialCondition, or with
+// LeafNotSignedByCA from setLeavesNotSigned.
+const (
+	tlsMaterialValidCondition = "TLSMaterialValid"
+	caRotationRequiredReason  = "CARotationRequired"
+)
 
 // setTLSMaterialCondition raises TLSMaterialValid=False when the failure is a
 // CA that needs rotating, and clears it otherwise.
@@ -791,8 +817,10 @@ func setTLSMaterialCondition(installation *kubeneuronv1alpha1.KubeNeuron, reconc
 		// apiserver blip, then red again. A non-nil error that is not a CA
 		// rotation says nothing about the CA, so leave whatever the last
 		// PKI-bearing pass concluded.
-		if reconcileErr == nil {
-			meta.RemoveStatusCondition(&installation.Status.Conditions, "TLSMaterialValid")
+		// Another reason is ReconcilePKI's, which clears it itself.
+		current := meta.FindStatusCondition(installation.Status.Conditions, tlsMaterialValidCondition)
+		if reconcileErr == nil && current != nil && current.Reason == caRotationRequiredReason {
+			meta.RemoveStatusCondition(&installation.Status.Conditions, tlsMaterialValidCondition)
 		}
 		return
 	}
@@ -804,9 +832,9 @@ func setTLSMaterialCondition(installation *kubeneuronv1alpha1.KubeNeuron, reconc
 			`Issue new CAs as docs/operations.md describes in "Issuing new CAs".`
 	}
 	meta.SetStatusCondition(&installation.Status.Conditions, metav1.Condition{
-		Type:               "TLSMaterialValid",
+		Type:               tlsMaterialValidCondition,
 		Status:             metav1.ConditionFalse,
-		Reason:             "CARotationRequired",
+		Reason:             caRotationRequiredReason,
 		Message:            fmt.Sprintf("%s: %s. %s", caErr.Secret, caErr.Reason, advice),
 		ObservedGeneration: installation.Generation,
 		LastTransitionTime: metav1.Now(),

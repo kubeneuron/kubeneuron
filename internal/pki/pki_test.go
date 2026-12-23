@@ -3,9 +3,15 @@
 package pki
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"net/url"
 	"testing"
 	"time"
@@ -311,5 +317,82 @@ func TestLeafIsClampedToTheAuthorityExpiry(t *testing.T) {
 	}
 	if parse(t, material.CertPEM).NotAfter.After(ca.NotAfter()) {
 		t.Fatal("a leaf must never outlive the authority that signed it")
+	}
+}
+
+// SignedBy builds the chain a TLS peer would build: from the first
+// certificate, through the others in any order, to any CA of the bundle.
+func TestSignedByFollowsTheChainToTheBundle(t *testing.T) {
+	now := time.Date(2026, time.July, 29, 12, 0, 0, 0, time.UTC)
+	root, other := mustAuthority(t, now), mustAuthority(t, now)
+	leafOf := func(ca *Authority, at time.Time) []byte {
+		t.Helper()
+		leaf, err := ca.IssueServer("controller", []string{"kubeneuron-controller.kube-neuron.svc"}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return leaf.CertPEM
+	}
+	// intermediate is a CA that parent signed.
+	intermediate := func(parent *Authority, name string) *Authority {
+		t.Helper()
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer := *parent.cert
+		signer.MaxPathLen, signer.MaxPathLenZero = -1, false
+		der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+			SerialNumber:          big.NewInt(1),
+			Subject:               pkix.Name{CommonName: name},
+			NotBefore:             now,
+			NotAfter:              now.AddDate(1, 0, 0),
+			IsCA:                  true,
+			BasicConstraintsValid: true,
+			KeyUsage:              x509.KeyUsageCertSign,
+		}, &signer, key.Public(), parent.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		material, err := encode(der, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &Authority{Material: material, cert: parse(t, material.CertPEM), key: key}
+	}
+	join := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+	first := intermediate(root, "first")
+	second := intermediate(first, "second")
+	deep := leafOf(second, now)
+	notACertificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not DER")})
+
+	for _, c := range []struct {
+		name          string
+		chain, bundle []byte
+		want          bool
+		unreadable    bool
+	}{
+		{name: "the CA itself", chain: leafOf(root, now), bundle: root.CertPEM, want: true},
+		{name: "another CA", chain: leafOf(other, now), bundle: root.CertPEM},
+		{name: "the second CA of the bundle", chain: leafOf(other, now), bundle: join(root.CertPEM, other.CertPEM), want: true},
+		{name: "a CA after an unreadable one", chain: leafOf(other, now), bundle: join(notACertificate, other.CertPEM), want: true},
+		{name: "through two intermediates", chain: join(deep, second.CertPEM, first.CertPEM), bundle: root.CertPEM, want: true},
+		{name: "intermediates out of order", chain: join(deep, first.CertPEM, second.CertPEM), bundle: root.CertPEM, want: true},
+		{name: "an intermediate missing", chain: join(deep, second.CertPEM), bundle: root.CertPEM},
+		{name: "an intermediate in the bundle", chain: join(deep, second.CertPEM), bundle: first.CertPEM, want: true},
+		{name: "only a later certificate is of the CA", chain: join(leafOf(other, now), leafOf(root, now)), bundle: root.CertPEM},
+		{name: "another CA that sends its own certificate", chain: join(leafOf(other, now), other.CertPEM), bundle: root.CertPEM},
+		{name: "expired", chain: leafOf(root, now.AddDate(-1, 0, 0)), bundle: root.CertPEM, want: true},
+		{name: "no bundle", chain: leafOf(root, now)},
+		{name: "empty", bundle: root.CertPEM, unreadable: true},
+		{name: "not PEM", chain: []byte("not pem"), bundle: root.CertPEM, unreadable: true},
+		{name: "an unreadable first certificate", chain: join(notACertificate, leafOf(root, now)), bundle: root.CertPEM, unreadable: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := SignedBy(c.chain, c.bundle)
+			if got != c.want || (err != nil) != c.unreadable {
+				t.Fatalf("SignedBy() = %v, %v, want %v, unreadable %v", got, err, c.want, c.unreadable)
+			}
+		})
 	}
 }
