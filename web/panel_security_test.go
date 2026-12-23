@@ -55,6 +55,7 @@ const els = {};
 const $ = id => els[id] || (els[id] = {style:{}, textContent:"", value:""});
 let me = {authenticated:false}, drawerRequest = 0;
 const panelReads = new Map([["incidents", {}]]);
+const latestIncidents = new Map();
 let pendingRows = new Map(), readinessLoading = null, readinessAgain = false;
 const requests = [];
 let signedIn = false;

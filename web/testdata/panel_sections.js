@@ -267,7 +267,7 @@ async function writes() {
 
   const row = {...incident("held"), state: "AWAITING_APPROVAL", approval_epoch: 7};
   await writeDuringPoll("incidents", {incidents: [row], "incidents/held": {incident: row}},
-    {incidents: [{...row, state: "NEEDS_HUMAN"}]},
+    {incidents: [{...row, state: "NEEDS_HUMAN", resource_version: 1}]},
     "decide", {id: row.id, decision: "reject", round: "7"}, "incidents/held/reject",
     p => assert.match(p.text("incRows"), /NEEDS HUMAN/));
 

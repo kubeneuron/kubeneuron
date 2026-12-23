@@ -482,6 +482,72 @@ let filter = sessionStorage.getItem("kn-filter") || "active";
 // One last successful read per section and set of filters. Never let an
 // earlier request replace a later result or cross a sign-in boundary.
 const panelReads = new Map();
+
+// List, row confirmation and drawer replies can arrive in any order. Keep
+// only the identity of the newest observation per incident for this session.
+// Each surface still needs its own detail read to offer a decision.
+const latestIncidents = new Map();
+function sameIncident(a, b){
+  return !!a && a.id === b.id && a.resource_version === b.resource_version &&
+    a.state === b.state && a.approval_epoch === b.approval_epoch;
+}
+function currentIncident(inc){
+  const latest = latestIncidents.get(inc.id);
+  return sameIncident(latest, inc) && !latest.missing && !latest.conflict;
+}
+function observeIncident(inc, fromList=false){
+  const {id, resource_version, state, approval_epoch} = inc;
+  const last = latestIncidents.get(id);
+  if(last){
+    if((resource_version ?? 0) < (last.resource_version ?? 0)) return false;
+    // Conflicting descriptions of a single version cannot establish
+    // which decision is pending. Wait for a newer version.
+    if(resource_version === last.resource_version){
+      if(!sameIncident(last, inc)) last.conflict = true;
+      if(fromList) last.missing = false;
+      return currentIncident(inc);
+    }
+  }
+  const missing = !fromList && !!last?.missing;
+  latestIncidents.set(id, {id, resource_version, state, approval_epoch, missing});
+  return !missing;
+}
+function retireIncident(id){
+  if(openIncident === id && drawerIncident && !currentIncident(drawerIncident)) clearDrawerDetails();
+  const entry = pendingRows.get(id);
+  if(!entry || currentIncident(entry.row)) return false;
+  pendingRows.delete(id);
+  return entry.pending;
+}
+function observeDetail(id, detail){
+  const inc = detail?.incident;
+  if(inc?.id !== id) return;
+  observeIncident(inc);
+  const redraw = retireIncident(id);
+  if(detail.decision && inc.approval_epoch > 0){
+    rememberDecision(id, inc.approval_epoch);
+    renderIncidents();
+  } else if(redraw) renderIncidents();
+  return inc;
+}
+function observeList(rows){
+  // Even a late list can advance some incidents. Check every row before
+  // deciding whether this snapshot can replace the displayed list.
+  const present = new Set();
+  let stale = false;
+  for(const row of rows){
+    present.add(row.id);
+    if(!observeIncident(row, true)) stale = true;
+  }
+  // Only the full server list can report an absence. Keep the version
+  // across a disappearance so delayed responses cannot lower it.
+  for(const [id, latest] of latestIncidents){
+    if(!present.has(id)) latest.missing = true;
+  }
+  for(const id of pendingRows.keys()) retireIncident(id);
+  if(openIncident) retireIncident(openIncident);
+  if(stale) throw new Error();
+}
 function readError(e){
   return e.status === 403 ? "Access denied" : "Read failed";
 }
@@ -697,6 +763,7 @@ function showLogin(){ $("login").style.display="flex"; $("shell").style.display=
 function resetReads(){
   sessionEnded.epoch = (sessionEnded.epoch || 0) + 1;
   panelReads.clear();
+  latestIncidents.clear();
   drawerRequest++;
   pendingRows = new Map();
   readinessLoading = null;
@@ -918,7 +985,7 @@ const decidedRounds = new Map();
 let pendingRows = new Map();
 function rowPending(inc){
   const entry = pendingRows.get(inc.id);
-  return !!entry?.pending && entry.row.approval_epoch === inc.approval_epoch && inc.state === "AWAITING_APPROVAL";
+  return !!entry?.pending && sameIncident(entry.row, inc) && currentIncident(inc) && inc.state === "AWAITING_APPROVAL";
 }
 function rememberDecision(id, round){
   const epoch = Math.max(round, decidedRounds.get(id) || 0);
@@ -936,11 +1003,11 @@ function rememberDecision(id, round){
 async function loadRowApprovals(rows){
   const sessionRows = pendingRows;
   const waiting = rows.filter(i => i.state === "AWAITING_APPROVAL" && i.approval_epoch > 0 &&
-    (decidedRounds.get(i.id) || 0) < i.approval_epoch);
+    currentIncident(i) && (decidedRounds.get(i.id) || 0) < i.approval_epoch);
   await Promise.all(waiting.map(async inc => {
     const id = inc.id;
     let entry = pendingRows.get(id);
-    if(entry?.row.approval_epoch !== inc.approval_epoch){
+    if(!sameIncident(entry?.row, inc)){
       entry = {row:inc, pending:false, error:""};
       pendingRows.set(id, entry);
     } else {
@@ -954,12 +1021,9 @@ async function loadRowApprovals(rows){
     catch(e){ error = readError(e); }
     entry.loading = false;
     if(pendingRows !== sessionRows) return;
-    const current = detail?.incident;
-    const matches = current?.id === id && current.state === inc.state && current.approval_epoch === inc.approval_epoch;
-    if(matches && detail.decision){
-      rememberDecision(id, inc.approval_epoch);
-      renderIncidents();
-    } else if(pendingRows.get(id) === entry && (entry.pending !== matches || entry.error !== error)){
+    const confirmed = observeDetail(id, detail);
+    const matches = sameIncident(confirmed, inc) && currentIncident(inc);
+    if(pendingRows.get(id) === entry && (entry.pending !== matches || entry.error !== error)){
       // A drawer error, vote, or change of round may have retired this read.
       entry.error = error;
       entry.pending = matches;
@@ -1650,12 +1714,6 @@ async function loadView(view){
 }
 
 /* ---------- drawer ---------- */
-// Compare with the full list, including rows hidden by the local filter.
-// Either the list or the detail can be the last response to arrive.
-function drawerMatchesList(inc){
-  const row = cache.incidents.find(i => i.id === inc.id);
-  return row && row.state === inc.state && row.approval_epoch === inc.approval_epoch;
-}
 function clearDrawerDetails(){
   drawerIncident = null;
   // The pill draws a status dot even without text.
@@ -2009,6 +2067,7 @@ async function renderDrawer(poll=false, listRead){
 }
 async function drawIncident(id, request, listRead){
   let d;
+  const sessionRows = pendingRows;
   const current = () => request === drawerRequest && openIncident === id;
   try { d = await api("/api/v1/incidents/" + encodeURIComponent(id)); }
   catch(e){
@@ -2022,30 +2081,23 @@ async function drawIncident(id, request, listRead){
     }
     return;
   }
-  if(!current() || d.incident.id !== id) return;
-  const inc = d.incident;
-  if(!drawerMatchesList(inc)){
-    clearDrawerDetails();
-    // Retire an older row confirmation too, including its pending GET.
-    const entry = pendingRows.get(id);
-    if(entry && entry.row.resource_version < inc.resource_version){
-      pendingRows.set(id, {row:entry.row, pending:false, error:""});
-      renderIncidents();
-    }
-    // Detail can be first on a poll that changes the state or round.
-    // Only the list from that poll can still confirm this answer.
-    if(!listRead) return;
+  // A closed drawer cannot paint, but its reply can still retire a
+  // superseded decision elsewhere in the same session.
+  if(pendingRows !== sessionRows) return;
+  const inc = observeDetail(id, d);
+  if(!inc) return;
+  if(!currentIncident(inc)){
+    // After a disappearance only the full list can establish that the
+    // incident is back. That list may still be in flight on this poll.
+    if(!listRead || !latestIncidents.get(id)?.missing) return;
     await listRead;
-    if(!current() || !drawerMatchesList(inc)) return;
+    if(!currentIncident(inc)) return;
   }
+  if(!current()) return;
   if(inc.state === "AWAITING_APPROVAL" && !d.decision && decidedRounds.get(id) >= inc.approval_epoch){
     // The panel has already seen a decision for this round. Discard the older answer.
     $("dActions").innerHTML = "";
     return;
-  }
-  if(d.decision && inc.approval_epoch > 0){
-    rememberDecision(id, inc.approval_epoch);
-    renderIncidents();
   }
   drawerIncident = inc;
   $("dLoadError").textContent = "";
@@ -2188,22 +2240,11 @@ async function tick(afterWrite){
     $("incCount").className = "count";
   }
   const incidentRead = readSection("incidents", "", () => list("/api/v1/incidents"), rows => {
-    // A delayed snapshot can predate the detail already on screen. Treat
-    // that list as stale instead of rolling back the confirmed incident.
-    if(openIncident && drawerIncident){
-      const row = rows.find(i => i.id === openIncident);
-      if(row && row.resource_version < drawerIncident.resource_version) throw new Error();
-    }
+    observeList(rows);
     cache.incidents = rows;
-    // Retire the old display, but let the in-flight detail confirm the new row.
-    if(openIncident && drawerIncident && !drawerMatchesList(drawerIncident)) clearDrawerDetails();
-    // Drop confirmations for rounds no longer in the list, including hidden rows.
-    const waiting = new Map(rows.filter(i => i.state === "AWAITING_APPROVAL").map(i => [i.id, i.approval_epoch]));
-    for(const [id, entry] of pendingRows){
-      if(waiting.get(id) !== entry.row.approval_epoch) pendingRows.delete(id);
-    }
+    const waiting = rows.some(i => i.state === "AWAITING_APPROVAL");
     $("incCount").textContent = String(rows.filter(i => ACTIVE(i.state)).length);
-    $("incCount").className = "count" + (waiting.size ? " hot" : "");
+    $("incCount").className = "count" + (waiting ? " hot" : "");
     renderIncidents();
   }, () => {
     cache.incidents = [];

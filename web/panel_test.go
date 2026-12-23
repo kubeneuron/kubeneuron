@@ -2071,17 +2071,19 @@ const api = async path => {
   if(id === "unavailable") throw new Error();
   const incident = make(id);
   incident.approval_epoch = id === "changed" ? 3 : epoch;
+  if(incident.approval_epoch === 3) incident.resource_version = 1;
   return {incident, decision: ["approved","rejected","withdrawn"].includes(id) && incident.approval_epoch === 2 ? id : ""};
 };
 const actions = inc => rowActions(inc, false, !rowPending(inc));
 (async () => {
   const cases = ["approved", "rejected", "withdrawn", "pending", "changed", "unavailable", "executing"].map(make);
-  for(const inc of cases) Object.freeze(inc);
+  for(const inc of cases) observeIncident(Object.freeze(inc), true);
   await loadRowApprovals(cases);
   for(const inc of cases) rows[inc.id] = actions(inc);
   await loadRowApprovals([make("approved"), make("pending")]);
   epoch = 3;
-  const next = {...make("approved"), approval_epoch: epoch};
+  const next = {...make("approved"), approval_epoch: epoch, resource_version: 1};
+  observeIncident(next, true);
   await loadRowApprovals([next]);
   rows["previous-round"] = actions(cases[0]);
   process.stdout.write(JSON.stringify({rows, reads, next:actions(next)}));
@@ -2104,7 +2106,7 @@ const actions = inc => rowActions(inc, false, !rowPending(inc));
 
 func TestPanelDrawerDropsStaleApprovalActions(t *testing.T) {
 	var got []string
-	panelScript(t, []string{"drawerMatchesList", "clearDrawerDetails", "renderDrawer", "drawIncident", "rowPending", "rememberDecision", "loadRowApprovals"}, `
+	panelScript(t, []string{"clearDrawerDetails", "renderDrawer", "drawIncident", "rowPending", "rememberDecision", "loadRowApprovals"}, `
 let openIncident = "fixture", drawerRequest = 0, drawerIncident = null;
 const calls = [];
 const api = () => new Promise((resolve, reject) => calls.push({resolve,reject}));
@@ -2165,7 +2167,8 @@ func TestPanelLateTableDecisionDisablesBothViews(t *testing.T) {
 const earlier = {id:"fixture",state:"AWAITING_APPROVAL",approval_epoch:2};
 const visible = {...earlier};
 const cache = {incidents:[visible]}, decidedRounds = new Map(), pendingRows = new Map();
-const openIncident = earlier.id, renderIncidents = () => {};
+const openIncident = earlier.id, drawerIncident = visible, renderIncidents = () => {};
+observeIncident(visible, true);
 const actions = {innerHTML:rowActions(visible, true),querySelector:() => ({dataset:{round:"2"}})};
 const $ = id => actions;
 let finish;
@@ -2198,7 +2201,7 @@ func TestPanelRemembersVoteBeforeRefresh(t *testing.T) {
 		Posts, Refreshes    int
 	}
 	panelScript(t, []string{"decide", "tick", "rowActions", "rowPending", "rememberDecision", "healthCheckControl", "loadRowApprovals"}, `
-const openIncident = "fixture", actor = () => "tester", toast = () => {};
+const openIncident = "fixture", drawerIncident = null, actor = () => "tester", toast = () => {};
 const cache = {incidents:[]}, decidedRounds = new Map(), pendingRows = new Map();
 const impactSeen = {"fixture#2": {digest:"read",shown:true}};
 const actions = {querySelector:() => ({dataset:{round:"2"}})};
@@ -2234,6 +2237,7 @@ async function api(path, method){
     decidedRounds.clear();
     const row = {id:openIncident,state:"AWAITING_APPROVAL",approval_epoch:2,target:{node:"worker"}};
     const earlier = {...row};
+    observeIncident(row, true);
     const read = loadRowApprovals([earlier]);
     cache.incidents = [row];
     pendingRows.set(row.id, {row, pending:true});
@@ -2335,7 +2339,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     if(which === "failure") read.reject(new Error("offline"));
     if(which === "different") read.resolve({incident:{...first,approval_epoch:3}});
     if(["round","state","gone"].includes(which)){
-      next = which === "gone" ? null : which === "round" ? {...first,approval_epoch:3} : {...first,state:"EXECUTING"};
+      next = which === "gone" ? null : which === "round" ? {...first,resource_version:1,approval_epoch:3} : {...first,resource_version:1,state:"EXECUTING"};
       await tick();
       out.push(buttons());
       read.resolve({incident:first});

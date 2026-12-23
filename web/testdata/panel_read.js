@@ -236,7 +236,7 @@ async function slowReads() {
 // must not discard a slow answer and leave old decision buttons behind.
 async function slowDrawer() {
   const row = {...incident("held"), state: "AWAITING_APPROVAL", approval_epoch: 7};
-  const next = {...row, state: "NEEDS_HUMAN"};
+  const next = {...row, state: "NEEDS_HUMAN", resource_version: 1};
   const path = "incidents/held";
   for (const status of [200, 403, 503, "timeout", "wrong ID"]) {
     const p = await panel("incidents", {incidents: [row], [path]: {incident: row, audit: []},
@@ -282,11 +282,11 @@ async function slowDrawer() {
   }
 }
 
-// Only the unfiltered list can contradict the drawer. A change of round
+// A filter cannot contradict the drawer, but a full list can. A change of round
 // matters even when the state is unchanged, in either response order.
 async function drawerList() {
   const row = {...incident("held"), state: "AWAITING_APPROVAL", approval_epoch: 7, resource_version: 46};
-  const newer = {...row, approval_epoch: 8, resource_version: 47};
+  let newer = {...row, approval_epoch: 8, resource_version: 47};
   const path = "incidents/held";
   const preview = path + "/impact-preview";
   const detail = incident => ({incident, audit: []});
@@ -354,15 +354,21 @@ async function drawerList() {
   p.routes.incidents = [newer];
   p.routes[path] = detail(newer);
   await p.poll();
+  check(null); // Reappearance at v47 cannot undo v48.
+  newer = {...newer, resource_version: 48};
+  p.routes.incidents = [newer];
+  p.routes[path] = detail(newer);
+  await p.poll();
   check(8);
 
   // If the list flips back, wait for matching detail. Keep the original
   // request through both polls, even when the row is no longer visible.
   await p.click("filter", {filter: "closed"});
   p.routes[path] = new Promise(resolve => { finish = resolve; });
-  p.routes.incidents = [{...newer, state: "NEEDS_HUMAN"}];
+  p.routes.incidents = [{...newer, state: "NEEDS_HUMAN", resource_version: 49}];
   await p.poll();
   check(null);
+  newer = {...newer, resource_version: 50};
   p.routes.incidents = [newer];
   p.routes[path] = 503;
   await p.poll();
@@ -372,25 +378,30 @@ async function drawerList() {
   check(8);
 
   // A preview that outlives the details that requested it cannot repaint.
-  const current = {...row, resource_version: 49};
+  const current = {...newer, resource_version: 51, approval_epoch: 9};
   p.routes.incidents = [current];
   p.routes[path] = detail(current);
-  await p.poll();
-  p.routes[path] = {...detail(current), impact_preview_digest: "changed"};
   p.routes[preview] = new Promise(resolve => { finish = resolve; });
   await p.poll();
-  check(7);
-  p.routes.incidents = [{...newer, resource_version: 50}];
+  check(9);
+  const replacement = {...current, resource_version: 52};
+  p.routes.incidents = [replacement];
   await p.poll();
   check(null);
   finish({unavailable: {reason: "old preview"}});
   await settle();
   check(null);
   assert.equal(p.text("dLadder"), "");
+  // The late preview must not have seeded the cache for this round.
+  p.routes[path] = detail(replacement);
+  p.routes[preview] = {unavailable: {reason: "current preview"}};
+  await p.poll();
+  check(9);
+  assert.match(p.text("dImpact"), /current preview/);
 }
 
 // A changed detail can arrive before the list from the same poll.
-// Wait for that list, but never carry the reply into another drawer.
+// Paint the new detail immediately, without carrying it into another drawer.
 async function detailFirst() {
   const row = {...incident("held"), state: "AWAITING_APPROVAL", approval_epoch: 7, resource_version: 46};
   const newer = {...row, approval_epoch: 8, resource_version: 47};
@@ -405,8 +416,8 @@ async function detailFirst() {
     p.routes.incidents = new Promise(resolve => { finish = resolve; });
     p.routes["incidents/held"] = {incident: newer, audit: []};
     await p.poll();
-    assert.equal(p.$("dState").className, "");
-    assert.doesNotMatch(p.$("dActions").innerHTML, /data-decision=/);
+    assert.equal(p.$("dState").className, "pill AWAITING_APPROVAL");
+    assert.match(p.$("dActions").innerHTML, /data-decision="approve" data-round="8"/);
     assert.doesNotMatch(p.$("incRows").innerHTML, /data-decision=/);
     if (switchDrawer) {
       await p.click("close-drawer");
@@ -540,10 +551,15 @@ async function staleApproval() {
   old({incident: row});
   await settle();
   check(false);
-  fresh({incident: {...row, approval_epoch: 8}});
+  const next = {...row, approval_epoch: 8, resource_version: 1};
+  fresh({incident: next});
   await settle();
   check(false);
   p.routes[path] = {incident: row};
+  await p.poll();
+  check(false);
+  p.routes.incidents = [next];
+  p.routes[path] = {incident: next};
   await p.poll();
   check(true);
 }
@@ -732,17 +748,39 @@ async function sessionGuards() {
   let detail;
   const row = {...incident("pending"), state: "AWAITING_APPROVAL", approval_epoch: 7};
   const list = await panel("incidents", {
-    incidents: [row], "incidents/pending": () => new Promise(resolve => { detail = resolve; }),
+    incidents: [{...row, resource_version: 47}], "incidents/pending": () => new Promise(resolve => { detail = resolve; }),
   });
   assert.doesNotMatch(list.$("incRows").innerHTML, /data-decision=/);
   await expire(list);
+  list.routes.incidents = [row];
   list.routes["incidents/pending"] = {incident: row};
   await list.login();
   assert.equal(list.text("whoName"), "bob");
   assert.match(list.$("incRows").innerHTML, /data-decision="approve"/);
-  detail({incident: row, decision: {decision: "approve"}});
+  detail({incident: {...row, resource_version: 47}, decision: {decision: "approve"}});
   await settle();
   assert.match(list.$("incRows").innerHTML, /data-decision="approve"/);
+
+  // A closed drawer can still learn that the visible row has moved on.
+  // A response for a previous user must not update the current user's row.
+  for (const changeUser of [true, false]) {
+    let finish;
+    const path = "incidents/pending";
+    const drawer = await panel("incidents", {incidents: [row], [path]: {incident: row}});
+    drawer.routes[path] = () => new Promise(resolve => { finish = resolve; });
+    await drawer.click("open-incident", {id: row.id});
+    await drawer.click("close-drawer");
+    drawer.routes[path] = {incident: row};
+    if (changeUser) {
+      await expire(drawer);
+      await drawer.login();
+    }
+    assert.match(drawer.$("incRows").innerHTML, /data-round="7"/);
+    finish({incident: {...row, resource_version: 47, approval_epoch: 8}});
+    await settle();
+    assert.equal(drawer.$("incRows").innerHTML.includes('data-round="7"'), changeUser);
+    assert.equal(drawer.text("dActions"), "");
+  }
 
   // A cursor from the old session must never be used in the new one.
   let page;
@@ -826,6 +864,199 @@ async function delayedParts() {
   }
 }
 
+// The drawer GET starts first, but the following list triggers a separate
+// confirmation GET. Either can discover that the displayed row is obsolete.
+async function rowConfirmationFirst() {
+  const row = {...incident("held"), state: "AWAITING_APPROVAL", approval_epoch: 7, resource_version: 46};
+  const path = "incidents/held";
+  const detail = incident => ({incident, audit: []});
+  for (const change of [{approval_epoch: 8}, {state: "NEEDS_HUMAN"}, {}]) {
+    const newer = {...row, resource_version: 47, ...change};
+    const p = await panel("incidents", {incidents: [row], [path]: detail(row), [path + "/impact-preview"]: 404});
+    await p.click("open-incident", {id: row.id});
+    for (const id of ["incRows", "dActions"]) assert.match(p.$(id).innerHTML, /data-round="7"/);
+    let list, drawer;
+    p.routes.incidents = new Promise(resolve => { list = resolve; });
+    p.routes[path] = new Promise(resolve => { drawer = resolve; });
+    await p.poll();
+    p.routes[path] = detail(newer);
+    list([row]);
+    await settle();
+    function cleared() {
+      assert.equal(p.text("dId"), row.id);
+      assert.equal(p.$("dState").className, "");
+      for (const id of ["dImpact", "dMeta", "dActions", "dTl"]) assert.equal(p.$(id).innerHTML, "");
+      assert.doesNotMatch(p.$("incRows").innerHTML, /data-decision=/);
+      assert.match(p.$("incRows").innerHTML, /data-action="resolve" data-id="held" data-version="46"/);
+    }
+    cleared();
+    drawer(detail(row));
+    await settle();
+    cleared();
+    p.routes.incidents = [newer];
+    await p.poll();
+    assert.equal(p.$("dState").className, "pill " + newer.state);
+    for (const id of ["incRows", "dActions"]) {
+      if (newer.state === "NEEDS_HUMAN") assert.doesNotMatch(p.$(id).innerHTML, /data-decision=/);
+      else assert(p.$(id).innerHTML.includes('data-round="' + newer.approval_epoch + '"'));
+    }
+  }
+}
+
+// A temporary list failure gives no new information about the drawer.
+// It must still show an independently confirmed detail, even on a phone
+// where the list and its warning are behind the drawer.
+async function drawerDuringListFailure() {
+  const row = {...incident("held"), state: "AWAITING_APPROVAL", approval_epoch: 7, resource_version: 46};
+  const path = "incidents/held";
+  const p = await panel("incidents", {incidents: [row], [path]: {incident: row, audit: []},
+    [path + "/impact-preview"]: 404});
+  await p.click("open-incident", {id: row.id});
+  p.routes.incidents = 503;
+  for (const state of ["AWAITING_APPROVAL", "NEEDS_HUMAN", "NEEDS_HUMAN"]) {
+    const pending = state === "AWAITING_APPROVAL";
+    p.routes[path] = {incident: {...row, state, resource_version: pending ? 46 : 47}, audit: []};
+    await p.poll();
+    assert.equal(p.text("incidentsStatus"), "Stale");
+    assert.equal(p.text("incCount"), "—");
+    assert.doesNotMatch(p.$("incRows").innerHTML, /data-decision=/);
+    assert.equal(p.$("dState").className, "pill " + state);
+    assert.match(p.text("dMeta"), /worker-1/);
+    assert.equal(p.$("dActions").innerHTML.includes('data-round="7"'), pending);
+    if (!pending) assert.equal(p.text("dImpact"), "no pending approval round");
+  }
+}
+
+// Contradictory facts about one version cannot be ordered. Replaying
+// either description must not restore controls. A new version can.
+async function conflictingVersion() {
+  const row = {...incident("held"), state: "AWAITING_APPROVAL", approval_epoch: 7, resource_version: 46};
+  const path = "incidents/held";
+  for (const change of [{state: "NEEDS_HUMAN"}, {approval_epoch: 8}]) {
+    const p = await panel("incidents", {incidents: [row], [path]: {incident: row, audit: []},
+      [path + "/impact-preview"]: 404});
+    await p.click("open-incident", {id: row.id});
+    for (const update of [change, {}, {resource_version: 47}]) {
+      const next = {...row, ...update};
+      p.routes.incidents = [next];
+      p.routes[path] = {incident: next, audit: []};
+      await p.poll();
+      for (const id of ["incRows", "dActions"]) {
+        assert.equal(p.$(id).innerHTML.includes("data-decision="), next.resource_version === 47);
+      }
+    }
+  }
+}
+
+// A response for the wrong ID confirms neither the requested incident
+// nor the one named by that response.
+async function wrongConfirmation() {
+  const held = {...incident("held"), state: "AWAITING_APPROVAL", approval_epoch: 7, resource_version: 46};
+  const other = {...held, id: "other"};
+  const p = await panel("incidents", {incidents: [held, other], "incidents/held": {incident: held, audit: []},
+    "incidents/other": {incident: other, audit: []}, "incidents/held/impact-preview": 404});
+  await p.click("open-incident", {id: held.id});
+  p.routes["incidents/other"] = {incident: {...held, approval_epoch: 8, resource_version: 47}, audit: []};
+  await p.poll();
+  assert.match(p.$("dActions").innerHTML, /data-round="7"/);
+  assert.match(p.$("incRows").innerHTML, /data-id="held" data-decision="approve"/);
+  assert.doesNotMatch(p.$("incRows").innerHTML, /data-id="other" data-decision=/);
+  await p.poll();
+  assert.equal(p.text("incidentsStatus"), "live");
+}
+
+// A late list can be behind for one ID but ahead for another.
+async function mixedList() {
+  const row = {...incident("held"), state: "AWAITING_APPROVAL", approval_epoch: 7, resource_version: 46};
+  const other = {...incident("other"), resource_version: 13};
+  const path = "incidents/held";
+  const p = await panel("incidents", {incidents: [other, row], [path]: {incident: row, audit: []},
+    [path + "/impact-preview"]: 404});
+  await p.click("open-incident", {id: row.id});
+  assert.match(p.$("dActions").innerHTML, /data-round="7"/);
+  p.routes.incidents = [{...other, resource_version: 12}, {...row, resource_version: 47, approval_epoch: 8}];
+  await p.poll();
+  assert.equal(p.text("incidentsStatus"), "Stale");
+  assert.equal(p.$("dState").className, "");
+  assert.doesNotMatch(p.$("dActions").innerHTML, /data-decision=/);
+  p.routes.incidents = [other, row];
+  await p.poll();
+  assert.equal(p.text("incidentsStatus"), "Stale");
+  assert.doesNotMatch(p.$("dActions").innerHTML, /data-decision=/);
+}
+
+// Whichever read discovers a new round, no old reply may restore its
+// predecessor's buttons. Exercise the same source on successive polls too.
+async function approvalOrder() {
+  const old = {...incident("held"), state: "AWAITING_APPROVAL", approval_epoch: 7, resource_version: 46};
+  const newer = {...old, approval_epoch: 8, resource_version: 47};
+  const path = "incidents/held";
+  const detail = incident => ({incident, audit: []});
+  const sources = ["list", "row", "drawer"];
+  for (const first of sources) for (const second of sources) {
+    for (const [a, b] of [[old, newer], [newer, old]]) {
+      const order = first + a.approval_epoch + " then " + second + b.approval_epoch;
+      const p = await panel("incidents", {incidents: [old], [path]: detail(old), [path + "/impact-preview"]: 404});
+      await p.click("open-incident", {id: old.id});
+      function check(round) {
+        for (const id of ["incRows", "dActions"]) {
+          const html = p.$(id).innerHTML;
+          if (round !== 7) assert.doesNotMatch(html, /data-round="7"/, order + " " + id);
+          if (round) for (const verb of ["approve", "reject"]) {
+            assert(html.includes('data-decision="' + verb + '" data-round="' + round + '"'), order + " " + id);
+          }
+        }
+      }
+      check(7);
+
+      const pending = {};
+      const hold = source => () => new Promise(resolve => { pending[source] = resolve; });
+      let seen = false;
+      async function deliver(source, value) {
+        assert(pending[source], order + " missing " + source);
+        pending[source](source === "list" ? [value] : detail(value));
+        delete pending[source];
+        await settle();
+        if (value === newer) seen = true;
+        if (seen) check();
+      }
+
+      // The drawer and row share a URL. Wait for the drawer GET to
+      // start before letting the list trigger a separate confirmation.
+      p.routes.incidents = hold("list");
+      p.routes[path] = hold("drawer");
+      await p.poll();
+      p.routes[path] = hold("row");
+      await deliver("list", old);
+      p.routes[path] = detail(old);
+      if (first === "list" || second === "list") {
+        p.routes.incidents = hold("list");
+        await p.poll();
+      }
+      await deliver(first, a);
+      if (first === second) {
+        // Another row GET needs a list that has caught up to the first.
+        p.routes.incidents = first === "row" ? [a] : hold("list");
+        if (first !== "list") p.routes[path] = hold(first);
+        await p.poll();
+        p.routes[path] = detail(old);
+        if (seen) check();
+      }
+      await deliver(second, b);
+      for (const source of Object.keys(pending)) await deliver(source, old);
+
+      // A later poll may still see only old data.
+      p.routes.incidents = [old];
+      await p.poll();
+      check();
+      p.routes.incidents = [newer];
+      p.routes[path] = detail(newer);
+      await p.poll();
+      check(8);
+    }
+  }
+}
+
 async function main() {
   // The first paint precedes the first successful fetch.
   assert(!/class="live"[^>]*>live</.test(markup), "live before a read");
@@ -840,6 +1071,12 @@ async function main() {
   }
   await storeWarning("store_older", "storeOlder");
   await storeWarning("store_other", "storeOther");
+  await approvalOrder();
+  await rowConfirmationFirst();
+  await drawerDuringListFailure();
+  await conflictingVersion();
+  await wrongConfirmation();
+  await mixedList();
   await staleApproval();
   await drawerState();
   await slowDrawer();
