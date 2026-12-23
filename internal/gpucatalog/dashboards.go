@@ -61,7 +61,7 @@ var DashboardVariables = []string{"cluster", "node_pool", "gpu_model", "node", "
 //     drops cluster, node_pool, namespace and pod on purpose), and a shadow
 //     alert built on it carries nothing more. Reading ALERTS by a label the
 //     rule removed would hide every firing alert as soon as a variable is
-//     narrowed, so the shadow panels filter by this scope only.
+//     narrowed, so the score and shadow panels filter by this scope only.
 //   - ControlScopeVariables: cluster only. Tier T4 control-plane series
 //     are controller counters labelled by class, state, outcome and the
 //     like; they carry no gpu_uuid, gpu_model, node_pool, node or workload
@@ -110,6 +110,7 @@ type PanelSpec struct {
 	Unit        string
 	Width       int
 	Height      int
+	PerPage     int // Rows per timeline page. Zero keeps Grafana's default.
 	Targets     []TargetSpec
 }
 
@@ -154,29 +155,32 @@ func shadowAlerts(extra ...string) string {
 func DashboardSpecs() []DashboardSpec {
 	sel := gpuSel()
 	ctl := controlSel()
+	peerScore := "kubeneuron_gpu_fail_slow_score_ratio" + deviceSel()
+	// A device can fire several rules, each with different extra labels.
+	suspects := "count(count by (node, gpu_uuid, gpu_model) (" + shadowAlerts(`alertstate="firing"`) + "))"
 	return []DashboardSpec{
 		{
 			Path: PathDashboardFleet, UID: UIDDashboardFleet, Title: "KubeNeuron / Fleet Reliability Overview",
-			Description: "Is the fleet healthy, how much capacity is at risk and how much was returned? Reads canonical GPU series and KubeNeuron control-plane counters; a missing series renders as No data, never as zero.",
+			Description: "Is the fleet healthy, how much capacity is at risk and how much was returned? Reads canonical GPU series and KubeNeuron control-plane counters; a missing series renders as No data, never as zero. Panels whose title starts with \"Cluster:\" follow the cluster filter only; the other filters do not narrow them.",
 			Tags:        []string{"kubeneuron", "gpu", "fleet"},
 			Panels: []PanelSpec{
-				{Title: "GPUs reporting", Type: "stat", Unit: "short", Width: 6, Height: 5,
+				{Title: "GPUs reporting", Type: "stat", Unit: "short", Width: 12, Height: 4,
 					Description: "Devices with a GPU temperature sample (T0, reported by every supported device) in the selection. kubeneuron_gpu_present is deferred and never recorded, so a GPU that exists but reports nothing is not counted.",
 					Targets:     []TargetSpec{{Expr: "count(kubeneuron_gpu_temperature_celsius" + sel + ")", Legend: "reporting", Instant: true}}},
-				{Title: "GPUs under incident", Type: "stat", Unit: "short", Width: 6, Height: 5,
-					Description: "kubeneuron_degraded_gpus summed over class and owner. Absent on a standby replica.",
+				{Title: "Cluster: GPUs under incident", Type: "stat", Unit: "short", Width: 12, Height: 4,
+					Description: "kubeneuron_degraded_gpus summed over class and owner. Absent on a standby replica. Follows the cluster filter only.",
 					Targets:     []TargetSpec{{Expr: "sum(kubeneuron_degraded_gpus" + ctl + ")", Legend: "degraded", Instant: true}}},
-				{Title: "Capacity returned to service (24h)", Type: "stat", Unit: "h", Width: 6, Height: 5,
-					Description: "GPU-hours recovered from resolved incidents over the last day.",
+				{Title: "Cluster: capacity returned (24h)", Type: "stat", Unit: "h", Width: 12, Height: 4,
+					Description: "GPU-hours recovered from resolved incidents over the last day. Follows the cluster filter only.",
 					Targets:     []TargetSpec{{Expr: "sum(increase(kubeneuron_gpu_recovered_capacity_hours_total" + ctl + "[24h]))", Legend: "recovered", Instant: true}}},
-				{Title: "Mean GPU utilization", Type: "stat", Unit: "percentunit", Width: 6, Height: 5,
+				{Title: "Mean GPU utilization", Type: "stat", Unit: "percentunit", Width: 12, Height: 4,
 					Description: "Average SM utilization ratio across the selection.",
 					Targets:     []TargetSpec{{Expr: "avg(kubeneuron_gpu_utilization_ratio" + sel + ")", Legend: "utilization", Instant: true}}},
-				{Title: "Degraded GPUs by class", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
-					Description: "Accelerators under a non-terminal incident, by problem class.",
+				{Title: "Cluster: degraded GPUs by class", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
+					Description: "Accelerators under a non-terminal incident, by problem class. Follows the cluster filter only.",
 					Targets:     []TargetSpec{{Expr: "sum by (class) (kubeneuron_degraded_gpus" + ctl + ")", Legend: "{{class}}"}}},
-				{Title: "Recovered capacity by class", Type: "timeseries", Unit: "h", Width: 12, Height: 8,
-					Description: "Cumulative GPU-hours returned to service from resolved incidents.",
+				{Title: "Cluster: recovered capacity by class", Type: "timeseries", Unit: "h", Width: 12, Height: 8,
+					Description: "Cumulative GPU-hours returned to service from resolved incidents. Follows the cluster filter only.",
 					Targets:     []TargetSpec{{Expr: "sum by (class) (kubeneuron_gpu_recovered_capacity_hours_total" + ctl + ")", Legend: "{{class}}"}}},
 				{Title: "Power draw by model", Type: "timeseries", Unit: "watt", Width: 12, Height: 8,
 					Description: "Board power summed per gpu_model.",
@@ -188,7 +192,7 @@ func DashboardSpecs() []DashboardSpec {
 		},
 		{
 			Path: PathDashboardHealth, UID: UIDDashboardHealth, Title: "KubeNeuron / Health & Errors",
-			Description: "What is broken, where, and since when? ECC, retired-page and row-remap signals come from the canonical catalog. XID is shown from KubeNeuron incidents (class xid-*), not from a DCGM-derived XID rate, which the catalog does not record.",
+			Description: "What is broken, where, and since when? ECC, retired-page and row-remap signals come from the canonical catalog. XID is shown from KubeNeuron incidents (class xid-*), not from a DCGM-derived XID rate, which the catalog does not record. Panels whose title starts with \"Cluster:\" follow the cluster filter only; the other filters do not narrow them.",
 			Tags:        []string{"kubeneuron", "gpu", "health"},
 			Panels: []PanelSpec{
 				{Title: "ECC uncorrectable errors/s", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
@@ -209,11 +213,11 @@ func DashboardSpecs() []DashboardSpec {
 						{Expr: "max by (node, gpu_uuid) (kubeneuron_gpu_row_remap_failed" + sel + ")", Legend: "failed {{node}} {{gpu_uuid}}"},
 						{Expr: "max by (node, gpu_uuid) (kubeneuron_gpu_row_remap_pending" + sel + ")", Legend: "pending {{node}} {{gpu_uuid}}"},
 					}},
-				{Title: "Unavailable agent signal sources", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
-					Description: "A value of 1 means the agent cannot read this source for the named fault class. Source availability alone does not establish device health.",
+				{Title: "Cluster: unavailable signal sources", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
+					Description: "A value of 1 means the agent cannot read this source for the named fault class. Source availability alone does not establish device health. Follows the cluster filter only.",
 					Targets:     []TargetSpec{{Expr: "kubeneuron_agent_signal_source_unavailable" + controlSel("") + " == 1", Legend: "{{instance}} {{source}} {{class}} {{reason}}"}}},
-				{Title: "XID incidents opened (from KubeNeuron incidents, not a DCGM XID rate)", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
-					Description: "Incidents the agent opened from kmsg/DCGM XID observations, by class. The catalog records no XID event counter, so no XID rate is derived.",
+				{Title: "Cluster: XID incidents opened (1h)", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
+					Description: "Incidents the agent opened from kmsg/DCGM XID observations, by class. The catalog records no XID event counter, so no XID rate is derived. Follows the cluster filter only.",
 					Targets:     []TargetSpec{{Expr: "sum by (class) (increase(kubeneuron_incidents_opened_total" + controlSel(`class=~"xid-.*"`) + "[1h]))", Legend: "{{class}}"}}},
 				{Title: "NVLink / PCIe errors", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
 					Description: "Derived NVLink error and PCIe replay rates per device.",
@@ -221,31 +225,31 @@ func DashboardSpecs() []DashboardSpec {
 						{Expr: "max by (node, gpu_uuid) (kubeneuron_gpu_nvlink_errors_per_second" + sel + ")", Legend: "nvlink {{node}} {{gpu_uuid}}"},
 						{Expr: "max by (node, gpu_uuid) (kubeneuron_gpu_pcie_replays_per_second" + sel + ")", Legend: "pcie {{node}} {{gpu_uuid}}"},
 					}},
-				{Title: "Accelerator faults not acted on", Type: "timeseries", Unit: "short", Width: 24, Height: 8,
-					Description: "Faults an agent read whose source is off by default and not switched on, so no incident opened (AWS Neuron sysfs: spec.safety.acceleratorHealth.awsNeuronSysfs.enabled). Experimental, not validated on hardware. kubeneuronctl health names the node and device.",
+				{Title: "Cluster: faults not acted on (1h)", Type: "timeseries", Unit: "short", Width: 24, Height: 8,
+					Description: "Faults an agent read whose source is off by default and not switched on, so no incident opened (AWS Neuron sysfs: spec.safety.acceleratorHealth.awsNeuronSysfs.enabled). Experimental, not validated on hardware. kubeneuronctl health names the node and device. Follows the cluster filter only.",
 					Targets:     []TargetSpec{{Expr: "sum by (source, class) (increase(kubeneuron_accelerator_faults_not_acted_on_total" + ctl + "[1h]))", Legend: "{{source}} {{class}}"}}},
 			},
 		},
 		{
 			Path: PathDashboardFailSlow, UID: UIDDashboardFailSlow, Title: "KubeNeuron / Fail-slow Radar",
-			Description: "Which GPUs are quietly slower than their peers? Experimental and shadow-only: the peer score triggers nothing, and the shadow alerts go to humans, never to the controller. A device with no sample is not scored, not healthy.",
+			Description: "Which GPUs are quietly slower than their peers? Experimental and shadow-only: the peer score triggers nothing, and the shadow alerts go to humans, never to the controller. A device with no sample is not scored, not healthy. Panels whose title starts with \"Model/node/UUID\" are filtered by model, node and GPU UUID only; the cluster, node pool, namespace and pod filters do not narrow them.",
 			Tags:        []string{"kubeneuron", "gpu", "fail-slow", "shadow"},
 			Panels: []PanelSpec{
-				{Title: "Suspect devices (shadow alerts firing)", Type: "stat", Unit: "short", Width: 6, Height: 5,
-					Description: "Count of firing shadow alerts in the selection.",
-					Targets:     []TargetSpec{{Expr: "count(" + shadowAlerts(`alertstate="firing"`) + ")", Legend: "firing", Instant: true}}},
-				{Title: "Devices with a peer score", Type: "stat", Unit: "short", Width: 6, Height: 5,
-					Description: "Devices whose fail-slow peer score has a sample (all three gates hold).",
-					Targets:     []TargetSpec{{Expr: "count(kubeneuron_gpu_fail_slow_score_ratio" + sel + ")", Legend: "scored", Instant: true}}},
-				{Title: "Worst peer score", Type: "stat", Unit: "percentunit", Width: 12, Height: 5,
-					Description: "Largest fail-slow peer score in the selection.",
-					Targets:     []TargetSpec{{Expr: "max(kubeneuron_gpu_fail_slow_score_ratio" + sel + ")", Legend: "max", Instant: true}}},
-				{Title: "Fail-slow peer score by device", Type: "timeseries", Unit: "percentunit", Width: 12, Height: 9,
-					Description: "1 - own SM clock ratio / gpu_model peer median; present only while the device is also throttled and has at least 3 peers.",
-					Targets:     []TargetSpec{{Expr: "kubeneuron_gpu_fail_slow_score_ratio" + sel, Legend: "{{node}} {{gpu_uuid}} ({{gpu_model}})"}}},
-				{Title: "Shadow alerts", Type: "state-timeline", Unit: "none", Width: 12, Height: 9,
-					Description: "vmalert ALERTS state for shadow rules (kubeneuron_shadow=\"true\"), by alert name and device.",
-					Targets:     []TargetSpec{{Expr: "max by (alertname, alertstate, node, gpu_uuid) (" + shadowAlerts() + ")", Legend: "{{alertname}} {{alertstate}} {{node}} {{gpu_uuid}}"}}},
+				{Title: "Model/node/UUID · suspect devices", Type: "stat", Unit: "short", Width: 9, Height: 5,
+					Description: "Devices with at least one firing shadow alert; a device with several firing alerts counts once. A device is one combination of node, GPU UUID and model. Filtered by model, node and GPU UUID only.",
+					Targets:     []TargetSpec{{Expr: suspects, Legend: "firing", Instant: true}}},
+				{Title: "Model/node/UUID · scored", Type: "stat", Unit: "short", Width: 7, Height: 5,
+					Description: "Devices whose fail-slow peer score has a sample (all three gates hold). Filtered by model, node and GPU UUID only.",
+					Targets:     []TargetSpec{{Expr: "count(" + peerScore + ")", Legend: "scored", Instant: true}}},
+				{Title: "Model/node/UUID · worst score", Type: "stat", Unit: "percentunit", Width: 8, Height: 5,
+					Description: "Largest fail-slow peer score in the selection. Filtered by model, node and GPU UUID only.",
+					Targets:     []TargetSpec{{Expr: "max(" + peerScore + ")", Legend: "max", Instant: true}}},
+				{Title: "Model/node/UUID · peer scores", Type: "timeseries", Unit: "percentunit", Width: 12, Height: 9,
+					Description: "1 - own SM clock ratio / gpu_model peer median; present only while the device is also throttled and has at least 3 peers. Filtered by model, node and GPU UUID only.",
+					Targets:     []TargetSpec{{Expr: peerScore, Legend: "{{node}} {{gpu_uuid}} ({{gpu_model}})"}}},
+				{Title: "Model/node/UUID · shadow alerts", Type: "state-timeline", Unit: "none", Width: 12, Height: 9, PerPage: 3,
+					Description: "vmalert ALERTS state for shadow rules (kubeneuron_shadow=\"true\"), by alert name and device. Filtered by model, node and GPU UUID only. Shows three rows per page; further rows are on the next pages.",
+					Targets:     []TargetSpec{{Expr: "max by (alertname, alertstate, node, gpu_uuid) (" + shadowAlerts() + ")", Legend: "{{gpu_uuid}}\n{{node}} {{alertstate}}\n{{alertname}}"}}},
 				{Title: "SM clock ratio by device", Type: "timeseries", Unit: "percentunit", Width: 12, Height: 8,
 					Description: "Derived SM clock / max clock; the peer score's input.",
 					Targets:     []TargetSpec{{Expr: "max by (node, gpu_uuid) (kubeneuron_gpu_clock_ratio" + gpuSel(`domain="sm"`) + ")", Legend: "{{node}} {{gpu_uuid}}"}}},
@@ -256,52 +260,53 @@ func DashboardSpecs() []DashboardSpec {
 		},
 		{
 			Path: PathDashboardRemediation, UID: UIDDashboardRemediation, Title: "KubeNeuron / Remediation & Recovered Capacity",
-			Description: "What did KubeNeuron do, did it work, and what came back? Control-plane counters plus the shadow alert panel; the legacy kubeneuron-dashboard.json keeps its own copies of the incident panels.",
+			Description: "What did KubeNeuron do, did it work, and what came back? Control-plane counters plus the shadow alert panel; the legacy kubeneuron-dashboard.json keeps its own copies of the incident panels. Panels whose title starts with \"Cluster:\" follow the cluster filter only, and the shadow alert panel is filtered by model, node and GPU UUID only; the node pool, namespace and pod filters narrow nothing on this board.",
 			Tags:        []string{"kubeneuron", "remediation"},
 			Panels: []PanelSpec{
-				{Title: "Incidents opened (1h)", Type: "stat", Unit: "short", Width: 6, Height: 5,
+				{Title: "Cluster: incidents opened (1h)", Type: "stat", Unit: "short", Width: 12, Height: 4,
 					Targets: []TargetSpec{{Expr: "sum(increase(kubeneuron_incidents_opened_total" + ctl + "[1h]))", Legend: "opened", Instant: true}}},
-				{Title: "Incidents recovered (1h)", Type: "stat", Unit: "short", Width: 6, Height: 5,
+				{Title: "Cluster: incidents recovered (1h)", Type: "stat", Unit: "short", Width: 12, Height: 4,
 					Targets: []TargetSpec{{Expr: "sum(increase(kubeneuron_incidents_recovered_total" + ctl + "[1h]))", Legend: "recovered", Instant: true}}},
-				{Title: "Actions pending", Type: "stat", Unit: "short", Width: 6, Height: 5,
-					Description: "Dispatched agent actions not yet claimed; sustained non-zero means an unreachable agent.",
+				{Title: "Cluster: actions pending", Type: "stat", Unit: "short", Width: 12, Height: 4,
+					Description: "Dispatched agent actions not yet claimed; sustained non-zero means an unreachable agent. Follows the cluster filter only.",
 					Targets:     []TargetSpec{{Expr: "sum(kubeneuron_actions_pending" + ctl + ")", Legend: "pending", Instant: true}}},
-				{Title: "Capacity returned (24h)", Type: "stat", Unit: "h", Width: 6, Height: 5,
+				{Title: "Cluster: capacity returned (24h)", Type: "stat", Unit: "h", Width: 12, Height: 4,
 					Targets: []TargetSpec{{Expr: "sum(increase(kubeneuron_gpu_recovered_capacity_hours_total" + ctl + "[24h]))", Legend: "recovered", Instant: true}}},
-				{Title: "Incidents by state", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
+				{Title: "Cluster: incidents by state", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
 					Targets: []TargetSpec{{Expr: "sum by (state) (kubeneuron_incidents" + ctl + ")", Legend: "{{state}}"}}},
-				{Title: "Playbook steps by outcome", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
+				{Title: "Cluster: playbook steps by outcome", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
 					Targets: []TargetSpec{{Expr: "sum by (outcome) (rate(kubeneuron_steps_total" + ctl + "[5m]))", Legend: "{{outcome}}"}}},
-				{Title: "Recovered vs needed a human", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
+				{Title: "Cluster: recovered vs needed a human", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
 					Targets: []TargetSpec{{Expr: "sum by (class, unattended) (increase(kubeneuron_incidents_recovered_total" + ctl + "[1h]))", Legend: "{{class}} unattended={{unattended}}"}}},
-				{Title: "Gate denials and deferred destructive steps", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
+				{Title: "Cluster: gate denials and deferrals", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
+					Description: "Total rate of gate denials and rate of deferred destructive steps by reason. Follows the cluster filter only.",
 					Targets: []TargetSpec{
 						{Expr: "sum(rate(kubeneuron_gate_denials_total" + ctl + "[5m]))", Legend: "denied"},
 						{Expr: "sum by (reason) (rate(kubeneuron_destructive_steps_deferred_total" + ctl + "[5m]))", Legend: "deferred {{reason}}"},
 					}},
-				{Title: "Device topology classifications", Type: "timeseries", Unit: "short", Width: 24, Height: 8,
-					Description: "Device topology classifications (topology-classification/v1) by topology and whether device-scoped actions were eligible or refused. Every non-whole-device topology refuses; which node was classified how is on the node's readiness page, not in a series.",
+				{Title: "Cluster: topology classifications", Type: "timeseries", Unit: "short", Width: 24, Height: 8,
+					Description: "Device topology classifications (topology-classification/v1) by topology and whether device-scoped actions were eligible or refused. Every non-whole-device topology refuses; which node was classified how is on the node's readiness page, not in a series. Follows the cluster filter only.",
 					Targets:     []TargetSpec{{Expr: "sum by (topology, result) (rate(kubeneuron_topology_classifications_total" + ctl + "[5m]))", Legend: "{{topology}} {{result}}"}}},
-				{Title: "Checkpoint advisories and group peer requests", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
-					Description: "Advisory notices stamped on opted-in Pods when an incident parked for approval with a drain or eviction still downstream, by outcome (stamped and unreachable per workload, withdrawn per notice, skipped per round that sent nothing), and checkpoint requests sent to group peers the disruption itself does not touch, by the Phase 1 outcome plus skipped. Which Pods were involved is on the incident's audit trail.",
+				{Title: "Cluster: advisories & peer requests", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
+					Description: "Advisory notices stamped on opted-in Pods when an incident parked for approval with a drain or eviction still downstream, by outcome (stamped and unreachable per workload, withdrawn per notice, skipped per round that sent nothing), and checkpoint requests sent to group peers the disruption itself does not touch, by the Phase 1 outcome plus skipped. Which Pods were involved is on the incident's audit trail. Follows the cluster filter only.",
 					Targets: []TargetSpec{
 						{Expr: "sum by (outcome) (rate(kubeneuron_checkpoint_advisories_total" + ctl + "[5m]))", Legend: "advisory {{outcome}}"},
 						{Expr: "sum by (outcome) (rate(kubeneuron_checkpoint_group_requests_total" + ctl + "[5m]))", Legend: "group peer {{outcome}}"},
 					}},
-				{Title: "Impact previews and approval binding", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
-					Description: "Impact previews computed at approval park or on an operator's recompute, by result, and approval decisions by what they were bound to (round, round_and_impact, none). An unavailable preview or a decision bound to nothing is worth a look.",
+				{Title: "Cluster: previews, approval binding", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
+					Description: "Impact previews computed at approval park or on an operator's recompute, by result, and approval decisions by what they were bound to (round, round_and_impact, none). An unavailable preview or a decision bound to nothing is worth a look. Follows the cluster filter only.",
 					Targets: []TargetSpec{
 						{Expr: "sum by (result) (rate(kubeneuron_impact_previews_total" + ctl + "[5m]))", Legend: "preview {{result}}"},
 						{Expr: "sum by (binding) (rate(kubeneuron_approvals_bound_total" + ctl + "[5m]))", Legend: "approval {{binding}}"},
 					}},
-				{Title: "Impact preview duration", Type: "timeseries", Unit: "s", Width: 12, Height: 8,
-					Description: "p50 and p90 of kubeneuron_impact_preview_seconds. A p90 near the policy budget means the listing or topology read is slow enough to start producing unavailable previews.",
+				{Title: "Cluster: impact preview duration", Type: "timeseries", Unit: "s", Width: 12, Height: 8,
+					Description: "p50 and p90 of kubeneuron_impact_preview_seconds. A p90 near the policy budget means the listing or topology read is slow enough to start producing unavailable previews. Follows the cluster filter only.",
 					Targets: []TargetSpec{
 						{Expr: "histogram_quantile(0.5, sum by (le) (rate(kubeneuron_impact_preview_seconds_bucket" + ctl + "[5m])))", Legend: "p50"},
 						{Expr: "histogram_quantile(0.9, sum by (le) (rate(kubeneuron_impact_preview_seconds_bucket" + ctl + "[5m])))", Legend: "p90"},
 					}},
-				{Title: "Shadow alerts (would have fired)", Type: "table", Unit: "none", Width: 24, Height: 9,
-					Description: "vmalert ALERTS carrying kubeneuron_shadow=\"true\". These rules route to humans only and drive no remediation.",
+				{Title: "Model/node/UUID · shadow alerts", Type: "table", Unit: "none", Width: 24, Height: 9,
+					Description: "vmalert ALERTS carrying kubeneuron_shadow=\"true\". These rules route to humans only and drive no remediation. Filtered by model, node and GPU UUID only.",
 					Targets:     []TargetSpec{{Expr: shadowAlerts(), Legend: "", Instant: true, Format: "table"}}},
 			},
 		},
@@ -407,14 +412,19 @@ type grafanaDatasource struct {
 }
 
 type grafanaPanel struct {
-	ID          int                `json:"id"`
-	Title       string             `json:"title"`
-	Type        string             `json:"type"`
-	Description string             `json:"description,omitempty"`
-	Datasource  grafanaDatasource  `json:"datasource"`
-	GridPos     grafanaGridPos     `json:"gridPos"`
-	FieldConfig grafanaFieldConfig `json:"fieldConfig"`
-	Targets     []grafanaTarget    `json:"targets"`
+	ID          int                 `json:"id"`
+	Title       string              `json:"title"`
+	Type        string              `json:"type"`
+	Description string              `json:"description,omitempty"`
+	Datasource  grafanaDatasource   `json:"datasource"`
+	GridPos     grafanaGridPos      `json:"gridPos"`
+	FieldConfig grafanaFieldConfig  `json:"fieldConfig"`
+	Options     grafanaPanelOptions `json:"options,omitzero"`
+	Targets     []grafanaTarget     `json:"targets"`
+}
+
+type grafanaPanelOptions struct {
+	PerPage int `json:"perPage"`
 }
 
 type grafanaGridPos struct {
@@ -475,6 +485,7 @@ func renderDashboard(s DashboardSpec) ([]byte, error) {
 		id++
 		gp := grafanaPanel{
 			ID: id, Title: p.Title, Type: p.Type, Description: p.Description, Datasource: ds,
+			Options:     grafanaPanelOptions{PerPage: p.PerPage},
 			GridPos:     grafanaGridPos{H: p.Height, W: p.Width, X: x, Y: y},
 			FieldConfig: grafanaFieldConfig{Defaults: grafanaFieldDefaults{Unit: p.Unit, NoValue: "No data"}, Overrides: []struct{}{}},
 		}

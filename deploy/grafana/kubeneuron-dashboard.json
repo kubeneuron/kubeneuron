@@ -16,7 +16,7 @@
   "panels": [
     {
       "type": "timeseries",
-      "title": "GPU-hours degraded, cumulative by outcome (resolved = returned to service)",
+      "title": "Degraded GPU-hours (total)",
       "links": [
         {
           "title": "KubeNeuron / Remediation & Recovered Capacity",
@@ -27,7 +27,7 @@
       "description": "Cumulative GPU-hours spent under an open incident since controller start, split by how each incident ended; the resolved series is capacity remediation brought back. Drawn from the counter directly because recoveries are sparse enough that increase() over a dashboard window frequently reports zero.",
       "gridPos": {
         "h": 8,
-        "w": 10,
+        "w": 8,
         "x": 0,
         "y": 0
       },
@@ -51,7 +51,7 @@
     },
     {
       "type": "stat",
-      "title": "Unattended recovery share (since controller start)",
+      "title": "Unattended recovery share",
       "links": [
         {
           "title": "KubeNeuron / Remediation & Recovered Capacity",
@@ -62,8 +62,8 @@
       "description": "Share of recovered incidents that never needed a human decision. Computed from the raw counters rather than increase() over the window: recoveries are sparse, and a counter series born inside the window shows no growth to increase(), which silently rendered this panel empty on exactly the fleets it matters for. Resets when the controller restarts; use kubeneuronctl report for a windowed figure computed from the incident store.",
       "gridPos": {
         "h": 8,
-        "w": 4,
-        "x": 10,
+        "w": 9,
+        "x": 8,
         "y": 0
       },
       "targets": [
@@ -97,12 +97,12 @@
     },
     {
       "type": "timeseries",
-      "title": "MTTR p50/p90 by class (resolved incidents)",
+      "title": "MTTR by class (p50/p90)",
       "description": "Median and 90th-percentile time from incident open to resolution, per problem class, over every resolved incident since controller start. Not rate()-based: a fleet resolving a handful of incidents a day leaves a histogram too sparse for a windowed rate to report anything at all.",
       "gridPos": {
         "h": 8,
-        "w": 10,
-        "x": 14,
+        "w": 7,
+        "x": 17,
         "y": 0
       },
       "targets": [
@@ -132,8 +132,8 @@
         }
       ],
       "gridPos": {
-        "h": 5,
-        "w": 4,
+        "h": 4,
+        "w": 8,
         "x": 0,
         "y": 8
       },
@@ -172,9 +172,9 @@
         }
       ],
       "gridPos": {
-        "h": 5,
-        "w": 4,
-        "x": 4,
+        "h": 4,
+        "w": 8,
+        "x": 8,
         "y": 8
       },
       "targets": [
@@ -212,14 +212,14 @@
         }
       ],
       "gridPos": {
-        "h": 5,
-        "w": 4,
-        "x": 8,
+        "h": 4,
+        "w": 8,
+        "x": 16,
         "y": 8
       },
       "targets": [
         {
-          "expr": "sum(kubeneuron_incidents{state!~\"RESOLVED|EXPIRED\"})",
+          "expr": "sum(kubeneuron_incidents{state!~\"RESOLVED|EXPIRED|SUPERSEDED\"})",
           "legendFormat": "active"
         }
       ]
@@ -228,10 +228,10 @@
       "type": "stat",
       "title": "Signals dropped (queue overflow)",
       "gridPos": {
-        "h": 5,
-        "w": 4,
-        "x": 12,
-        "y": 8
+        "h": 4,
+        "w": 10,
+        "x": 0,
+        "y": 12
       },
       "targets": [
         {
@@ -269,10 +269,10 @@
         }
       ],
       "gridPos": {
-        "h": 5,
-        "w": 4,
-        "x": 16,
-        "y": 8
+        "h": 4,
+        "w": 7,
+        "x": 10,
+        "y": 12
       },
       "targets": [
         {
@@ -286,10 +286,10 @@
       "type": "stat",
       "title": "Escalations (24h)",
       "gridPos": {
-        "h": 5,
-        "w": 4,
-        "x": 20,
-        "y": 8
+        "h": 4,
+        "w": 7,
+        "x": 17,
+        "y": 12
       },
       "targets": [
         {
@@ -313,7 +313,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 13
+        "y": 16
       },
       "targets": [
         {
@@ -329,7 +329,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 13
+        "y": 16
       },
       "targets": [
         {
@@ -352,7 +352,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 21
+        "y": 24
       },
       "targets": [
         {
@@ -376,7 +376,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 21
+        "y": 24
       },
       "targets": [
         {
@@ -393,7 +393,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 29
+        "y": 32
       },
       "targets": [
         {
@@ -410,7 +410,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 29
+        "y": 32
       },
       "targets": [
         {
@@ -426,7 +426,7 @@
         "h": 5,
         "w": 4,
         "x": 0,
-        "y": 37
+        "y": 40
       },
       "targets": [
         {
@@ -459,7 +459,7 @@
         "h": 5,
         "w": 4,
         "x": 4,
-        "y": 37
+        "y": 40
       },
       "targets": [
         {
@@ -492,7 +492,7 @@
         "h": 5,
         "w": 4,
         "x": 8,
-        "y": 37
+        "y": 40
       },
       "targets": [
         {
@@ -526,7 +526,7 @@
         "h": 5,
         "w": 4,
         "x": 12,
-        "y": 37
+        "y": 40
       },
       "targets": [
         {
@@ -563,7 +563,7 @@
         "h": 5,
         "w": 8,
         "x": 16,
-        "y": 37
+        "y": 40
       },
       "targets": [
         {
@@ -601,7 +601,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 42
+        "y": 45
       },
       "targets": [
         {
@@ -625,7 +625,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 42
+        "y": 45
       },
       "targets": [
         {
@@ -653,7 +653,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 50
+        "y": 53
       },
       "targets": [
         {
@@ -681,7 +681,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 58
+        "y": 61
       },
       "targets": [
         {
@@ -706,7 +706,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 58
+        "y": 61
       },
       "targets": [
         {
@@ -731,7 +731,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 66
+        "y": 69
       },
       "targets": [
         {
@@ -757,7 +757,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 74
+        "y": 77
       },
       "targets": [
         {
@@ -790,7 +790,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 82
+        "y": 85
       },
       "targets": [
         {
@@ -815,7 +815,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 82
+        "y": 85
       },
       "targets": [
         {
@@ -840,7 +840,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 90
+        "y": 93
       },
       "targets": [
         {
@@ -866,7 +866,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 90
+        "y": 93
       },
       "targets": [
         {
@@ -897,7 +897,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 98
+        "y": 101
       },
       "targets": [
         {
@@ -941,7 +941,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 98
+        "y": 101
       },
       "targets": [
         {
@@ -963,7 +963,7 @@
         "h": 8,
         "w": 18,
         "x": 0,
-        "y": 106
+        "y": 109
       },
       "targets": [
         {
@@ -1023,7 +1023,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 106
+        "y": 109
       },
       "targets": [
         {

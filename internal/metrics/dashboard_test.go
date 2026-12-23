@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/kubeneuron/kubeneuron/internal/gpucatalog"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // The shipped Grafana dashboards are the only part of this product whose
@@ -84,6 +86,9 @@ type variable struct {
 }
 
 type panel struct {
+	Options struct {
+		PerPage int `json:"perPage"`
+	} `json:"options"`
 	ID      int      `json:"id"`
 	Title   string   `json:"title"`
 	Panels  []panel  `json:"panels"`
@@ -95,7 +100,8 @@ type panel struct {
 }
 
 type target struct {
-	Expr string `json:"expr"`
+	Legend string `json:"legendFormat"`
+	Expr   string `json:"expr"`
 }
 
 type link struct {
@@ -597,8 +603,8 @@ func TestGeneratedDashboardsAreTheGeneratorOutput(t *testing.T) {
 func TestGeneratedDashboardsCarryEveryVariable(t *testing.T) {
 	varRefRe := regexp.MustCompile(`\$([a-zA-Z_][a-zA-Z0-9_]*)`)
 	want := gpucatalog.DashboardVariables
-	if len(want) != 7 {
-		t.Fatalf("the shared variable list has %d entries, the plan fixes 7: %v", len(want), want)
+	if strings.Join(want, ",") != "cluster,node_pool,gpu_model,node,gpu_uuid,namespace,pod" {
+		t.Fatalf("the dashboard filters used by saved links changed: %v", want)
 	}
 	for _, d := range loadGenerated(t) {
 		var got []string
@@ -961,9 +967,76 @@ func TestGeneratedDashboardsUsePrometheusLabelNames(t *testing.T) {
 	}
 }
 
+// An incident waiting for a human is still active. Only Terminal ends it.
+// Check the shipped selectors, including the copy of the rules in the profile.
+func TestActiveIncidentSelectors(t *testing.T) {
+	var ended []string
+	for _, state := range types.IncidentStates() {
+		if state.Terminal() {
+			ended = append(ended, string(state))
+		}
+	}
+	want := `state!~"` + strings.Join(ended, "|") + `"`
+	exclusion := regexp.MustCompile(`\bkubeneuron_incidents\s*\{[^}]*\b(state\s*!(?:~|=)\s*"[^"]*")`)
+	check := func(path, expr string) {
+		for _, m := range exclusion.FindAllStringSubmatch(expr, -1) {
+			if m[1] != want {
+				t.Errorf("%s: incident exclusion %s, want %s", path, m[1], want)
+			}
+		}
+	}
+	found := false
+	for _, d := range loadAll(t) {
+		eachTarget(d, func(p panel, tg target) {
+			check(d.Path, tg.Expr)
+			if d.Path == legacyDashboardPath && p.Title == "Active incidents" {
+				found = true
+				if tg.Expr != "sum(kubeneuron_incidents{"+want+"})" {
+					t.Errorf("Active incidents must sum all non-terminal states: %s", tg.Expr)
+				}
+			}
+		})
+	}
+	if !found {
+		t.Fatal("missing Active incidents query")
+	}
+	paths, err := filepath.Glob(filepath.Join(repoRoot, "configs/vmalert/*rules.yaml"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("finding alert and recording rules: %v", err)
+	}
+	for _, path := range append(paths, filepath.Join(repoRoot, "deploy/kubernetes/dependencies/observability/rules.yaml")) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(path, string(raw))
+	}
+}
+
+// Two different firing rules (or two links) can describe the same GPU.
+// Count once per device, using the identity retained by the peer score.
+func TestRadarCountsDevices(t *testing.T) {
+	const want = `count(count by (node, gpu_uuid, gpu_model) (` +
+		`ALERTS{gpu_model=~"$gpu_model",node=~"$node",gpu_uuid=~"$gpu_uuid",kubeneuron_shadow="true",alertstate="firing"}))`
+	d := loadDashboard(t, gpucatalog.PathDashboardFailSlow)
+	seen := false
+	eachTarget(d, func(p panel, tg target) {
+		if p.ID == 1 {
+			seen = true
+			if tg.Expr != want {
+				t.Errorf("%s must count distinct devices with firing shadow alerts: %s", p.Title, tg.Expr)
+			}
+		}
+	})
+	if !seen {
+		t.Fatal("missing suspect device count")
+	}
+}
+
 // TestGeneratedDashboardsScopeSelectors pins the scope contract of the
 // generator: every canonical or derived kubeneuron_gpu_* read is filtered by
-// all seven variables, every T4 control-plane read by cluster only (the
+// all seven variables except the peer score, which keeps only the three
+// device labels. Every T4 control-plane read filters by cluster only (the
 // controller's counters carry no device or workload label, so any other
 // matcher would empty the panel as soon as a variable is narrowed), and the
 // hard-fault indicator is grouped by its catalog label, component.
@@ -973,6 +1046,8 @@ func TestGeneratedDashboardsScopeSelectors(t *testing.T) {
 	varRefRe := regexp.MustCompile(`\$([a-zA-Z_][a-zA-Z0-9_]*)`)
 	gpuScope := strings.Join(gpucatalog.GPUScopeVariables, ",")
 	controlScope := strings.Join(gpucatalog.ControlScopeVariables, ",")
+	deviceScope := strings.Join(gpucatalog.DeviceScopeVariables, ",")
+	seenScores := 0
 	seenHardFault := false
 	for _, d := range loadGenerated(t) {
 		eachTarget(d, func(p panel, tg target) {
@@ -988,6 +1063,11 @@ func TestGeneratedDashboardsScopeSelectors(t *testing.T) {
 				// else in the catalog is a device series.
 				control := declared[name] != nil || declared[trimHistogramSuffix(name)] != nil || name == "kubeneuron_gpu_recovered_capacity_hours_total"
 				switch {
+				case name == "kubeneuron_gpu_fail_slow_score_ratio":
+					seenScores++
+					if got != deviceScope {
+						t.Errorf("%s: %s: peer score filtered by [%s], want [%s]", d.Path, p.Title, got, deviceScope)
+					}
 				case control && got != controlScope:
 					t.Errorf("%s: %s: control-plane series %s filtered by [%s], want [%s]", d.Path, p.Title, name, got, controlScope)
 				case !control && got != gpuScope:
@@ -1008,8 +1088,129 @@ func TestGeneratedDashboardsScopeSelectors(t *testing.T) {
 			}
 		})
 	}
+	if seenScores < 3 {
+		t.Errorf("found %d peer score reads, want the count, maximum and per-device series", seenScores)
+	}
 	if !seenHardFault {
 		t.Fatal("no panel reads kubeneuron_gpu_memory_hard_fault_active; the health board lost its memory panel")
+	}
+}
+
+// Leave room for the three lines of each shadow alert. Other panels
+// should still use Grafana's default pagination.
+func TestRadarTimelinePageSize(t *testing.T) {
+	found := false
+	for _, d := range loadGenerated(t) {
+		for _, p := range d.Panels {
+			want := 0
+			if d.Path == gpucatalog.PathDashboardFailSlow && p.ID == 5 {
+				found = true
+				want = 3
+			}
+			if p.Options.PerPage != want {
+				t.Errorf("%s: panel %d has perPage %d, want %d", d.Path, p.ID, p.Options.PerPage, want)
+			}
+		}
+	}
+	if !found {
+		t.Error("missing Radar timeline")
+	}
+}
+
+// Derive the scope from each query. A filter shown on the dashboard
+// may not apply to the series in this panel. The title must make that
+// visible without opening the description.
+func TestDashboardFilterScopeInTitles(t *testing.T) {
+	ref := regexp.MustCompile(`\$([a-zA-Z_][a-zA-Z0-9_]*)`)
+	for _, d := range loadGenerated(t) {
+		eachTarget(d, func(p panel, tg target) {
+			used := map[string]bool{}
+			for _, m := range ref.FindAllStringSubmatch(tg.Expr, -1) {
+				used[m[1]] = true
+			}
+			var filters []string
+			for _, v := range d.Templating.List {
+				if used[v.Name] {
+					filters = append(filters, v.Name)
+				}
+			}
+			var prefix string
+			switch {
+			case len(filters) == len(d.Templating.List):
+				if strings.HasPrefix(p.Title, "Cluster: ") || strings.HasPrefix(p.Title, "Model/node/UUID · ") {
+					t.Errorf("%s: panel %d %q uses all filters", d.Path, p.ID, p.Title)
+				}
+				return
+			case slices.Equal(filters, gpucatalog.ControlScopeVariables):
+				prefix = "Cluster: "
+			case slices.Equal(filters, gpucatalog.DeviceScopeVariables):
+				prefix = "Model/node/UUID · "
+			default:
+				t.Errorf("%s: %q has unrecognised filters %v", d.Path, p.Title, filters)
+				return
+			}
+			if !strings.HasPrefix(p.Title, prefix) {
+				t.Errorf("%s: panel %d %q must show %q for filters %v", d.Path, p.ID, p.Title, prefix, filters)
+			}
+		})
+	}
+}
+
+// Keep the UUID and alert name on separate lines so Grafana can
+// show both even when it clips the left edge of long labels.
+func TestRadarTimelineLabels(t *testing.T) {
+	d := loadDashboard(t, gpucatalog.PathDashboardFailSlow)
+	const want = "{{gpu_uuid}}\n{{node}} {{alertstate}}\n{{alertname}}"
+	for _, p := range d.Panels {
+		if p.ID == 5 && len(p.Targets) == 1 && p.Targets[0].Legend == want {
+			return
+		}
+	}
+	t.Errorf("missing Radar timeline legend %q", want)
+}
+
+// Saved panel links rely on the board UID and panel number. The older
+// overview has no explicit panel IDs. Its links go to the remediation board.
+func TestDashboardNavigation(t *testing.T) {
+	counts := map[string]int{
+		"kubeneuron-fleet-overview":  8,
+		"kubeneuron-health-errors":   9,
+		"kubeneuron-gpu-passport":    8,
+		"kubeneuron-remediation":     13,
+		"kubeneuron-fail-slow-radar": 7,
+	}
+	for _, d := range loadGenerated(t) {
+		if n, ok := counts[d.UID]; !ok || len(d.Panels) != n {
+			t.Errorf("%s: unexpected UID or panel count: %s (%d)", d.Path, d.UID, len(d.Panels))
+		}
+		delete(counts, d.UID)
+		for i, p := range d.Panels {
+			if p.ID != i+1 {
+				t.Errorf("%s: panel %q has ID %d, want %d", d.Path, p.Title, p.ID, i+1)
+			}
+		}
+	}
+	if len(counts) != 0 {
+		t.Errorf("missing dashboard UIDs: %v", counts)
+	}
+	d := loadLegacy(t)
+	if d.UID != "kubeneuron-overview" || len(d.Panels) != 35 {
+		t.Fatalf("unexpected overview UID or panel count: %s (%d)", d.UID, len(d.Panels))
+	}
+	var linked []int
+	for i, p := range d.Panels {
+		for _, l := range p.Links {
+			if l.URL != "/d/kubeneuron-remediation" {
+				t.Errorf("overview panel %q: unexpected link %q", p.Title, l.URL)
+			}
+			linked = append(linked, i+1)
+		}
+	}
+	if !slices.Equal(linked, []int{1, 2, 4, 5, 6, 8, 10, 12, 13, 23, 28}) {
+		t.Errorf("the overview panels linking to remediation changed: %v", linked)
+	}
+	if title := d.Panels[1].Title; !strings.Contains(strings.ToLower(title), "share") && !strings.Contains(title, "%") {
+		t.Errorf("the recovery share needs a unit: %q", title)
 	}
 }
 
