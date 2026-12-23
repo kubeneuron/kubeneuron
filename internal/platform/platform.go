@@ -926,12 +926,13 @@ var (
 // platform without it simply gets no coordination, counted as skipped. Bare
 // metal does not implement it.
 //
-// Both methods act on the LIVE object, never on a listing, and confine
-// themselves in code to what RBAC cannot express: the exact namespace
-// allowlist of the policy, the exact node the workload was listed on, and the
-// exact UID that was listed. A request writes only the operator-owned keys of
-// checkpoint.Request.Annotations; it never touches the workload-owned opt-in,
-// max-wait or state keys, nor anything outside the annotation prefix.
+// Its writes act on the LIVE object, never on a listing, and only on the exact
+// UID that was listed. The methods that take a policy confine themselves in
+// code to what RBAC cannot express: the exact namespace allowlist of the
+// policy and the exact node the workload was listed on. A request writes only
+// the operator-owned keys of checkpoint.Request.Annotations; it never touches
+// the workload-owned opt-in, max-wait or state keys, nor anything outside the
+// annotation prefix.
 type WorkloadCheckpointer interface {
 	// RequestCheckpoint stamps req on w, which the caller listed on node with
 	// NodeWorkloads. policy supplies the namespace allowlist; req.RequestedAt is
@@ -997,6 +998,36 @@ type WorkloadCheckpointer interface {
 	// may exist, which a caller treats as "too large". Each member carries
 	// its Node. Nothing is written.
 	ListGroupMembers(ctx context.Context, policy checkpoint.Policy, namespace, group string, limit int) (members []Workload, truncated bool, err error)
+
+	// ListCheckpointRequests lists every workload in the cluster that carries
+	// a checkpoint request, whichever incident it names, finished workloads
+	// included. No policy narrows it: a request stays on its workload after
+	// the namespace left the allowlist or the feature was switched off, and
+	// this is how it is found again. Nothing is written.
+	ListCheckpointRequests(ctx context.Context) ([]StampedWorkload, error)
+
+	// ClearCheckpointRequest removes the operator-owned request keys from the
+	// exact object s names, while the request on it still belongs to
+	// s.IncidentID. An object that is gone, was replaced, or carries no
+	// request of that incident is left as it is and reported cleared=false
+	// with a nil error: there was nothing to remove. The workload-owned keys
+	// and the advisory keys are never touched. No policy narrows it, for the
+	// reason above.
+	//
+	// On error nothing has been written. The error wraps
+	// ErrCheckpointConflict when the object changed between the read and the
+	// write; any error may be retried.
+	ClearCheckpointRequest(ctx context.Context, s StampedWorkload) (cleared bool, err error)
+}
+
+// StampedWorkload is a workload that carries a checkpoint request, and the
+// incident that request names. IncidentID is an annotation value: whoever may
+// write the object may have written it, so it is only ever looked up.
+type StampedWorkload struct {
+	Namespace  string
+	Name       string
+	UID        string
+	IncidentID string
 }
 
 // Whether the device is actually free is deliberately not asked here. A

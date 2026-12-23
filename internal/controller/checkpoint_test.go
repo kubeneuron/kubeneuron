@@ -14,7 +14,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -144,6 +146,62 @@ type checkpointPlatform struct {
 	observes  map[string]int
 	advised   []checkpoint.Advisory
 	withdrawn []string
+
+	// stamped is what ListCheckpointRequests finds: a request that went out
+	// adds itself, a removal takes it off. clear scripts a removal's error.
+	stamped  map[platform.StampedWorkload]bool
+	stampErr error
+	clear    func(s platform.StampedWorkload, attempt int) error
+	clears   map[platform.StampedWorkload]int
+}
+
+func (p *checkpointPlatform) stamp(s platform.StampedWorkload) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stamped == nil {
+		p.stamped = map[platform.StampedWorkload]bool{}
+	}
+	p.stamped[s] = true
+}
+
+func (p *checkpointPlatform) stamps() []platform.StampedWorkload {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.SortedFunc(maps.Keys(p.stamped), func(a, b platform.StampedWorkload) int {
+		return strings.Compare(a.Name+"/"+a.IncidentID, b.Name+"/"+b.IncidentID)
+	})
+}
+
+func (p *checkpointPlatform) ListCheckpointRequests(ctx context.Context) ([]platform.StampedWorkload, error) {
+	p.record(ctx, "list requests")
+	p.mu.Lock()
+	err := p.stampErr
+	p.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return p.stamps(), nil
+}
+
+func (p *checkpointPlatform) ClearCheckpointRequest(ctx context.Context, s platform.StampedWorkload) (bool, error) {
+	p.record(ctx, "clear "+s.Namespace+"/"+s.Name+" "+s.IncidentID)
+	if p.blocked(ctx, "clear") {
+		return false, ctx.Err()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.clears == nil {
+		p.clears = map[platform.StampedWorkload]int{}
+	}
+	p.clears[s]++
+	if p.clear != nil {
+		if err := p.clear(s, p.clears[s]); err != nil {
+			return false, err
+		}
+	}
+	found := p.stamped[s]
+	delete(p.stamped, s)
+	return found, nil
 }
 
 func (p *checkpointPlatform) AdviseCheckpoint(ctx context.Context, _ checkpoint.Policy, node string, w platform.Workload, adv checkpoint.Advisory) error {
@@ -212,10 +270,14 @@ func (p *checkpointPlatform) RequestCheckpoint(ctx context.Context, _ checkpoint
 	if p.blocked(ctx, "request") {
 		return checkpoint.Request{}, fmt.Errorf("checkpoint: stamping %s/%s: %w", w.Namespace, w.Name, ctx.Err())
 	}
-	if p.request == nil {
-		return req, nil
+	inForce, err := req, error(nil)
+	if p.request != nil {
+		inForce, err = p.request(w, req, attempt)
 	}
-	return p.request(w, req, attempt)
+	if err == nil {
+		p.stamp(platform.StampedWorkload{Namespace: w.Namespace, Name: w.Name, UID: w.UID, IncidentID: req.IncidentID})
+	}
+	return inForce, err
 }
 
 func (p *checkpointPlatform) ObserveCheckpoint(ctx context.Context, _ checkpoint.Policy, _ string, w platform.Workload) checkpoint.Observation {

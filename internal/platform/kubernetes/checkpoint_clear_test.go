@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package kubernetes
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
+)
+
+// askedPod is a training pod that carries a request of incident, an answer of
+// its own and an advisory: everything a removal has to leave alone.
+func askedPod(incident string) *corev1.Pod {
+	p := trainingPod()
+	maps.Copy(p.Annotations, checkpointRequest(incident).Annotations())
+	p.Annotations[checkpoint.AnnotationState] = checkpoint.StateCompleteFor(incident)
+	maps.Copy(p.Annotations, checkpointAdvisory(incident, 1).Annotations())
+	return p
+}
+
+func stampOf(p *corev1.Pod, incident string) platform.StampedWorkload {
+	return platform.StampedWorkload{Namespace: p.Namespace, Name: p.Name, UID: string(p.UID), IncidentID: incident}
+}
+
+func TestClearCheckpointRequestRemovesOnlyTheRequestKeys(t *testing.T) {
+	p1 := askedPod("inc-1")
+	want := maps.Clone(p1.Annotations)
+	for key := range checkpointRequestKeys {
+		if _, ok := want[key]; !ok {
+			t.Fatalf("the fixture does not carry %s", key)
+		}
+		delete(want, key)
+	}
+	client := fake.NewSimpleClientset(p1)
+	p := &Platform{client: client}
+
+	cleared, err := p.ClearCheckpointRequest(context.Background(), stampOf(p1, "inc-1"))
+	if err != nil || !cleared {
+		t.Fatalf("cleared = %v, err = %v", cleared, err)
+	}
+	if got := livePod(t, client, "training", "trainer").Annotations; !maps.Equal(got, want) {
+		t.Fatalf("annotations after the removal:\n%v\nwant\n%v", got, want)
+	}
+
+	patches, _ := recordPatches(client)
+	cleared, err = p.ClearCheckpointRequest(context.Background(), stampOf(p1, "inc-1"))
+	if err != nil || cleared || *patches != 0 {
+		t.Fatalf("second removal: cleared = %v, err = %v, patches = %d; want nothing to do", cleared, err, *patches)
+	}
+}
+
+// A request that lost some of its keys, or whose deadline no longer parses, is
+// residue all the same.
+func TestClearCheckpointRequestRemovesAPartialRequest(t *testing.T) {
+	p1 := trainingPod()
+	p1.Annotations[checkpoint.AnnotationIncident] = " inc-1 "
+	p1.Annotations[checkpoint.AnnotationDeadlineAt] = "soon"
+	client := fake.NewSimpleClientset(p1)
+	p := &Platform{client: client}
+
+	cleared, err := p.ClearCheckpointRequest(context.Background(), stampOf(p1, "inc-1"))
+	if err != nil || !cleared {
+		t.Fatalf("cleared = %v, err = %v", cleared, err)
+	}
+	for key := range checkpointRequestKeys {
+		if value, ok := livePod(t, client, "training", "trainer").Annotations[key]; ok {
+			t.Errorf("%s = %q is still there", key, value)
+		}
+	}
+}
+
+func TestClearCheckpointRequestLeavesWhatIsNotTheRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		live func() []runtime.Object
+	}{
+		{"the pod is gone", func() []runtime.Object { return nil }},
+		{"the pod was replaced", func() []runtime.Object {
+			p := askedPod("inc-1")
+			p.UID = "uid-2"
+			return []runtime.Object{p}
+		}},
+		{"a newer incident asked", func() []runtime.Object { return []runtime.Object{askedPod("inc-2")} }},
+		{"no request", func() []runtime.Object { return []runtime.Object{trainingPod()} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset(tc.live()...)
+			patches, _ := recordPatches(client)
+			p := &Platform{client: client}
+			cleared, err := p.ClearCheckpointRequest(context.Background(), stampOf(trainingPod(), "inc-1"))
+			if err != nil || cleared || *patches != 0 {
+				t.Fatalf("cleared = %v, err = %v, patches = %d; want nothing written", cleared, err, *patches)
+			}
+		})
+	}
+}
+
+// The write itself is guarded: what changed after the read refuses it whole.
+func TestClearCheckpointRequestGuardsTheWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*corev1.Pod)
+	}{
+		{"replaced", func(p *corev1.Pod) { p.UID = "uid-2" }},
+		{"asked by a newer incident", func(p *corev1.Pod) {
+			maps.Copy(p.Annotations, checkpointRequest("inc-2").Annotations())
+		}},
+		{"new deadline", func(p *corev1.Pod) { p.Annotations[checkpoint.AnnotationDeadlineAt] = "2026-08-05T12:00:00Z" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := askedPod("inc-1")
+			live := askedPod("inc-1")
+			tc.change(live)
+			client := fake.NewSimpleClientset(live)
+			client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, read.DeepCopy(), nil
+			})
+			p := &Platform{client: client}
+			cleared, err := p.ClearCheckpointRequest(context.Background(), stampOf(read, "inc-1"))
+			if err == nil || cleared {
+				t.Fatalf("cleared = %v, err = %v; want the write refused", cleared, err)
+			}
+			got, err := client.Tracker().Get(corev1.SchemeGroupVersion.WithResource("pods"), "training", "trainer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(got.(*corev1.Pod).Annotations, live.Annotations) {
+				t.Fatalf("annotations = %v, want them untouched", got.(*corev1.Pod).Annotations)
+			}
+		})
+	}
+}
+
+func TestClearCheckpointRequestReportsFailures(t *testing.T) {
+	pods := schema.GroupResource{Resource: "pods"}
+	for _, tc := range []struct {
+		name, verb string
+		err        error
+		conflict   bool
+		fails      bool
+	}{
+		{"read", "get", apierrors.NewInternalError(errors.New("down")), false, true},
+		{"refused", "patch", apierrors.NewForbidden(pods, "trainer", nil), false, true},
+		{"409", "patch", apierrors.NewConflict(pods, "trainer", nil), true, true},
+		{"422", "patch", apierrors.NewInvalid(schema.GroupKind{Kind: "Pod"}, "trainer", nil), true, true},
+		{"gone at the write", "patch", apierrors.NewNotFound(pods, "trainer"), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p1 := askedPod("inc-1")
+			client := fake.NewSimpleClientset(p1)
+			client.PrependReactor(tc.verb, "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, tc.err
+			})
+			p := &Platform{client: client}
+			cleared, err := p.ClearCheckpointRequest(context.Background(), stampOf(p1, "inc-1"))
+			if cleared || (err != nil) != tc.fails || errors.Is(err, platform.ErrCheckpointConflict) != tc.conflict {
+				t.Fatalf("cleared = %v, err = %v", cleared, err)
+			}
+		})
+	}
+	p := &Platform{client: fake.NewSimpleClientset()}
+	for _, s := range []platform.StampedWorkload{
+		{Name: "a", UID: "u", IncidentID: "i"}, {Namespace: "n", UID: "u", IncidentID: "i"},
+		{Namespace: "n", Name: "a", IncidentID: "i"}, {Namespace: "n", Name: "a", UID: "u"},
+	} {
+		if _, err := p.ClearCheckpointRequest(context.Background(), s); !errors.Is(err, platform.ErrCheckpointScope) {
+			t.Errorf("%+v: err = %v, want ErrCheckpointScope", s, err)
+		}
+	}
+}
+
+func TestListCheckpointRequestsReadsEveryPageAndNamespace(t *testing.T) {
+	asked := askedPod("inc-1")
+	finished := askedPod("inc-2")
+	finished.Namespace, finished.Name, finished.UID = "elsewhere", "done", "uid-9"
+	finished.Status.Phase = corev1.PodSucceeded
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		list := action.(k8stesting.ListActionImpl)
+		if list.GetNamespace() != metav1.NamespaceAll || list.ListOptions.Limit != stampListPage {
+			t.Errorf("list of namespace %q with limit %d", list.GetNamespace(), list.ListOptions.Limit)
+		}
+		switch list.ListOptions.Continue {
+		case "":
+			return true, &corev1.PodList{ListMeta: metav1.ListMeta{Continue: "next"}, Items: []corev1.Pod{*trainingPod(), *asked}}, nil
+		case "next":
+			return true, &corev1.PodList{Items: []corev1.Pod{*finished}}, nil
+		}
+		return true, nil, errors.New("unknown page")
+	})
+	p := &Platform{client: client}
+	got, err := p.ListCheckpointRequests(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []platform.StampedWorkload{stampOf(asked, "inc-1"), stampOf(finished, "inc-2")}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+
+	client.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.(k8stesting.ListActionImpl).ListOptions.Continue == "next" {
+			return true, nil, errors.New("page lost")
+		}
+		return false, nil, nil
+	})
+	if got, err := p.ListCheckpointRequests(context.Background()); err == nil || got != nil {
+		t.Fatalf("got %v, err = %v; a listing that lost a page is not an answer", got, err)
+	}
+}
