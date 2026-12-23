@@ -51,6 +51,10 @@ const (
 	pkiCheckInterval                 = 12 * time.Hour
 	deploymentSystemAnnotationPrefix = "deployment.kubernetes.io/"
 	daemonSetSystemAnnotationPrefix  = "deprecated.daemonset."
+	// restartedAtAnnotation is what `kubectl rollout restart` sets on a Pod
+	// template. Removing it brings back the earlier template, and a rolling
+	// update then keeps the old Pods.
+	restartedAtAnnotation = "kubectl.kubernetes.io/restartedAt"
 )
 
 // KubeNeuronReconciler owns the managed runtime objects for a root
@@ -1504,7 +1508,11 @@ func (r *KubeNeuronReconciler) replaceDeployment(ctx context.Context, installati
 		}
 		actual.Labels = copyStringMap(wanted.Labels)
 		actual.Annotations = annotationsPreservingPrefixes(actual.Annotations, wanted.Annotations, deploymentSystemAnnotationPrefix)
+		restartedAt, restarted := actual.Spec.Template.Annotations[restartedAtAnnotation]
 		actual.Spec = *wanted.Spec.DeepCopy()
+		if restarted {
+			metav1.SetMetaDataAnnotation(&actual.Spec.Template.ObjectMeta, restartedAtAnnotation, restartedAt)
+		}
 		return setOwner(r.Scheme, installation, actual)
 	})
 	if err != nil {
@@ -1534,7 +1542,11 @@ func (r *KubeNeuronReconciler) ensureDaemonSet(ctx context.Context, installation
 		}
 		actual.Labels = copyStringMap(wanted.Labels)
 		actual.Annotations = annotationsPreservingPrefixes(actual.Annotations, wanted.Annotations, daemonSetSystemAnnotationPrefix)
+		restartedAt, restarted := actual.Spec.Template.Annotations[restartedAtAnnotation]
 		actual.Spec = *wanted.Spec.DeepCopy()
+		if restarted {
+			metav1.SetMetaDataAnnotation(&actual.Spec.Template.ObjectMeta, restartedAtAnnotation, restartedAt)
+		}
 		return setOwner(r.Scheme, installation, actual)
 	})
 	return err

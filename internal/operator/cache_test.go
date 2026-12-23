@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -507,6 +508,131 @@ func TestReconcileRollsTheWorkloadsWhenTheirTLSMaterialIsRenewedInPlace(t *testi
 			t.Errorf("%s renewed: the agents rolled %v, want %v", tc.secret, rolled, tc.rollsAgent)
 		}
 		controller, agent = renewedController, renewedAgent
+	}
+}
+
+// The mark of a restart, once on every workload the operator writes, is no
+// difference to write back, and the operator's own rollouts go on beside it.
+func TestReconcileKeepsTheRestartMarkAndStillRollsTheWorkloads(t *testing.T) {
+	ctx := context.Background()
+	const restartedAt = "2026-01-02T03:04:05Z"
+	kn := managedObservability(testKubeNeuron())
+	kn.Spec.Observability.Grafana = &kubeneuronv1alpha1.GrafanaSpec{Mode: kubeneuronv1alpha1.IntegrationModeManaged}
+	kn.Spec.TLS.Issuer = kubeneuronv1alpha1.TLSIssuerExternal
+	material := func(name, generation string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: kn.Spec.Namespace},
+			Data: map[string][]byte{
+				corev1.TLSCertKey:       []byte(name + " certificate " + generation),
+				corev1.TLSPrivateKeyKey: []byte(name + " key " + generation),
+				"ca.crt":                []byte(name + " authority"),
+			}}
+	}
+	var secrets []client.Object
+	for _, name := range []string{"fleet-controller-tls", "fleet-agent-tls", "fleet-controller-server-ca", "fleet-agent-client-ca"} {
+		secrets = append(secrets, material(name, "1"))
+	}
+	api, start, _ := cachedFixture(t, kn, secrets...)
+	operator := start()
+	type workload struct {
+		object   client.Object
+		template *corev1.PodTemplateSpec
+	}
+	workloads := func() map[string]workload {
+		t.Helper()
+		found := map[string]workload{}
+		var deployments appsv1.DeploymentList
+		if err := api.List(ctx, &deployments, client.InNamespace(kn.Spec.Namespace)); err != nil {
+			t.Fatal(err)
+		}
+		for i := range deployments.Items {
+			found[deployments.Items[i].Name] = workload{&deployments.Items[i], &deployments.Items[i].Spec.Template}
+		}
+		var daemonSets appsv1.DaemonSetList
+		if err := api.List(ctx, &daemonSets, client.InNamespace(kn.Spec.Namespace)); err != nil {
+			t.Fatal(err)
+		}
+		for i := range daemonSets.Items {
+			found[daemonSets.Items[i].Name] = workload{&daemonSets.Items[i], &daemonSets.Items[i].Spec.Template}
+		}
+		return found
+	}
+	reconcile := func() {
+		t.Helper()
+		if _, err := operator.Reconcile(ctx, fleetRequest); err != nil {
+			t.Fatalf("Reconcile() error = %v", err)
+		}
+	}
+	reconcile()
+	reconcile()
+	for _, w := range workloads() {
+		metav1.SetMetaDataAnnotation(&w.template.ObjectMeta, "kubectl.kubernetes.io/restartedAt", restartedAt)
+		if err := api.Update(ctx, w.object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := workloads()
+	for _, name := range []string{"fleet-controller", "fleet-agent", "fleet-otel-collector", "fleet-metrics-store", "fleet-metrics-rules", "fleet-grafana"} {
+		if _, ok := before[name]; !ok {
+			t.Errorf("no workload %s to restart", name)
+		}
+	}
+	// changed reconciles and lists the workloads whose template is another one.
+	changed := func() []string {
+		t.Helper()
+		reconcile()
+		var names []string
+		after := workloads()
+		for name, w := range after {
+			if got := w.template.Annotations["kubectl.kubernetes.io/restartedAt"]; got != restartedAt {
+				t.Errorf("%s: the restart mark is %q, want %q", name, got, restartedAt)
+			}
+			if !reflect.DeepEqual(w.template, before[name].template) {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		before = after
+		return names
+	}
+	written := func() map[string]string {
+		versions := map[string]string{}
+		for name, w := range workloads() {
+			versions[name] = w.object.GetResourceVersion()
+		}
+		return versions
+	}
+	marked := written()
+	if names := changed(); len(names) != 0 {
+		t.Errorf("the restart mark alone changed %v", names)
+	}
+	if again := written(); !reflect.DeepEqual(again, marked) {
+		t.Errorf("a reconcile after the restart wrote workloads: versions %v, then %v", marked, again)
+	}
+
+	for _, secret := range []string{"controller", "agent"} {
+		if err := api.Update(ctx, material("fleet-"+secret+"-tls", "2")); err != nil {
+			t.Fatal(err)
+		}
+		if names := changed(); !slices.Contains(names, "fleet-"+secret) {
+			t.Errorf("a renewed %s certificate changed %v", secret, names)
+		}
+	}
+	var installation kubeneuronv1alpha1.KubeNeuron
+	if err := api.Get(ctx, fleetRequest.NamespacedName, &installation); err != nil {
+		t.Fatal(err)
+	}
+	installation.Spec.Observability.Store = &kubeneuronv1alpha1.MetricsStoreSpec{OTLPEndpointSpec: kubeneuronv1alpha1.OTLPEndpointSpec{
+		Mode: kubeneuronv1alpha1.IntegrationModeExternal, Endpoint: "https://store.example/opentelemetry",
+	}}
+	installation.Spec.Observability.Grafana.Datasource = &kubeneuronv1alpha1.GrafanaDatasourceSpec{URL: "https://store.example/prometheus"}
+	if err := api.Update(ctx, &installation); err != nil {
+		t.Fatal(err)
+	}
+	names := changed()
+	for _, name := range []string{"fleet-otel-collector", "fleet-grafana"} {
+		if !slices.Contains(names, name) {
+			t.Errorf("another configuration did not change %s, only %v", name, names)
+		}
 	}
 }
 

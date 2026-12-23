@@ -940,6 +940,75 @@ func TestEnsureWorkloadsDeclareAPIDefaultsAndPreserveSystemAnnotations(t *testin
 	})
 }
 
+// A restart asked for with `kubectl rollout restart` lives in one annotation of
+// the Pod template: the operator keeps it, and nothing else that is not its own.
+func TestEnsureWorkloadsKeepTheRestartMark(t *testing.T) {
+	const restartedAt = "2026-01-02T03:04:05Z"
+	scheme := newOperatorScheme(t)
+	installation := testKubeNeuron()
+	installation.UID = types.UID("fleet-uid")
+	mark := func(template *corev1.PodTemplateSpec) {
+		metav1.SetMetaDataAnnotation(&template.ObjectMeta, restartedAtAnnotation, restartedAt)
+		metav1.SetMetaDataAnnotation(&template.ObjectMeta, "example.com/other", "x")
+	}
+	check := func(t *testing.T, got, wanted corev1.PodTemplateSpec) {
+		t.Helper()
+		want := wanted.DeepCopy()
+		metav1.SetMetaDataAnnotation(&want.ObjectMeta, restartedAtAnnotation, restartedAt)
+		if !reflect.DeepEqual(got, *want) {
+			t.Fatalf("Pod template:\n got: %#v\nwant: %#v", got, *want)
+		}
+	}
+
+	t.Run("Deployment", func(t *testing.T) {
+		wanted, err := controllerDeployment(installation, &Snapshot{Digest: "abc123"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		present := wanted.DeepCopy()
+		mark(&present.Spec.Template)
+		if err := setOwner(scheme, installation, present); err != nil {
+			t.Fatal(err)
+		}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(present).Build()
+		reconciler := &KubeNeuronReconciler{Client: fakeClient, Scheme: scheme}
+		// The second image is a change of the wanted template while the mark is there.
+		for _, image := range []string{wanted.Spec.Template.Spec.Containers[0].Image, "example.com/controller:next"} {
+			wanted.Spec.Template.Spec.Containers[0].Image = image
+			if err := reconciler.ensureDeployment(context.Background(), installation, wanted); err != nil {
+				t.Fatal(err)
+			}
+			var actual appsv1.Deployment
+			if err := fakeClient.Get(context.Background(), client.ObjectKeyFromObject(present), &actual); err != nil {
+				t.Fatal(err)
+			}
+			check(t, actual.Spec.Template, wanted.Spec.Template)
+		}
+	})
+
+	t.Run("DaemonSet", func(t *testing.T) {
+		wanted := agentDaemonSet(installation, &Snapshot{Digest: "abc123"})
+		present := wanted.DeepCopy()
+		mark(&present.Spec.Template)
+		if err := setOwner(scheme, installation, present); err != nil {
+			t.Fatal(err)
+		}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(present).Build()
+		reconciler := &KubeNeuronReconciler{Client: fakeClient, Scheme: scheme}
+		for _, image := range []string{wanted.Spec.Template.Spec.Containers[0].Image, "example.com/agent:next"} {
+			wanted.Spec.Template.Spec.Containers[0].Image = image
+			if err := reconciler.ensureDaemonSet(context.Background(), installation, wanted); err != nil {
+				t.Fatal(err)
+			}
+			var actual appsv1.DaemonSet
+			if err := fakeClient.Get(context.Background(), client.ObjectKeyFromObject(present), &actual); err != nil {
+				t.Fatal(err)
+			}
+			check(t, actual.Spec.Template, wanted.Spec.Template)
+		}
+	})
+}
+
 func assertPodAPIDefaults(t *testing.T, spec *corev1.PodSpec, image string) {
 	t.Helper()
 	if spec.RestartPolicy != corev1.RestartPolicyAlways ||
