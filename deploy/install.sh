@@ -303,6 +303,10 @@ restore_gpu_labels() {
 	local snapshot=$1 node patch labels attempt
 	node=$(jq -r '.metadata.name' <<<"$snapshot")
 	for attempt in 1 2; do
+		if another_installation; then
+			say "NVIDIA GPU Operator labels were left in place on $node because another KubeNeuron installation may still be using them."
+			return 0
+		fi
 		patch=$(jq -c '
 			.metadata as $m | ($m.annotations["kubeneuron.io/quiesced-accelerator-stack"] // "") as $marker |
 			select($marker != "") |
@@ -340,6 +344,7 @@ restore_karpenter_pin() {
 		''|unschedulable) ;;
 		*) break ;;
 		esac
+		if another_installation; then break; fi
 		patch=$(jq -ce 'select(.metadata.resourceVersion | type == "string" and length > 0) |
 			{metadata:{resourceVersion:.metadata.resourceVersion, annotations:{"karpenter.sh/do-not-disrupt":null}}}' <<<"$snapshot") || break
 		if kubectl patch node "$node" --type=merge -p "$patch" >/dev/null; then
@@ -831,16 +836,15 @@ if ((UNINSTALL)); then
 			remaining_names=$(cut -f2 <<<"$others")
 			say "The operator Deployment, which the remaining installations share, has no affinity, so the operator can run on a GPU node: no remaining KubeNeuron has spec.controller.allowGPUNodes: true. To apply the operator with its affinity, run install.sh for one of them, with --namespace where a namespace is named: ${remaining_names//$'\n'/, }"
 		fi
-		if ((DELETE_DATA)); then
-			pending_nodes=""
-			say "Agent data in /var/lib/kube-neuron was retained because another KubeNeuron installation may use the same directory."
-		fi
 	fi
 	cleanup_step="removing the checkpoint requests and notices from Pods"
 	remove_checkpoint_stamps "$remaining_installations" "$root_uid"
 	cleanup_step="reading the node list"
 	nodes=$(kubectl get nodes -o json)
-	if ((DELETE_DATA)) && [[ -z $remaining_installations ]]; then
+	if ((DELETE_DATA)) && another_installation; then
+		pending_nodes=""
+		say "Agent data in /var/lib/kube-neuron was retained because another KubeNeuron installation may use the same directory."
+	elif ((DELETE_DATA)); then
 		cleanup_step="checking mounts and cleaning agent data"
 		cleanup_pods=()
 		unconfirmed=""
@@ -872,7 +876,7 @@ if ((UNINSTALL)); then
 				if active_mounts=$(kubectl get pods -A --field-selector "spec.nodeName=$node" -o json |
 					jq -er '[.items[] | select(.status.phase != "Succeeded" and .status.phase != "Failed")
 						| .spec.volumes[]? | select(.hostPath.path == "/var/lib/kube-neuron")] | length') &&
-					[[ $active_mounts == 0 ]] && pod=$(create_cleanup_pod "$node" "$cleanup_image"); then
+					[[ $active_mounts == 0 ]] && ! another_installation && pod=$(create_cleanup_pod "$node" "$cleanup_image"); then
 					cleanup_pods+=("$pod")
 				else
 					unconfirmed="${unconfirmed:+$unconfirmed, }$node"
@@ -941,13 +945,9 @@ if ((UNINSTALL)); then
 	pending_nodes=""
 	while IFS= read -r node_snapshot; do
 		[[ -n $node_snapshot ]] || continue
-		if [[ -z $remaining_installations ]]; then
-			restore_gpu_labels "$node_snapshot"
-		else
-			say "NVIDIA GPU Operator labels were left in place on $(jq -r '.metadata.name' <<<"$node_snapshot") because another KubeNeuron installation may still be using them."
-		fi
+		restore_gpu_labels "$node_snapshot"
 	done < <(jq -c '.items[] | select(.metadata.annotations["kubeneuron.io/quiesced-accelerator-stack"] != null)' <<<"$nodes")
-	if [[ -z $remaining_installations ]]; then
+	if ! another_installation; then
 		while IFS= read -r node_snapshot; do
 			[[ -n $node_snapshot ]] || continue
 			restore_karpenter_pin "$node_snapshot"

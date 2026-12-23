@@ -148,9 +148,17 @@ case " $* " in
 	printf '%s\n' "$*" >>"$UNINSTALL_MUTATIONS"
 	[[ $2 != node || $3 != changed ]] || exit 1 ;;
 *" get node changed -o json "*)
-	jq '.items[] | select(.metadata.name == "changed") | .metadata.resourceVersion = "2" |
-		.metadata.annotations["kubeneuron.io/cordon-restore"] = "do-not-disrupt"' "$NODE_LIST" ;;
-*" get kubeneuron -o name "*) echo "${REMAINING_ROOTS:-}" ;;
+	jq --arg restore "${CHANGED_RESTORE-do-not-disrupt}" '.items[] | select(.metadata.name == "changed") | .metadata.resourceVersion = "2" |
+		.metadata.annotations["kubeneuron.io/cordon-restore"] = $restore' "$NODE_LIST" ;;
+# JOINS_AT is the read, by its number, from which on another installation is
+# there; with JOINS_UNREAD that read fails.
+*" get kubeneuron -o name "*)
+	echo read >>"$UNINSTALL_MUTATIONS.installations"
+	if [[ -n ${JOINS_AT:-} && $(grep -c . "$UNINSTALL_MUTATIONS.installations") -ge $JOINS_AT ]]; then
+		[[ -z ${JOINS_UNREAD:-} ]] || exit 1
+		echo kubeneuron/joined
+	fi
+	echo "${REMAINING_ROOTS:-}" ;;
 *" get kubeneuron kubeneuron --ignore-not-found "*)
 	# The first read after the DELETE finds the root gone.
 	if [[ -e $UNINSTALL_MUTATIONS.root-deleted ]]; then rm "$UNINSTALL_MUTATIONS.root-deleted"; exit 0; fi
@@ -311,6 +319,41 @@ grep -Fq 'patch node ours --type=merge -p {"metadata":{"resourceVersion":"1","an
 grep -Fq 'patch node changed ' "$UNINSTALL_MUTATIONS"
 grep -Fq 'kubectl annotate node unknown karpenter.sh/do-not-disrupt-' "$tmp/pins"
 
+# Another installation can come while the uninstall runs, and what a Node
+# carries can then be its own: from there on nothing is changed. The same goes
+# for a list of the installations that cannot be read.
+joins() {
+	: >"$UNINSTALL_MUTATIONS"
+	rm -f "$UNINSTALL_MUTATIONS.installations"
+	JOINS_AT=$1 JOINS_UNREAD=$2 CHANGED_RESTORE="" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check "${@:3}" >"$tmp/joins"
+}
+for unread in "" 1; do
+	joins "" "$unread"
+	[[ $(grep -c '^patch node ' "$UNINSTALL_MUTATIONS") == 3 && $(grep -c '^patch node changed ' "$UNINSTALL_MUTATIONS") == 2 ]]
+	joins 2 "$unread"
+	if grep -q '^patch node ' "$UNINSTALL_MUTATIONS" || grep -Fq 'Karpenter annotation' "$tmp/joins"; then exit 1; fi
+	joins 3 "$unread"
+	if grep -q '^patch node ' "$UNINSTALL_MUTATIONS"; then exit 1; fi
+	[[ $(grep -c 'kubectl annotate node [a-z]* karpenter.sh/do-not-disrupt-' "$tmp/joins") == 3 ]]
+	if grep -Fq 'annotate node prior' "$tmp/joins"; then exit 1; fi
+	joins 5 "$unread"
+	[[ $(grep '^patch node ' "$UNINSTALL_MUTATIONS" | cut -d' ' -f3 | tr '\n' ' ') == "ours changed " ]]
+	grep -Fq 'kubectl annotate node changed karpenter.sh/do-not-disrupt-' "$tmp/joins"
+done
+jq -n '{items: (["quiet", "changed"] | map({metadata: {name: ., resourceVersion: "1",
+	labels: {"nvidia.com/gpu.deploy.dcgm":"false"}, annotations: {"kubeneuron.io/quiesced-accelerator-stack":"dcgm"}}}))}' >"$tmp/quiesced-nodes"
+gpu_labels_left() { grep -c 'NVIDIA GPU Operator labels were left in place on .* because another KubeNeuron installation may still be using them.' "$tmp/joins"; }
+for unread in "" 1; do
+	NODE_LIST="$tmp/quiesced-nodes" joins "" "$unread"
+	[[ $(grep -c '^patch node ' "$UNINSTALL_MUTATIONS") == 3 && $(gpu_labels_left) == 0 ]]
+	NODE_LIST="$tmp/quiesced-nodes" joins 2 "$unread"
+	if grep -q '^patch node ' "$UNINSTALL_MUTATIONS"; then exit 1; fi
+	[[ $(gpu_labels_left) == 2 ]]
+	NODE_LIST="$tmp/quiesced-nodes" joins 4 "$unread"
+	[[ $(grep '^patch node ' "$UNINSTALL_MUTATIONS" | cut -d' ' -f3 | tr '\n' ' ') == "quiet changed " && $(gpu_labels_left) == 1 ]]
+	grep -Fq 'left in place on changed because' "$tmp/joins"
+done
+
 export CLEANUP_DIR="$tmp/cleanup-pods"
 mkdir "$CLEANUP_DIR"
 # ready and busy carry this installation's agent data mark; left carries the
@@ -345,6 +388,21 @@ if grep -Fq 'Could not remove the agent data mark' "$tmp/cleanup-output"; then e
 # With no node selector every node is the agent's.
 grep -Fq "It is not known whether the agent ran on these nodes: they have neither an agent Pod nor the agent data mark, and the agent's node selector and tolerations match them now, so /var/lib/kube-neuron was not emptied on them: foreign, cpu." "$tmp/cleanup-output"
 grep -Fq "or only under a controller of an earlier version, and that the agent's node selector or tolerations no longer match, such as a node tainted later, is not named here." "$tmp/cleanup-output"
+
+# Another installation comes, or cannot be ruled out, before the first node is
+# emptied and between two of them: no node is emptied from there on.
+for unread in "" 1; do
+	rm -f "$CLEANUP_DIR"/*.json
+	joins 3 "$unread" --delete-data --yes
+	grep -Fq 'Agent data in /var/lib/kube-neuron was retained because another KubeNeuron installation may use the same directory.' "$tmp/joins"
+	if [[ -n $(find "$CLEANUP_DIR" -name '*.json') ]] || grep -q '^annotate node ' "$UNINSTALL_MUTATIONS"; then exit 1; fi
+	status=0
+	joins 5 "$unread" --delete-data --yes || status=$?
+	[[ $status == 4 && $(cd "$CLEANUP_DIR" && echo *.json) == left.json ]]
+	grep -Fq 'Emptied /var/lib/kube-neuron on 1 node.' "$tmp/joins"
+	grep -Fq 'was not confirmed on: busy, ready, timeout.' "$tmp/joins"
+	[[ $(grep '^annotate node ' "$UNINSTALL_MUTATIONS") == "annotate node left kubeneuron.io/agent-data-uid-0-" ]]
+done
 
 # Only the nodes the agent's node selector takes are not known.
 rm "$CLEANUP_DIR"/*.json
