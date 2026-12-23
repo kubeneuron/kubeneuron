@@ -94,7 +94,7 @@ const context = {
   document, fetch, console,
   location: {hash: "#/incidents", reload() {}, origin: "https://panel.example"},
   sessionStorage: storage(), localStorage: storage(),
-  setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+  AbortController, setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
   prompt: () => "", confirm: () => true, alert() {},
   crypto: {randomUUID: () => "00000000-0000-4000-8000-000000000000"},
   URLSearchParams, URL, TextEncoder, TextDecoder, Promise, JSON, Math, Date, Intl, Object, Array, String, Number, Boolean, RegExp, Map, Set, Error, TypeError,

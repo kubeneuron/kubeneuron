@@ -139,6 +139,35 @@ async function interruptedList() {
   }
 }
 
+async function slowList([view, route, rows, warning, filter]) {
+  let finish;
+  const p = await panel(view, {[route]: new Promise(resolve => { finish = resolve; })});
+  await p.poll();
+  await p.poll();
+  assert.equal(p.calls.filter(([path]) => path === route).length, 1, route);
+  finish(sample(route, "delayed-result"));
+  await settle();
+  assert.match(p.text(rows), /delayed-result/, route);
+
+  p.routes[route] = new Promise(resolve => { finish = resolve; });
+  await p.poll();
+  if (filter && view !== "readiness") {
+    p.$(filter).value = "new-scope";
+    p.routes[route] = sample(route, "new-result");
+    await p.poll();
+    assert.match(p.text(rows), /new-result/);
+    finish(sample(route, "old-filter"));
+    await settle();
+    assert.doesNotMatch(p.text(rows), /old-filter/);
+  } else {
+    await p.advance(15000);
+    assert.match(p.text(warning), /Refresh failed/);
+    p.routes[route] = sample(route, "recovered");
+    await p.poll();
+    assert.match(p.text(rows), /recovered/);
+  }
+}
+
 async function changeDuringRead() {
   const p = await panel("readiness", {readiness: sample("readiness", "saved-row")});
   assert.match(p.text("readinessRows"), /saved-row/);
@@ -199,6 +228,7 @@ async function checkOperations() {
   // A late success must not re-enable the hint after a later refusal.
   let finish;
   const late = await panel("operations", {"runtime-config": new Promise(resolve => { finish = resolve; })});
+  await late.advance(15000);
   late.routes["runtime-config"] = 403;
   await late.poll();
   finish({execution_mode: "dry-run"});
@@ -209,6 +239,7 @@ async function checkOperations() {
 
 (async () => {
   for (const list of lists) await checkList(list);
+  for (const list of lists) await slowList(list);
   await interruptedList();
   await changeDuringRead();
   await checkOperations();

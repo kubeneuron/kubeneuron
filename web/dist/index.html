@@ -502,21 +502,36 @@ function readStatus(name, state){
     ? (status ? "" : "Stale · ") + refreshFailure(state)
     : status || label === "live" ? "" : label;
 }
+// A successful write needs a read started after it. Retire only the
+// in-flight request, keeping the last good result for the failure case.
+function supersede(...names){
+  for(const name of names){
+    const state = panelReads.get(name);
+    if(state?.loading) panelReads.set(name, {...state, loading:false, fresh:false});
+  }
+}
 async function readSection(name, scope, load, paint, clear, stale){
   const previous = panelReads.get(name);
   const same = previous && previous.scope === scope;
+  if(same && previous.loading) return;
   const state = same ? {...previous} : {scope};
+  state.loading = true;
   panelReads.set(name, state);
   if(!same){
     readStatus(name, state);
     clear("Loading…");
   }
-  // A section with multiple inputs can report a failure immediately,
-  // even if another input is still pending. A refusal always clears it.
-  let failed = false;
-  function fail(e){
-    if(panelReads.get(name) !== state || (failed && e.status !== 403)) return;
-    failed = true;
+  try {
+    const value = await load();
+    if(panelReads.get(name) !== state) return;
+    state.error = "";
+    state.at = utcTime(new Date().toISOString());
+    paint(value, state);
+    state.fresh = true;
+    readStatus(name, state);
+  } catch(e){
+    if(panelReads.get(name) !== state) return;
+    state.fresh = false;
     if(e.status === 403 || !same || !previous.at){
       state.at = "";
       state.error = readError(e);
@@ -527,28 +542,23 @@ async function readSection(name, scope, load, paint, clear, stale){
       if(stale) stale(state);
     }
     readStatus(name, state);
-  }
-  try {
-    const value = await load(fail);
-    if(failed || panelReads.get(name) !== state) return;
-    state.error = "";
-    state.at = utcTime(new Date().toISOString());
-    paint(value, state);
-    readStatus(name, state);
-  } catch(e){
-    fail(e);
+  } finally {
+    state.loading = false;
   }
 }
 // One-off and optional reads clear immediately on failure. Later requests
 // and session changes invalidate any response still in flight.
-async function readPart(name, load, paint, clear){
-  const request = {};
+async function readPart(name, load, paint, clear, scope=""){
+  if(panelReads.get(name)?.scope === scope) return;
+  const request = {scope};
   panelReads.set(name, request);
   try {
     const value = await load();
     if(panelReads.get(name) === request) paint(value);
   } catch(e){
     if(panelReads.get(name) === request) clear(e);
+  } finally {
+    if(panelReads.get(name) === request) panelReads.delete(name);
   }
 }
 function showLines(id, lines){
@@ -596,6 +606,7 @@ async function panelRequest(path, opts, {sessionRequired=false, ignoreBody=false
   let resp;
   try { resp = await fetch(path, opts); }
   catch(_){ throw new Error("no answer from the controller"); }
+  if(opts.signal?.aborted) throw new Error("no answer from the controller");
   if(sessionRequired && session !== sessionEnded.epoch) throw new Error("unauthorized");
   if(sessionRequired && resp.status === 401){ sessionEnded(); throw new Error("unauthorized"); }
   if(!resp.ok){
@@ -606,7 +617,7 @@ async function panelRequest(path, opts, {sessionRequired=false, ignoreBody=false
     const resume = resp.status === 400 && path === "/api/v1/pause" && opts.method === "DELETE";
     const err = new Error("HTTP " + resp.status);
     err.status = resp.status;
-    if(marked || resume){
+    if((marked || resume) && !(opts.method === "GET" && resp.status === 403)){
       try {
         const text = (await resp.text()).trim();
         if(marked && text) err.message = text;
@@ -631,7 +642,20 @@ async function api(path, method, body, extraHeaders){
   const opts = { method: method || "GET", headers: {} , credentials: "same-origin"};
   if(extraHeaders) Object.assign(opts.headers, extraHeaders);
   if(body){ opts.headers["Content-Type"]="application/json"; opts.body = JSON.stringify(body); }
-  return panelRequest(path, opts, {sessionRequired:true});
+  if(opts.method !== "GET") return panelRequest(path, opts, {sessionRequired:true});
+  // Bound the whole read, including the body. Abort the network request
+  // and retire its result even if the transport ignores cancellation.
+  const controller = new AbortController();
+  opts.signal = controller.signal;
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error("no answer from the controller"));
+    }, 15000);
+  });
+  try { return await Promise.race([panelRequest(path, opts, {sessionRequired:true}), timeout]); }
+  finally { clearTimeout(timer); }
 }
 function actor(){ return me.actor || (me.method === "static-token" ? "token" : "web-panel"); }
 function operationKey(){ return (window.crypto && window.crypto.randomUUID) ? "panel-" + window.crypto.randomUUID() : "panel-" + Date.now() + "-" + Math.random().toString(16).slice(2); }
@@ -669,10 +693,16 @@ async function signInWithToken(value){
 function showLogin(){ $("login").style.display="flex"; $("shell").style.display="none"; }
 /* A request refused after a sign-in means the session ended: it expired, its
    token was changed, or the controller restarted. */
-function sessionEnded(){
+function resetReads(){
   sessionEnded.epoch = (sessionEnded.epoch || 0) + 1;
   panelReads.clear();
   drawerRequest++;
+  pendingRows = new Map();
+  readinessLoading = null;
+  readinessAgain = false;
+}
+function sessionEnded(){
+  resetReads();
   if(me.authenticated){ me = {authenticated:false, basic:me.basic, sso:me.sso}; $("loginErr").textContent = "Your session ended. Sign in again."; }
   showLogin();
 }
@@ -697,13 +727,12 @@ function saveToken(){
 }
 async function logout(){
   $("shell").style.display = "none";
-  panelReads.clear();
+  resetReads();
   try { await fetch("/api/v1/logout", {method:"POST", credentials:"same-origin"}); } catch(e){}
   location.reload();
 }
 function enterApp(){
-  panelReads.clear();
-  pendingRows.clear();
+  resetReads();
   decidedRounds.clear();
   for(const seen of [topoSeen, impactSeen]) for(const key of Object.keys(seen)) delete seen[key];
   impactNotice = null;
@@ -711,8 +740,6 @@ function enterApp(){
   clearDrawerDetails();
   for(const id of ["previewDetail","autonomyDetail","notificationDrops","gpuVisibility","providerHolds","recoveryReport"]) $(id).textContent = "";
   reportFetchedAt = gpuVisibility.at = 0;
-  readinessLoading = null;
-  readinessAgain = false;
   $("login").style.display="none"; $("shell").style.display="grid";
   const who = me.actor || "token";
   $("whoName").textContent = who.replace(/^user:/,"");
@@ -744,15 +771,17 @@ const impactSeen = {};
 /* readImpact reads the round's preview into impactSeen. An answer that is
    neither a preview with a digest nor one that says why there is none is a
    failed read, like no answer or a status other than 404. */
-async function readImpact(id, round){
+async function readImpact(id, round, current=() => true){
   const key = id + "#" + round;
   const object = v => !!v && typeof v === "object" && !Array.isArray(v);
   try {
     const p = await api(`/api/v1/incidents/${encodeURIComponent(id)}/impact-preview?round=${round}`);
+    if(!current()) return;
     if(object(p) && object(p.unavailable)) impactSeen[key] = {digest: "", unavailable: true, doc: p};
     else if(object(p) && p.unavailable == null && typeof p.digest === "string" && p.digest) impactSeen[key] = {digest: p.digest, unavailable: false, doc: p};
     else throw new Error("the answer is not an impact preview");
   } catch(e){
+    if(!current()) return;
     impactSeen[key] = e.status === 404 ? {digest: "", unavailable: true, doc: null, off: true}
       : {digest: "", unavailable: false, doc: null, failed: readError(e)};
   }
@@ -801,7 +830,7 @@ async function decide(id, verb, round){
     decided();
     toast(unbound ? `approve recorded for ${id.slice(0,34)}… without an impact digest: ${unbound}`
       : `${verb} recorded for ${id.slice(0,34)}…`, verb === "reject" ? "bad" : "good");
-    await tick();
+    await tick("incidents");
   } catch(e){
     if(e.status === 409 && e.approvalConflict === "already-decided"){
       decided();
@@ -820,20 +849,20 @@ async function decide(id, verb, round){
 }
 async function refreshDecidedIncident(){
   if(impactNotice && impactNotice.id === openIncident) impactNotice = null;
-  await tick(); // rerenders the open drawer
+  await tick("incidents"); // rerenders the open drawer
 }
 async function acknowledgeIncident(id, version){
   try {
     const reason = prompt("Acknowledgement rationale (optional):") || "";
     await api(`/api/v1/incidents/${encodeURIComponent(id)}/acknowledge`, "POST", {actor:actor(), reason, resource_version:version || 0}, {"Idempotency-Key":operationKey()});
-    toast(`acknowledged ${id.slice(0,34)}…`, "good"); await tick();
+    toast(`acknowledged ${id.slice(0,34)}…`, "good"); await tick("incidents");
   } catch(e){ toast(e.message, "bad"); }
 }
 async function resolveIncident(id, version){
   try {
     const reason = prompt("Resolution rationale (optional):") || "";
     await api(`/api/v1/incidents/${encodeURIComponent(id)}/resolve`, "POST", {actor:actor(), reason, resource_version:version || 0}, {"Idempotency-Key":operationKey()});
-    toast(`resolved ${id.slice(0,34)}…`, "good"); await tick();
+    toast(`resolved ${id.slice(0,34)}…`, "good"); await tick("incidents");
   } catch(e){ toast(e.message, "bad"); }
 }
 async function setPause(paused){
@@ -850,7 +879,7 @@ async function setPause(paused){
       }
     }
     toast(paused ? "Automation paused" : "Automation resumed", paused ? "bad" : "good");
-    await tick();
+    await tick("pause");
   } catch(e){ toast(e.message, "bad"); }
 }
 // actionRefused shows a refusal that names a command next to the action, where
@@ -885,7 +914,7 @@ function statCard(n, label, cls){
 const decidedRounds = new Map();
 // Each entry holds the latest row for one waiting round. Reuse a confirmed
 // answer and any outstanding request when tick replaces that row.
-const pendingRows = new Map();
+let pendingRows = new Map();
 function rowPending(inc){
   const entry = pendingRows.get(inc.id);
   return !!entry?.pending && entry.row.approval_epoch === inc.approval_epoch && inc.state === "AWAITING_APPROVAL";
@@ -904,6 +933,7 @@ function rememberDecision(id, round){
   }
 }
 async function loadRowApprovals(rows){
+  const sessionRows = pendingRows;
   const waiting = rows.filter(i => i.state === "AWAITING_APPROVAL" && i.approval_epoch > 0 &&
     (decidedRounds.get(i.id) || 0) < i.approval_epoch);
   await Promise.all(waiting.map(async inc => {
@@ -922,6 +952,7 @@ async function loadRowApprovals(rows){
     try { detail = await api("/api/v1/incidents/" + encodeURIComponent(id)); }
     catch(e){ error = readError(e); }
     entry.loading = false;
+    if(pendingRows !== sessionRows) return;
     const current = detail?.incident;
     const matches = current?.id === id && current.state === inc.state && current.approval_epoch === inc.approval_epoch;
     if(matches && detail.decision){
@@ -1269,19 +1300,21 @@ async function loadReadiness(again){
       $("readinessRows").innerHTML = missingRow(6, "Loading…");
       $("readinessStats").innerHTML = $("readinessNoGPUs").innerHTML = $("readinessCeiling").innerHTML = "";
     }
-    return readinessLoading;
+    return readinessLoading.promise;
   }
-  readinessLoading = (async () => {
+  const active = readinessLoading = {};
+  active.promise = (async () => {
     try {
       do {
         readinessAgain = false;
         await readReadiness();
-      } while(readinessAgain);
-    } finally { readinessLoading = null; }
+      } while(readinessLoading === active && readinessAgain);
+    } finally { if(readinessLoading === active) readinessLoading = null; }
   })();
-  return readinessLoading;
+  return active.promise;
 }
 async function readReadiness(){
+  const active = readinessLoading;
   const query = new URLSearchParams({limit:"500"});
   if($("readyState").value) query.set("state", $("readyState").value);
   if($("readyVendor").value) query.set("vendor", $("readyVendor").value);
@@ -1293,6 +1326,7 @@ async function readReadiness(){
     let more = false;
     for(;;){
       const response = await api("/api/v1/readiness?"+query.toString());
+      if(readinessLoading !== active) return;
       items.push(...listItems(response));
       if(!response.next_cursor) break;
       if(items.length >= readinessCeiling){ more = true; break; }
@@ -1341,7 +1375,8 @@ function renderOperations(section){
   if(!section || section === "health") $("healthRows").innerHTML = (cache.healthChecks||[]).map(run => `<tr><td class="mono">${esc(run.id)}</td><td class="mono">${esc(run.node)}</td><td>${esc(run.profile)}</td><td>${statePill(run.state)}</td><td class="small dim">${esc(run.outcome||"queued")}${healthLateResult(run)}${run.state==="queued" ? ` <button class="btn" data-action="cancel-health-check" data-id="${esc(run.id)}" data-version="${Number(run.resource_version)||0}">Cancel</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no health checks yet</td></tr>`;
   if(!section || section === "simulations") $("simulationRows").innerHTML = (cache.simulations||[]).map(sim => `<tr><td class="mono">${esc(sim.id)}</td><td class="mono">${esc(sim.node)}</td><td>${statePill((sim.decision||{}).state)}</td><td class="small">${esc((sim.steps||[]).map(step=>recoveryActionLabel(step.action)).join(" → ") || "—")}</td><td class="mono">${esc(sim.incident_id||"—")}${!sim.incident_id && sim.decision && sim.decision.state==="Eligible" ? ` <button class="btn" data-action="incident-from-simulation" data-id="${esc(sim.id)}" data-version="${Number(sim.resource_version)||0}">Create incident</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no simulations yet</td></tr>`;
 }
-async function loadOperations(){
+async function loadOperations(afterWrite=false){
+  if(afterWrite) supersede("candidates", "health", "simulations");
   const scope = new URLSearchParams();
   if($("opsTenant").value.trim()) scope.set("tenant", $("opsTenant").value.trim());
   if($("opsCluster").value.trim()) scope.set("cluster", $("opsCluster").value.trim());
@@ -1370,21 +1405,21 @@ async function uploadCandidate(){
     if($("opsTenant").value.trim()) query.set("tenant", $("opsTenant").value.trim());
     if($("opsCluster").value.trim()) query.set("cluster", $("opsCluster").value.trim());
     const candidate=await apiBytes("/api/v1/candidates?"+query.toString(), content, type, {"Idempotency-Key":operationKey()});
-    toast(`candidate ${candidate.id} uploaded`, "good"); await loadOperations();
+    toast(`candidate ${candidate.id} uploaded`, "good"); await loadOperations(true);
   } catch(e){ toast(e.message, "bad"); }
 }
 async function createPreview(id){
-  try { const preview=await api(`/api/v1/candidates/${encodeURIComponent(id)}/preview`, "POST", {actor:actor()}, {"Idempotency-Key":operationKey()}); toast(`preview ${preview.id} completed`, "good"); await loadOperations(); }
+  try { const preview=await api(`/api/v1/candidates/${encodeURIComponent(id)}/preview`, "POST", {actor:actor()}, {"Idempotency-Key":operationKey()}); toast(`preview ${preview.id} completed`, "good"); await loadOperations(true); }
   catch(e){ toast(e.message, "bad"); }
 }
 async function showPreview(id){
   return readPart("preview", () => api(`/api/v1/candidates/${encodeURIComponent(id)}/preview`),
     preview => { $("previewDetail").textContent = JSON.stringify(preview,null,2); },
-    e => { $("previewDetail").textContent = readError(e); });
+    e => { $("previewDetail").textContent = readError(e); }, id);
 }
 async function revokeCandidate(id, version){
   const reason=prompt("Why revoke this candidate?"); if(!reason) return;
-  try { await api(`/api/v1/candidates/${encodeURIComponent(id)}`,"DELETE",{actor:actor(),reason,resource_version:version},{"Idempotency-Key":operationKey()}); toast(`candidate ${id} revoked`,"good"); await loadOperations(); }
+  try { await api(`/api/v1/candidates/${encodeURIComponent(id)}`,"DELETE",{actor:actor(),reason,resource_version:version},{"Idempotency-Key":operationKey()}); toast(`candidate ${id} revoked`,"good"); await loadOperations(true); }
   catch(e){ toast(e.message,"bad"); }
 }
 // healthCheckMissing names the required fields of the Health check form left
@@ -1414,38 +1449,39 @@ async function requestHealthCheck(){
     // A run that ends blocked or failed at once says why in its outcome.
     const stopped=run.state==="blocked"||run.state==="failed";
     toast(stopped ? run.outcome : `health check ${run.id}: ${run.state}`, stopped?"bad":"good");
-    await loadOperations();
+    await loadOperations(true);
   }
   // A refusal for missing roles names the roles: it stays under the form.
   catch(e){ if(e.status === 403 && e.refusal === "roles") $("healthNote").textContent = e.message; else actionRefused(e, "healthNote"); }
 }
 async function cancelHealthCheck(id, version){
-  try { const run=await api(`/api/v1/health-checks/${encodeURIComponent(id)}/cancel`, "POST", {actor:actor(),resource_version:version}, {"Idempotency-Key":operationKey()}); toast(`health check ${run.id} cancelled`, "good"); await loadOperations(); }
+  try { const run=await api(`/api/v1/health-checks/${encodeURIComponent(id)}/cancel`, "POST", {actor:actor(),resource_version:version}, {"Idempotency-Key":operationKey()}); toast(`health check ${run.id} cancelled`, "good"); await loadOperations(true); }
   catch(e){ toast(e.message, "bad"); }
 }
 async function createSimulation(){
   const node=$("simulationNode").value.trim(), cls=$("simulationClass").value.trim(), rationale=$("simulationRationale").value.trim();
   if(!node || !cls || !rationale){ toast("simulation needs node, problem class, and rationale", "bad"); return; }
   const body={actor:$("simulationActor").value.trim()||actor(),node,class:cls,rationale,action:$("simulationAction").value.trim(),scope:$("simulationScope").value.trim(),device_id:$("simulationDevice").value.trim(),tenant:$("opsTenant").value.trim(),cluster:$("opsCluster").value.trim()};
-  try { const sim=await api("/api/v1/simulations","POST",body,{"Idempotency-Key":operationKey()}); toast(`simulation ${sim.id} created`,sim.decision&&sim.decision.state==="Eligible"?"good":"bad"); await loadOperations(); }
+  try { const sim=await api("/api/v1/simulations","POST",body,{"Idempotency-Key":operationKey()}); toast(`simulation ${sim.id} created`,sim.decision&&sim.decision.state==="Eligible"?"good":"bad"); await loadOperations(true); }
   catch(e){ toast(e.message,"bad"); }
 }
 async function createIncidentFromSimulation(id, version){
   const rationale=prompt("Incident rationale:"); if(!rationale) return;
-  try { const incident=await api("/api/v1/incidents/from-simulation", "POST", {actor:actor(),simulation_id:id,rationale,resource_version:version}, {"Idempotency-Key":operationKey()}); toast(`incident ${incident.id} created`, "good"); await loadOperations(); await tick(); }
+  try { const incident=await api("/api/v1/incidents/from-simulation", "POST", {actor:actor(),simulation_id:id,rationale,resource_version:version}, {"Idempotency-Key":operationKey()}); toast(`incident ${incident.id} created`, "good"); await loadOperations(true); await tick("incidents"); }
   catch(e){ toast(e.message, "bad"); }
 }
 function renderAutonomy(){
   $("autonomyRows").innerHTML = (cache.autonomy||[]).map(plan => `<tr><td class="mono">${esc(plan.id)}</td><td>${statePill(plan.state)}</td><td>${esc((plan.allowed_actions||[]).join(", "))}</td><td class="mono small">${esc(plan.expires_at ? utcTime(plan.expires_at) : "—")}</td><td>${esc((plan.approvals||[]).map(a=>a.role+": "+a.actor).join(" · ") || "pending")}</td><td class="ta-r ws-nw"><button class="btn" data-action="show-autonomy" data-id="${esc(plan.id)}">Detail</button>${plan.state==="Draft" ? ` <button class="btn" data-action="attach-autonomy-simulation" data-id="${esc(plan.id)}">Attach simulation</button>` : ""}${["Simulated","AwaitingApproval","Canary"].includes(plan.state) ? ` <button class="btn good" data-action="approve-autonomy" data-id="${esc(plan.id)}">Approve</button>` : ""}${plan.state==="Paused" ? ` <button class="btn good" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="resume">Resume</button>` : ""}${!["RolledBack","Expired"].includes(plan.state) ? ` <button class="btn danger" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="pause">Pause</button> <button class="btn danger" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="rollback">Rollback</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no autonomy plans yet</td></tr>`;
 }
-async function loadAutonomy(){
+async function loadAutonomy(afterWrite=false){
+  if(afterWrite) supersede("autonomy");
   return readList("autonomy","autonomy","autonomyRows",6,"/api/v1/autonomy/plans?limit=100","kubeneuronctl autonomy list",renderAutonomy);
 }
 async function createAutonomyPlan(){
   let body;
   try { body=JSON.parse($("autonomyJSON").value); } catch(e){ toast("plan JSON is invalid", "bad"); return; }
   if(!body.actor) body.actor=actor();
-  try { const plan=await api("/api/v1/autonomy/plans","POST",body,{"Idempotency-Key":operationKey()}); toast(`autonomy plan ${plan.id} created`, "good"); $("autonomyJSON").value=""; await loadAutonomy(); }
+  try { const plan=await api("/api/v1/autonomy/plans","POST",body,{"Idempotency-Key":operationKey()}); toast(`autonomy plan ${plan.id} created`, "good"); $("autonomyJSON").value=""; await loadAutonomy(true); }
   catch(e){ toast(e.message,"bad"); }
 }
 async function freshAutonomyPlan(id){
@@ -1454,18 +1490,18 @@ async function freshAutonomyPlan(id){
 }
 async function attachAutonomySimulation(id){
   const simulation_id=prompt("Permitted simulation ID:"); if(!simulation_id) return;
-  try { const plan=await freshAutonomyPlan(id); const result=await api(`/api/v1/autonomy/plans/${encodeURIComponent(id)}/simulation`, "POST", {actor:actor(),simulation_id,resource_version:plan.resource_version}, {"Idempotency-Key":operationKey()}); toast(`plan is ${result.state}`, "good"); await loadAutonomy(); }
+  try { const plan=await freshAutonomyPlan(id); const result=await api(`/api/v1/autonomy/plans/${encodeURIComponent(id)}/simulation`, "POST", {actor:actor(),simulation_id,resource_version:plan.resource_version}, {"Idempotency-Key":operationKey()}); toast(`plan is ${result.state}`, "good"); await loadAutonomy(true); }
   catch(e){ toast(e.message, "bad"); }
 }
 async function approveAutonomy(id){
   const role=prompt("Required approval role (held by the approver's Kubernetes identity):"); if(!role) return;
   $("autonomyNote").textContent = "";
-  try { const plan=await freshAutonomyPlan(id); const result=await api(`/api/v1/autonomy/plans/${encodeURIComponent(id)}/approve`,"POST",{actor:actor(),role,resource_version:plan.resource_version},{"Idempotency-Key":operationKey()}); toast(`plan is ${result.state}`,"good"); await loadAutonomy(); }
+  try { const plan=await freshAutonomyPlan(id); const result=await api(`/api/v1/autonomy/plans/${encodeURIComponent(id)}/approve`,"POST",{actor:actor(),role,resource_version:plan.resource_version},{"Idempotency-Key":operationKey()}); toast(`plan is ${result.state}`,"good"); await loadAutonomy(true); }
   catch(e){ actionRefused(e, "autonomyNote"); }
 }
 async function mutateAutonomy(id, action){
   const reason=prompt(`${action} rationale:`); if(!reason) return;
-  try { const plan=await freshAutonomyPlan(id); const result=await api(`/api/v1/autonomy/plans/${encodeURIComponent(id)}/${action}`,"POST",{actor:actor(),reason,resource_version:plan.resource_version},{"Idempotency-Key":operationKey()}); toast(`plan is ${result.state}`,action==="rollback"?"bad":"good"); await loadAutonomy(); }
+  try { const plan=await freshAutonomyPlan(id); const result=await api(`/api/v1/autonomy/plans/${encodeURIComponent(id)}/${action}`,"POST",{actor:actor(),reason,resource_version:plan.resource_version},{"Idempotency-Key":operationKey()}); toast(`plan is ${result.state}`,action==="rollback"?"bad":"good"); await loadAutonomy(true); }
   catch(e){ toast(e.message,"bad"); }
 }
 async function showAutonomy(id){
@@ -1476,7 +1512,7 @@ async function showAutonomy(id){
       throw e;
     })
   ]), ([plan, rollout]) => { $("autonomyDetail").textContent = JSON.stringify({plan,rollout},null,2); },
-  e => { $("autonomyDetail").textContent = readError(e); });
+  e => { $("autonomyDetail").textContent = readError(e); }, id);
 }
 function renderAudit(){
   $("auditRows").innerHTML=(cache.audit||[]).map(event=>`<tr><td class="mono small">${esc(utcTime(event.time))}</td><td><span class="mono small">${esc(event.kind)}</span><br><span class="dim mono small">${esc(event.resource_id)}</span></td><td>${esc(event.actor)}</td><td>${esc(event.action)}</td><td class="mono small">${esc(event.decision_id||event.request_id||"—")}</td><td class="small dim">${esc(event.result||"—")}</td></tr>`).join("")||`<tr><td colspan="6" class="dimmer">no audit events match these filters</td></tr>`;
@@ -1956,10 +1992,15 @@ function playbookLadder(inc, audit){
   return {html, closed};
 }
 
-async function renderDrawer(){
-  if(!openIncident) return;
-  let d;
+async function renderDrawer(poll=false){
+  if(!openIncident || (poll && renderDrawer.loading === drawerRequest)) return;
   const id = openIncident, request = ++drawerRequest;
+  renderDrawer.loading = request;
+  try { await drawIncident(id, request); }
+  finally { if(renderDrawer.loading === request) renderDrawer.loading = null; }
+}
+async function drawIncident(id, request){
+  let d;
   const current = () => request === drawerRequest && openIncident === id;
   try { d = await api("/api/v1/incidents/" + encodeURIComponent(id)); }
   catch(e){
@@ -2044,7 +2085,7 @@ async function renderDrawer(){
   // off", any other failure a failed read that Approve does not go past.
   if(inc.state === "AWAITING_APPROVAL" && inc.approval_epoch > 0){
     const key = inc.id + "#" + inc.approval_epoch;
-    if(!impactSeen[key] || (d.impact_preview_digest && impactSeen[key].digest !== d.impact_preview_digest)) await readImpact(inc.id, inc.approval_epoch);
+    if(!impactSeen[key] || (d.impact_preview_digest && impactSeen[key].digest !== d.impact_preview_digest)) await readImpact(inc.id, inc.approval_epoch, current);
     if(!current()) return;
     impactSeen[key].inc = inc; // lets the items toggle re-render without a refetch
     impactSeen[key].shown = true;
@@ -2083,7 +2124,8 @@ function renderTimeline(id, audit){
 }
 
 /* ---------- tick ---------- */
-async function tick(){
+async function tick(afterWrite){
+  if(afterWrite) supersede(afterWrite);
   const pause = readSection("pause", "", () => api("/api/v1/pause"), (value, state) => {
     if(typeof value?.paused !== "boolean") throw new Error();
     state.storeWarning = value.paused && (value.store_older || value.store_other);
@@ -2117,13 +2159,11 @@ async function tick(){
     if(!Array.isArray(result)) throw new Error();
     return result;
   }
-  const incidents = list("/api/v1/incidents");
-  const nodes = list("/api/v1/nodes");
   function hideIncidentCount(){
     $("incCount").textContent = "—";
     $("incCount").className = "count";
   }
-  const incidentRead = readSection("incidents", "", () => incidents, rows => {
+  const incidentRead = readSection("incidents", "", () => list("/api/v1/incidents"), rows => {
     cache.incidents = rows;
     // Drop confirmations for rounds no longer in the list, including hidden rows.
     const waiting = new Map(rows.filter(i => i.state === "AWAITING_APPROVAL").map(i => [i.id, i.approval_epoch]));
@@ -2146,7 +2186,7 @@ async function tick(){
     renderIncidents();
   });
   function hideNodeCount(){ $("nodeCount").textContent = "—"; }
-  const nodeRead = readSection("fleet", "", () => nodes, rows => {
+  const nodeRead = readSection("fleet", "", () => list("/api/v1/nodes"), rows => {
     cache.nodes = rows;
     $("nodeCount").textContent = String(rows.length);
     renderFleet();
@@ -2155,25 +2195,47 @@ async function tick(){
     hideNodeCount();
     renderFleet();
   }, () => { hideNodeCount(); renderFleet(); });
-  const overview = readSection("overview", "", fail => Promise.all([
-    incidents.catch(fail), nodes.catch(fail)
-  ]), (_, state) => {
-    state.hasIncidents = cache.incidents.length > 0;
-    state.hasNodes = cache.nodes.length > 0;
-    renderOverview();
-  }, message => {
+  // The two lists can finish on different ticks. Report a failure as
+  // soon as either fails, and require two new successes to advance the
+  // timestamp. A slow input must not block the other one's next poll.
+  function updateOverview(){
+    const incidents = panelReads.get("incidents"), nodes = panelReads.get("fleet");
+    if(!incidents || !nodes) return;
+    const previous = panelReads.get("overview");
+    const state = previous || {};
+    if(incidents.error || nodes.error){
+      const denied = [incidents, nodes].some(input => input.error === "Access denied");
+      if(denied) state.at = "";
+      state.error = denied ? "Access denied" : state.at ? "Stale" : "Read failed";
+      if(!state.at) clearOverview(state.error);
+      else {
+        if(!state.hasNodes) $("fleetGrid").textContent = "Stale";
+        if(!state.hasIncidents) $("feed").textContent = "Stale";
+      }
+    } else if(incidents.fresh && nodes.fresh){
+      incidents.fresh = nodes.fresh = false;
+      state.error = "";
+      state.at = utcTime(new Date().toISOString());
+      state.hasIncidents = cache.incidents.length > 0;
+      state.hasNodes = cache.nodes.length > 0;
+      renderOverview();
+    } else if(previous) return;
+    else clearOverview("Loading…");
+    panelReads.set("overview", state);
+    readStatus("overview", state);
+  }
+  function clearOverview(message){
     $("stats").innerHTML = ["active incidents","awaiting approval","needs human","agents healthy","GPUs watched"]
       .map(label => statCard("—", label, "")).join("");
     $("lifetimeCounts").style.display = $("removeFirstHeld").style.display = "none";
     $("lifetimeCounts").textContent = $("removeFirstHeld").textContent = $("ovSub").textContent = "";
     $("fleetGrid").textContent = $("feed").textContent = message;
-  }, state => {
-    if(!state.hasNodes) $("fleetGrid").textContent = "Stale";
-    if(!state.hasIncidents) $("feed").textContent = "Stale";
-  });
+  }
+  updateOverview();
   const view = location.hash.replace("#/","") || "overview";
   const extra = ["overview","readiness","operations","autonomy","audit"].includes(view) && loadView(view);
-  await Promise.all([pause, incidentRead, nodeRead, overview, extra, openIncident && renderDrawer()]);
+  await Promise.all([pause, incidentRead.then(updateOverview), nodeRead.then(updateOverview),
+    extra, openIncident && renderDrawer(afterWrite !== "incidents")]);
 }
 setInterval(() => { if($("shell").style.display !== "none") tick(); }, 5000);
 // A row or button that acts on a value from the server carries the value in

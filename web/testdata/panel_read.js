@@ -46,17 +46,18 @@ async function panel(view, replies = {}) {
     nodes: [{name: "worker-1", gpus: [{uuid: "GPU-0", index: 0, model: "T4"}], agent_reporting: true}],
     pause: {paused: false}, "report/recovery": {incidents: 0}, ...replies,
   };
-  const calls = [];
+  const calls = [], aborted = [];
   async function fetch(url, opts) {
     const route = url.split("?")[0].replace(/^\/api\/v1\//, "");
     calls.push([route, opts.method || "GET"]);
+    opts.signal?.addEventListener("abort", () => aborted.push(route));
     const data = Object.hasOwn(routes, route) ? await routes[route] : {};
     if (data === "network") throw new Error(privateText);
     const status = typeof data === "number" ? data : 200;
     const body = status !== 200 || data === "broken" ? privateText : JSON.stringify(data);
     const headers = status === 200 ? {} : {"KubeNeuron-Error": "v1", "Content-Type": "text/plain"};
     return {ok: status === 200, status, headers: {get: key => headers[key]},
-      json: async () => JSON.parse(body), text: async () => body};
+      json: async () => typeof data === "function" ? data() : JSON.parse(body), text: async () => body};
   }
   const ids = new Map();
   for (const [tag, id, text] of markup.matchAll(/<[^<>]*\bid="([^"]+)"[^<>]*>([^<]*)/g)) {
@@ -74,6 +75,17 @@ async function panel(view, replies = {}) {
     getItem: key => storage.get(key) ?? null, setItem: (key, val) => storage.set(key, val), removeItem: key => storage.delete(key),
   };
   let now = start;
+  const timers = new Map();
+  async function advance(ms) {
+    now += ms;
+    for (const [timer, when] of timers) {
+      if (when <= now) {
+        timers.delete(timer);
+        timer();
+      }
+    }
+    await settle();
+  }
   class Clock extends Date {
     constructor(...args) { super(...(args.length ? args : [now])); }
     static now() { return now; }
@@ -81,15 +93,18 @@ async function panel(view, replies = {}) {
   const location = {hash: "#/" + view, reload() {}};
   const context = {
     document, location, sessionStorage, fetch, Date: Clock, URL, URLSearchParams, console,
-    setInterval(fn) { events.poll = fn; }, setTimeout() {}, clearTimeout() {},
+    AbortController,
+    setInterval(fn) { events.poll = fn; },
+    setTimeout(fn, ms) { timers.set(fn, now + ms); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
     addEventListener(name, fn) { events[name] = fn; },
   };
   context.window = context;
   script.runInNewContext(context);
   await settle();
   return {
-    $, calls, routes,
-    async poll() { now += 5000; events.poll(); await settle(); },
+    $, calls, routes, advance, aborted,
+    async poll() { await advance(5000); events.poll(); await settle(); },
     async visit(next) { location.hash = "#/" + next; events.hashchange(); await settle(); },
     async click(action, data = {}) {
       events.click({target: {closest: () => ({dataset: {action, ...data}})}});
@@ -192,6 +207,114 @@ async function partialOverview() {
   checkRead(p, "overview", "Access denied");
 }
 
+// Keep receiving answers after more than one tick. The pending list
+// must neither block the other input nor keep its successful results
+// from contributing to Overview when the slower list catches up.
+async function slowReads() {
+  for (const route of ["nodes", "incidents", "pause"]) {
+    let finish;
+    const p = await panel("overview", {[route]: new Promise(resolve => { finish = resolve; })});
+    const count = name => p.calls.filter(([key]) => key === name).length;
+    await p.poll();
+    await p.poll();
+    assert.equal(count(route), 1, route);
+    assert.equal(count(route === "nodes" ? "incidents" : "nodes"), 3);
+    if (route !== "pause") checkRead(p, "overview", "Loading…");
+    await p.advance(4999);
+    finish(route === "pause" ? {paused: true} : route === "nodes" ? [{name: "slow-node"}] : [incident("slow-row")]);
+    await settle();
+    checkRead(p, "overview", "live");
+    if (route === "pause") assert.equal(p.$("pauseChip").style.display, "block");
+    if (route === "nodes") assert.match(p.text("fleetGrid"), /slow-node/);
+    if (route === "incidents") assert.match(p.text("incRows"), /slow-row/);
+    await p.advance(1);
+    assert.deepEqual(p.aborted, [], "finished read was cancelled");
+  }
+}
+
+// The list can move on while the same drawer is open. The next poll
+// must not discard a slow answer and leave old decision buttons behind.
+async function slowDrawer() {
+  const row = {...incident("held"), state: "AWAITING_APPROVAL", approval_epoch: 7};
+  const next = {...row, state: "NEEDS_HUMAN"};
+  const path = "incidents/held";
+  for (const status of [200, 403, 503, "timeout"]) {
+    const p = await panel("incidents", {incidents: [row], [path]: {incident: row, audit: []},
+      "incidents/held/impact-preview": 404});
+    await p.click("open-incident", {id: row.id});
+    const actions = p.$("dActions"), badge = p.$("dState");
+    assert.match(actions.innerHTML, /data-decision="approve"/);
+    assert.match(actions.innerHTML, /data-decision="reject"/);
+    const count = () => p.calls.filter(([key]) => key === path).length;
+    const before = count();
+    let finish;
+    p.routes.incidents = [next];
+    p.routes[path] = new Promise(resolve => { finish = resolve; });
+    await p.poll();
+    assert.match(p.text("incRows"), /NEEDS.HUMAN/);
+    p.routes[path] = new Promise(() => {});
+    await p.poll();
+    await p.poll();
+    assert.equal(count(), before + 1);
+    if (status === "timeout") {
+      await p.advance(5000);
+      finish({incident: row, audit: []});
+    } else {
+      finish(status === 200 ? {incident: next, audit: []} : status);
+    }
+    await settle();
+    assert.doesNotMatch(actions.innerHTML, /data-decision=/);
+    assert.equal(badge.className, status === 200 ? "pill NEEDS_HUMAN" : "");
+    assert.equal(p.text("dLoadError"), status === 200 ? "" : status === 403 ?
+      "Access denied" : "Could not load the details of this incident.");
+    p.routes[path] = {incident: next, audit: []};
+    await p.poll();
+    assert.equal(badge.className, "pill NEEDS_HUMAN");
+    assert.doesNotMatch(actions.innerHTML, /data-decision=/);
+  }
+}
+
+async function readDeadline() {
+  const never = new Promise(() => {});
+  const first = await panel("overview", {nodes: never, pause: never});
+  await first.advance(15000);
+  checkRead(first, "overview", "Read failed");
+  checkRead(first, "fleet", "Read failed");
+  assert.match(first.text("pauseRead"), /Read failed/);
+  assert.equal(first.text("nodeCount"), "—");
+
+  const row = {...incident("pending"), state: "AWAITING_APPROVAL", approval_epoch: 7};
+  const p = await panel("incidents", {incidents: [row], "incidents/pending": {incident: row}});
+  await p.poll();
+  let late;
+  p.routes.incidents = new Promise(resolve => { late = resolve; });
+  await p.poll();
+  await p.poll();
+  await p.poll();
+  await p.advance(4999);
+  checkRead(p, "incidents", "live");
+  assert.match(p.$("incRows").innerHTML, /data-decision="approve"/);
+  await p.advance(1);
+  for (const view of ["incidents", "overview"]) checkRead(p, view, "Stale");
+  assert.deepEqual(p.aborted, ["incidents"]);
+  assert.doesNotMatch(p.$("incRows").innerHTML, /data-decision=/);
+  assert.equal(p.text("incCount"), "—");
+  p.routes.incidents = [row];
+  await p.poll();
+  late(401); // This response belongs to the expired request.
+  await settle();
+  assert.notEqual(p.$("shell").style.display, "none");
+  for (const view of ["incidents", "overview"]) checkRead(p, view, "live");
+  assert.match(p.$("incRows").innerHTML, /data-decision="approve"/);
+
+  // A successful status line alone does not finish a read.
+  p.routes.incidents = () => never;
+  await p.poll();
+  await p.advance(15000);
+  assert.equal(p.text("incidentsStatus"), "Stale");
+  assert.doesNotMatch(p.$("incRows").innerHTML, /data-decision=/);
+}
+
 async function competingReads() {
   const p = await panel("overview");
   checkRead(p, "overview", "live");
@@ -200,6 +323,7 @@ async function competingReads() {
   let finish;
   p.routes.nodes = new Promise(resolve => { finish = resolve; });
   await p.poll();
+  await p.advance(15000);
   p.routes.nodes = 403;
   p.routes.incidents = 503;
   await p.poll();
@@ -433,8 +557,15 @@ async function signOut() {
   assert(/<aside>[\s\S]*?id="whoName"[\s\S]*?data-action="logout"[\s\S]*?<\/aside>/.test(markup), "actor or Sign out missing");
   const p = await panel("fleet", {nodes: 403});
   assert.equal(p.text("whoName"), "alice");
+  let finish;
+  p.routes.nodes = new Promise(resolve => { finish = resolve; });
+  await p.poll();
   await p.click("logout");
   assert.deepEqual(p.calls.at(-1), ["logout", "POST"]);
+  finish([{name: "after-logout"}]);
+  await settle();
+  await p.advance(15000);
+  assert.doesNotMatch(p.text("nodeRows"), /after-logout/);
 }
 
 async function main() {
@@ -453,6 +584,9 @@ async function main() {
   await storeWarning("store_other", "storeOther");
   await staleApproval();
   await drawerState();
+  await slowDrawer();
+  await slowReads();
+  await readDeadline();
   await competingReads();
   await partialOverview();
   await filters();

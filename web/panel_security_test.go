@@ -55,6 +55,7 @@ const els = {};
 const $ = id => els[id] || (els[id] = {style:{}, textContent:"", value:""});
 let me = {authenticated:false}, drawerRequest = 0;
 const panelReads = new Map([["incidents", {}]]);
+let pendingRows = new Map(), readinessLoading = null, readinessAgain = false;
 const requests = [];
 let signedIn = false;
 async function fetch(path, opts){
@@ -68,7 +69,7 @@ async function fetch(path, opts){
 let entered = 0;
 function enterApp(){ entered++; }
 function showLogin(){}
-` + panelFunction(t, page, "panelRequest") + "\n" + panelFunction(t, page, "boot") + "\n" + panelFunction(t, page, "signInWithToken") + "\n" + panelFunction(t, page, "saveToken") + "\n" + panelFunction(t, page, "actor") + "\n" + panelFunction(t, page, "api") + "\n" + panelFunction(t, page, "sessionEnded") + `
+` + panelFunction(t, page, "panelRequest") + "\n" + panelFunction(t, page, "boot") + "\n" + panelFunction(t, page, "signInWithToken") + "\n" + panelFunction(t, page, "saveToken") + "\n" + panelFunction(t, page, "actor") + "\n" + panelFunction(t, page, "api") + "\n" + panelFunction(t, page, "resetReads") + "\n" + panelFunction(t, page, "sessionEnded") + `
 (async () => {
   const out = {};
   sessionStorage.setItem("kn-token", "the-token");

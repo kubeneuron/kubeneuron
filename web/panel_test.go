@@ -2104,7 +2104,7 @@ const actions = inc => rowActions(inc, false, !rowPending(inc));
 
 func TestPanelDrawerDropsStaleApprovalActions(t *testing.T) {
 	var got []string
-	panelScript(t, []string{"clearDrawerDetails", "renderDrawer", "rowPending", "rememberDecision", "loadRowApprovals"}, `
+	panelScript(t, []string{"clearDrawerDetails", "renderDrawer", "drawIncident", "rowPending", "rememberDecision", "loadRowApprovals"}, `
 let openIncident = "fixture", drawerRequest = 0;
 const calls = [];
 const api = () => new Promise((resolve, reject) => calls.push({resolve,reject}));
