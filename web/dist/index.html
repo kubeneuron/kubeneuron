@@ -866,7 +866,7 @@ function resetPage(){
   for(const id of ["lu","lp","token"]) $(id).value = "";
   cache = emptyCache();
   filter = keptFilter();
-  for(const seen of [panelReads, latestIncidents, decidedRounds, decisionsOnTheWay]) seen.clear();
+  for(const seen of [panelReads, latestIncidents, decidedRounds, decisionsOnTheWay, impactReads]) seen.clear();
   for(const seen of [topoSeen, impactSeen, impactShowAll]) for(const key of Object.keys(seen)) delete seen[key];
   pendingRows = new Map();
   drawerRequest++;
@@ -943,22 +943,31 @@ let focusWhenShown = "";
    no preview route), failed with the error when the read failed otherwise,
    and shown once the drawer displayed it. */
 const impactSeen = {};
+// The newest read of each preview not answered yet, by the same key: the
+// function that tells whether its caller still waits for it.
+const impactReads = new Map();
 /* readImpact reads the round's preview into impactSeen. An answer that is
    neither a preview with a digest nor one that says why there is none is a
-   failed read, like no answer or a status other than 404. */
+   failed read, like no answer or a status other than 404. Only the newest
+   read of a round counts: one that was replaced, or whose caller left,
+   changes nothing and returns nothing. */
 async function readImpact(id, round, current=() => true){
   const key = id + "#" + round;
   const object = v => !!v && typeof v === "object" && !Array.isArray(v);
+  impactReads.set(key, current);
+  const counts = () => impactReads.get(key) === current && current();
   try {
     const p = await api(`/api/v1/incidents/${encodeURIComponent(id)}/impact-preview?round=${round}`);
-    if(!current()) return;
+    if(!counts()) return;
     if(object(p) && object(p.unavailable)) impactSeen[key] = {digest: "", unavailable: true, doc: p};
     else if(object(p) && p.unavailable == null && typeof p.digest === "string" && p.digest) impactSeen[key] = {digest: p.digest, unavailable: false, doc: p};
     else throw new Error("the answer is not an impact preview");
   } catch(e){
-    if(!current()) return;
+    if(!counts()) return;
     impactSeen[key] = e.status === 404 ? {digest: "", unavailable: true, doc: null, off: true}
       : {digest: "", unavailable: false, doc: null, failed: readError(e)};
+  } finally {
+    if(impactReads.get(key) === current) impactReads.delete(key);
   }
   return impactSeen[key];
 }
@@ -967,7 +976,10 @@ async function readImpact(id, round, current=() => true){
    the stale preview is dropped, the drawer reloads it, and this notice asks
    the human to read it again and decide again. */
 let impactNotice = null; // {id, verb, text} or, for a round already decided, {id, verb, decided:{decision, actor, channel, at}}
-function dropImpactSeen(id){ for(const k of Object.keys(impactSeen)) if(k.startsWith(id + "#")) delete impactSeen[k]; }
+function dropImpactSeen(id){
+  for(const k of Object.keys(impactSeen)) if(k.startsWith(id + "#")) delete impactSeen[k];
+  for(const k of impactReads.keys()) if(k.startsWith(id + "#")) impactReads.delete(k);
+}
 const decisionsOnTheWay = new Set(); // incident#round of each approve or reject not answered yet
 /* An approve binds to the preview the human read. One that was not read yet
    (the list row) opens the drawer to show it, and one that could not be read
@@ -988,8 +1000,9 @@ async function decide(id, verb, round, pressed){
     b.dataset.action === "decide" && b.dataset.id === id && b.dataset.decision === verb && Number(b.dataset.round) === round &&
     !b.disabled && b.getClientRects().length > 0);
   const unchanged = () => asks() && offered();
-  const notSent = () => toast((asks() ? `Not sent: the page could not confirm ${id}.` : `Not sent: ${id} changed while the page was checking it.`) +
-    " Look at it again before you decide.", "bad");
+  unchanged.approves = verb === "approve";
+  const notSent = earlier => toast(`The panel did not send your decision for ${id}` + (earlier || decisionsOnTheWay.has(key)
+    ? ": an earlier decision for it is already on its way." : ". Review the incident again before deciding."), "bad");
   // A refusal is shown in the drawer, unless the reader left it or went to
   // another incident meanwhile.
   const showRefusal = async (e, notice) => {
@@ -1015,8 +1028,12 @@ async function decide(id, verb, round, pressed){
     let unbound = "";
     if(verb === "approve"){
       let seen = impactSeen[key];
-      if(!seen || seen.failed) seen = await readImpact(id, round, unchanged);
-      if(!unchanged()){ notSent(); return; }
+      if(!seen || seen.failed){
+        const running = impactReads.get(key);
+        if(running && running.approves && running()){ notSent(true); return; } // pressed twice
+        seen = await readImpact(id, round, unchanged);
+      }
+      if(!seen || !unchanged()){ notSent(); return; }
       if(seen.failed || (seen.digest && !seen.shown)){
         impactNotice = {id, verb, round, unread: seen.failed ? "failed" : "unshown"};
         if(openIncident === id) await renderDrawer(); else await openDrawer(id);
@@ -2069,7 +2086,7 @@ async function retryImpact(id, round){
   const turn = drawerTurn, unchanged = () => turn === drawerTurn;
   delete impactSeen[id + "#" + round];
   const seen = await readImpact(id, round, unchanged);
-  if(!unchanged()) return;
+  if(!seen || !unchanged()) return;
   // After a good read the notice of the failed one asks to read the preview,
   // or goes when the round has none; a failed retry keeps it.
   if(!seen.failed && impactNotice && impactNotice.id === id && impactNotice.unread === "failed" && impactNotice.round === round){
@@ -2372,11 +2389,16 @@ async function drawIncident(id, request, listRead){
   if(inc.state === "AWAITING_APPROVAL" && inc.approval_epoch > 0){
     const key = inc.id + "#" + inc.approval_epoch;
     const shown = () => current() && drawerIncident === inc;
-    if(!impactSeen[key] || (d.impact_preview_digest && impactSeen[key].digest !== d.impact_preview_digest)) await readImpact(inc.id, inc.approval_epoch, shown);
+    const running = impactReads.get(key);
+    // Retry or Approve may be reading it now; what it reads is drawn then.
+    if(!(running && running()) && (!impactSeen[key] || (d.impact_preview_digest && impactSeen[key].digest !== d.impact_preview_digest))) await readImpact(inc.id, inc.approval_epoch, shown);
     if(!shown()) return;
-    impactSeen[key].inc = inc; // lets the items toggle re-render without a refetch
-    impactSeen[key].shown = true;
-    $("dImpact").innerHTML = renderImpact(impactSeen[key].doc, inc, impactSeen[key].off, impactSeen[key].failed);
+    const seen = impactSeen[key];
+    if(seen){
+      seen.inc = inc; // lets the items toggle re-render without a refetch
+      seen.shown = true;
+      $("dImpact").innerHTML = renderImpact(seen.doc, inc, seen.off, seen.failed);
+    }
   } else {
     $("dImpact").innerHTML = `<span class="fs-78 dimmer">no pending approval round</span>`;
   }

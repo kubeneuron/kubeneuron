@@ -35,7 +35,7 @@ async function panel(html, view = "incidents", more = {}) {
     else if (one) {
       await routes.detail;
       const found = routes.incidents.find(i => i.id === one[1]);
-      data = found ? {incident: found, audit: []} : 404;
+      data = found ? {incident: found, audit: [], impact_preview_digest: routes.digest} : 404;
     }
     else if (Object.hasOwn(routes, route)) data = routes[route];
     data = await data;
@@ -92,10 +92,10 @@ async function openByKey(p, id = "inc-1", box = "incRows") {
   return link;
 }
 
-// What the page says when it drops a decision: the request is not the one
-// that was pressed, or the button is not where it was pressed.
-const notSent = ["inc-1 changed while the page was checking it", "the page could not confirm inc-1"]
-  .map(why => `Not sent: ${why}. Look at it again before you decide.`);
+// What the page says when it drops a decision, and when it does so because
+// another one of the round is on its way.
+const notSent = "The panel did not send your decision for inc-1. Review the incident again before deciding.";
+const onItsWay = "The panel did not send your decision for inc-1: an earlier decision for it is already on its way.";
 
 const cases = {
   // Enter on the ID opens the drawer on its heading, never on a decision.
@@ -470,7 +470,7 @@ const cases = {
       finish(404);
       await settle(); await settle();
       assert.deepEqual(p.sent.map(s => s.body.park_epoch), name === "unchanged" ? [2] : [], from + ", " + name);
-      if (name !== "unchanged") assert(notSent.includes(p.$("toasts").textContent), from + ", " + name);
+      if (name !== "unchanged") assert.equal(p.$("toasts").textContent, notSent, from + ", " + name);
       if (name === "other incident") assert(p.isOpen() && p.$("dId").textContent === shown, "the drawer turned to " + p.$("dId").textContent);
       else if (from === "incRows") assert(!p.isOpen(), name + " opened the drawer");
     }
@@ -523,8 +523,7 @@ const cases = {
       const drop = dropped.includes(from);
       assert.deepEqual(p.sent.map(s => s.route.split("/")[2]), drop ? others : [...others, "approve"], at);
       const message = p.$("toasts").textContent.slice(said.length);
-      const place = /^(list|row|other view|button|only)/.test(name);
-      if (drop) assert.equal(message, notSent[place ? 1 : 0], at); else assert.match(message, /^approve recorded for inc-1 /, at);
+      if (drop) assert.equal(message, name === "Reject on its way" ? onItsWay : notSent, at); else assert.match(message, /^approve recorded for inc-1 /, at);
     }
     // Reject and an Approve whose preview was read wait for nothing: the same
     // check holds at the press.
@@ -536,7 +535,7 @@ const cases = {
       await p.click(p.$(from).querySelectorAll("button").find(b => b.dataset.decision === verb));
       assert.equal(p.sent.length, known ? 0 : 1, [from, verb, known].join());
       const message = p.$("toasts").textContent;
-      if (known) assert.equal(message, notSent[0]); else assert(message.startsWith(verb + " recorded for inc-1"), message);
+      if (known) assert.equal(message, notSent); else assert(message.startsWith(verb + " recorded for inc-1"), message);
     }
     // A decision on its way when the session ended does not hold up the next.
     const p = await panel(html);
@@ -550,6 +549,138 @@ const cases = {
     await settle(); await settle();
     await p.click(other(p, "incRows"));
     assert.equal(p.sent.filter(s => s.route.endsWith("/reject")).length, 2, "the next session could not decide");
+  },
+  // Two reads of one preview may overlap. Only the newest one is kept, and a
+  // decision that waited for an earlier one is not sent.
+  async "only the newest preview read counts"(html) {
+    const preview = (digest, reason) => ({schema: "impact-preview/v1", round: 2, digest, unavailable: reason ? {reason} : null});
+    const late = {"404": 404, "503": 503, "another digest": preview("sha256:old"), unavailable: preview("", "earlier")};
+    const retry = p => p.click(p.button("dImpact", "retry-impact"));
+    const recompute = async p => { await p.context.recomputeImpact("inc-1"); await settle(); };
+    const approve = from => p => p.click(p.button(from, "decide", "inc-1"));
+    const approved = p => p.sent.filter(s => s.route.endsWith("/approve"));
+    const cached = p => vm.runInContext('impactSeen["inc-1#2"]?.digest', p.context);
+    const hold = p => { let finish; p.routes.impact = new Promise(resolve => { finish = resolve; }); return finish; };
+    const overlaps = [["Approve, Retry", approve("dActions"), retry], ["Approve, recompute", approve("dActions"), recompute],
+      ["Approve in the list, recompute", approve("incRows"), recompute], ["Retry, Retry", retry, retry], ["Retry, recompute", retry, recompute],
+      ["opened, recompute", p => openByKey(p), recompute]];
+    for (const [name, first, second] of overlaps) for (const [answer, data] of Object.entries(late)) {
+      const at = name + ", then the first read answers " + answer;
+      const p = await panel(html, "incidents", {impact: 503});
+      const listed = name.includes("list");
+      if (!listed && !name.startsWith("opened")) await openByKey(p);
+      const finish = hold(p);
+      await first(p);
+      p.routes.impact = preview("sha256:new");
+      await second(p);
+      if (!listed) assert.match(p.$("dImpact").textContent, /sha256:new/, at);
+      const said = p.$("toasts").textContent;
+      finish(data);
+      await settle(); await settle();
+      assert.equal(approved(p).length, 0, at + ": Approve was sent");
+      assert.equal(p.$("toasts").textContent.slice(said.length), name.startsWith("Approve") ? notSent : "", at);
+      if (listed) { assert.equal(cached(p), undefined, at); assert(!p.isOpen(), at); continue; }
+      assert.equal(cached(p), "sha256:new", at);
+      assert.match(p.$("dImpact").textContent, /sha256:new/, at);
+      await approve("dActions")(p);
+      assert.deepEqual(approved(p).map(s => s.body.impact_digest), ["sha256:new"], at);
+    }
+    // A refresh of the drawer leaves a read that is still waited for alone.
+    for (const waits of [retry, approve("dActions")]) {
+      const p = await panel(html, "incidents", {impact: 503});
+      await openByKey(p);
+      const finish = hold(p);
+      vm.runInContext("delete impactSeen['inc-1#2']", p.context);
+      await waits(p);
+      p.routes.impact = 503;
+      await p.poll();
+      finish(preview("sha256:new"));
+      await settle(); await settle();
+      assert.equal(cached(p), "sha256:new", "a refresh replaced the read");
+      assert.match(p.$("dImpact").textContent, /sha256:new/);
+      assert.equal(approved(p).length, 0, "a preview nobody saw was approved");
+    }
+    // A read nobody waits for any more does not hold up the next drawer.
+    let p = await panel(html);
+    hold(p);
+    await openByKey(p);
+    await p.press("Escape");
+    p.routes.impact = preview("sha256:new");
+    await openByKey(p);
+    assert.match(p.$("dImpact").textContent, /sha256:new/);
+    // Approve pressed twice: the first press goes on, the second one is told.
+    for (const from of ["incRows", "dActions"]) {
+      p = await panel(html, "incidents", {impact: 503});
+      if (from === "dActions") await openByKey(p);
+      const finish = hold(p);
+      await approve(from)(p);
+      await approve(from)(p);
+      assert.equal(p.$("toasts").textContent, onItsWay, from);
+      finish(404);
+      await settle(); await settle();
+      assert.equal(approved(p).length, 1, from);
+    }
+    // Nor does a press that ended, or one for a version that is gone, hold up
+    // the next one, and what the latter reads late is not kept.
+    p = await panel(html, "incidents", {impact: 503});
+    await openByKey(p);
+    await approve("dActions")(p);
+    p.routes.impact = 404;
+    await approve("dActions")(p);
+    assert.equal(approved(p).length, 1, "a failed read holds up the next press");
+    for (const again of ["while it reads", "after it"]) {
+      p = await panel(html, "incidents", {impact: 503});
+      const finish = hold(p);
+      await approve("incRows")(p);
+      p.routes.incidents = [{...p.routes.incidents[0], resource_version: 4}, ...p.routes.incidents.slice(1)];
+      await p.poll();
+      if (again === "after it") { finish(404); await settle(); await settle(); }
+      p.routes.impact = preview("sha256:new");
+      await approve("incRows")(p);
+      assert.equal(approved(p).length, 0, again);
+      assert(p.isOpen(), "the preview was not shown, " + again);
+      assert.match(p.$("dImpact").textContent, /sha256:new/, again);
+    }
+    // The first read may also end while the newest one is still on its way.
+    p = await panel(html, "incidents", {impact: 503});
+    await openByKey(p);
+    const older = hold(p);
+    await retry(p);
+    const newest = hold(p);
+    await retry(p);
+    older(404);
+    await settle(); await settle();
+    assert.equal(cached(p), undefined);
+    newest(preview("sha256:new"));
+    await settle(); await settle();
+    assert.match(p.$("dImpact").textContent, /sha256:new/);
+    // After Retry has ended, a refresh reads a preview that changed.
+    p.routes.digest = "sha256:next";
+    p.routes.impact = preview("sha256:next");
+    await p.poll();
+    assert.match(p.$("dImpact").textContent, /sha256:next/, "the changed preview was not read");
+    // After Retry, Approve is no second press.
+    p = await panel(html, "incidents", {impact: 503});
+    await openByKey(p);
+    hold(p);
+    await retry(p);
+    p.routes.impact = 404;
+    await approve("dActions")(p);
+    assert.equal(approved(p).length, 1);
+    // Nor is it after an Approve of the session before.
+    p = await panel(html, "incidents", {impact: 503});
+    hold(p);
+    await approve("incRows")(p);
+    const list = p.routes.incidents;
+    p.routes.incidents = 401;
+    await p.poll();
+    assert.equal(vm.runInContext("impactReads.size", p.context), 0, "a read outlived its session");
+    p.routes.incidents = list;
+    p.routes.impact = 404;
+    await p.context.doLogin({preventDefault() {}});
+    await settle(); await settle();
+    await approve("incRows")(p);
+    assert.equal(approved(p).length, 1, "the next session could not approve");
   },
   // Retry reads the preview again; the reader may leave the drawer meanwhile.
   async "retry from a drawer that was left"(html) {
