@@ -213,8 +213,9 @@ Before installation, confirm all of the following:
 
 - The operator has cluster-administrator access and has `kubectl` v1.31 or
   newer (the install steps use `kubectl wait --for=create`), Helm 4, `curl`,
-  `sha256sum`, `jq` 1.6 or newer, and `openssl`. The Helm commands on this
-  page were not run with Helm 3.
+  `sha256sum`, `jq` 1.6 or newer, `openssl`, and Bash (step 2 of the
+  installation runs `hack/wait-for-crds.sh` of this repository). The Helm
+  commands on this page were not run with Helm 3.
 - The Kubernetes and host OS/container-runtime combination appears in the
   [NVIDIA GPU Operator 26.3 platform support matrix](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/26.3/platform-support.html).
 - GPU nodes have compatible kernels and homogeneous supported operating-system
@@ -300,14 +301,17 @@ Service has endpoints.
 
 The no-webhook artifact intentionally avoids a cert-manager dependency. Its
 CRDs are larger than the client-side-apply annotation limit, so use
-server-side apply.
+server-side apply. The script `hack/wait-for-crds.sh` then reads each of the
+five CRDs until its `Established` condition is `True`, for up to 300 seconds
+for all five together. It stops at once when it cannot read a CRD, and it
+names the CRD when it stops.
 
 ```sh
 kubectl apply --server-side \
   --field-manager=kubeneuron-dependencies \
   -f "$VM_OPERATOR_MANIFEST"
 
-kubectl wait --for=condition=Established --timeout=5m \
+bash hack/wait-for-crds.sh 300 \
   crd/vmsingles.operator.victoriametrics.com \
   crd/vmagents.operator.victoriametrics.com \
   crd/vmalertmanagers.operator.victoriametrics.com \
