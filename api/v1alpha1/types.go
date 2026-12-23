@@ -1153,7 +1153,7 @@ type OTLPEndpointSpec struct {
 	// AuthorizationSecretRef selects a key of a Secret in the installation
 	// namespace whose value is the HTTP Authorization header, for example
 	// "Bearer <token>" or "Basic <base64>". The operator never reads it: the
-	// value reaches the sender as an environment variable.
+	// sender gets it from the Secret.
 	// +optional
 	AuthorizationSecretRef *SecretReference `json:"authorizationSecretRef,omitempty"`
 }

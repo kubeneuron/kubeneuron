@@ -337,6 +337,16 @@ operator; see [Metrics path](#metrics-path-specobservability).
   variable `KUBENEURON_OTLP_AUTHORIZATION`, not the value. A running Pod
   keeps the value it started with: after you change the
   Secret, restart the controller and the agents.
+- **The store credential.** With an `External` store and a Managed
+  collector, the collector reads the value of
+  `spec.observability.store.authorizationSecretRef` from a file mounted from
+  the Secret and sends it as written, without white space and line breaks at
+  its ends. After you change the Secret, the running collector uses the new
+  value without a restart. With a line break inside the value the collector
+  delivers nothing to the store, and its log has a line with
+  `invalid header field value` that does not hold the value. With an empty
+  value or a value of only white space the collector stops when it starts
+  and sends nothing; its log says that the credentials file `is empty`.
 - **An external collector with a Managed store is rejected**: the external
   collector decides where metrics go. With an external collector the
   store's `endpoint` is not used.
@@ -484,7 +494,12 @@ operator; see [Metrics path](#metrics-path-specobservability).
   and `--grafana-image`, for a mirror; neither the Helm chart nor install.sh
   sets them, so add them to the arguments of the operator Deployment) and in
   `deploy/kubernetes/dependencies/versions.lock.yaml`; they are pulled from
-  their publishers, not redistributed by KubeNeuron.
+  their publishers, not redistributed by KubeNeuron. With a store credential
+  set, a collector image of your own must include the `headers_setter`
+  extension with its setting `value_file`; without it the collector stops
+  when it starts. With a Grafana data source credential set, a Grafana image
+  of your own must have `/bin/sh` and `/run.sh`; without them Grafana does
+  not start.
 - **A Managed Grafana installs Grafana (AGPL-3.0), unmodified, pulled from
   Docker Hub (`grafana/grafana`).** It needs a Managed or External store and shows
   the six boards from `deploy/grafana` with the store as a read-only
@@ -493,7 +508,17 @@ operator; see [Metrics path](#metrics-path-specobservability).
   `http://<host>:9090` for Prometheus) and, if it needs one,
   `grafana.datasource.authorizationSecretRef` to a Secret key holding the
   whole `Authorization` header; Grafana sends it as a header, never in the
-  URL. `ObservabilityGrafanaReady` reports the Deployment.
+  URL, as written and without white space and line breaks at its ends. With
+  this credential set, Grafana starts through a short script that reads the
+  value from a file mounted from the Secret. Grafana keeps the value it
+  started with: after you change the Secret, run
+  `kubectl rollout restart deployment/<name>-grafana -n <namespace>`. With a
+  line break inside the value the queries of the boards fail and nothing is
+  sent to the store; no line of KubeNeuron's reports this case, you see it
+  as failed queries in Grafana. With an empty value or a value of only white
+  space Grafana does not start, and its log says `KubeNeuron: the data
+  source credential in /etc/grafana/datasource/authorization is empty or
+  cannot be read`. `ObservabilityGrafanaReady` reports the Deployment.
 - **It is reachable only from inside the installation namespace**: a
   ClusterIP Service behind a NetworkPolicy that admits port 3000 from that
   namespace alone. With a Managed store Grafana reaches nothing but DNS
