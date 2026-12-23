@@ -126,6 +126,34 @@ func TestJournalLabelFollowsTheOSImage(t *testing.T) {
 	}
 }
 
+func TestJournalLabelRestoredAfterConcurrentUninstall(t *testing.T) {
+	// The new installation starts after the uninstall checked for other
+	// installations. Its first pass sees the desired label already there,
+	// so it does not change the Node version the uninstall read.
+	c, _, p := journalFixture(t, journalConfig(), platform.JournalNode{
+		Name: "gpu", OSImage: "Ubuntu 22.04.5 LTS", Accelerator: true, Dir: "var",
+	})
+	ctx := context.Background()
+	c.reconcileJournalLabels(ctx)
+	if p.writes != 0 {
+		t.Fatal("first pass changed a Node with the desired label")
+	}
+
+	// The old uninstall can still remove it. A failed read can delay
+	// recovery, but the next successful pass must put it back.
+	p.nodes["gpu"].Dir = ""
+	p.readErr = errors.New("cannot list nodes")
+	c.reconcileJournalLabels(ctx)
+	if p.writes != 0 {
+		t.Fatal("changed the label after a failed read")
+	}
+	p.readErr = nil
+	c.reconcileJournalLabels(ctx)
+	if got := p.dir("gpu"); got != "var" || p.writes != 1 {
+		t.Fatalf("label %q after %d writes, want var after one write", got, p.writes)
+	}
+}
+
 func TestJournalOverrideComesFirst(t *testing.T) {
 	cfg := journalConfig()
 	cfg.NodeOverrides = []config.JournalNodeOverride{

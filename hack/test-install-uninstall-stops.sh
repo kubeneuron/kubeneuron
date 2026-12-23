@@ -180,6 +180,10 @@ case " $* " in
 		[[ $JOURNAL != cleared ]] || { echo '{"metadata":{"resourceVersion":"32"}}'; exit 0; }
 		rv=32
 		[[ $JOURNAL != retry ]] || touch "$s/joined"
+		if [[ $JOURNAL == late ]]; then
+			echo '{"metadata":{"resourceVersion":"32","labels":{"kubeneuron.io/journal-dir":"run"}}}'
+			exit 0
+		fi
 	fi
 	jq -n --arg name "$3" --arg rv "$rv" '{metadata:{name:$name,resourceVersion:$rv,labels:{"kubeneuron.io/journal-dir":"var","other":"keep"}}}' ;;
 *" patch node gpu-"*" --type=merge -p "*)
@@ -188,6 +192,12 @@ case " $* " in
 	[[ ! -e $s/conflict ]] || rv=32
 	jq -e --arg rv "$rv" '. == {metadata:{resourceVersion:$rv,labels:{"kubeneuron.io/journal-dir":null}}}' <<<"$6" >/dev/null ||
 		{ echo "unexpected: kubectl patch $6" >&2; exit 9; }
+	# A new installation changes the label after the last check. The
+	# request above names version 31, but the Node is now at version 32.
+	if [[ $JOURNAL == late && $rv == 31 ]]; then
+		touch "$s/joined" "$s/conflict"
+		exit 1
+	fi
 	[[ $JOURNAL != denied ]] || exit 1
 	if [[ ( $JOURNAL == cleared || $JOURNAL == retry || $JOURNAL == conflict ) && $rv == 31 ]]; then
 		touch "$s/conflict"
@@ -289,6 +299,7 @@ for unread in "" 1; do
 	JOINS_UNREAD=$unread journal list
 	JOINS_UNREAD=$unread journal second "attempt gpu-a" "removed gpu-a 31"
 	JOINS_UNREAD=$unread journal retry "attempt gpu-a"
+	JOINS_UNREAD=$unread journal late "attempt gpu-a"
 done
 journal single "attempt gpu-a" "removed gpu-a 31"
 journal conflict "attempt gpu-a" "attempt gpu-a" "removed gpu-a 32"
