@@ -110,7 +110,10 @@ async function panel(view, replies = {}, errorBody = privateText) {
     async poll() { await advance(5000); events.poll(); await settle(); },
     async visit(next) { location.hash = "#/" + next; events.hashchange(); await settle(); },
     async click(action, data = {}) {
-      events.click({target: {closest: () => ({dataset: {action, ...data}, closest: () => null})}});
+      // A button outside the drawer, still in its place.
+      const el = {dataset: {action, ...data}, getClientRects: () => [{}],
+        closest: where => where === "#drawer" ? null : {querySelectorAll: () => [el]}};
+      events.click({target: {closest: () => el}});
       await settle();
     },
     async change(id) { events.change({target: {id}}); await settle(); },

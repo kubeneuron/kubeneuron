@@ -866,7 +866,7 @@ function resetPage(){
   for(const id of ["lu","lp","token"]) $(id).value = "";
   cache = emptyCache();
   filter = keptFilter();
-  for(const seen of [panelReads, latestIncidents, decidedRounds]) seen.clear();
+  for(const seen of [panelReads, latestIncidents, decidedRounds, decisionsOnTheWay]) seen.clear();
   for(const seen of [topoSeen, impactSeen, impactShowAll]) for(const key of Object.keys(seen)) delete seen[key];
   pendingRows = new Map();
   drawerRequest++;
@@ -968,20 +968,28 @@ async function readImpact(id, round, current=() => true){
    the human to read it again and decide again. */
 let impactNotice = null; // {id, verb, text} or, for a round already decided, {id, verb, decided:{decision, actor, channel, at}}
 function dropImpactSeen(id){ for(const k of Object.keys(impactSeen)) if(k.startsWith(id + "#")) delete impactSeen[k]; }
+const decisionsOnTheWay = new Set(); // incident#round of each approve or reject not answered yet
 /* An approve binds to the preview the human read. One that was not read yet
    (the list row) opens the drawer to show it, and one that could not be read
    is not sent. It goes out unbound only when the round has no preview, and
    says so. A reject never waits for the preview. */
-async function decide(id, verb, round){
+async function decide(id, verb, round, pressed){
   if(!(round > 0)) return;
-  const turn = drawerTurn, asked = latestIncidents.get(id);
-  // The read of the preview takes time. Approve goes on only if the drawer is
-  // as it was and the incident still asks for the decision it asked for then.
-  const unchanged = () => {
-    const now = latestIncidents.get(id);
-    return turn === drawerTurn && (!asked || now === asked) &&
-      (!now || (now.state === "AWAITING_APPROVAL" && now.approval_epoch === round && !now.missing && !now.conflict));
-  };
+  const turn = drawerTurn, asked = latestIncidents.get(id), key = id + "#" + round;
+  const place = pressed.closest("#incRows,#dActions");
+  // The one check before a decision is sent. The read of the preview takes
+  // time, so what held when the button was pressed is looked at again.
+  // The incident still asks for this decision and the panel knows of none.
+  const asks = () => !!asked && currentIncident(asked) && asked.state === "AWAITING_APPROVAL" && asked.approval_epoch === round &&
+    !((decidedRounds.get(id) || 0) >= round) && !decisionsOnTheWay.has(key);
+  // The list or the drawer, whichever the button was pressed in, still offers
+  // it, and the drawer was not opened, closed or turned meanwhile.
+  const offered = () => turn === drawerTurn && !!place && [...place.querySelectorAll("button")].some(b =>
+    b.dataset.action === "decide" && b.dataset.id === id && b.dataset.decision === verb && Number(b.dataset.round) === round &&
+    !b.disabled && b.getClientRects().length > 0);
+  const unchanged = () => asks() && offered();
+  const notSent = () => toast((asks() ? `Not sent: the page could not confirm ${id}.` : `Not sent: ${id} changed while the page was checking it.`) +
+    " Look at it again before you decide.", "bad");
   // A refusal is shown in the drawer, unless the reader left it or went to
   // another incident meanwhile.
   const showRefusal = async (e, notice) => {
@@ -1002,12 +1010,13 @@ async function decide(id, verb, round){
     }
   };
   try {
+    if(!unchanged()){ notSent(); return; }
     const body = {actor: actor(), park_epoch: round}; // pin to the round the row displayed
     let unbound = "";
     if(verb === "approve"){
-      let seen = impactSeen[id + "#" + round];
+      let seen = impactSeen[key];
       if(!seen || seen.failed) seen = await readImpact(id, round, unchanged);
-      if(!unchanged()) return;
+      if(!unchanged()){ notSent(); return; }
       if(seen.failed || (seen.digest && !seen.shown)){
         impactNotice = {id, verb, round, unread: seen.failed ? "failed" : "unshown"};
         if(openIncident === id) await renderDrawer(); else await openDrawer(id);
@@ -1017,7 +1026,9 @@ async function decide(id, verb, round){
       else unbound = seen.off ? `the controller has no impact preview for round ${round}`
         : `round ${round} has no computed impact preview` + (seen.doc && seen.doc.unavailable.reason ? ` (${seen.doc.unavailable.reason})` : "");
     }
-    await api(`/api/v1/incidents/${encodeURIComponent(id)}/${verb}`, "POST", body);
+    decisionsOnTheWay.add(key);
+    try { await api(`/api/v1/incidents/${encodeURIComponent(id)}/${verb}`, "POST", body); }
+    finally { decisionsOnTheWay.delete(key); }
     decided();
     toast(unbound ? `approve recorded for ${id} without an impact digest: ${unbound}`
       : `${verb} recorded for ${id}`, verb === "reject" ? "bad" : "good");
@@ -2517,7 +2528,7 @@ setInterval(() => { if($("shell").style.display !== "none") tick(); }, 5000);
 // No handler is built from a value, so no value can end up run as code.
 const ACTIONS = {
   "open-incident": d => openDrawer(d.id),
-  "decide": d => decide(d.id, d.decision, Number(d.round) || 0),
+  "decide": (d, el) => decide(d.id, d.decision, Number(d.round) || 0, el),
   "acknowledge": d => acknowledgeIncident(d.id, Number(d.version) || 0),
   "resolve": d => resolveIncident(d.id, Number(d.version) || 0),
   "filter": d => { filter = d.filter; sessionStorage.setItem("kn-filter", filter); renderIncidents(); },
@@ -2552,7 +2563,7 @@ function runAction(el){
   // A control of the drawer acts only while the drawer is open, on the
   // incident it shows.
   if(el.closest("#drawer") && (!openIncident || (el.dataset.id && el.dataset.id !== openIncident))) return;
-  if(Object.hasOwn(ACTIONS, el.dataset.action)) ACTIONS[el.dataset.action](el.dataset);
+  if(Object.hasOwn(ACTIONS, el.dataset.action)) ACTIONS[el.dataset.action](el.dataset, el);
 }
 document.addEventListener("click", e => {
   const el = e.target.closest && e.target.closest("[data-action]");

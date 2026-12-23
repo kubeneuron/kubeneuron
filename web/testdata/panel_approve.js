@@ -118,10 +118,19 @@ __scenario.done = (async () => {
   // boot() signs in with the stand-in session first.
   for (let i = 0; i < 1000 && !me.authenticated; i++) await Promise.resolve();
   if (!me.authenticated) throw new Error("the panel did not sign in");
+  // A decision can only be pressed on an incident the list has shown.
+  for (let i = 0; i < 1000 && !latestIncidents.has(S.id); i++) await Promise.resolve();
+  if (!latestIncidents.has(S.id)) throw new Error("the panel did not read the list");
+  // The button pressed, still in its place.
+  const press = decision => {
+    const el = {dataset: {action: "decide", id: S.id, decision, round: "2"}, disabled: false, getClientRects: () => [{}],
+      closest: () => ({querySelectorAll: () => [el]})};
+    return ACTIONS.decide(el.dataset, el);
+  };
   const click = {
     open: () => ACTIONS["open-incident"]({id: S.id}),
-    approve: () => ACTIONS.decide({id: S.id, decision: "approve", round: "2"}),
-    reject: () => ACTIONS.decide({id: S.id, decision: "reject", round: "2"}),
+    approve: () => press("approve"),
+    reject: () => press("reject"),
     retry: () => (ACTIONS["retry-impact"] || (() => {}))({id: S.id, round: "2"}),
     close: () => ACTIONS["close-drawer"]({}),
   };

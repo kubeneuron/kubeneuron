@@ -92,6 +92,11 @@ async function openByKey(p, id = "inc-1", box = "incRows") {
   return link;
 }
 
+// What the page says when it drops a decision: the request is not the one
+// that was pressed, or the button is not where it was pressed.
+const notSent = ["inc-1 changed while the page was checking it", "the page could not confirm inc-1"]
+  .map(why => `Not sent: ${why}. Look at it again before you decide.`);
+
 const cases = {
   // Enter on the ID opens the drawer on its heading, never on a decision.
   async "opens by key"(html) {
@@ -465,10 +470,86 @@ const cases = {
       finish(404);
       await settle(); await settle();
       assert.deepEqual(p.sent.map(s => s.body.park_epoch), name === "unchanged" ? [2] : [], from + ", " + name);
-      if (name !== "unchanged") assert.equal(p.$("toasts").textContent, "", from + ", " + name);
+      if (name !== "unchanged") assert(notSent.includes(p.$("toasts").textContent), from + ", " + name);
       if (name === "other incident") assert(p.isOpen() && p.$("dId").textContent === shown, "the drawer turned to " + p.$("dId").textContent);
       else if (from === "incRows") assert(!p.isOpen(), name + " opened the drawer");
     }
+  },
+  // At the moment of sending, the button that was pressed is still offered
+  // where it was pressed, for a request the panel knows no decision of.
+  async "a decision needs its button"(html) {
+    const run = (p, script) => vm.runInContext(script, p.context);
+    const other = (p, from) => p.$(from).querySelectorAll("button").find(b => b.dataset.decision === "reject");
+    const both = ["incRows", "dActions"];
+    // What happens while Approve waits, where Approve is dropped then, and
+    // what else was sent. The last ones leave the button in its place.
+    const meanwhile = {
+      nothing: [[], []],
+      "a refresh": [[], [], p => p.poll()],
+      "Reject went through": [both, ["reject"], (p, from) => p.click(other(p, from))],
+      "Reject on its way": [both, ["reject"], (p, from) => { p.routes["incidents/inc-1/reject"] = new Promise(() => {}); return p.click(other(p, from)); }],
+      "Reject refused": [[], ["reject"], (p, from) => { p.routes["incidents/inc-1/reject"] = 403; return p.click(other(p, from)); }],
+      "list not read": [["incRows"], [], p => { p.routes.incidents = Object.assign([...p.routes.incidents], {refuse: 503}); return p.poll(); }],
+      "row filtered out": [["incRows"], [], p => p.click(p.$("chips").querySelectorAll("button").find(b => b.dataset.filter === "human"))],
+      "other view": [["incRows"], [], async p => { p.context.location.hash = "#/audit"; await settle(); await settle(); }],
+      "button disabled": [both, [], (p, from) => { p.button(from, "decide", "inc-1").disabled = true; }],
+      "only Reject left": [both, [], (p, from) => p.button(from, "decide", "inc-1").remove()],
+      "button of another round": [both, [], (p, from) => { p.button(from, "decide", "inc-1").dataset.round = "3"; }],
+      "button of another incident": [both, [], (p, from) => { p.button(from, "decide", "inc-1").dataset.id = "inc-2"; }],
+      "button of another action": [both, [], (p, from) => { p.button(from, "decide", "inc-1").dataset.action = "resolve"; }],
+      "decision known": [both, [], p => run(p, 'decidedRounds.set("inc-1", 2)')],
+      "earlier decision known": [[], [], p => run(p, 'decidedRounds.set("inc-1", 1)')],
+      "incident missing": [both, [], p => run(p, 'latestIncidents.get("inc-1").missing = true')],
+      "answers conflict": [both, [], p => run(p, 'latestIncidents.get("inc-1").conflict = true')],
+      "newer version": [both, [], p => run(p, 'latestIncidents.set("inc-1", {...latestIncidents.get("inc-1"), resource_version: 4})')],
+      "no longer waiting": [both, [], p => run(p, 'latestIncidents.get("inc-1").state = "EXECUTING"')],
+      "another round": [both, [], p => run(p, 'latestIncidents.get("inc-1").approval_epoch = 3')],
+    };
+    for (const from of both) for (const [name, [dropped, others, change]] of Object.entries(meanwhile)) {
+      const at = from + ", " + name;
+      const p = await panel(html, "incidents", {impact: 503});
+      if (from === "dActions") await openByKey(p);
+      const fetch = p.context.fetch;
+      p.context.fetch = (url, ...more) => p.routes.incidents.refuse && url === "/api/v1/incidents"
+        ? Promise.resolve({ok: false, status: 503, headers: {get: () => null}}) : fetch(url, ...more);
+      let finish;
+      p.routes.impact = new Promise(resolve => { finish = resolve; });
+      await p.click(p.button(from, "decide", "inc-1"));
+      p.routes.impact = 503;
+      if (change) await change(p, from);
+      const said = p.$("toasts").textContent;
+      finish(404);
+      await settle(); await settle();
+      const drop = dropped.includes(from);
+      assert.deepEqual(p.sent.map(s => s.route.split("/")[2]), drop ? others : [...others, "approve"], at);
+      const message = p.$("toasts").textContent.slice(said.length);
+      const place = /^(list|row|other view|button|only)/.test(name);
+      if (drop) assert.equal(message, notSent[place ? 1 : 0], at); else assert.match(message, /^approve recorded for inc-1 /, at);
+    }
+    // Reject and an Approve whose preview was read wait for nothing: the same
+    // check holds at the press.
+    for (const from of both) for (const verb of ["approve", "reject"]) for (const known of [false, true]) {
+      const p = await panel(html);
+      await openByKey(p);
+      if (from === "incRows") await p.press("Escape");
+      if (known) run(p, 'decidedRounds.set("inc-1", 2)');
+      await p.click(p.$(from).querySelectorAll("button").find(b => b.dataset.decision === verb));
+      assert.equal(p.sent.length, known ? 0 : 1, [from, verb, known].join());
+      const message = p.$("toasts").textContent;
+      if (known) assert.equal(message, notSent[0]); else assert(message.startsWith(verb + " recorded for inc-1"), message);
+    }
+    // A decision on its way when the session ended does not hold up the next.
+    const p = await panel(html);
+    p.routes["incidents/inc-1/reject"] = new Promise(() => {});
+    await p.click(other(p, "incRows"));
+    const list = p.routes.incidents;
+    p.routes.incidents = 401;
+    await p.poll();
+    p.routes.incidents = list;
+    await p.context.doLogin({preventDefault() {}});
+    await settle(); await settle();
+    await p.click(other(p, "incRows"));
+    assert.equal(p.sent.filter(s => s.route.endsWith("/reject")).length, 2, "the next session could not decide");
   },
   // Retry reads the preview again; the reader may leave the drawer meanwhile.
   async "retry from a drawer that was left"(html) {

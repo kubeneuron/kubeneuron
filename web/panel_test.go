@@ -2204,7 +2204,7 @@ func TestPanelRemembersVoteBeforeRefresh(t *testing.T) {
 	}
 	panelScript(t, []string{"decide", "tick", "rowActions", "rowPending", "rememberDecision", "healthCheckControl", "loadRowApprovals"}, `
 const openIncident = "fixture", drawerIncident = null, actor = () => "tester", toast = () => {};
-const cache = {incidents:[]}, decidedRounds = new Map(), pendingRows = new Map();
+const cache = {incidents:[]}, decidedRounds = new Map(), pendingRows = new Map(), decisionsOnTheWay = new Set();
 const impactSeen = {"fixture#2": {digest:"read",shown:true}};
 const actions = {querySelector:() => ({dataset:{round:"2"}})};
 const els = {dActions: actions}, $ = id => els[id] ??= {style:{}};
@@ -2245,7 +2245,9 @@ async function api(path, method){
     pendingRows.set(row.id, {row, pending:true});
     actions.innerHTML = rowActions(row,true) + healthCheckControl(row);
     renderIncidents();
-    await decide(row.id,verb === "approve" ? "approve" : "reject",2);
+    const decision = verb === "approve" ? "approve" : "reject";
+    const button = {dataset:{action:"decide",id:row.id,decision,round:"2"},getClientRects:() => [{}],closest:() => ({querySelectorAll:() => [button]})};
+    await decide(row.id,decision,2,button);
     finish({incident:earlier});
     await read;
     result.remembered = decidedRounds.get(row.id) === 2;

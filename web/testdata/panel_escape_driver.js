@@ -54,8 +54,13 @@ __harness.done = (async () => {
     // An approve goes out only on a preview the drawer showed.
     impactSeen[inc.id + "#1"] = {digest: H.marker("seen.digest"), unavailable: false, doc: null, shown: true};
     for (const conflict of ["already-decided", "request-changed"]) {
+      // The incident waits for round 1, and the button pressed is in its place.
+      decidedRounds.delete(inc.id);
+      latestIncidents.set(inc.id, {id: inc.id, resource_version: 1, state: "AWAITING_APPROVAL", approval_epoch: 1, missing: false});
+      const button = {dataset: {action: "decide", id: inc.id, decision: "approve", round: "1"}, disabled: false,
+        getClientRects: () => [{}], closest: () => ({querySelectorAll: () => [button]})};
       H.setFailing({status: 409, conflict});
-      await run("decide " + conflict, () => decide(inc.id, "approve", 1));
+      await run("decide " + conflict, () => decide(inc.id, "approve", 1, button));
       H.setFailing(null);
       await run("renderDrawer " + conflict, () => renderDrawer());
     }
