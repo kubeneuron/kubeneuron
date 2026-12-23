@@ -27,7 +27,7 @@ func retentionRun(t *testing.T, leading bool) (firstPass chan struct{}, tick cha
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runRetention(ctx, firstPass, tick, func() bool { return leading }, func(context.Context) { pruned <- struct{}{} }, slog.New(slog.NewTextHandler(logs, nil)))
+		runRetention(ctx, firstPass, func() string { return "open incidents: locked" }, tick, func() bool { return leading }, func(context.Context) { pruned <- struct{}{} }, slog.New(slog.NewTextHandler(logs, nil)))
 	}()
 	stop = func() { cancel(); <-done }
 	t.Cleanup(stop)
@@ -76,6 +76,30 @@ func TestRetentionSaysOnEveryTickThatItStillWaits(t *testing.T) {
 	stop()
 	if n := strings.Count(logs.String(), "store retention waits"); n != 2 {
 		t.Fatalf("lines that say it waits = %d, want one for each tick:\n%s", n, logs)
+	}
+	if n := strings.Count(logs.String(), `cause="open incidents: locked"`); n != 2 {
+		t.Fatalf("lines that name what the pass could not read = %d, want each:\n%s", n, logs)
+	}
+}
+
+// The janitors' first pass may complete while a tick is handled. Retention
+// then starts and does not say that it waits.
+func TestRetentionDoesNotSayThatItWaitsOnceThePassIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	firstPass, tick, pruned := make(chan struct{}), make(chan time.Time), make(chan struct{}, 1)
+	var logs bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		gaps := func() string { close(firstPass); return "of a pass before" }
+		runRetention(ctx, firstPass, gaps, tick, func() bool { return true }, func(context.Context) { pruned <- struct{}{} }, slog.New(slog.NewTextHandler(&logs, nil)))
+	}()
+	tick <- time.Now()
+	expectPrune(t, pruned, true, "after the janitors' first pass")
+	cancel()
+	<-done
+	if logs.Len() != 0 {
+		t.Fatalf("logged after the pass was done:\n%s", &logs)
 	}
 }
 

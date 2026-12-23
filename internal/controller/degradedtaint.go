@@ -215,6 +215,7 @@ func (c *Controller) reconcileTaintSnapshot(ctx context.Context, recorded map[st
 	marked, err := tainter.DegradedTaintedNodes(ctx)
 	if err != nil {
 		c.log.Warn("listing degraded-tainted nodes failed, will retry", "err", err)
+		c.janitorGaps.missed("degraded-node taints", stepLogError(err))
 		return false
 	}
 	for _, node := range marked {
@@ -241,6 +242,7 @@ func (c *Controller) reconcileTaintSnapshot(ctx context.Context, recorded map[st
 		// rotation precisely when the control plane cannot see what is wrong
 		// with it.
 		c.log.Warn("reading open incidents failed, leaving degraded taints as they are", "err", err)
+		c.janitorGaps.missed("open incidents", stepLogError(err))
 		return false
 	}
 	isMarked := make(map[string]bool, len(marked))

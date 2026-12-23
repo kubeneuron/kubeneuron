@@ -3,11 +3,14 @@
 package kubernetes
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -244,6 +247,85 @@ func TestListCheckpointStampsReadsEveryPageAndNamespace(t *testing.T) {
 	})
 	if got, err := p.ListCheckpointStamps(context.Background()); err == nil || got != nil {
 		t.Fatalf("got %v, err = %v; a listing that lost a page is not an answer", got, err)
+	}
+}
+
+// Anyone who may write a pod can write its annotations. A value that cannot be
+// an incident ID is left out, so that nothing looks it up, clears it or logs it,
+// and it does not hide the stamps beside it.
+func TestListCheckpointStampsLeavesOutWhatIsNoIncidentID(t *testing.T) {
+	for name, value := range map[string]string{
+		"oversized": strings.Repeat("planted", 10_000),
+		"NUL":       "planted\x00",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			saved := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+			t.Cleanup(func() { slog.SetDefault(saved) })
+
+			request := askedPod("inc-1")
+			request.Name, request.UID = "request", "uid-5"
+			request.Annotations[checkpoint.AnnotationIncident] = value
+			notice := askedPod("inc-1")
+			notice.Name, notice.UID = "warned", "uid-6"
+			notice.Annotations[checkpoint.AnnotationAdvisoryIncident] = value
+			good := askedPod("inc-1")
+			client := fake.NewSimpleClientset(good, request, notice)
+			p := &Platform{client: client}
+			p.ConfigureInstallation("cr-1")
+			got, err := p.ListCheckpointStamps(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []platform.StampedWorkload{
+				stampOf(good, "inc-1"), noticeOf(good, "inc-1", 1),
+				noticeOf(request, "inc-1", 1), stampOf(notice, "inc-1"),
+			}
+			if len(got) != len(want) {
+				t.Fatalf("%d stamps, want %d", len(got), len(want))
+			}
+			for _, w := range want {
+				if !slices.ContainsFunc(got, func(s platform.ListedStamp) bool { return s.StampedWorkload == w }) {
+					t.Errorf("stamp %+v is not listed", w)
+				}
+			}
+			out := logged.String()
+			if strings.Count(out, "\n") != 1 || !strings.Contains(out, "level=WARN") || !strings.Contains(out, "count=2 first_workload=training/request") || strings.Contains(out, "planted") {
+				t.Errorf("log of %d bytes: %.400s", len(out), out)
+			}
+		})
+	}
+}
+
+// 1.0.0-rc.1 and rc.2 took any text as a fault class, so an incident of theirs
+// can have an ID that this release does not make. Its stamps are listed, but
+// not as our own, whatever mark stands beside them: only the store can say
+// whether there is such an incident.
+func TestListCheckpointStampsLeavesAnOlderReleasesIDToTheStore(t *testing.T) {
+	const incident = "GPU lost/é-gpu-1-0123abcd"
+	var logged bytes.Buffer
+	saved := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(saved) })
+
+	pod := askedPod(incident)
+	p := &Platform{client: fake.NewSimpleClientset(pod)}
+	p.ConfigureInstallation("cr-1")
+	got, err := p.ListCheckpointStamps(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []platform.StampedWorkload{stampOf(pod, incident), noticeOf(pod, incident, 1)} {
+		i := slices.IndexFunc(got, func(s platform.ListedStamp) bool { return s.StampedWorkload == w })
+		if i < 0 {
+			t.Errorf("stamp %+v is not listed", w)
+		} else if got[i].Own {
+			t.Errorf("stamp %+v is listed as our own", w)
+		}
+	}
+	if len(got) != 2 || logged.Len() != 0 {
+		t.Errorf("%d stamps, want 2; log: %s", len(got), logged.String())
 	}
 }
 

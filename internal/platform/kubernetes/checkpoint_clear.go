@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -26,8 +27,25 @@ import (
 const stampListPage = 500
 
 // ListCheckpointStamps implements platform.WorkloadCheckpointer.
+//
+// Anyone who may write a workload can choose the incident of a request or
+// notice. One that no store can hold is left out, and its value is not logged.
+// One that only an older release can have written is listed, but never as our
+// own, so it counts only if the store knows the incident: no older release
+// wrote the mark.
 func (p *Platform) ListCheckpointStamps(ctx context.Context) ([]platform.ListedStamp, error) {
 	var stamped []platform.ListedStamp
+	var ignored int
+	var ignoredOn string
+	readable := func(pod *corev1.Pod, incident string) bool {
+		if checkpoint.MayBeStoredIncidentID(incident) {
+			return true
+		}
+		if ignored++; ignored == 1 {
+			ignoredOn = pod.Namespace + "/" + pod.Name
+		}
+		return false
+	}
 	opts := metav1.ListOptions{Limit: stampListPage}
 	for {
 		list, err := p.client.CoreV1().Pods(metav1.NamespaceAll).List(ctx, opts)
@@ -37,18 +55,22 @@ func (p *Platform) ListCheckpointStamps(ctx context.Context) ([]platform.ListedS
 		for i := range list.Items {
 			pod := &list.Items[i]
 			s := platform.StampedWorkload{Namespace: pod.Namespace, Name: pod.Name, UID: string(pod.UID)}
-			if s.IncidentID = stampedIncident(pod); s.IncidentID != "" {
-				own := p.ownCheckpoint(pod, checkpoint.AnnotationInstallation, s.IncidentID)
+			if s.IncidentID = stampedIncident(pod); s.IncidentID != "" && readable(pod, s.IncidentID) {
+				own := checkpoint.IsIncidentID(s.IncidentID) && p.ownCheckpoint(pod, checkpoint.AnnotationInstallation, s.IncidentID)
 				req, _ := checkpoint.ParseRequest(pod.Annotations)
 				stamped = append(stamped, platform.ListedStamp{StampedWorkload: s, Own: own, Node: pod.Spec.NodeName, Request: req})
 			}
-			if adv, ok := standingAdvisory(pod); ok {
+			if adv, ok := standingAdvisory(pod); ok && readable(pod, adv.IncidentID) {
 				s.IncidentID, s.Round = adv.IncidentID, adv.Round
-				own := p.ownCheckpoint(pod, checkpoint.AnnotationAdvisoryInstallation, s.IncidentID)
+				own := checkpoint.IsIncidentID(s.IncidentID) && p.ownCheckpoint(pod, checkpoint.AnnotationAdvisoryInstallation, s.IncidentID)
 				stamped = append(stamped, platform.ListedStamp{StampedWorkload: s, Own: own, Node: pod.Spec.NodeName})
 			}
 		}
 		if opts.Continue = list.Continue; opts.Continue == "" {
+			if ignored > 0 {
+				slog.Warn("checkpoint: requests or notices on workloads name an incident with a value that cannot be an incident ID; they are left as they are",
+					"count", ignored, "first_workload", ignoredOn)
+			}
 			return stamped, nil
 		}
 	}

@@ -113,6 +113,7 @@ func (c *Controller) reconcileListedCordons(ctx context.Context, pending failure
 	nodes, err := janitor.CordonedNodes(ctx)
 	if err != nil {
 		c.log.Warn("listing cordoned nodes failed, will retry", "err", err)
+		c.janitorGaps.missed("cordoned nodes", stepLogError(err))
 		return false
 	}
 	var ids []string
@@ -131,6 +132,7 @@ func (c *Controller) reconcileListedCordons(ctx context.Context, pending failure
 		rows, err := c.store.ListIncidents(ctx, store.IncidentFilter{IDs: batch})
 		if err != nil {
 			c.log.Warn("reading node hold owners failed, keeping holds", "err", err)
+			c.janitorGaps.missed("incidents of node holds", stepLogError(err))
 			return false
 		}
 		for _, inc := range rows {

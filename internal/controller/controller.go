@@ -196,6 +196,8 @@ type Controller struct {
 	// pass. See FirstJanitorPass.
 	firstJanitorPass     chan struct{}
 	firstJanitorPassOnce sync.Once
+	// janitorGaps holds what the janitor passes could not read.
+	janitorGaps janitorGaps
 
 	cloudAssessmentMu  sync.Mutex
 	cloudAssessments   map[string]*cloudAssessment
@@ -582,6 +584,7 @@ func (c *Controller) reconcileNodeHolds(ctx context.Context) (bool, bool) {
 		snapshot, err := snapshots.WithJanitorNodeSnapshot(ctx)
 		if err != nil {
 			c.log.Warn("listing nodes for cordon and taint reconciliation failed", "err", err)
+			c.janitorGaps.missed("nodes", stepLogError(err))
 			return false, false
 		}
 		ctx = snapshot
@@ -635,6 +638,7 @@ func (c *Controller) runJanitors(ctx context.Context) {
 		if cordonsSeen && taintsSeen && stampsSeen {
 			c.firstJanitorPassOnce.Do(func() { close(c.firstJanitorPass) })
 		}
+		c.janitorGaps.passEnded()
 	wait:
 		for {
 			select {

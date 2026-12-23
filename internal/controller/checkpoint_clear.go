@@ -60,6 +60,13 @@ var (
 	errCheckpointClearBusy = errors.New("a checkpoint request or notice is being written")
 )
 
+// What janitorGaps calls the reads behind the checkpoint clean-up.
+const (
+	gapWorkloads       = "checkpoint requests and notices on the workloads"
+	gapStampIncidents  = "incidents of checkpoint requests and notices"
+	gapPublishedConfig = "published configuration"
+)
+
 // checkpointUnread is the error of a read without which nobody knows whether a
 // stamp is over.
 type checkpointUnread struct{ error }
@@ -288,6 +295,7 @@ func (c *Controller) clearCheckpointStamps(ctx context.Context) bool {
 		stamped, err := checkpointer.ListCheckpointStamps(ctx)
 		if err != nil {
 			c.log.Warn("listing the workloads that carry a checkpoint request or notice failed, will retry", "err", stepLogError(err))
+			c.janitorGaps.missed(gapWorkloads, stepLogError(err))
 			return false
 		}
 		r.note(stamped...)
@@ -297,12 +305,14 @@ func (c *Controller) clearCheckpointStamps(ctx context.Context) bool {
 	incidents, err := c.checkpointIncidents(ctx, slices.Collect(maps.Keys(known)))
 	if err != nil {
 		c.log.Warn("reading the incidents of checkpoint requests and notices failed, keeping them", "err", err)
+		c.janitorGaps.missed(gapStampIncidents, stepLogError(err))
 		return false
 	}
 	r.settled(slices.Collect(maps.Values(incidents))...)
 	noticesOff, err := c.noticesSwitchedOff(ctx, known)
 	if err != nil {
 		c.log.Warn("reading whether checkpoint notices are switched off failed, keeping them", "err", stepLogError(err))
+		c.janitorGaps.missed(gapPublishedConfig, stepLogError(err))
 	}
 	seen := err == nil
 	over := func(ctx context.Context, s platform.StampedWorkload, inc *types.Incident) (bool, error) {
@@ -491,7 +501,7 @@ func (c *Controller) clearCheckpointStamp(ctx context.Context, checkpointer plat
 		if s.Round > 0 {
 			metrics.CheckpointAdvisories.WithLabelValues(string(checkpoint.AdvisoryWithdrawn)).Inc()
 		}
-		c.log.Info(did, "incident", s.IncidentID, "workload", s.Namespace+"/"+s.Name)
+		c.log.Info(did, stampLogArgs(s)...)
 	}
 	return cleared, nil
 }
@@ -505,7 +515,11 @@ func (c *Controller) tryClearCheckpointStamp(ctx context.Context, checkpointer p
 		c.logCheckpointClear(s, err)
 	}
 	var unread checkpointUnread
-	return cleared, !errors.As(err, &unread)
+	if errors.As(err, &unread) {
+		c.janitorGaps.missed(gapStampIncidents, stepLogError(unread.error))
+		return cleared, false
+	}
+	return cleared, true
 }
 
 // finishCheckpointCoordination clears every stamp of this installation once
@@ -530,7 +544,11 @@ func (c *Controller) finishCheckpointCoordination(ctx context.Context) bool {
 	if !c.checkpointsOff() {
 		// A pass that began before the feature was switched on has not read
 		// the workloads.
-		return c.runtimeConfig(ctx).Checkpoint.Enabled
+		if !c.runtimeConfig(ctx).Checkpoint.Enabled {
+			c.janitorGaps.missed(gapWorkloads, "checkpoint coordination was switched on during the pass")
+			return false
+		}
+		return true
 	}
 	ctx, cancel := context.WithTimeout(ctx, checkpointClearBudget)
 	defer cancel()
@@ -541,6 +559,7 @@ func (c *Controller) finishCheckpointCoordination(ctx context.Context) bool {
 		if c.logOnce.first("checkpoint-cleanup-read") {
 			c.log.Warn("reading whether checkpoint requests and notices are to be cleared failed, will retry", "err", stepLogError(err))
 		}
+		c.janitorGaps.missed("inventory summary", stepLogError(err))
 		return false
 	}
 	switchOff := cm.Annotations[inventory.CheckpointCleanupRequested]
@@ -550,7 +569,11 @@ func (c *Controller) finishCheckpointCoordination(ctx context.Context) bool {
 	}
 	// An older configuration can have the feature off too, with one that has
 	// it on still to be loaded.
-	if notLoaded, err := c.publishedConfigNotLoaded(ctx); err != nil || notLoaded {
+	if notLoaded, err := c.publishedConfigNotLoaded(ctx); err != nil {
+		c.janitorGaps.missed(gapPublishedConfig, stepLogError(err))
+		return false
+	} else if notLoaded {
+		c.janitorGaps.missed(gapPublishedConfig, "the controller has not loaded it yet")
 		return false
 	}
 	if !asked {
@@ -559,6 +582,7 @@ func (c *Controller) finishCheckpointCoordination(ctx context.Context) bool {
 	seen, err := c.clearEveryCheckpointStamp(ctx, checkpointer, switchOff)
 	if err != nil {
 		c.log.Warn("clearing the checkpoint requests and notices after coordination was switched off failed, will retry", "err", stepLogError(err))
+		c.janitorGaps.missed("checkpoint requests and notices to clear", stepLogError(err))
 		return false
 	}
 	// A stamp whose incident could not be read is still known.
@@ -664,6 +688,16 @@ func (c *Controller) logCheckpointClear(s platform.StampedWorkload, err error) {
 	if s.Round > 0 {
 		failed = "checkpoint advisory: could not withdraw a notice that no longer stands, will retry"
 	}
-	c.log.Warn(failed,
-		"incident", s.IncidentID, "workload", s.Namespace+"/"+s.Name, "err", stepLogError(err))
+	c.log.Warn(failed, append(stampLogArgs(s), "err", stepLogError(err))...)
+}
+
+// stampLogArgs names s in a log. The incident comes from an annotation, so one
+// without the form of this release's IDs is left out, also when the store
+// knows it.
+func stampLogArgs(s platform.StampedWorkload) []any {
+	args := []any{"workload", s.Namespace + "/" + s.Name}
+	if checkpoint.IsIncidentID(s.IncidentID) {
+		args = append(args, "incident", s.IncidentID)
+	}
+	return args
 }

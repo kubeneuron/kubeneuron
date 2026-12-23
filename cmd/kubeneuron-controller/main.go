@@ -449,7 +449,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		go func() {
 			tick := time.NewTicker(time.Hour)
 			defer tick.Stop()
-			runRetention(ctx, ctrl.FirstJanitorPass(), tick.C, leading.Load, pass.run, log)
+			runRetention(ctx, ctrl.FirstJanitorPass(), ctrl.JanitorGaps, tick.C, leading.Load, pass.run, log)
 		}()
 	}
 
@@ -1208,8 +1208,8 @@ func (p *retentionPass) run(ctx context.Context) {
 // pruned before the janitor saw it resolved looks exactly like one the store
 // never knew, and the janitor keeps those for a human instead of releasing
 // them. As long as no janitor pass completes, nothing is pruned, and every
-// tick says so.
-func runRetention(ctx context.Context, firstJanitorPass <-chan struct{}, tick <-chan time.Time, leading func() bool, prune func(context.Context), log *slog.Logger) {
+// tick says so and names what the last pass could not read.
+func runRetention(ctx context.Context, firstJanitorPass <-chan struct{}, janitorGaps func() string, tick <-chan time.Time, leading func() bool, prune func(context.Context), log *slog.Logger) {
 	for waiting := true; waiting; {
 		select {
 		case <-ctx.Done():
@@ -1217,8 +1217,16 @@ func runRetention(ctx context.Context, firstJanitorPass <-chan struct{}, tick <-
 		case <-firstJanitorPass:
 			waiting = false
 		case <-tick:
+			// Read before the check: the pass may complete in between.
+			cause := janitorGaps()
+			select {
+			case <-firstJanitorPass:
+				waiting = false
+				continue
+			default:
+			}
 			if leading() {
-				log.Warn("store retention waits and deletes nothing: since it started leading, the controller could not yet read every node hold, checkpoint request and checkpoint notice with its incident")
+				log.Warn("store retention waits and deletes nothing: since it started leading, the controller could not yet read every node hold, checkpoint request and checkpoint notice with its incident", "cause", cause)
 			}
 		}
 	}

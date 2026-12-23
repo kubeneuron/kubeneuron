@@ -243,6 +243,68 @@ func TestReinstallClearsStampsWithItsOldMark(t *testing.T) {
 	}
 }
 
+// 1.0.0-rc.1 and rc.2 took any text as a fault class, which is part of the
+// incident ID, and wrote no mark. Once such an incident is closed its request
+// and its notice go like every other. A value of that kind that the store does
+// not know stays, also with our mark beside it, and is not logged.
+func TestStampsOfAnOlderReleasesIncidentGo(t *testing.T) {
+	const old, planted = "GPU lost/é-n1-0123abcd", "planted\nvalue"
+	stamped := func(name, incident, mark string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "training", Name: name, UID: ktypes.UID("uid-" + name), Annotations: map[string]string{
+			checkpoint.AnnotationIncident:             incident,
+			checkpoint.AnnotationDeadlineAt:           "2026-09-29T11:00:00Z",
+			checkpoint.AnnotationInstallation:         mark,
+			checkpoint.AnnotationAdvisory:             checkpoint.AdvisoryValue,
+			checkpoint.AnnotationAdvisoryAt:           "2026-09-29T09:00:00Z",
+			checkpoint.AnnotationAdvisoryIncident:     incident,
+			checkpoint.AnnotationAdvisoryRound:        "1",
+			checkpoint.AnnotationAdvisoryInstallation: mark,
+		}}}
+	}
+	client := fake.NewClientset(stamped("train", old, ""), stamped("other", planted, checkpoint.InstallationMark("cr-1", planted)))
+	plat := podAPIPlatform(t, client)
+	plat.ConfigureInstallation("cr-1")
+	c, _, clock := checkpointFixture(t, plat, advisoryPolicy())
+	var logged bytes.Buffer
+	c.log = slog.New(slog.NewTextHandler(&logged, nil))
+	now := clock.Now()
+	if err := c.store.CreateIncident(t.Context(), &types.Incident{
+		ID: old, Target: types.Target{Node: "n1"}, Class: "GPU lost/é", State: types.StateResolved,
+		OpenedAt: now, UpdatedAt: now, StateChangedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !c.clearCheckpointStamps(t.Context()) {
+		t.Fatal("the pass did not see every stamp")
+	}
+	for name, cleared := range map[string]bool{"train": true, "other": false} {
+		pod, err := client.CoreV1().Pods("training").Get(t.Context(), name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, present := pod.Annotations[checkpoint.AnnotationIncident]; present == cleared {
+			t.Errorf("%s: request present = %v", name, present)
+		}
+		if checkpoint.IsAdvisoryWithdrawn(pod.Annotations) != cleared {
+			t.Errorf("%s: notice withdrawn = %v, want %v", name, !cleared, cleared)
+		}
+	}
+	if log := logged.String(); strings.Contains(log, "planted") || strings.Contains(log, "GPU lost") {
+		t.Errorf("the value of an annotation is logged: %s", log)
+	} else if !strings.Contains(log, "workload=training/train") {
+		t.Errorf("the log does not name the workload: %s", log)
+	}
+	// A failed write is logged with the same names.
+	logged.Reset()
+	for _, id := range []string{old, "gpu-lost-n1-0123abcd"} {
+		c.logCheckpointClear(platform.StampedWorkload{Namespace: "training", Name: "train", UID: "uid-1", IncidentID: id}, errors.New("refused"))
+	}
+	if log := logged.String(); strings.Count(log, "workload=training/train") != 2 || strings.Contains(log, "GPU lost") ||
+		!strings.Contains(log, "incident=gpu-lost-n1-0123abcd") {
+		t.Errorf("log of the failed writes: %s", log)
+	}
+}
+
 // podAPIPlatform is the production platform adapter over the Pods of client.
 func podAPIPlatform(t *testing.T, client *fake.Clientset) *kubernetesplatform.Platform {
 	t.Helper()
