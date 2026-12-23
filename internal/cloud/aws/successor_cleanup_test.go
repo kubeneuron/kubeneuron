@@ -126,6 +126,8 @@ func TestEKSSuccessorChecksUpdatesBeforeTermination(t *testing.T) {
 		{"invalid time", et.NodegroupStatusActive, et.UpdateStatusInProgress, nil, false, false},
 		{"final read", et.NodegroupStatusActive, et.UpdateStatusSuccessful, nil, false, true},
 		{"unreadable", et.NodegroupStatusActive, et.UpdateStatusSuccessful, errors.New("provider detail"), false, true},
+		{"degraded", et.NodegroupStatusDegraded, et.UpdateStatusSuccessful, nil, false, false},
+		{"deleting", et.NodegroupStatusDeleting, et.UpdateStatusSuccessful, nil, false, false},
 		{"complete", et.NodegroupStatusActive, et.UpdateStatusSuccessful, nil, true, false},
 	} {
 		for _, path := range []string{"replace", "release"} {
@@ -157,6 +159,10 @@ func TestEKSSuccessorChecksUpdatesBeforeTermination(t *testing.T) {
 					}
 				} else if err == nil || strings.Contains(err.Error(), "provider detail") || f.calls != 0 || errors.Is(err, cloud.ErrNeedsOperator) != (path == "replace" || !tc.retry) || errors.Is(err, addfirst.ErrDeleteUnsent) != (path == "replace") {
 					t.Fatalf("refusal: %v, calls=%d", err, f.calls)
+				}
+				// Both paths say so, and not that an update is running.
+				if known := tc.group == et.NodegroupStatusActive || tc.group == et.NodegroupStatusUpdating; !known && !strings.Contains(err.Error(), "EKS nodegroup is not active") {
+					t.Fatalf("refusal of a %s nodegroup: %v", tc.group, err)
 				}
 			})
 		}

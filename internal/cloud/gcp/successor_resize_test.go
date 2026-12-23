@@ -142,6 +142,49 @@ func TestAddFirstStockoutDuringAnotherResize(t *testing.T) {
 	checkReleaseRefusal(t, f, testProvider(f).ReleaseSuccessor(t.Context(), s), false)
 }
 
+// The exemption for the saved grow is only for a member that never ran. One
+// that may have run waits for that resize too, before it is handed over to
+// be checked.
+func TestAddFirstRunningSuccessorWaitsForItsOwnResize(t *testing.T) {
+	f := newFakeGKE(3)
+	p := testProvider(f)
+	s := prepare(t, p, prepare(t, p, newOperation(), cloud.SuccessorPlanned), cloud.SuccessorRequested)
+	if s.State[stateResizeAcknowledged] != "true" || f.groups[0].members[3].Status != "RUNNING" {
+		t.Fatalf("want an acknowledged resize and a running member, got %v, %+v", s.State, f.groups[0].members[3])
+	}
+	f.calls = nil
+	f.ops[0].Status = "RUNNING"
+	for range 2 {
+		if err := testProvider(f).ReleaseSuccessor(t.Context(), s); releaseAnswer(err) != "retry" || len(f.calls) != 0 {
+			t.Fatalf("release = %v, calls %q; want a retry and no write", err, f.calls)
+		}
+	}
+	f.ops[0].Status = opDone
+	if err := testProvider(f).ReleaseSuccessor(t.Context(), s); releaseAnswer(err) != "unchecked" || len(f.calls) != 0 {
+		t.Fatalf("release after the resize = %v, calls %q; want the unchecked successor and no write", err, f.calls)
+	}
+}
+
+// A list that names a planned member twice is as long as a group with one
+// member more. The size alone then shows that a member may still come.
+func TestAddFirstReleaseWithARepeatedMember(t *testing.T) {
+	f := newFakeGKE(3)
+	s := created(t, testProvider(f))
+	added := testName(testZone, 3)
+	f.leave(added)
+	f.deleted = []string{added}
+	f.calls = nil
+	if err := testProvider(f).ReleaseSuccessor(t.Context(), s); err != nil {
+		t.Fatalf("release of the deleted successor = %v", err)
+	}
+	g := f.groups[0]
+	g.members = append(g.members, g.members[0])
+	g.target = 4
+	if err := testProvider(f).ReleaseSuccessor(t.Context(), s); releaseAnswer(err) != "operator" || !strings.Contains(err.Error(), "a member may still come") || len(f.calls) != 0 {
+		t.Fatalf("release = %v, calls %q; want a handover and no write", err, f.calls)
+	}
+}
+
 func TestAddFirstLeavingSuccessorDoesNotAuthorizeAnotherResize(t *testing.T) {
 	f := newFakeGKE(3)
 	s := created(t, testProvider(f))
