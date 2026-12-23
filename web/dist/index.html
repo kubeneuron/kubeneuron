@@ -63,6 +63,8 @@ main{padding:1.3rem 1.7rem 3rem;max-width:1180px;width:100%}
 .viewhead{display:flex;align-items:center;gap:1rem;margin-bottom:1.1rem;flex-wrap:wrap}
 .viewhead h1{font-size:1.25rem;font-weight:650;letter-spacing:-.01em}
 .viewhead .sub{color:var(--dimmer);font-size:.8rem}
+.readStatus{margin-left:auto;font-size:.8rem;font-weight:600;color:var(--warn)}
+.readWarning:not(:empty){margin:.5rem 0;padding:.6rem .8rem;border-left:3px solid currentColor;color:var(--warn);font-size:.85rem;overflow-wrap:anywhere}
 .live{display:inline-flex;align-items:center;gap:.4rem;color:var(--dimmer);font-size:.75rem;margin-left:auto}
 .live::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok);
   animation:pulse 2s ease-in-out infinite}
@@ -242,10 +244,13 @@ details.tok .row{display:flex;gap:.5rem;margin-top:.6rem}
 footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:center}
 
 @media (max-width:880px){
-  #shell{grid-template-columns:1fr}
+  #shell{grid-template-columns:minmax(0,1fr)}
   aside{position:static;height:auto;flex-direction:row;align-items:center;flex-wrap:wrap}
-  .nav{flex-direction:row}
-  .spacer,.userbox{display:none}
+  .nav{flex-direction:row;flex-wrap:wrap;max-width:100%}
+  .spacer{display:none}
+  .userbox{flex:1 1 100%;min-width:0}
+  .userbox .who b{white-space:normal;overflow-wrap:anywhere;max-width:none}
+  .userbox .linkish{flex:none}
 }
 /* Utilities for what the markup used to set in style attributes. The
    :not(#_) weighs them above class and ID rules, as the attribute was;
@@ -315,32 +320,35 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     <div class="brand"><div class="mark"></div><b>KubeNeuron</b></div>
     <nav class="nav">
       <a href="#/overview" data-view="overview"><span class="ic">◈</span> Overview</a>
-      <a href="#/incidents" data-view="incidents"><span class="ic">⚑</span> Incidents <span class="count" id="incCount">0</span></a>
-      <a href="#/fleet" data-view="fleet"><span class="ic">▦</span> Fleet <span class="count" id="nodeCount">0</span></a>
+      <a href="#/incidents" data-view="incidents"><span class="ic">⚑</span> Incidents <span class="count" id="incCount">—</span></a>
+      <a href="#/fleet" data-view="fleet"><span class="ic">▦</span> Fleet <span class="count" id="nodeCount">—</span></a>
       <a href="#/readiness" data-view="readiness"><span class="ic">◉</span> Readiness</a>
       <a href="#/operations" data-view="operations"><span class="ic">⌁</span> Operations</a>
       <a href="#/autonomy" data-view="autonomy"><span class="ic">⟲</span> Autonomy</a>
       <a href="#/audit" data-view="audit"><span class="ic">≣</span> Audit</a>
     </nav>
     <div class="spacer"></div>
-    <div id="pauseChip">⏸ Automation paused<div id="storeOlder" class="hide mt-4 c-fg"><p>Automation was paused by the controller: the workflow store is older than the one this controller last used (restored from a backup or replaced). A pause and approval decisions made after that point are not in this store. Check the incidents waiting for approval and the cordons on your nodes: <span class="mono">kubeneuronctl incidents --state AWAITING_APPROVAL</span></p><p>When you have checked them, resume automation: <span class="mono">kubeneuronctl resume</span></p></div><div id="storeOther" class="hide mt-4 c-fg"><p>Automation was paused by the controller: this is not the workflow store this controller last used (the store's ID differs from the one recorded on the controller's Lease). This store may not hold the incidents, approval decisions, pause and cooldowns of the store used before. Check which database or file the controller is configured to use. Then check the incidents waiting for approval and the cordons on your nodes: <span class="mono">kubeneuronctl incidents --state AWAITING_APPROVAL</span></p><p>When you have checked them, resume automation: <span class="mono">kubeneuronctl resume</span></p></div><button class="btn good" data-action="resume">Resume</button></div>
-    <button class="m-2 btn danger" id="pauseButton" data-action="pause">⏸ Pause automation</button>
+    <div id="pauseRead" class="readWarning" role="status"></div>
+    <div id="pauseChip"><span id="pauseHeading">⏸ Automation paused</span><div id="storeOlder" class="hide mt-4 c-fg"><p>Automation was paused by the controller: the workflow store is older than the one this controller last used (restored from a backup or replaced). A pause and approval decisions made after that point are not in this store. Check the incidents waiting for approval and the cordons on your nodes: <span class="mono">kubeneuronctl incidents --state AWAITING_APPROVAL</span></p><p>When you have checked them, resume automation: <span class="mono">kubeneuronctl resume</span></p></div><div id="storeOther" class="hide mt-4 c-fg"><p>Automation was paused by the controller: this is not the workflow store this controller last used (the store's ID differs from the one recorded on the controller's Lease). This store may not hold the incidents, approval decisions, pause and cooldowns of the store used before. Check which database or file the controller is configured to use. Then check the incidents waiting for approval and the cordons on your nodes: <span class="mono">kubeneuronctl incidents --state AWAITING_APPROVAL</span></p><p>When you have checked them, resume automation: <span class="mono">kubeneuronctl resume</span></p></div><button class="btn good" id="resumeButton" data-action="resume">Resume</button></div>
+    <button class="hide m-2 btn danger" id="pauseButton" data-action="pause">⏸ Pause automation</button>
     <div class="userbox">
       <div class="avatar" id="avatar">·</div>
       <div class="who"><b id="whoName">—</b><span id="whoMethod"></span></div>
-      <button class="linkish" data-action="logout" title="Sign out">⎋</button>
+      <button class="linkish" data-action="logout" title="Sign out" aria-label="Sign out">⎋</button>
     </div>
   </aside>
 
   <main>
     <!-- overview -->
     <section id="view-overview" class="hide">
-      <div class="viewhead"><h1>Overview</h1><span class="sub" id="ovSub"></span><span class="live">live</span></div>
+      <div class="viewhead"><h1>Overview</h1><span class="sub" id="ovSub"></span><span class="readStatus" id="overviewStatus" role="status">Loading…</span></div>
+      <div class="readWarning" id="overviewWarning" role="status"></div>
       <div class="sectiontitle"><label for="reportWindow">Recovery report</label>
         <select id="reportWindow">
           <option value="24h">Last 24 hours</option><option value="168h" selected>Last 7 days</option><option value="720h">Last 30 days</option>
         </select>
       </div>
+      <div class="readWarning" id="reportWarning" role="status"></div>
       <div id="recoveryReport" aria-live="polite">Loading recovery report…</div>
       <div class="stats" id="stats"></div>
       <div id="lifetimeCounts" class="hide m-lifetime dimmer small"></div>
@@ -356,7 +364,8 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
 
     <!-- incidents -->
     <section id="view-incidents" class="hide">
-      <div class="viewhead"><h1>Incidents</h1><span class="live">live</span></div>
+      <div class="viewhead"><h1>Incidents</h1><span class="readStatus" id="incidentsStatus" role="status">Loading…</span></div>
+      <div class="readWarning" id="incidentsWarning" role="status"></div>
       <div class="chips" id="chips"></div>
       <p id="incHelp" class="small dim hide">Clicking records your decision immediately. Reject stops this repair; the incident then waits for the operator.</p>
       <table class="card"><thead><tr>
@@ -366,7 +375,8 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
 
     <!-- fleet -->
     <section id="view-fleet" class="hide">
-      <div class="viewhead"><h1>Fleet</h1><span class="live">live</span></div>
+      <div class="viewhead"><h1>Fleet</h1><span class="readStatus" id="fleetStatus" role="status">Loading…</span></div>
+      <div class="readWarning" id="fleetWarning" role="status"></div>
       <table class="card"><thead><tr>
         <th>Node</th><th>GPUs</th><th>Inventory</th><th>Topology</th><th>Paused</th><th>Agent last seen</th>
       </tr></thead><tbody id="nodeRows"></tbody></table>
@@ -374,7 +384,8 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
 
     <!-- readiness -->
     <section id="view-readiness" class="hide">
-      <div class="viewhead"><h1>Fleet readiness</h1><span class="sub">The same evaluator used by preview, simulation, and autonomy</span><span class="live">live</span></div>
+      <div class="viewhead"><h1>Fleet readiness</h1><span class="sub">The same evaluator used by preview, simulation, and autonomy</span><span class="readStatus" id="readinessStatus" role="status">Loading…</span></div>
+      <div class="readWarning" id="readinessWarning" role="status"></div>
       <div class="stats" id="readinessStats"></div>
       <div class="filters card">
         <select id="readyState"><option value="">All states</option><option>Eligible</option><option>ObservedOnly</option><option>Blocked</option><option>Unknown</option><option>NotApplicable</option></select>
@@ -404,23 +415,28 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
           <div class="stack"><input id="simulationNode" placeholder="node"><div class="row"><input id="simulationClass" placeholder="problem class"><input id="simulationAction" placeholder="action, e.g. reset-device"></div><div class="row"><input id="simulationScope" placeholder="scope, e.g. physical-device"><input id="simulationDevice" placeholder="device ID"></div><input id="simulationRationale" placeholder="operator rationale"><input id="simulationActor" placeholder="audited actor"><button class="btn primary" data-action="create-simulation">Create simulation</button></div>
         </div>
       </div>
-      <div class="sectiontitle">Candidates</div><table class="card"><thead><tr><th>ID</th><th>State</th><th>Digest</th><th>Expires</th><th>Actor</th><th class="ta-r">Actions</th></tr></thead><tbody id="candidateRows"></tbody></table><div id="candidatesLatest"></div>
+      <div class="sectiontitle">Candidates</div><div class="readWarning" id="candidatesWarning" role="status"></div>
+      <table class="card"><thead><tr><th>ID</th><th>State</th><th>Digest</th><th>Expires</th><th>Actor</th><th class="ta-r">Actions</th></tr></thead><tbody id="candidateRows"></tbody></table><div id="candidatesLatest"></div>
       <pre class="mt-7 codebox" id="previewDetail">Select “Show preview” to inspect the deterministic per-node policy delta.</pre>
-      <div class="sectiontitle">Health checks</div><table class="card"><thead><tr><th>ID</th><th>Node</th><th>Profile</th><th>State</th><th>Outcome</th></tr></thead><tbody id="healthRows"></tbody></table><div id="healthLatest"></div>
-      <div class="sectiontitle">Simulations</div><table class="card"><thead><tr><th>ID</th><th>Node</th><th>Decision</th><th>Action graph</th><th>Incident</th></tr></thead><tbody id="simulationRows"></tbody></table><div id="simulationsLatest"></div>
+      <div class="sectiontitle">Health checks</div><div class="readWarning" id="healthWarning" role="status"></div>
+      <table class="card"><thead><tr><th>ID</th><th>Node</th><th>Profile</th><th>State</th><th>Outcome</th></tr></thead><tbody id="healthRows"></tbody></table><div id="healthLatest"></div>
+      <div class="sectiontitle">Simulations</div><div class="readWarning" id="simulationsWarning" role="status"></div>
+      <table class="card"><thead><tr><th>ID</th><th>Node</th><th>Decision</th><th>Action graph</th><th>Incident</th></tr></thead><tbody id="simulationRows"></tbody></table><div id="simulationsLatest"></div>
     </section>
 
     <!-- autonomy -->
     <section id="view-autonomy" class="hide">
       <div class="viewhead"><h1>GPU autonomy plans</h1><span class="sub">Narrow, time-bounded envelopes — never a global automation switch</span></div>
       <div class="opsgrid"><div class="card panel"><h2>Create plan</h2><p>Paste the REST plan JSON. It must carry a simulated decision and two distinct approval roles before canary. An approval is accepted only from a Kubernetes token whose identity holds the requested role; the shared token and panel sessions cannot approve.</p><textarea id="autonomyJSON" spellcheck="false" placeholder='{"selector":{"pool":"a100"}, ...}'></textarea><button class="mt-6 btn primary" data-action="create-autonomy-plan">Create autonomy plan</button></div><div class="card panel"><h2>Plan / rollout detail</h2><p>Every canary observation contains its immutable DecisionSnapshot link.</p><pre class="codebox" id="autonomyDetail">Select a plan to inspect its rollout.</pre></div></div>
-      <div class="sectiontitle">Approval and rollout queue</div><table class="card"><thead><tr><th>Plan</th><th>State</th><th>Action</th><th>Expires</th><th>Approvals</th><th class="ta-r">Controls</th></tr></thead><tbody id="autonomyRows"></tbody></table><p id="autonomyNote" class="small mono"></p><div id="autonomyLatest"></div>
+      <div class="sectiontitle">Approval and rollout queue</div><div class="readWarning" id="autonomyWarning" role="status"></div>
+      <table class="card"><thead><tr><th>Plan</th><th>State</th><th>Action</th><th>Expires</th><th>Approvals</th><th class="ta-r">Controls</th></tr></thead><tbody id="autonomyRows"></tbody></table><p id="autonomyNote" class="small mono"></p><div id="autonomyLatest"></div>
     </section>
 
     <!-- audit -->
     <section id="view-audit" class="hide">
       <div class="viewhead"><h1>Audit explorer</h1><span class="sub">Append-only, hash-chained operational events</span></div>
       <div class="filters card"><input id="auditKind" placeholder="resource kind"><input id="auditTenant" placeholder="tenant"><input id="auditCluster" placeholder="cluster"><input id="auditActor" placeholder="actor"><input id="auditAction" placeholder="action"><button class="btn" data-action="load-audit">Search</button></div>
+      <div class="readWarning" id="auditWarning" role="status"></div>
       <table class="card"><thead><tr><th>Time</th><th>Resource</th><th>Actor</th><th>Action</th><th>Decision / request</th><th>Result</th></tr></thead><tbody id="auditRows"></tbody></table><div id="auditLatest"></div>
     </section>
   </main>
@@ -461,6 +477,110 @@ let openIncident = null;
 let drawerRequest = 0;
 let filter = sessionStorage.getItem("kn-filter") || "active";
 
+/* ---------- read state ---------- */
+// One last successful read per section and set of filters. Never let an
+// earlier request replace a later result or cross a sign-in boundary.
+const panelReads = new Map();
+function readError(e){
+  return e.status === 403 ? "Access denied" : "Read failed";
+}
+function missingRow(columns, message){
+  return `<tr><td colspan="${columns}" class="c-warn">${message}</td></tr>`;
+}
+function refreshFailure(state){
+  return `Refresh failed. Last read at ${state.at}.`;
+}
+function readStatus(name, state){
+  const status = ["overview","incidents","fleet","readiness"].includes(name) && $(name+"Status");
+  const label = state.error || (state.at ? "live" : "Loading…");
+  if(status){
+    status.textContent = label;
+    status.className = label === "live" ? "live" : "readStatus";
+  }
+  const warning = name !== "pause" && $(name+"Warning");
+  if(warning) warning.textContent = label === "Stale"
+    ? (status ? "" : "Stale · ") + refreshFailure(state)
+    : status || label === "live" ? "" : label;
+}
+async function readSection(name, scope, load, paint, clear, stale){
+  const previous = panelReads.get(name);
+  const same = previous && previous.scope === scope;
+  const state = same ? {...previous} : {scope};
+  panelReads.set(name, state);
+  if(!same){
+    readStatus(name, state);
+    clear("Loading…");
+  }
+  // A section with multiple inputs can report a failure immediately,
+  // even if another input is still pending. A refusal always clears it.
+  let failed = false;
+  function fail(e){
+    if(panelReads.get(name) !== state || (failed && e.status !== 403)) return;
+    failed = true;
+    if(e.status === 403 || !same || !previous.at){
+      state.at = "";
+      state.error = readError(e);
+      clear(state.error);
+    } else {
+      state.at = previous.at;
+      state.error = "Stale";
+      if(stale) stale(state);
+    }
+    readStatus(name, state);
+  }
+  try {
+    const value = await load(fail);
+    if(failed || panelReads.get(name) !== state) return;
+    state.error = "";
+    state.at = utcTime(new Date().toISOString());
+    paint(value, state);
+    readStatus(name, state);
+  } catch(e){
+    fail(e);
+  }
+}
+// One-off and optional reads clear immediately on failure. Later requests
+// and session changes invalidate any response still in flight.
+async function readPart(name, load, paint, clear){
+  const request = {};
+  panelReads.set(name, request);
+  try {
+    const value = await load();
+    if(panelReads.get(name) === request) paint(value);
+  } catch(e){
+    if(panelReads.get(name) === request) clear(e);
+  }
+}
+function showLines(id, lines){
+  $(id).style.display = lines ? "block" : "none";
+  $(id).innerHTML = lines;
+}
+function listItems(response){
+  if(!Array.isArray(response?.items)) throw new Error();
+  return response.items;
+}
+function readList(name, key, rows, columns, url, command, render){
+  return readSection(name, url, () => api(url), response => {
+    cache[key] = listItems(response);
+    render(name);
+    $(name+"Latest").innerHTML = latestLine(response, typeof command === "function" ? command(response) : command);
+  }, message => {
+    cache[key] = [];
+    if(name === "candidates"){
+      panelReads.delete("preview");
+      $("previewDetail").textContent = "";
+    }
+    if(name === "autonomy"){
+      panelReads.delete("plan");
+      $("autonomyDetail").textContent = "";
+    }
+    $(rows).innerHTML = missingRow(columns, message);
+    $(name+"Latest").innerHTML = "";
+  }, () => {
+    if(!cache[key].length) $(rows).innerHTML = missingRow(columns, "Stale");
+  });
+}
+
 /* ---------- api ---------- */
 /* The decision a 409 "already-decided" names; the actor and channel arrive
    escaped. */
@@ -472,9 +592,11 @@ function decidedHeaders(h){
 /* Proxies can supply their own error pages. Only the controller's marked
    text is for display. A fetch or JSON exception can also quote the reply. */
 async function panelRequest(path, opts, {sessionRequired=false, ignoreBody=false}={}){
+  const session = sessionRequired && sessionEnded.epoch;
   let resp;
   try { resp = await fetch(path, opts); }
   catch(_){ throw new Error("no answer from the controller"); }
+  if(sessionRequired && session !== sessionEnded.epoch) throw new Error("unauthorized");
   if(sessionRequired && resp.status === 401){ sessionEnded(); throw new Error("unauthorized"); }
   if(!resp.ok){
     const marked = resp.headers?.get("KubeNeuron-Error") === "v1" &&
@@ -548,6 +670,9 @@ function showLogin(){ $("login").style.display="flex"; $("shell").style.display=
 /* A request refused after a sign-in means the session ended: it expired, its
    token was changed, or the controller restarted. */
 function sessionEnded(){
+  sessionEnded.epoch = (sessionEnded.epoch || 0) + 1;
+  panelReads.clear();
+  drawerRequest++;
   if(me.authenticated){ me = {authenticated:false, basic:me.basic, sso:me.sso}; $("loginErr").textContent = "Your session ended. Sign in again."; }
   showLogin();
 }
@@ -571,28 +696,41 @@ function saveToken(){
     .catch(e => { $("loginErr").textContent = "sign-in failed: " + e.message; });
 }
 async function logout(){
+  $("shell").style.display = "none";
+  panelReads.clear();
   try { await fetch("/api/v1/logout", {method:"POST", credentials:"same-origin"}); } catch(e){}
   location.reload();
 }
 function enterApp(){
+  panelReads.clear();
+  pendingRows.clear();
+  decidedRounds.clear();
+  for(const seen of [topoSeen, impactSeen]) for(const key of Object.keys(seen)) delete seen[key];
+  impactNotice = null;
+  if(openIncident) closeDrawer();
+  clearDrawerDetails();
+  for(const id of ["previewDetail","autonomyDetail","notificationDrops","gpuVisibility","providerHolds","recoveryReport"]) $(id).textContent = "";
+  reportFetchedAt = gpuVisibility.at = 0;
+  readinessLoading = null;
+  readinessAgain = false;
   $("login").style.display="none"; $("shell").style.display="grid";
   const who = me.actor || "token";
   $("whoName").textContent = who.replace(/^user:/,"");
   $("whoMethod").textContent = {basic:"password", oidc:"single sign-on", "static-token":"API token", kubernetes:"Kubernetes token"}[me.method] || (me.method||"bearer");
   $("avatar").textContent = who.replace(/^user:/,"").slice(0,1).toUpperCase() || "·";
-  route(); tick();
+  route(true); tick();
 }
 
 /* ---------- routing ---------- */
 const VIEWS = ["overview","incidents","fleet","readiness","operations","autonomy","audit"];
-function route(){
+function route(initial){
   const want = (location.hash.replace("#/","") || "overview");
   const view = VIEWS.includes(want) ? want : "overview";
   for(const v of VIEWS){
     $("view-"+v).style.display = v === view ? "block" : "none";
     document.querySelector(`.nav a[data-view="${v}"]`).classList.toggle("on", v === view);
   }
-  loadView(view);
+  if(initial !== true && me.authenticated) loadView(view);
 }
 window.addEventListener("hashchange", route);
 
@@ -616,7 +754,7 @@ async function readImpact(id, round){
     else throw new Error("the answer is not an impact preview");
   } catch(e){
     impactSeen[key] = e.status === 404 ? {digest: "", unavailable: true, doc: null, off: true}
-      : {digest: "", unavailable: false, doc: null, failed: e.message || "no answer from the controller"};
+      : {digest: "", unavailable: false, doc: null, failed: readError(e)};
   }
   return impactSeen[key];
 }
@@ -772,7 +910,7 @@ async function loadRowApprovals(rows){
     const id = inc.id;
     let entry = pendingRows.get(id);
     if(entry?.row.approval_epoch !== inc.approval_epoch){
-      entry = {row:inc, pending:false};
+      entry = {row:inc, pending:false, error:""};
       pendingRows.set(id, entry);
     } else {
       if(entry.row === inc) return;
@@ -780,17 +918,18 @@ async function loadRowApprovals(rows){
       if(entry.loading) return;
     }
     entry.loading = true;
-    let detail;
+    let detail, error = "";
     try { detail = await api("/api/v1/incidents/" + encodeURIComponent(id)); }
-    catch(e){ /* An unreadable detail withdraws the previous confirmation. */ }
+    catch(e){ error = readError(e); }
     entry.loading = false;
     const current = detail?.incident;
     const matches = current?.id === id && current.state === inc.state && current.approval_epoch === inc.approval_epoch;
     if(matches && detail.decision){
       rememberDecision(id, inc.approval_epoch);
       renderIncidents();
-    } else if(pendingRows.get(id) === entry && entry.pending !== matches){
+    } else if(pendingRows.get(id) === entry && (entry.pending !== matches || entry.error !== error)){
       // A drawer error, vote, or change of round may have retired this read.
+      entry.error = error;
       entry.pending = matches;
       renderIncidents();
     }
@@ -828,23 +967,30 @@ function openHealthCheck(node){
   if(location.hash === "#/operations") route(); else location.hash = "#/operations";
 }
 function renderIncidents(){
+  const read = panelReads.get("incidents");
+  const unavailable = read && !read.at;
   const f = FILTERS.find(x => x[0] === filter) || FILTERS[0];
   $("chips").innerHTML = FILTERS.map(([key,label,fn]) => {
-    const count = cache.incidents.filter(fn).length;
+    const count = unavailable ? "—" : cache.incidents.filter(fn).length;
     return `<button class="chip ${key===filter?"on":""}" data-action="filter" data-filter="${esc(key)}">${label} · ${count}</button>`;
   }).join("");
+  if(unavailable){
+    $("incHelp").classList.add("hide");
+    $("incRows").innerHTML = missingRow(7, read.error || "Loading…");
+    return;
+  }
   const rows = cache.incidents.filter(f[2]);
-  if(location.hash === "#/incidents") loadRowApprovals(rows);
+  if(!read?.error && location.hash === "#/incidents") loadRowApprovals(rows);
   $("incHelp").classList.toggle("hide", !rows.some(rowPending));
   $("incRows").innerHTML = rows.map(inc => `<tr class="sel ${inc.id===openIncident?"selected":""}" data-action="open-incident" data-id="${esc(inc.id)}">
       <td class="mono" title="${esc(inc.id)}">${esc(inc.id.length > 42 ? inc.id.slice(0,42)+"…" : inc.id)}${inc.dry_run ? ' <span class="dimmer">dry-run</span>':''}</td>
-      <td><span class="pill ${esc(inc.state)}">${esc(inc.state).replace("_"," ")}</span></td>
+      <td><span class="pill ${esc(inc.state)}">${esc(inc.state).replace("_"," ")}</span> ${pendingRows.get(inc.id)?.error || ""}</td>
       <td>${esc(inc.class)}</td>
       <td class="mono">${esc(inc.target.node)}</td>
       <td>${playbookCell(inc, false)}</td>
       <td>${inc.signals_seen}</td>
       <td class="ta-r ws-nw">${rowActions(inc, false, !rowPending(inc))}</td></tr>`).join("")
-    || `<tr><td colspan="7" class="dimmer">nothing here — the fleet is healthy</td></tr>`;
+    || `<tr><td colspan="7" class="dimmer">${read?.error || (f[0] === "all" ? "No incidents to show." : "No incidents match this filter.")}</td></tr>`;
 }
 // gpuClassFor is the colour of a GPU's square: that of its active incident,
 // else green where the node's agent is live and grey where the square is only
@@ -960,23 +1106,28 @@ function renderOverview(){
 /* Node topology classification (read-only, GET /nodes/{node}/readiness,
    which carries the classification and whether a runtime profile selects
    the node). Fetched only while the Fleet view is on screen and cached per
-   node for 60 s so the 5 s tick does not refetch; a 404/503/error, or an
-   answer without a classification, renders as "unclassified" rather than
-   failing the table. */
+   node for 60 s so the 5 s tick does not refetch; a failed read is shown only in that cell. A successful
+   answer without a classification renders as "unclassified". */
 const topoSeen = {}; // node -> {at, doc|null, pending}
 const TOPO_TTL = 60000;
 function currentView(){ return location.hash.replace("#/","") || "overview"; }
 function ensureTopology(node){
   const t = topoSeen[node];
   if(t && (t.pending || Date.now() - t.at < TOPO_TTL)) return;
-  topoSeen[node] = {at: Date.now(), doc: t ? t.doc : null, pending: true};
+  const request = topoSeen[node] = {at: Date.now(), doc: t ? t.doc : null, pending: true};
   api(`/api/v1/nodes/${encodeURIComponent(node)}/readiness`)
-    .then(item => { topoSeen[node] = {at: Date.now(), doc: (item && item.topology) || null, unprofiled: !!(item && item.snapshot && item.snapshot.profile_selection === "none"), pending: false}; })
-    .catch(() => { topoSeen[node] = {at: Date.now(), doc: null, pending: false}; })
-    .then(() => { const v = currentView(); if(v === "fleet") renderFleet(); else if(v === "overview") renderOverview(); });
+    .then(item => {
+      if(topoSeen[node] !== request) return;
+      topoSeen[node] = {at: Date.now(), doc: item?.topology || null, unprofiled: item?.snapshot?.profile_selection === "none"};
+    }, e => {
+      if(topoSeen[node] === request) topoSeen[node] = {at: Date.now(), error: readError(e)};
+    }).then(() => {
+      if(currentView() === "fleet") renderFleet();
+    });
 }
 function topologyCell(node){
   const t = topoSeen[node];
+  if(t?.error) return `<span class="c-warn small">${t.error}</span>`;
   if(!t || !t.doc) return `<span class="dimmer small">${t && t.pending ? "classifying…" : "unclassified"}</span>`;
   const c = t.doc;
   if(c.device_actions === "not-applicable") return `<span class="dimmer small" title="${esc(c.summary || "")}">no GPUs</span>`;
@@ -988,6 +1139,11 @@ function topologyCell(node){
   return `<span class="topo" title="${esc(c.summary || "")}"><span class="mono small">${esc(c.topology || "unknown")}</span> <span class="small ${tone}">/ ${esc(c.device_actions || "unknown")}</span>${pills}</span>`;
 }
 function renderFleet(){
+  const read = panelReads.get("fleet");
+  if(read && !read.at){
+    $("nodeRows").innerHTML = missingRow(6, read.error || "Loading…");
+    return;
+  }
   if(currentView() === "fleet") cache.nodes.forEach(n => ensureTopology(n.name));
   $("nodeRows").innerHTML = cache.nodes.map(n => {
     const fresh = agentReporting(n);
@@ -998,7 +1154,7 @@ function renderFleet(){
       <td>${topologyCell(n.name)}</td>
       <td>${n.paused ? '<span class="pill AWAITING_APPROVAL">paused</span>' : '<span class="dimmer">no</span>'}</td>
       <td><span class="mono ${fresh?"dim":"c-bad"}">${n.agent_last_seen ? esc(utcTime(n.agent_last_seen)) : "never"}</span>${refusal ? `<div class="small">${agentStartRefusalLink(refusal)}</div>` : ""}</td></tr>`;
-  }).join("") || `<tr><td colspan="6" class="dimmer">no nodes registered</td></tr>`;
+  }).join("") || `<tr><td colspan="6" class="dimmer">${read?.error || "no nodes registered"}</td></tr>`;
 }
 
 /* ---------- operations console ---------- */
@@ -1105,7 +1261,14 @@ let readinessLoading = null, readinessAgain = false;
 // reads once more after it. A page that fails leaves the table as it was.
 async function loadReadiness(again){
   if(readinessLoading){
-    if(again) readinessAgain = true;
+    if(again){
+      // A response for the old filters cannot populate the new table.
+      readinessAgain = true;
+      panelReads.delete("readiness");
+      readStatus("readiness", {});
+      $("readinessRows").innerHTML = missingRow(6, "Loading…");
+      $("readinessStats").innerHTML = $("readinessNoGPUs").innerHTML = $("readinessCeiling").innerHTML = "";
+    }
     return readinessLoading;
   }
   readinessLoading = (async () => {
@@ -1119,25 +1282,39 @@ async function loadReadiness(again){
   return readinessLoading;
 }
 async function readReadiness(){
-  try {
-    const query = new URLSearchParams({limit:"500"});
-    if($("readyState").value) query.set("state", $("readyState").value);
-    if($("readyVendor").value) query.set("vendor", $("readyVendor").value);
-    if($("readyTenant").value.trim()) query.set("tenant", $("readyTenant").value.trim());
-    if($("readyCluster").value.trim()) query.set("cluster", $("readyCluster").value.trim());
-    if($("readyStale").checked) query.set("stale", "true");
+  const query = new URLSearchParams({limit:"500"});
+  if($("readyState").value) query.set("state", $("readyState").value);
+  if($("readyVendor").value) query.set("vendor", $("readyVendor").value);
+  if($("readyTenant").value.trim()) query.set("tenant", $("readyTenant").value.trim());
+  if($("readyCluster").value.trim()) query.set("cluster", $("readyCluster").value.trim());
+  if($("readyStale").checked) query.set("stale", "true");
+  return readSection("readiness", query.toString(), async () => {
     const items = [];
     let more = false;
     for(;;){
       const response = await api("/api/v1/readiness?"+query.toString());
-      items.push(...(response.items || []));
+      items.push(...listItems(response));
       if(!response.next_cursor) break;
       if(items.length >= readinessCeiling){ more = true; break; }
       query.set("cursor", response.next_cursor);
       query.set("limit", String(Math.min(500, readinessCeiling - items.length)));
     }
-    cache.readiness = items; cache.readinessMore = more; renderReadiness();
-  } catch(e){ toast("readiness: "+e.message, "bad"); }
+    return {items,more};
+  }, ({items,more}) => {
+    cache.readiness = items;
+    cache.readinessMore = more;
+    renderReadiness();
+  }, message => {
+    cache.readiness = [];
+    cache.readinessMore = false;
+    $("readinessRows").innerHTML = missingRow(6, message);
+    $("readinessStats").innerHTML = ["eligible","observed only","blocked","unknown"]
+      .map(label => statCard("—", label, "")).join("");
+    $("readinessNoGPUs").innerHTML = $("readinessCeiling").innerHTML = "";
+  }, () => {
+    if(cache.readiness.every(item => item.decision?.state === "NotApplicable"))
+      $("readinessRows").innerHTML = missingRow(6, "Stale");
+  });
 }
 // shellWord quotes a word of a command the panel shows, for a POSIX shell.
 function shellWord(word){
@@ -1159,29 +1336,28 @@ function healthLateResult(run){
   const result = late.state + (late.outcome && oneLine(late.outcome) ? " — " + late.outcome : "");
   return `<div class="mt-2">Late result: ${esc(result)} (received ${esc(utcTime(late.received_at))}); the check itself stays timed_out</div>`;
 }
-function renderOperations(){
-  $("candidateRows").innerHTML = (cache.candidates||[]).map(candidate => `<tr><td class="mono">${esc(candidate.id)}</td><td>${statePill(candidate.state)}</td><td class="mono small" title="${esc(candidate.normalized_digest)}">${esc((candidate.normalized_digest||"—").slice(0,20))}</td><td class="mono small">${esc(candidate.expires_at ? utcTime(candidate.expires_at) : "—")}</td><td>${esc(candidate.actor||"—")}</td><td class="ta-r"><button class="btn" data-action="show-preview" data-id="${esc(candidate.id)}">Show preview</button>${candidate.state==="uploaded" ? ` <button class="btn" data-action="create-preview" data-id="${esc(candidate.id)}">Preview</button> <button class="btn danger" data-action="revoke-candidate" data-id="${esc(candidate.id)}" data-version="${Number(candidate.resource_version)||0}">Revoke</button>` : ' <span class="dimmer">retained for audit</span>'}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no candidate uploads yet</td></tr>`;
-  $("healthRows").innerHTML = (cache.healthChecks||[]).map(run => `<tr><td class="mono">${esc(run.id)}</td><td class="mono">${esc(run.node)}</td><td>${esc(run.profile)}</td><td>${statePill(run.state)}</td><td class="small dim">${esc(run.outcome||"queued")}${healthLateResult(run)}${run.state==="queued" ? ` <button class="btn" data-action="cancel-health-check" data-id="${esc(run.id)}" data-version="${Number(run.resource_version)||0}">Cancel</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no health checks yet</td></tr>`;
-  $("simulationRows").innerHTML = (cache.simulations||[]).map(sim => `<tr><td class="mono">${esc(sim.id)}</td><td class="mono">${esc(sim.node)}</td><td>${statePill((sim.decision||{}).state)}</td><td class="small">${esc((sim.steps||[]).map(step=>recoveryActionLabel(step.action)).join(" → ") || "—")}</td><td class="mono">${esc(sim.incident_id||"—")}${!sim.incident_id && sim.decision && sim.decision.state==="Eligible" ? ` <button class="btn" data-action="incident-from-simulation" data-id="${esc(sim.id)}" data-version="${Number(sim.resource_version)||0}">Create incident</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no simulations yet</td></tr>`;
+function renderOperations(section){
+  if(!section || section === "candidates") $("candidateRows").innerHTML = (cache.candidates||[]).map(candidate => `<tr><td class="mono">${esc(candidate.id)}</td><td>${statePill(candidate.state)}</td><td class="mono small" title="${esc(candidate.normalized_digest)}">${esc((candidate.normalized_digest||"—").slice(0,20))}</td><td class="mono small">${esc(candidate.expires_at ? utcTime(candidate.expires_at) : "—")}</td><td>${esc(candidate.actor||"—")}</td><td class="ta-r"><button class="btn" data-action="show-preview" data-id="${esc(candidate.id)}">Show preview</button>${candidate.state==="uploaded" ? ` <button class="btn" data-action="create-preview" data-id="${esc(candidate.id)}">Preview</button> <button class="btn danger" data-action="revoke-candidate" data-id="${esc(candidate.id)}" data-version="${Number(candidate.resource_version)||0}">Revoke</button>` : ' <span class="dimmer">retained for audit</span>'}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no candidate uploads yet</td></tr>`;
+  if(!section || section === "health") $("healthRows").innerHTML = (cache.healthChecks||[]).map(run => `<tr><td class="mono">${esc(run.id)}</td><td class="mono">${esc(run.node)}</td><td>${esc(run.profile)}</td><td>${statePill(run.state)}</td><td class="small dim">${esc(run.outcome||"queued")}${healthLateResult(run)}${run.state==="queued" ? ` <button class="btn" data-action="cancel-health-check" data-id="${esc(run.id)}" data-version="${Number(run.resource_version)||0}">Cancel</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no health checks yet</td></tr>`;
+  if(!section || section === "simulations") $("simulationRows").innerHTML = (cache.simulations||[]).map(sim => `<tr><td class="mono">${esc(sim.id)}</td><td class="mono">${esc(sim.node)}</td><td>${statePill((sim.decision||{}).state)}</td><td class="small">${esc((sim.steps||[]).map(step=>recoveryActionLabel(step.action)).join(" → ") || "—")}</td><td class="mono">${esc(sim.incident_id||"—")}${!sim.incident_id && sim.decision && sim.decision.state==="Eligible" ? ` <button class="btn" data-action="incident-from-simulation" data-id="${esc(sim.id)}" data-version="${Number(sim.resource_version)||0}">Create incident</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="dimmer">no simulations yet</td></tr>`;
 }
 async function loadOperations(){
-  try {
-    const scope = new URLSearchParams();
-    if($("opsTenant").value.trim()) scope.set("tenant", $("opsTenant").value.trim());
-    if($("opsCluster").value.trim()) scope.set("cluster", $("opsCluster").value.trim());
-    const suffix = scope.toString() ? "&"+scope.toString() : "";
-    // The DryRun hint is optional: a runtime configuration that cannot be read
-    // leaves it out and does not stop the view.
-    const [candidates, healthChecks, simulations, runtimeConfig] = await Promise.all([
-      api("/api/v1/candidates?limit=100"+suffix), api("/api/v1/health-checks?limit=100"+suffix), api("/api/v1/simulations?limit=100"+suffix),
-      api("/api/v1/runtime-config").catch(() => null)
-    ]);
-    cache.candidates=candidates.items||[]; cache.healthChecks=healthChecks.items||[]; cache.simulations=simulations.items||[];
-    cache.executionMode=(runtimeConfig && runtimeConfig.execution_mode) || ""; renderOperations(); renderHealthDryRun();
-    $("candidatesLatest").innerHTML = latestLine(candidates, "kubeneuronctl candidates list");
-    $("healthLatest").innerHTML = latestLine(healthChecks, "kubeneuronctl health-check list");
-    $("simulationsLatest").innerHTML = latestLine(simulations, "kubeneuronctl simulate list");
-  } catch(e){ toast("operations: "+e.message, "bad"); }
+  const scope = new URLSearchParams();
+  if($("opsTenant").value.trim()) scope.set("tenant", $("opsTenant").value.trim());
+  if($("opsCluster").value.trim()) scope.set("cluster", $("opsCluster").value.trim());
+  const suffix = scope.toString() ? "&"+scope.toString() : "";
+  // The optional DryRun hint is omitted when the configuration is unreadable.
+  function showMode(config){
+    cache.executionMode = config?.execution_mode || "";
+    renderHealthDryRun();
+  }
+  const hint = readPart("runtime", () => api("/api/v1/runtime-config"), showMode, () => showMode(null));
+  await Promise.all([
+    readList("candidates","candidates","candidateRows",6,"/api/v1/candidates?limit=100"+suffix,"kubeneuronctl candidates list",renderOperations),
+    readList("health","healthChecks","healthRows",5,"/api/v1/health-checks?limit=100"+suffix,"kubeneuronctl health-check list",renderOperations),
+    readList("simulations","simulations","simulationRows",5,"/api/v1/simulations?limit=100"+suffix,"kubeneuronctl simulate list",renderOperations),
+    hint
+  ]);
 }
 async function uploadCandidate(){
   const file=$("candidateFile").files[0];
@@ -1202,8 +1378,9 @@ async function createPreview(id){
   catch(e){ toast(e.message, "bad"); }
 }
 async function showPreview(id){
-  try { const preview=await api(`/api/v1/candidates/${encodeURIComponent(id)}/preview`); $("previewDetail").textContent=JSON.stringify(preview,null,2); }
-  catch(e){ toast(e.message, "bad"); }
+  return readPart("preview", () => api(`/api/v1/candidates/${encodeURIComponent(id)}/preview`),
+    preview => { $("previewDetail").textContent = JSON.stringify(preview,null,2); },
+    e => { $("previewDetail").textContent = readError(e); });
 }
 async function revokeCandidate(id, version){
   const reason=prompt("Why revoke this candidate?"); if(!reason) return;
@@ -1262,8 +1439,7 @@ function renderAutonomy(){
   $("autonomyRows").innerHTML = (cache.autonomy||[]).map(plan => `<tr><td class="mono">${esc(plan.id)}</td><td>${statePill(plan.state)}</td><td>${esc((plan.allowed_actions||[]).join(", "))}</td><td class="mono small">${esc(plan.expires_at ? utcTime(plan.expires_at) : "—")}</td><td>${esc((plan.approvals||[]).map(a=>a.role+": "+a.actor).join(" · ") || "pending")}</td><td class="ta-r ws-nw"><button class="btn" data-action="show-autonomy" data-id="${esc(plan.id)}">Detail</button>${plan.state==="Draft" ? ` <button class="btn" data-action="attach-autonomy-simulation" data-id="${esc(plan.id)}">Attach simulation</button>` : ""}${["Simulated","AwaitingApproval","Canary"].includes(plan.state) ? ` <button class="btn good" data-action="approve-autonomy" data-id="${esc(plan.id)}">Approve</button>` : ""}${plan.state==="Paused" ? ` <button class="btn good" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="resume">Resume</button>` : ""}${!["RolledBack","Expired"].includes(plan.state) ? ` <button class="btn danger" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="pause">Pause</button> <button class="btn danger" data-action="mutate-autonomy" data-id="${esc(plan.id)}" data-verb="rollback">Rollback</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="dimmer">no autonomy plans yet</td></tr>`;
 }
 async function loadAutonomy(){
-  try { const response=await api("/api/v1/autonomy/plans?limit=100"); cache.autonomy=response.items||[]; renderAutonomy(); $("autonomyLatest").innerHTML=latestLine(response, "kubeneuronctl autonomy list"); }
-  catch(e){ toast("autonomy: "+e.message,"bad"); }
+  return readList("autonomy","autonomy","autonomyRows",6,"/api/v1/autonomy/plans?limit=100","kubeneuronctl autonomy list",renderAutonomy);
 }
 async function createAutonomyPlan(){
   let body;
@@ -1272,7 +1448,10 @@ async function createAutonomyPlan(){
   try { const plan=await api("/api/v1/autonomy/plans","POST",body,{"Idempotency-Key":operationKey()}); toast(`autonomy plan ${plan.id} created`, "good"); $("autonomyJSON").value=""; await loadAutonomy(); }
   catch(e){ toast(e.message,"bad"); }
 }
-async function freshAutonomyPlan(id){ return api("/api/v1/autonomy/plans/"+encodeURIComponent(id)); }
+async function freshAutonomyPlan(id){
+  try { return await api("/api/v1/autonomy/plans/"+encodeURIComponent(id)); }
+  catch(e){ throw Object.assign(new Error(readError(e)), {status:e.status}); }
+}
 async function attachAutonomySimulation(id){
   const simulation_id=prompt("Permitted simulation ID:"); if(!simulation_id) return;
   try { const plan=await freshAutonomyPlan(id); const result=await api(`/api/v1/autonomy/plans/${encodeURIComponent(id)}/simulation`, "POST", {actor:actor(),simulation_id,resource_version:plan.resource_version}, {"Idempotency-Key":operationKey()}); toast(`plan is ${result.state}`, "good"); await loadAutonomy(); }
@@ -1290,8 +1469,14 @@ async function mutateAutonomy(id, action){
   catch(e){ toast(e.message,"bad"); }
 }
 async function showAutonomy(id){
-  try { const [plan, rollout]=await Promise.all([freshAutonomyPlan(id), api(`/api/v1/autonomy/plans/${encodeURIComponent(id)}/rollout`).catch(()=>null)]); $("autonomyDetail").textContent=JSON.stringify({plan,rollout},null,2); }
-  catch(e){ toast(e.message,"bad"); }
+  const path = "/api/v1/autonomy/plans/"+encodeURIComponent(id);
+  return readPart("plan", () => Promise.all([
+    freshAutonomyPlan(id), api(path+"/rollout").catch(e => {
+      if(e.status === 404) return null;
+      throw e;
+    })
+  ]), ([plan, rollout]) => { $("autonomyDetail").textContent = JSON.stringify({plan,rollout},null,2); },
+  e => { $("autonomyDetail").textContent = readError(e); });
 }
 function renderAudit(){
   $("auditRows").innerHTML=(cache.audit||[]).map(event=>`<tr><td class="mono small">${esc(utcTime(event.time))}</td><td><span class="mono small">${esc(event.kind)}</span><br><span class="dim mono small">${esc(event.resource_id)}</span></td><td>${esc(event.actor)}</td><td>${esc(event.action)}</td><td class="mono small">${esc(event.decision_id||event.request_id||"—")}</td><td class="small dim">${esc(event.result||"—")}</td></tr>`).join("")||`<tr><td colspan="6" class="dimmer">no audit events match these filters</td></tr>`;
@@ -1311,8 +1496,8 @@ async function loadAudit(){
   if($("auditCluster").value.trim()) query.set("cluster",$("auditCluster").value.trim());
   if($("auditActor").value.trim()) query.set("actor",$("auditActor").value.trim());
   if($("auditAction").value.trim()) query.set("action",$("auditAction").value.trim());
-  try { const response=await api("/api/v1/audit-events?"+query.toString()); cache.audit=response.items||[]; renderAudit(); $("auditLatest").innerHTML=latestLine(response, auditCommand(query, response.next_cursor)); }
-  catch(e){ toast("audit: "+e.message,"bad"); }
+  return readList("audit","audit","auditRows",6,"/api/v1/audit-events?"+query.toString(),
+    response => auditCommand(query, response.next_cursor),renderAudit);
 }
 function reportDuration(seconds){
   if(!Number.isFinite(seconds)) return "Unknown";
@@ -1329,6 +1514,7 @@ function reportIncidents(rows, simulated, total){
     (simulated ? "Simulated decision time" : "Time to recover")+'</th></tr></thead><tbody>'+body+'</tbody></table></details>';
 }
 function recoveryReportBlock(data, simulated){
+  if(!Number.isSafeInteger(data.incidents) || data.incidents < 0) throw new Error();
   const estimate = simulated ? data.would_have_saved_estimate : data.savings_estimate;
   const hours = n => Number.isFinite(n) ? n.toLocaleString(undefined,{maximumFractionDigits:4}) : "Unknown";
   const heading = simulated ? "DryRun simulation" : "Actual incidents";
@@ -1347,23 +1533,21 @@ function recoveryReportBlock(data, simulated){
     (!estimate ? '<p>Set <code>spec.manualRecoveryBaseline</code> to estimate GPU-hours saved.</p>' : "")+
     (simulated ? '<p>Assumes the simulated action restores the affected GPUs at the simulated resolution time.</p>' : "") + announced + reportIncidents(data.incident_details,simulated,data.incidents);
 }
-let reportRequest = 0, reportPeriod = "", reportFetchedAt = 0;
+let reportPeriod = "", reportFetchedAt = 0;
 async function loadRecoveryReport(){
   const period = $("reportWindow").value;
   if(period === reportPeriod && Date.now()-reportFetchedAt < 60000) return;
-  const request = ++reportRequest;
   reportPeriod = period;
   reportFetchedAt = Date.now();
   const output = $("recoveryReport");
-  output.textContent = "Loading recovery report…";
-  try {
-    const data = await api("/api/v1/report/recovery?window="+encodeURIComponent(period));
-    if(request !== reportRequest) return;
-    output.innerHTML = recoveryReportBlock(data,false) +
-      (data.simulated ? recoveryReportBlock(data.simulated,true) : "");
-  } catch(e){
-    if(request === reportRequest) output.textContent = "Recovery report unavailable: "+e.message;
-  }
+  return readSection("report", period, () => api("/api/v1/report/recovery?window="+encodeURIComponent(period)), (data, state) => {
+    const actual = recoveryReportBlock(data,false);
+    const simulated = data.simulated ? recoveryReportBlock(data.simulated,true) : "";
+    output.innerHTML = actual + simulated;
+    state.nonEmpty = (data.incidents ? actual : "") + (data.simulated?.incidents ? simulated : "");
+  }, message => { output.textContent = message; }, state => {
+    output.innerHTML = state.nonEmpty || "Stale";
+  });
 }
 // The lines kubeneuronctl status prints for the notifications the controller
 // lost since it started: "" when it lost none.
@@ -1388,45 +1572,39 @@ function notificationDrops(d){
 }
 // A controller from a release that does not count answers 404: no lines.
 async function loadNotificationDrops(){
-  let lines;
-  try { lines = notificationDrops(await api("/api/v1/notification-drops")); }
-  catch(e){ lines = e.status === 404 ? "" : `<div>${esc("lost notifications unknown: " + e.message)}</div>`; }
-  $("notificationDrops").style.display = lines ? "block" : "none";
-  $("notificationDrops").innerHTML = lines;
+  return readPart("drops", () => api("/api/v1/notification-drops"),
+    d => showLines("notificationDrops", notificationDrops(d)),
+    e => showLines("notificationDrops", e.status === 404 ? "" : `<div>lost notifications unknown: ${readError(e)}</div>`));
 }
 // When the agents see no GPUs that the nodes show, the overview says so in the
 // words of kubeneuronctl status and the GPUVisibility condition, and it gives
 // the line of kubeneuronctl status about nodes with GPUs outside the agent
 // selector. The controller works the summary out afresh, so it is read at
-// most once a minute. A controller that cannot say, or does not send the
-// text, shows nothing.
-const gpuVisibility = {at: 0, lines: ""};
+// most once a minute. Older controllers may not have this endpoint.
+const gpuVisibility = {at: 0};
 function gpuVisibilityLines(summary){
   if(!summary) return "";
   return (summary.diagnosticText ? `<div>${esc("GPU inventory: " + summary.diagnosticText)}</div>` : "") +
     (summary.unselectedText ? `<div>${esc(summary.unselectedText)}</div>` : "");
 }
 async function loadGPUVisibility(){
-  if(Date.now() - gpuVisibility.at >= 60000){
-    gpuVisibility.at = Date.now();
-    try { gpuVisibility.lines = gpuVisibilityLines(await api("/api/v1/inventory-summary")); }
-    catch(e){ gpuVisibility.lines = ""; }
-  }
-  $("gpuVisibility").style.display = gpuVisibility.lines ? "block" : "none";
-  $("gpuVisibility").innerHTML = gpuVisibility.lines;
+  if(Date.now() - gpuVisibility.at < 60000) return;
+  gpuVisibility.at = Date.now();
+  return readPart("inventory", () => api("/api/v1/inventory-summary"),
+    summary => showLines("gpuVisibility", gpuVisibilityLines(summary)),
+    e => showLines("gpuVisibility", e.status === 404 ? "" : `<div>GPU inventory: ${readError(e)}</div>`));
 }
 // The lines kubeneuronctl status prints for the incidents that wait because
 // their cloud provider does not let KubeNeuron take the node out of service.
 // A controller from a release that does not report them answers 404: no lines.
 async function loadProviderHolds(){
-  let lines;
-  try { lines = ((await api("/api/v1/provider-holds")).holds || []).map(h => `<div>${esc(h.line)}</div>`).join(""); }
-  catch(e){ lines = e.status === 404 ? "" : `<div>${esc("incidents waiting for the cloud provider unknown: " + e.message)}</div>`; }
-  $("providerHolds").style.display = lines ? "block" : "none";
-  $("providerHolds").innerHTML = lines;
+  return readPart("holds", () => api("/api/v1/provider-holds"),
+    data => showLines("providerHolds", (data.holds || []).map(h => `<div>${esc(h.line)}</div>`).join("")),
+    e => showLines("providerHolds", e.status === 404 ? "" : `<div>incidents waiting for the cloud provider unknown: ${readError(e)}</div>`));
 }
 async function loadView(view){
   if(view==="incidents") return renderIncidents();
+  if(view==="fleet") return renderFleet();
   if(view==="overview") return Promise.all([loadRecoveryReport(), loadNotificationDrops(), loadGPUVisibility(), loadProviderHolds()]);
   if(view==="readiness") return loadReadiness();
   if(view==="operations") return loadOperations();
@@ -1784,10 +1962,10 @@ async function renderDrawer(){
   catch(e){
     if(!current()) return;
     clearDrawerDetails();
-    $("dLoadError").textContent = "Could not load the details of this incident.";
+    $("dLoadError").textContent = e.status === 403 ? "Access denied" : "Could not load the details of this incident.";
     const row = cache.incidents.find(i => i.id === id);
     if(row && pendingRows.has(id)){
-      pendingRows.set(id, {row, pending:false});
+      pendingRows.set(id, {row, pending:false, error:readError(e)});
       renderIncidents();
     }
     return;
@@ -1903,31 +2081,96 @@ function renderTimeline(id, audit){
 
 /* ---------- tick ---------- */
 async function tick(){
-  try {
-    const [pause, incidents, nodes] = await Promise.all([
-      api("/api/v1/pause"), api("/api/v1/incidents"), api("/api/v1/nodes")]);
-    cache = Object.assign(cache, {pause, incidents: incidents || [], nodes: nodes || []});
+  const pause = readSection("pause", "", () => api("/api/v1/pause"), (value, state) => {
+    if(typeof value?.paused !== "boolean") throw new Error();
+    state.storeWarning = value.paused && (value.store_older || value.store_other);
+    cache.pause = value;
+    $("pauseHeading").style.display = $("resumeButton").style.display = "";
+    $("pauseRead").textContent = "";
+    $("pauseChip").style.display = value.paused ? "block" : "none";
+    $("pauseButton").style.display = value.paused ? "none" : "block";
+    $("storeOlder").style.display = value.paused && value.store_older ? "block" : "none";
+    $("storeOther").style.display = value.paused && value.store_other ? "block" : "none";
+  }, hidePause, state => hidePause("Read failed", state));
+  function hidePause(message, state){
+    cache.pause = null;
+    $("pauseButton").style.display = $("resumeButton").style.display = "none";
+    $("pauseHeading").style.display = "none";
+    // Keep the store recovery instructions during a temporary outage.
+    // Neither the paused state nor the right to resume is known now.
+    if(state?.storeWarning){
+      message = "Stale · " + refreshFailure(state);
+    } else {
+      $("pauseChip").style.display = "none";
+      $("storeOlder").style.display = $("storeOther").style.display = "none";
+    }
+    $("pauseRead").textContent = "Pause automation · " + message;
+  }
+
+  // A failure in one list must not stop the other list or the current view.
+  // Overview combines both lists, so only publish a complete pair.
+  async function list(path){
+    const result = await api(path);
+    if(!Array.isArray(result)) throw new Error();
+    return result;
+  }
+  const incidents = list("/api/v1/incidents");
+  const nodes = list("/api/v1/nodes");
+  function hideIncidentCount(){
+    $("incCount").textContent = "—";
+    $("incCount").className = "count";
+  }
+  const incidentRead = readSection("incidents", "", () => incidents, rows => {
+    cache.incidents = rows;
     // Drop confirmations for rounds no longer in the list, including hidden rows.
-    const waiting = new Map(cache.incidents.filter(i => i.state === "AWAITING_APPROVAL").map(i => [i.id, i.approval_epoch]));
+    const waiting = new Map(rows.filter(i => i.state === "AWAITING_APPROVAL").map(i => [i.id, i.approval_epoch]));
     for(const [id, entry] of pendingRows){
       if(waiting.get(id) !== entry.row.approval_epoch) pendingRows.delete(id);
     }
-    $("pauseChip").style.display = pause.paused ? "block" : "none";
-    // One action for the current state: Resume in the chip while paused.
-    $("pauseButton").style.display = pause.paused ? "none" : "";
-    $("storeOlder").style.display = pause.paused && pause.store_older ? "block" : "none";
-    $("storeOther").style.display = pause.paused && pause.store_other ? "block" : "none";
-    const active = cache.incidents.filter(i => ACTIVE(i.state)).length;
-    const approvals = cache.incidents.filter(i => i.state === "AWAITING_APPROVAL").length;
-    const counter = $("incCount");
-    counter.textContent = String(active);
-    counter.className = "count" + (approvals ? " hot" : "");
-    $("nodeCount").textContent = String(cache.nodes.length);
-    renderOverview(); renderIncidents(); renderFleet();
-    if(openIncident) await renderDrawer();
-    const activeView = (location.hash.replace("#/","") || "overview");
-    if(["overview","readiness","operations","autonomy","audit"].includes(activeView)) await loadView(activeView);
-  } catch(e){ /* auth redirect handled in api() */ }
+    $("incCount").textContent = String(rows.filter(i => ACTIVE(i.state)).length);
+    $("incCount").className = "count" + (waiting.size ? " hot" : "");
+    renderIncidents();
+  }, () => {
+    cache.incidents = [];
+    pendingRows.clear();
+    hideIncidentCount();
+    renderIncidents();
+  }, () => {
+    // A stale list cannot confirm a pending round. Discard in-flight
+    // confirmations too, even if the next list has the same round.
+    pendingRows.clear();
+    hideIncidentCount();
+    renderIncidents();
+  });
+  function hideNodeCount(){ $("nodeCount").textContent = "—"; }
+  const nodeRead = readSection("fleet", "", () => nodes, rows => {
+    cache.nodes = rows;
+    $("nodeCount").textContent = String(rows.length);
+    renderFleet();
+  }, () => {
+    cache.nodes = [];
+    hideNodeCount();
+    renderFleet();
+  }, () => { hideNodeCount(); renderFleet(); });
+  const overview = readSection("overview", "", fail => Promise.all([
+    incidents.catch(fail), nodes.catch(fail)
+  ]), (_, state) => {
+    state.hasIncidents = cache.incidents.length > 0;
+    state.hasNodes = cache.nodes.length > 0;
+    renderOverview();
+  }, message => {
+    $("stats").innerHTML = ["active incidents","awaiting approval","needs human","agents healthy","GPUs watched"]
+      .map(label => statCard("—", label, "")).join("");
+    $("lifetimeCounts").style.display = $("removeFirstHeld").style.display = "none";
+    $("lifetimeCounts").textContent = $("removeFirstHeld").textContent = $("ovSub").textContent = "";
+    $("fleetGrid").textContent = $("feed").textContent = message;
+  }, state => {
+    if(!state.hasNodes) $("fleetGrid").textContent = "Stale";
+    if(!state.hasIncidents) $("feed").textContent = "Stale";
+  });
+  const view = location.hash.replace("#/","") || "overview";
+  const extra = ["overview","readiness","operations","autonomy","audit"].includes(view) && loadView(view);
+  await Promise.all([pause, incidentRead, nodeRead, overview, extra, openIncident && renderDrawer()]);
 }
 setInterval(() => { if($("shell").style.display !== "none") tick(); }, 5000);
 // A row or button that acts on a value from the server carries the value in

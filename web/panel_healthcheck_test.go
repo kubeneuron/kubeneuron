@@ -44,13 +44,14 @@ let api = async (path, method) => { calls.push((method || "GET") + " " + path.sp
 const actor = () => "web-panel", operationKey = () => "k", renderOperations = () => {}, latestLine = () => "";
 const cache = {executionMode: ""};
 `)
+	src.WriteString(panelReadState(t, page))
 	for _, name := range names {
 		src.WriteString(panelFunction(t, page, name) + "\n")
 	}
 	src.WriteString("(async () => {\n" + script + "\n})().catch(e => { process.stdout.write(JSON.stringify({error: String(e)})); });\n")
-	got, err := exec.Command(node, "-e", src.String()).Output()
+	got, err := exec.Command(node, "-e", src.String()).CombinedOutput()
 	if err != nil {
-		t.Fatalf("node: %v", err)
+		t.Fatalf("node: %v\n%s", err, got)
 	}
 	var fail struct{ Error string }
 	if json.Unmarshal(got, &fail) == nil && fail.Error != "" {
@@ -112,7 +113,7 @@ for (const [node, reason] of [["", ""], ["", "r"], ["n", ""], [" n ", " r "]]) {
     Focused: ["healthNode", "healthReason"].filter(id => els[id].focused).join(",")});
 }
 process.stdout.write(JSON.stringify(out));
-`, &got, "healthCheckMissing", "requestHealthCheck", "loadOperations")
+`, &got, "healthCheckMissing", "requestHealthCheck", "loadOperations", "renderHealthDryRun")
 	want := []struct{ toast, node, reason, focused string }{
 		{healthMissingBoth, "true", "true", "healthNode"},
 		{healthMissingNode, "true", "false", "healthNode"},
@@ -156,9 +157,9 @@ process.stdout.write(JSON.stringify(out));
 	}
 }
 
-// A session the runtime configuration route refuses still gets its
-// Operations view, with no hint and no error toast. The reads go through the
-// panel's own api(): a 401 there ends the session as it does on every route.
+// A 403 from the runtime configuration route still permits the other
+// Operations reads. A 401 ends the session and cancels outstanding reads.
+// Neither case shows the hint or an error toast.
 func TestPanelHealthCheckHintRefusedSignIn(t *testing.T) {
 	raw, err := os.ReadFile("dist/index.html")
 	if err != nil {
@@ -174,7 +175,11 @@ func TestPanelHealthCheckHintRefusedSignIn(t *testing.T) {
 %s
 api = realApi;
 let ended = 0;
-globalThis.sessionEnded = () => { ended++; };
+globalThis.sessionEnded = () => {
+  ended++;
+  sessionEnded.epoch = ended;
+  panelReads.clear();
+};
 globalThis.decidedHeaders = () => ({});
 const out = [];
 for (const status of [403, 401]) {
@@ -192,8 +197,8 @@ process.stdout.write(JSON.stringify(out));
 `, realAPI), &got, "healthCheckMissing", "renderHealthDryRun", "loadOperations")
 	for i, status := range []int{403, 401} {
 		g := got[i]
-		if !g.Hidden || !g.Loaded || len(g.Toasts) != 0 {
-			t.Errorf("runtime configuration refused with %d: %+v, want the view loaded, no hint, no toast", status, g)
+		if !g.Hidden || g.Loaded != (status == 403) || len(g.Toasts) != 0 {
+			t.Errorf("runtime configuration refused with %d: %+v, want loaded=%t, no hint, no toast", status, g, status == 403)
 		}
 	}
 	if got[0].Ended != 0 || got[1].Ended != 1 {

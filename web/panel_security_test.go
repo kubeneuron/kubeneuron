@@ -53,7 +53,8 @@ const store = () => { const m = new Map(); return {getItem: k => m.has(k) ? m.ge
 const sessionStorage = store(), localStorage = store();
 const els = {};
 const $ = id => els[id] || (els[id] = {style:{}, textContent:"", value:""});
-let me = {authenticated:false};
+let me = {authenticated:false}, drawerRequest = 0;
+const panelReads = new Map([["incidents", {}]]);
 const requests = [];
 let signedIn = false;
 async function fetch(path, opts){
@@ -82,6 +83,7 @@ function showLogin(){}
   out.requests = requests;
   try { await api("/api/v1/expired"); } catch(e){}
   out.ended = $("loginErr").textContent;
+  out.reset = !me.authenticated && !panelReads.size && drawerRequest === 1;
   process.stdout.write(JSON.stringify(out));
 })();
 `
@@ -90,6 +92,7 @@ function showLogin(){}
 		t.Fatalf("node: %v", err)
 	}
 	var got struct {
+		Reset          bool
 		Migrated, Form struct {
 			Entered      int
 			Session      [][]string
@@ -111,6 +114,9 @@ function showLogin(){}
 	}
 	if got.Form.Entered != 1 || len(got.Form.Session) != 0 || len(got.Form.Local) != 0 || got.Form.Field != "" {
 		t.Fatalf("after the form: %+v", got.Form)
+	}
+	if !got.Reset {
+		t.Error("an expired session retained its authentication, pending reads or open drawer request")
 	}
 	if got.Ended != "Your session ended. Sign in again." {
 		t.Fatalf("a request refused after the sign-in shows %q", got.Ended)
@@ -320,8 +326,8 @@ async function check(name, request, response){
 func TestPanelTimelineIgnoresPrivateAuditParams(t *testing.T) {
 	var got string
 	panelScript(t, []string{"renderTimeline"}, `
-const utcTime = () => "now", recoveryActionLabel = action => action;
-const row = {actor:"system", action:"quarantine", from_state:"EXECUTING", to_state:"NEEDS_HUMAN",
+const recoveryActionLabel = action => action;
+const row = {time:"2026-12-23T18:49:10Z", actor:"system", action:"quarantine", from_state:"EXECUTING", to_state:"NEEDS_HUMAN",
              result:"Repair stopped.", params:{cause:"private cause", detail:"private detail"}, details_withheld:true};
 process.stdout.write(JSON.stringify(renderTimeline("inc-1", [row])));
 `, nil, &got)

@@ -200,8 +200,8 @@ func TestPanelOffersOnlyTheApplicablePauseAction(t *testing.T) {
 	page := string(raw)
 	for _, want := range []string{
 		`id="pauseButton"`,
-		`$("pauseChip").style.display = pause.paused ? "block" : "none";`,
-		`$("pauseButton").style.display = pause.paused ? "none" : "";`,
+		`$("pauseChip").style.display = value.paused ? "block" : "none";`,
+		`$("pauseButton").style.display = value.paused ? "none" : "block";`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("panel has no %s", want)
@@ -236,6 +236,7 @@ func TestPanelSaysTheStoreIsOther(t *testing.T) {
 const els = {};
 const $ = id => (els[id] ??= {style: {}});
 let cache = {}, openIncident = null;
+const statCard = () => "";
 const pendingRows = new Map();
 const location = {hash: "#/fleet"};
 const renderOverview = () => {}, renderIncidents = () => {}, renderFleet = () => {};
@@ -341,6 +342,19 @@ process.stdout.write(JSON.stringify({off: renderImpact(null, inc, true), none: r
 	}
 }
 
+// The isolated render and fetch tests share the panel's real read state.
+// The complete page (including the session, routes and timer) runs in
+// TestPanelReadStates.
+func panelReadState(t *testing.T, page string) string {
+	t.Helper()
+	_, rest, start := strings.Cut(page, "/* ---------- read state ---------- */")
+	state, _, end := strings.Cut(rest, "/* ---------- api ---------- */")
+	if !start || !end {
+		t.Fatal("panel read state section not found")
+	}
+	return panelFunction(t, page, "utcTime") + "\n" + state
+}
+
 // panelScript runs script with node after the panel's esc and ACTIVE and the
 // named top-level functions, passes input as JSON in process.argv[1], and
 // decodes what the script writes into out.
@@ -352,7 +366,7 @@ func panelScript(t *testing.T, functions []string, script string, input, out any
 	}
 	page := string(raw)
 	node := lookNode(t, "the panel functions are not run")
-	source := []string{}
+	source := []string{panelReadState(t, page)}
 	for _, decl := range []string{`(?m)^const esc = .*$`, `(?m)^const ACTIVE = .*$`} {
 		line := regexp.MustCompile(decl).FindString(page)
 		if line == "" {
@@ -361,15 +375,18 @@ func panelScript(t *testing.T, functions []string, script string, input, out any
 		source = append(source, line)
 	}
 	for _, name := range functions {
+		if name == "utcTime" {
+			continue // already included with the read state
+		}
 		source = append(source, panelFunction(t, page, name))
 	}
 	arg, err := json.Marshal(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := exec.Command(node, "-e", strings.Join(source, "\n")+"\n"+script, string(arg)).Output()
+	result, err := exec.Command(node, "-e", strings.Join(source, "\n")+"\n"+script, string(arg)).CombinedOutput()
 	if err != nil {
-		t.Fatalf("node: %v", err)
+		t.Fatalf("node: %v\n%s", err, result)
 	}
 	if err := json.Unmarshal(result, out); err != nil {
 		t.Fatalf("%v: %s", err, result)
@@ -824,7 +841,7 @@ async function api(){
 }
 (async () => {
   const Loads = [];
-  for(const a of [{body: answers[0]}, {status: 404, text: "404 page not found"}, {status: 503, text: "notification drops <unavailable>"}, {body: answers[2]}]){
+  for(const a of [{body: answers[0]}, {status: 404, text: "404 page not found"}, {status: 403, text: "private"}, {status: 503, text: "notification drops <unavailable>"}, {body: answers[2]}]){
     answer = a;
     await loadNotificationDrops();
     Loads.push({Display: $("notificationDrops").style.display, HTML: $("notificationDrops").innerHTML});
@@ -846,7 +863,8 @@ async function api(){
 	want := []block{
 		{"block", approvals},
 		{"none", ""},
-		{"block", "<div>lost notifications unknown: notification drops &lt;unavailable&gt;</div>"},
+		{"block", "<div>lost notifications unknown: Access denied</div>"},
+		{"block", "<div>lost notifications unknown: Read failed</div>"},
 		{"none", ""},
 	}
 	if !reflect.DeepEqual(got.Loads, want) {
@@ -857,8 +875,8 @@ async function api(){
 // When the agents see no GPUs that the nodes show, the overview says so in
 // the words the controller sends, escaped, which are those of kubeneuronctl
 // status, and so it says the nodes with GPUs outside the agent selector. It
-// reads them at most once a minute. Without the text, and when the
-// controller cannot say, it shows nothing.
+// reads them at most once a minute. An absent endpoint gives no notice,
+// and other failures say what happened without showing the response.
 func TestPanelOverviewSaysTheAgentsSeeNoGPUs(t *testing.T) {
 	raw, err := os.ReadFile("dist/index.html")
 	if err != nil {
@@ -891,7 +909,8 @@ async function api(path){
   await load();
   answer = {body: {gpuCount: "8"}};
   await load();
-  for(const a of [{body: {gpuCount: "8"}}, {body: {diagnostic: "RuntimeDidNotExposeGPUs"}}, {status: 503, text: "inventory unavailable"},
+  for(const a of [{body: {gpuCount: "8"}}, {body: {diagnostic: "RuntimeDidNotExposeGPUs"}}, {status: 404, text: "missing"},
+    {status: 403, text: "private"}, {status: 503, text: "inventory unavailable"},
     {body: {gpuCount: "8", unselectedNodes: "2", unselectedText: unselected}},
     {body: {diagnostic: "RuntimeDidNotExposeGPUs", diagnosticText: said, unselectedNodes: "2", unselectedText: unselected}}]){
     answer = a;
@@ -906,8 +925,10 @@ async function api(path){
 	}, &got)
 	text := "<div>GPU inventory: Kubernetes advertises NVIDIA GPUs on 1 node, but the agents see none. &lt;x&gt;</div>"
 	unselected := "<div>2 nodes with GPUs are outside spec.agent.nodeSelector: no agent runs on them and KubeNeuron does not watch them &lt;y&gt;</div>"
-	want := []block{{"block", text}, {"block", text}, {"none", ""}, {"none", ""}, {"none", ""}, {"block", unselected}, {"block", text + unselected}}
-	if !reflect.DeepEqual(got.Loads, want) || got.Calls != 6 {
+	want := []block{{"block", text}, {"block", text}, {"none", ""}, {"none", ""}, {"none", ""},
+		{"block", "<div>GPU inventory: Access denied</div>"}, {"block", "<div>GPU inventory: Read failed</div>"},
+		{"block", unselected}, {"block", text + unselected}}
+	if !reflect.DeepEqual(got.Loads, want) || got.Calls != 8 {
 		t.Fatalf("blocks after %d reads:\n%q\nwant:\n%q", got.Calls, got.Loads, want)
 	}
 }
@@ -1060,7 +1081,7 @@ async function api(path){
 }
 (async () => {
   const loads = [];
-  for(const a of [{body: holds}, {body: {holds: []}}, {status: 404, text: "404 page not found"}, {status: 503, text: "provider holds <unavailable>"}, {body: {}}]){
+  for(const a of [{body: holds}, {body: {holds: []}}, {status: 404, text: "404 page not found"}, {status: 403, text: "private"}, {status: 503, text: "provider holds <unavailable>"}, {body: {}}]){
     answer = a;
     await loadProviderHolds();
     loads.push({Display: $("providerHolds").style.display, HTML: $("providerHolds").innerHTML});
@@ -1072,7 +1093,8 @@ async function api(path){
 		{"block", "<div>1 incident waits: the cloud provider cannot confirm the node&#39;s &lt;group&gt;.</div><div>2 incidents wait: the node pool is being updated.</div>"},
 		{"none", ""},
 		{"none", ""},
-		{"block", "<div>incidents waiting for the cloud provider unknown: provider holds &lt;unavailable&gt;</div>"},
+		{"block", "<div>incidents waiting for the cloud provider unknown: Access denied</div>"},
+		{"block", "<div>incidents waiting for the cloud provider unknown: Read failed</div>"},
 		{"none", ""},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -1451,6 +1473,8 @@ func panelLine(t *testing.T, decl string) string {
 }
 
 type readinessLoad struct {
+	Status   string   `json:"status"`
+	Warning  string   `json:"warning"`
 	Requests []string `json:"requests"`
 	Nodes    int      `json:"nodes"`
 	Ceiling  string   `json:"ceiling"`
@@ -1470,7 +1494,7 @@ const [nodes, fail] = JSON.parse(process.argv[1]);
 const elements = {readyState: {value: ""}, readyVendor: {value: ""}, readyTenant: {value: ""}, readyCluster: {value: ""}, readyStale: {checked: false}};
 const $ = id => elements[id] || (elements[id] = {});
 const statCard = (n, label) => label + "=" + n + ";";
-const cache = {readiness: [{node: "before", decision: {state: "Blocked"}}]};
+const cache = {readiness: []};
 const requests = [], toasts = [];
 const toast = text => toasts.push(text);
 async function api(path){
@@ -1484,7 +1508,9 @@ async function api(path){
   return from + limit < nodes ? {items, next_cursor: String(from + limit)} : {items};
 }
 function done(){
-  process.stdout.write(JSON.stringify({requests, nodes: cache.readiness.length, ceiling: elements.readinessCeiling ? elements.readinessCeiling.innerHTML : "",
+  process.stdout.write(JSON.stringify({requests, nodes: cache.readiness.length,
+    status: elements.readinessStatus.textContent, warning: elements.readinessWarning.textContent,
+    ceiling: elements.readinessCeiling ? elements.readinessCeiling.innerHTML : "",
     stats: elements.readinessStats ? elements.readinessStats.innerHTML : "", toasts}));
 }
 `+script, []any{nodes, fail}, &out)
@@ -1513,11 +1539,19 @@ func TestPanelReadinessSaysWhenItStopsAtTheCeiling(t *testing.T) {
 	}
 }
 
-// A page that fails leaves the table as it was, and says so.
+// A partial read cannot fill the table. On refresh, the last complete
+// read stays visible with a warning. Neither case shows the API error.
 func TestPanelReadinessKeepsTheTableWhenAPageFails(t *testing.T) {
 	got := loadReadinessWith(t, 1234, 2, `loadReadiness().then(done);`)
-	if got.Nodes != 1 || len(got.Toasts) != 1 || got.Toasts[0] != "readiness: page 2 did not come" {
-		t.Fatalf("%+v", got)
+	if got.Nodes != 0 || got.Status != "Read failed" || len(got.Toasts) != 0 || strings.Contains(got.Warning, "page 2") {
+		t.Fatalf("first read: %+v", got)
+	}
+	// The first read needs three pages. Fail the second page of the refresh.
+	got = loadReadinessWith(t, 1234, 5, `loadReadiness().then(() => loadReadiness()).then(done);`)
+	if len(got.Requests) != 5 || got.Nodes != 1234 || got.Stats != "eligible=0;observed only=0;blocked=0;unknown=1234;" ||
+		got.Status != "Stale" || !strings.HasPrefix(got.Warning, "Refresh failed. Last read at ") ||
+		strings.Contains(got.Warning, "page 5") || len(got.Toasts) != 0 {
+		t.Fatalf("refresh: %+v", got)
 	}
 }
 
@@ -2167,11 +2201,14 @@ func TestPanelRemembersVoteBeforeRefresh(t *testing.T) {
 const openIncident = "fixture", actor = () => "tester", toast = () => {};
 const cache = {incidents:[]}, decidedRounds = new Map(), pendingRows = new Map();
 const impactSeen = {"fixture#2": {digest:"read",shown:true}};
-const actions = {querySelector:() => ({dataset:{round:"2"}})}, $ = () => actions;
+const actions = {querySelector:() => ({dataset:{round:"2"}})};
+const els = {dActions: actions}, $ = id => els[id] ??= {style:{}};
+const location = {hash:"#/incidents"};
+const statCard = () => "", renderOverview = () => {}, renderFleet = () => {};
 let impactNotice = null, result, table, finish;
 function renderIncidents(){
   const row = cache.incidents[0];
-  table = rowActions(row, false, !rowPending(row));
+  table = row ? rowActions(row, false, !rowPending(row)) : "";
 }
 function refresh(){
   if(!result.refreshes++){
@@ -2260,12 +2297,15 @@ func TestPanelPendingAcrossListRefreshes(t *testing.T) {
 const pendingRows = new Map(), decidedRounds = new Map();
 let cache = {incidents:[]}, openIncident = null, next, help;
 const FILTERS = [["all","All",()=>true]], filter = "all", location = {hash:"#/incidents"};
-const renderOverview = () => {}, renderFleet = () => {}, playbookCell = () => "";
-const els = {}, $ = id => els[id] ??= {style:{},classList:{toggle:(_, hide) => help = !hide}};
+const renderOverview = () => {}, renderFleet = () => {}, playbookCell = () => "", statCard = () => "";
+const els = {}, $ = id => els[id] ??= {style:{},classList:{
+  toggle(_, hide){ if(id === "incHelp") help = !hide; },
+  add(){ if(id === "incHelp") help = false; }
+}};
 const calls = [];
 const api = path => {
   if(path.endsWith("/incidents")) return next ? [{...next}] : [];
-  if(path.endsWith("/pause")) return {};
+  if(path.endsWith("/pause")) return {paused:false};
   if(path.endsWith("/nodes")) return [];
   return new Promise((resolve,reject) => calls.push({resolve,reject}));
 };
