@@ -921,6 +921,19 @@ var (
 	ErrCheckpointConflict = errors.New("checkpoint: workload changed during request")
 )
 
+// CheckpointInForce is the request in force on a workload after
+// WorkloadCheckpointer.RequestCheckpoint.
+type CheckpointInForce struct {
+	checkpoint.Request
+	// AnswerRemoved is true when the write that made a new request also
+	// removed the workload's answer to an earlier request of the same
+	// incident: the state value checkpoint.StateCompleteFor renders for it,
+	// and no other. Both are one write, so the new request never stands next
+	// to an answer given before it. It is false for a request that was already
+	// on the object.
+	AnswerRemoved bool
+}
+
 // WorkloadCheckpointer is implemented by platforms that can ask a workload to
 // checkpoint before a disruption and observe its answer. It is OPTIONAL: a
 // platform without it simply gets no coordination, counted as skipped. Bare
@@ -931,8 +944,9 @@ var (
 // code to what RBAC cannot express: the exact namespace allowlist of the
 // policy and the exact node the workload was listed on. A request writes only
 // the operator-owned keys of checkpoint.Request.Annotations; it never touches
-// the workload-owned opt-in, max-wait or state keys, nor anything outside the
-// annotation prefix.
+// the workload-owned opt-in or max-wait keys, never writes the state key, nor
+// touches anything outside the annotation prefix. The one value it may remove
+// from the state key is described at CheckpointInForce.AnswerRemoved.
 type WorkloadCheckpointer interface {
 	// RequestCheckpoint stamps req on w, which the caller listed on node with
 	// NodeWorkloads. policy supplies the namespace allowlist; req.RequestedAt is
@@ -943,7 +957,8 @@ type WorkloadCheckpointer interface {
 	// deadline to the earlier of the two (checkpoint.ResolveDeadline), so a
 	// controller restart resumes its window rather than granting a new one;
 	// when that resolution leaves the object already correct nothing is
-	// written.
+	// written. Such a request is the one already made, and an answer to it
+	// stays. Any other request that is written is a new one.
 	//
 	// On error nothing has been written. The error wraps one of
 	// ErrCheckpointScope, ErrCheckpointWorkloadGone,
@@ -958,7 +973,7 @@ type WorkloadCheckpointer interface {
 	// carries none of those values; the caller must treat the returned
 	// request as tenant-controlled data and never log or audit it. On every
 	// other error the returned request is the zero value.
-	RequestCheckpoint(ctx context.Context, policy checkpoint.Policy, node string, w Workload, req checkpoint.Request) (checkpoint.Request, error)
+	RequestCheckpoint(ctx context.Context, policy checkpoint.Policy, node string, w Workload, req checkpoint.Request) (CheckpointInForce, error)
 
 	// ObserveCheckpoint reads the live workload for checkpoint.Classify. The
 	// observation is pure: a read failure sets Err; a missing object is not

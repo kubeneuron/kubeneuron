@@ -321,7 +321,7 @@ func (p *checkpointPlatform) WithdrawAdvisory(ctx context.Context, _ checkpoint.
 
 func (p *checkpointPlatform) Name() string { return "checkpoint-test" }
 
-func (p *checkpointPlatform) RequestCheckpoint(ctx context.Context, _ checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request) (checkpoint.Request, error) {
+func (p *checkpointPlatform) RequestCheckpoint(ctx context.Context, _ checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request) (platform.CheckpointInForce, error) {
 	p.mu.Lock()
 	if p.requests == nil {
 		p.requests = map[string]int{}
@@ -331,7 +331,7 @@ func (p *checkpointPlatform) RequestCheckpoint(ctx context.Context, _ checkpoint
 	p.mu.Unlock()
 	p.record(ctx, fmt.Sprintf("request %s/%s@%s", w.Namespace, w.Name, node))
 	if p.blocked(ctx, "request") {
-		return checkpoint.Request{}, fmt.Errorf("checkpoint: stamping %s/%s: %w", w.Namespace, w.Name, ctx.Err())
+		return platform.CheckpointInForce{}, fmt.Errorf("checkpoint: stamping %s/%s: %w", w.Namespace, w.Name, ctx.Err())
 	}
 	inForce, err := req, error(nil)
 	if p.request != nil {
@@ -340,7 +340,7 @@ func (p *checkpointPlatform) RequestCheckpoint(ctx context.Context, _ checkpoint
 	if err == nil {
 		p.ask(platform.StampedWorkload{Namespace: w.Namespace, Name: w.Name, UID: w.UID, IncidentID: req.IncidentID}, node, inForce.DeadlineAt)
 	}
-	return inForce, err
+	return platform.CheckpointInForce{Request: inForce}, err
 }
 
 func (p *checkpointPlatform) ObserveCheckpoint(ctx context.Context, _ checkpoint.Policy, _ string, w platform.Workload) checkpoint.Observation {

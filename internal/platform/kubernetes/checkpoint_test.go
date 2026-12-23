@@ -144,7 +144,7 @@ func TestRequestCheckpointWritesOnlyOperatorOwnedRequestKeys(t *testing.T) {
 	if *patches != 1 {
 		t.Fatalf("patches = %d, want exactly one", *patches)
 	}
-	if inForce != checkpointRequest("inc-1") {
+	if inForce.Request != checkpointRequest("inc-1") {
 		t.Fatalf("in-force request = %+v, want the request as given", inForce)
 	}
 
@@ -166,6 +166,12 @@ func TestRequestCheckpointWritesOnlyOperatorOwnedRequestKeys(t *testing.T) {
 			t.Fatalf("op %v writes outside annotations", op)
 		}
 		key := strings.ReplaceAll(strings.ReplaceAll(strings.TrimPrefix(path, "/metadata/annotations/"), "~1", "/"), "~0", "~")
+		if key == checkpoint.AnnotationState && op["op"] == "test" {
+			if op["value"] != nil {
+				t.Fatalf("op %v must test that the workload has not answered", op)
+			}
+			continue
+		}
 		if _, owned := checkpointRequestKeys[key]; !owned {
 			t.Fatalf("op %v touches %q, which is not an operator-owned request key", op, key)
 		}
@@ -256,7 +262,7 @@ func TestRequestCheckpointRefusesOutOfScopeWithoutPatching(t *testing.T) {
 			if !errors.Is(err, platform.ErrCheckpointScope) {
 				t.Fatalf("err = %v, want ErrCheckpointScope", err)
 			}
-			if got != (checkpoint.Request{}) {
+			if got != (platform.CheckpointInForce{}) {
 				t.Fatalf("request = %+v, want zero on refusal", got)
 			}
 			if *patches != 0 {
@@ -320,7 +326,7 @@ func TestRequestCheckpointDoesNotOverwriteALiveForeignRequest(t *testing.T) {
 	}
 	// The contract: the parsed live foreign request comes back with the error,
 	// so the caller binds its wait to the incident actually on the object.
-	if inForce != foreign {
+	if inForce.Request != foreign {
 		t.Fatalf("returned request = %+v, want the live foreign request %+v", inForce, foreign)
 	}
 	stamped, _ := checkpoint.ParseRequest(livePod(t, client, "training", "trainer").Annotations)
@@ -359,7 +365,7 @@ func TestRequestCheckpointReturnsTheLiveForeignRequestNotTheListed(t *testing.T)
 	if !errors.Is(err, platform.ErrCheckpointForeignRequest) || *patches != 0 {
 		t.Fatalf("err = %v, patches = %d; want ErrCheckpointForeignRequest and no write", err, *patches)
 	}
-	if inForce != liveForeign {
+	if inForce.Request != liveForeign {
 		t.Fatalf("returned request = %+v, want the LIVE foreign request %+v, not the listed %+v", inForce, liveForeign, listedForeign)
 	}
 	for _, leaked := range []string{"inc-A", "inc-B"} {
@@ -370,7 +376,7 @@ func TestRequestCheckpointReturnsTheLiveForeignRequestNotTheListed(t *testing.T)
 	// Bound to the live request, the retained inc-A acknowledgement answers
 	// nothing; bound to the listed one it would have.
 	obs := p.ObserveCheckpoint(context.Background(), checkpointPolicy(), "n1", listed)
-	if got := checkpoint.Classify(checkpointNow, inForce, listed.Checkpoint(), obs); got != checkpoint.OutcomePending {
+	if got := checkpoint.Classify(checkpointNow, inForce.Request, listed.Checkpoint(), obs); got != checkpoint.OutcomePending {
 		t.Fatalf("Classify bound to the live request = %q, want pending", got)
 	}
 }
@@ -381,7 +387,7 @@ func TestRequestCheckpointReturnsZeroRequestOnOtherErrors(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	p := &Platform{client: client}
 	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))
-	if !errors.Is(err, platform.ErrCheckpointWorkloadGone) || inForce != (checkpoint.Request{}) {
+	if !errors.Is(err, platform.ErrCheckpointWorkloadGone) || inForce != (platform.CheckpointInForce{}) {
 		t.Fatalf("got (%+v, %v), want the zero request with ErrCheckpointWorkloadGone", inForce, err)
 	}
 }
@@ -459,7 +465,7 @@ func TestRequestCheckpointResumesTheSameIncidentWithoutExtending(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if inForce != original {
+	if inForce.Request != original {
 		t.Fatalf("in-force = %+v, want the original window %+v", inForce, original)
 	}
 	if *patches != 0 {
@@ -515,7 +521,7 @@ func TestRequestCheckpointSurfacesAWriteConflict(t *testing.T) {
 			if !errors.Is(err, platform.ErrCheckpointConflict) {
 				t.Fatalf("err = %v, want ErrCheckpointConflict", err)
 			}
-			if got != (checkpoint.Request{}) || attempts != 1 {
+			if got != (platform.CheckpointInForce{}) || attempts != 1 {
 				t.Fatalf("request = %+v, attempts = %d; want zero and a single, unretried write", got, attempts)
 			}
 		})
@@ -609,7 +615,7 @@ func TestRequestCheckpointRefusesAMalformedRequestBeforeReading(t *testing.T) {
 			if !errors.Is(err, errCheckpointRequestInvalid) {
 				t.Fatalf("err = %v, want errCheckpointRequestInvalid", err)
 			}
-			if got != (checkpoint.Request{}) {
+			if got != (platform.CheckpointInForce{}) {
 				t.Fatalf("request = %+v, want zero on refusal", got)
 			}
 			if *gets != 0 || *patches != 0 {
@@ -636,7 +642,7 @@ func TestRequestCheckpointAcceptsAWindowExactlyAtMaxWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if inForce != req || *patches != 1 {
+	if inForce.Request != req || *patches != 1 {
 		t.Fatalf("in-force = %+v, patches = %d; want the request stamped in one write", inForce, *patches)
 	}
 	stamped, ok := checkpoint.ParseRequest(livePod(t, client, "training", "trainer").Annotations)
@@ -664,10 +670,10 @@ func TestRequestCheckpointKeepsAnExpiredSameIncidentDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if inForce != original || *patches != 0 {
+	if inForce.Request != original || *patches != 0 {
 		t.Fatalf("in-force = %+v, patches = %d; want the expired original window kept without a write", inForce, *patches)
 	}
-	if got := checkpoint.Classify(checkpointNow, inForce, listedWorkload(p1).Checkpoint(), p.ObserveCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1))); got != checkpoint.OutcomeExpired {
+	if got := checkpoint.Classify(checkpointNow, inForce.Request, listedWorkload(p1).Checkpoint(), p.ObserveCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1))); got != checkpoint.OutcomeExpired {
 		t.Fatalf("Classify = %q, want expired: the resumed window is already over", got)
 	}
 }
@@ -944,15 +950,15 @@ func TestAcknowledgementIsBoundToTheStampedIncidentAcrossARestart(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if inForce != original || *patches != 0 {
+	if inForce.Request != original || *patches != 0 {
 		t.Fatalf("in-force = %+v, patches = %d; want the original stamp resumed without a write", inForce, *patches)
 	}
 	obs := p.ObserveCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1))
-	if got := checkpoint.Classify(resumed.RequestedAt, inForce, listedWorkload(p1).Checkpoint(), obs); got != checkpoint.OutcomeAcknowledged {
+	if got := checkpoint.Classify(resumed.RequestedAt, inForce.Request, listedWorkload(p1).Checkpoint(), obs); got != checkpoint.OutcomeAcknowledged {
 		t.Fatalf("Classify after restart = %q, want acknowledged: the bound answer survives the restart", got)
 	}
 	if _, present := livePod(t, client, "training", "trainer").Annotations[checkpoint.AnnotationState]; !present {
-		t.Fatal("the workload-owned acknowledgement must never be deleted by the adapter")
+		t.Fatal("the answer to the request in force must never be removed")
 	}
 
 	// inc-1's window ends; inc-2 stamps its own request over the expired one.
@@ -972,7 +978,7 @@ func TestAcknowledgementIsBoundToTheStampedIncidentAcrossARestart(t *testing.T) 
 		t.Fatalf("state = %q; the adapter must leave the workload-owned key exactly as written", live.Annotations[checkpoint.AnnotationState])
 	}
 	obs2 := p.ObserveCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(live))
-	if got := checkpoint.Classify(later.RequestedAt, inForce2, listedWorkload(live).Checkpoint(), obs2); got != checkpoint.OutcomePending {
+	if got := checkpoint.Classify(later.RequestedAt, inForce2.Request, listedWorkload(live).Checkpoint(), obs2); got != checkpoint.OutcomePending {
 		t.Fatalf("Classify for inc-2 = %q, want pending: inc-1's acknowledgement is stale for inc-2", got)
 	}
 }
@@ -994,7 +1000,7 @@ func TestRequestCheckpointStampsASubSecondWindowExactly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if inForce != req || *patches != 1 {
+	if inForce.Request != req || *patches != 1 {
 		t.Fatalf("in-force = %+v, patches = %d; want the request stamped as given in one write", inForce, *patches)
 	}
 	live := livePod(t, client, "training", "trainer")
@@ -1020,10 +1026,10 @@ func TestRequestCheckpointStampsASubSecondWindowExactly(t *testing.T) {
 	}
 	// And the window is judged at the fractional deadline, not a second later.
 	obs := p.ObserveCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(live))
-	if got := checkpoint.Classify(req.DeadlineAt.Add(-time.Millisecond), again, listedWorkload(live).Checkpoint(), obs); got != checkpoint.OutcomePending {
+	if got := checkpoint.Classify(req.DeadlineAt.Add(-time.Millisecond), again.Request, listedWorkload(live).Checkpoint(), obs); got != checkpoint.OutcomePending {
 		t.Fatalf("Classify 1ms before the deadline = %q, want pending", got)
 	}
-	if got := checkpoint.Classify(req.DeadlineAt, again, listedWorkload(live).Checkpoint(), obs); got != checkpoint.OutcomeExpired {
+	if got := checkpoint.Classify(req.DeadlineAt, again.Request, listedWorkload(live).Checkpoint(), obs); got != checkpoint.OutcomeExpired {
 		t.Fatalf("Classify at the deadline = %q, want expired", got)
 	}
 }

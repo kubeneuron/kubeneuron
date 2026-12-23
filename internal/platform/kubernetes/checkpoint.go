@@ -28,7 +28,9 @@ var _ platform.WorkloadCheckpointer = (*Platform)(nil)
 // checkpoint.Request.Annotations happens to render, because this is the in-code
 // half of the `pods: patch` privilege boundary: RBAC grants patch on the whole
 // object, and this list is what confines it to the operator-owned request keys.
-// The workload-owned opt-in, max-wait and state keys are deliberately absent.
+// The workload-owned opt-in and max-wait keys are deliberately absent, and so
+// is the state key: no value is ever written to it. The one value that may be
+// removed from it is described at removeEarlierAnswer.
 var checkpointRequestKeys = map[string]struct{}{
 	checkpoint.AnnotationRequestedAt:  {},
 	checkpoint.AnnotationDeadlineAt:   {},
@@ -67,27 +69,31 @@ func (p *Platform) ownCheckpoint(pod *corev1.Pod, key, incidentID string) bool {
 // it is about to change, so an object that moved between the read and the
 // write is rejected by the apiserver rather than overwritten.
 //
+// A new request asks for a new answer. When the pod still carries the answer
+// to an earlier request of the same incident, that answer reads exactly like
+// the one now asked for, so the write that makes the new request removes it.
+//
 // No clock is consulted here: req.RequestedAt is the caller's now, which is
 // also what decides whether a request from another incident is still live.
-func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request) (checkpoint.Request, error) {
+func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request) (platform.CheckpointInForce, error) {
 	if err := checkpointScope(policy, node, w); err != nil {
-		return checkpoint.Request{}, err
+		return platform.CheckpointInForce{}, err
 	}
 	if err := checkpointRequestValid(policy, w, req); err != nil {
-		return checkpoint.Request{}, err
+		return platform.CheckpointInForce{}, err
 	}
 	pod, err := p.client.CoreV1().Pods(w.Namespace).Get(ctx, w.Name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			return checkpoint.Request{}, fmt.Errorf("%w: %s/%s", platform.ErrCheckpointWorkloadGone, w.Namespace, w.Name)
+			return platform.CheckpointInForce{}, fmt.Errorf("%w: %s/%s", platform.ErrCheckpointWorkloadGone, w.Namespace, w.Name)
 		}
-		return checkpoint.Request{}, fmt.Errorf("checkpoint: reading %s/%s: %w", w.Namespace, w.Name, err)
+		return platform.CheckpointInForce{}, fmt.Errorf("checkpoint: reading %s/%s: %w", w.Namespace, w.Name, err)
 	}
 	if err := confinePod(node, w, pod); err != nil {
-		return checkpoint.Request{}, err
+		return platform.CheckpointInForce{}, err
 	}
 
-	inForce := req
+	inForce, isNew := req, true
 	if existing, ok := checkpoint.ParseRequest(pod.Annotations); ok {
 		if existing.IncidentID != req.IncidentID {
 			if existing.DeadlineAt.After(req.RequestedAt) {
@@ -98,11 +104,12 @@ func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Poli
 				// returned alongside, as the contract says: it is what the
 				// caller binds its wait to, and the listing snapshot it holds
 				// may be older than this read and name another incident.
-				return existing, fmt.Errorf("%w: %s/%s carries a live request from another incident",
+				return platform.CheckpointInForce{Request: existing}, fmt.Errorf("%w: %s/%s carries a live request from another incident",
 					platform.ErrCheckpointForeignRequest, w.Namespace, w.Name)
 			}
 			// An expired stamp of an earlier incident is residue, not a hold.
 		} else {
+			isNew = false
 			inForce.DeadlineAt = checkpoint.ResolveDeadline(req.DeadlineAt, req.IncidentID, &existing)
 			if !existing.RequestedAt.IsZero() {
 				// The original request time is the durable record of when this
@@ -116,28 +123,32 @@ func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Poli
 	p.markCheckpoint(desired, checkpoint.AnnotationInstallation, inForce.IncidentID)
 	for key := range desired {
 		if _, allowed := checkpointRequestKeys[key]; !allowed || !checkpoint.IsOwnedAnnotation(key) {
-			return checkpoint.Request{}, fmt.Errorf("checkpoint: refusing to write annotation %q on %s/%s: not an operator-owned request key", key, w.Namespace, w.Name)
+			return platform.CheckpointInForce{}, fmt.Errorf("checkpoint: refusing to write annotation %q on %s/%s: not an operator-owned request key", key, w.Namespace, w.Name)
 		}
 	}
 	if annotationsMatch(pod.Annotations, desired) {
-		return inForce, nil // already stamped exactly so: write nothing
+		return platform.CheckpointInForce{Request: inForce}, nil // already stamped exactly so: write nothing
 	}
 
-	patch, err := json.Marshal(checkpointRequestPatch(node, w, pod, desired))
+	ops, removed := checkpointRequestPatch(node, w, pod, desired), false
+	if isNew {
+		ops, removed = removeEarlierAnswer(ops, pod, inForce.IncidentID)
+	}
+	patch, err := json.Marshal(ops)
 	if err != nil {
-		return checkpoint.Request{}, err
+		return platform.CheckpointInForce{}, err
 	}
 	if _, err := p.client.CoreV1().Pods(w.Namespace).Patch(ctx, w.Name, k8stypes.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
 		switch {
 		case apierrors.IsNotFound(err):
-			return checkpoint.Request{}, fmt.Errorf("%w: %s/%s", platform.ErrCheckpointWorkloadGone, w.Namespace, w.Name)
+			return platform.CheckpointInForce{}, fmt.Errorf("%w: %s/%s", platform.ErrCheckpointWorkloadGone, w.Namespace, w.Name)
 		// A failed test op comes back 422 (Invalid); a write conflict 409.
 		case apierrors.IsInvalid(err), apierrors.IsConflict(err):
-			return checkpoint.Request{}, fmt.Errorf("%w: %s/%s: %v", platform.ErrCheckpointConflict, w.Namespace, w.Name, err)
+			return platform.CheckpointInForce{}, fmt.Errorf("%w: %s/%s: %v", platform.ErrCheckpointConflict, w.Namespace, w.Name, err)
 		}
-		return checkpoint.Request{}, fmt.Errorf("checkpoint: stamping %s/%s: %w", w.Namespace, w.Name, err)
+		return platform.CheckpointInForce{}, fmt.Errorf("checkpoint: stamping %s/%s: %w", w.Namespace, w.Name, err)
 	}
-	return inForce, nil
+	return platform.CheckpointInForce{Request: inForce, AnswerRemoved: removed}, nil
 }
 
 // ObserveCheckpoint reads the exact pod live and reports what
@@ -298,6 +309,29 @@ func checkpointRequestPatch(node string, w platform.Workload, pod *corev1.Pod, d
 		ops = append(ops, setAnnotationOp(key, desired[key]))
 	}
 	return ops
+}
+
+// removeEarlierAnswer adds to the patch that makes a NEW request of incidentID
+// what that request needs of the workload's state key, and reports whether the
+// patch removes the answer to an earlier request of the same incident. Only
+// the exact value that would acknowledge the new request is removed. Any other
+// value under the key is the workload's own business and stays.
+//
+// The value that was read is tested either way: an answer that arrives between
+// the read and the write was given before the new request existed, so the
+// write is refused and the caller reads and decides again.
+func removeEarlierAnswer(ops []map[string]any, pod *corev1.Pod, incidentID string) ([]map[string]any, bool) {
+	if len(pod.Annotations) == 0 {
+		return ops, false // checkpointRequestPatch tests that there are none
+	}
+	state, present := pod.Annotations[checkpoint.AnnotationState]
+	ops = append(ops, annotationTestOp(checkpoint.AnnotationState, state, present))
+	if !checkpoint.Acknowledges(state, incidentID) {
+		return ops, false
+	}
+	return append(ops, map[string]any{
+		"op": "remove", "path": "/metadata/annotations/" + escapeJSONPointer(checkpoint.AnnotationState),
+	}), true
 }
 
 // annotationsMatch reports whether every desired key already holds its

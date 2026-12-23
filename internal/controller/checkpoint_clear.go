@@ -225,30 +225,30 @@ func (r *checkpointStamps) listed(at time.Time) {
 // The switch is read live, not from the configuration the step is pinned to:
 // once coordination is off, nothing is written. A request that is already on
 // the workload stays in force until its deadline.
-func (c *Controller) stampCheckpoint(ctx context.Context, checkpointer platform.WorkloadCheckpointer, policy checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request) (checkpoint.Request, error) {
+func (c *Controller) stampCheckpoint(ctx context.Context, checkpointer platform.WorkloadCheckpointer, policy checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request) (platform.CheckpointInForce, error) {
 	r := &c.checkpointStamps
 	r.stamping.RLock()
 	defer r.stamping.RUnlock()
 	if err := ctx.Err(); err != nil {
-		return checkpoint.Request{}, err
+		return platform.CheckpointInForce{}, err
 	}
 	s := platform.StampedWorkload{Namespace: w.Namespace, Name: w.Name, UID: w.UID, IncidentID: req.IncidentID}
 	if c.checkpointsOff() {
 		live, _ := checkpoint.ParseRequest(w.Annotations)
 		if !(stampNote{deadline: live.DeadlineAt}).open(c.checkpointNowFunc()()) {
-			return checkpoint.Request{}, errCheckpointSwitchedOff
+			return platform.CheckpointInForce{}, errCheckpointSwitchedOff
 		}
 		if live.IncidentID == req.IncidentID {
-			return live, nil
+			return platform.CheckpointInForce{Request: live}, nil
 		}
 		s.IncidentID = live.IncidentID
 		r.await(ctx, s)
-		return live, platform.ErrCheckpointForeignRequest
+		return platform.CheckpointInForce{Request: live}, platform.ErrCheckpointForeignRequest
 	}
 	r.note(platform.ListedStamp{StampedWorkload: s})
 	inForce, err := checkpointer.RequestCheckpoint(ctx, policy, node, w, req)
 	if err == nil {
-		r.note(platform.ListedStamp{StampedWorkload: s, Request: inForce})
+		r.note(platform.ListedStamp{StampedWorkload: s, Request: inForce.Request})
 	}
 	if errors.Is(err, platform.ErrCheckpointForeignRequest) && inForce.IncidentID != "" {
 		// The step may go on to wait on that request. Its own incident may

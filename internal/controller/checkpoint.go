@@ -201,6 +201,8 @@ type checkpointTracked struct {
 	// a foreign request the value was read off the object and is used for
 	// that comparison only; it is never logged or audited.
 	incidentID string
+	// answerRemoved is platform.CheckpointInForce.AnswerRemoved.
+	answerRemoved bool
 	// foreign is true when the request in force is another incident's. Every
 	// field of such an entry other than workload is derived from annotation
 	// values a tenant could have written, and the audit row for the phase
@@ -452,7 +454,7 @@ func (c *Controller) awaitCheckpoints(ctx, coordCtx context.Context, inc *types.
 	// The wait ends at the LATEST deadline in force, which may already be in the
 	// past when every request resumed an expired window.
 	latest := tracked[0].deadline
-	var names []string
+	var names, answerRemoved []string
 	anyForeign := false
 	for _, tr := range tracked {
 		if tr.deadline.After(latest) {
@@ -460,12 +462,15 @@ func (c *Controller) awaitCheckpoints(ctx, coordCtx context.Context, inc *types.
 		}
 		anyForeign = anyForeign || tr.foreign
 		names = append(names, checkpointWorkloadID(tr.workload))
+		if tr.answerRemoved {
+			answerRemoved = append(answerRemoved, checkpointWorkloadID(tr.workload))
+		}
 	}
 	opening := checkpointRequestedAudit(len(tracked), names, anyForeign, latest, requestedAt, nextAction)
 	if w.resumed {
 		opening = checkpointResumedAudit(len(tracked), names, anyForeign, latest, requestedAt, nextAction)
 	}
-	c.auditCheckpoint(coordCtx, inc, step, opening)
+	c.auditCheckpoint(coordCtx, inc, step, opening+checkpointAnswerRemovedAudit(answerRemoved))
 
 	// Observe until everything settles, the latest bounded deadline passes, or
 	// the coordination budget is spent. The first look happens before any
@@ -574,6 +579,17 @@ func checkpointRequestedAudit(count int, names []string, anyForeign bool, latest
 		count, checkpointJoin(names), latest.UTC().Format(time.RFC3339), checkpointWaitLeft(latest, requestedAt), nextAction)
 }
 
+// checkpointAnswerRemovedAudit is what the opening row adds when a new request
+// removed the answer to an earlier one of this incident. The value that was
+// removed is not repeated.
+func checkpointAnswerRemovedAudit(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; removed the answer to an earlier request of this incident from %d workload(s) %s",
+		len(names), checkpointJoin(names))
+}
+
 // checkpointResumedAudit is checkpointRequestedAudit for a step that found the
 // requests of an earlier attempt after coordination was switched off.
 func checkpointResumedAudit(count int, names []string, anyForeign bool, latest, requestedAt time.Time, nextAction string) string {
@@ -643,7 +659,7 @@ func checkpointSleep(ctx context.Context, d time.Duration) bool {
 // as values compared and waited to, never formatted.
 func (c *Controller) requestCheckpoint(ctx context.Context, checkpointer platform.WorkloadCheckpointer, policy checkpoint.Policy, inc *types.Incident, node string, w platform.Workload, req checkpoint.Request) (*checkpointTracked, checkpoint.Outcome) {
 	var (
-		inForce checkpoint.Request
+		inForce platform.CheckpointInForce
 		err     error
 	)
 	for attempt := 0; attempt < 2; attempt++ {
@@ -667,6 +683,8 @@ func (c *Controller) requestCheckpoint(ctx context.Context, checkpointer platfor
 			incidentID:  inc.ID,
 			requestedAt: checkpoint.RequestStart(inForce.RequestedAt, req.RequestedAt),
 			deadline:    checkpointCapDeadline(inForce.DeadlineAt, req.DeadlineAt),
+
+			answerRemoved: inForce.AnswerRemoved,
 		}, ""
 	case errors.Is(err, errCheckpointSwitchedOff):
 		c.log.Info("checkpoint: coordination was switched off; nothing was asked", "incident", inc.ID, "workload", checkpointWorkloadID(w))
