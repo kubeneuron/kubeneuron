@@ -51,7 +51,8 @@ const (
 	// still counts every failure.
 	errorLogInterval = time.Minute
 	// AuthorizationEnv holds the whole Authorization header for the
-	// Collector, as written in the user's Secret.
+	// Collector, as written in the user's Secret. The operator sets it only
+	// when a credential is configured, so set but blank is an error.
 	AuthorizationEnv = "KUBENEURON_OTLP_AUTHORIZATION"
 	headersEnv       = "OTEL_EXPORTER_OTLP_HEADERS"
 )
@@ -141,12 +142,18 @@ func configured(getenv func(string) string) (bool, error) {
 // authorizationHeaders passes the value of AuthorizationEnv to the exporter as
 // the Authorization header. OTEL_EXPORTER_OTLP_HEADERS cannot carry any value:
 // its format splits at commas and decodes percent escapes.
-func authorizationHeaders(getenv func(string) string) ([]otlpmetrichttp.Option, error) {
+func authorizationHeaders() ([]otlpmetrichttp.Option, error) {
+	value, configured := os.LookupEnv(AuthorizationEnv)
+	if !configured {
+		return nil, nil
+	}
 	// White space around a header value is not part of it, and a Secret made
 	// from a file often ends in a newline.
-	value := strings.TrimSpace(getenv(AuthorizationEnv))
+	value = strings.TrimSpace(value)
 	if value == "" {
-		return nil, nil
+		// Without this, the standard variable would send an empty header and
+		// the Collector would refuse every export.
+		return nil, fmt.Errorf("%s is empty or has only white space", AuthorizationEnv)
 	}
 	if strings.ContainsFunc(value, func(r rune) bool { return r != '\t' && (r < ' ' || r == 0x7f) }) {
 		return nil, fmt.Errorf("%s has a control character, such as a line break", AuthorizationEnv)
@@ -181,7 +188,7 @@ func start(ctx context.Context, o Options) (Shutdown, error) {
 
 	// The exporter reads the remaining OTEL_EXPORTER_OTLP_* variables itself:
 	// endpoint, headers, certificates, insecure, timeout.
-	headers, err := authorizationHeaders(o.Getenv)
+	headers, err := authorizationHeaders()
 	if err != nil {
 		return nil, err
 	}
