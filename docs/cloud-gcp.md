@@ -445,15 +445,16 @@ pool gpu: 3 of 4 nodes — replacement of gke-training-gpu-a-0001 needs the oper
 ```
 
 If someone sets the size back in that time, the plan ends on the zone sizes.
-After an hour the incident needs an operator. A plan that stopped before the delete changed nothing and is
-made again. If the pool changed in a way KubeNeuron cannot set back safely
-(its zones now differ in size, it was put under the autoscaler, its zones
-changed), or the plan has not finished within an hour, also while nothing fails, the plan ends as
-needs-operator. The audit trail explains what to check. If the pool no longer
-exists, check the cluster. If the original machine cannot be identified,
-check the machine and the size of the pool. Restore the planned size if the
-pool is one node short, unless the pool is now autoscaled; then only check its
-size. To set the size back, for example:
+After an hour the incident needs an operator. For a plan that stopped before
+the delete, KubeNeuron sent neither a resize nor a delete to the cloud, and the
+plan is made again. If the pool changed in a way KubeNeuron cannot set back
+safely (its zones now differ in size, it was put under the autoscaler, its
+zones changed), or the plan has not finished within an hour, also while nothing
+fails, the plan ends as needs-operator. The audit trail explains what to check.
+If the pool no longer exists, check the cluster. If the original machine cannot
+be identified, check the machine and the size of the pool. Restore the planned
+size if the pool is one node short, unless the pool is now autoscaled; then
+only check its size. To set the size back, for example:
 
 ```sh
 gcloud container clusters resize <cluster> --node-pool <pool> --num-nodes <count> --location <location> --project <project>

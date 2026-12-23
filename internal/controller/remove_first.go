@@ -640,7 +640,7 @@ func (c *Controller) sweepRemoveFirst(ctx context.Context) {
 			continue
 		}
 		if inc.RemoveFirst.Phase == cloud.RemoveFirstPlanned {
-			if err := c.endRemoveFirst(ctx, inc, types.RemoveFirstNotStarted, "the step that planned it stopped before the delete; nothing was changed"); err != nil {
+			if err := c.endRemoveFirst(ctx, inc, types.RemoveFirstNotStarted, "the step that planned it stopped before the delete; KubeNeuron sent neither a resize nor a delete to the cloud for it"); err != nil {
 				c.log.Error("recording an unstarted remove-first plan failed", "incident", inc.ID, "err", stepLogError(err))
 			}
 			continue

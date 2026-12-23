@@ -130,7 +130,7 @@ func TestGrowNeverSentEndsNotStartedAfterTheDelay(t *testing.T) {
 	r, st, id := growing(t, p, growSettleDelay+time.Second)
 	r.sweepRemoveFirst(t.Context())
 	got := mustIncident(t, st, id)
-	if got.RemoveFirst.Outcome != types.RemoveFirstNotStarted || got.RemoveFirst.Reason != "Pool gpu was not resized and still has 2 nodes. Nothing was changed." {
+	if got.RemoveFirst.Outcome != types.RemoveFirstNotStarted || got.RemoveFirst.Reason != "Pool gpu was not resized: a read showed it with 2 nodes, as before. KubeNeuron did not delete machine machine-old." {
 		t.Fatalf("record = %+v", got.RemoveFirst)
 	}
 	if got.State == types.StateNeedsHuman {
@@ -205,7 +205,7 @@ func TestRefusedGrowClosesOnlyOnAnUnchangedPool(t *testing.T) {
 		if got.Open() != tc.open {
 			t.Fatalf("%q: record = %+v", tc.obs, got)
 		}
-		if !tc.open && got.Reason != "The cloud provider refused to resize pool gpu to replace machine machine-old. Nothing was changed." {
+		if !tc.open && got.Reason != "The cloud provider refused to resize pool gpu to replace machine machine-old. KubeNeuron did not delete the machine, and a read of the pool showed its size as before. KubeNeuron did not uncordon node n1 at this point." {
 			t.Fatal(got.Reason)
 		}
 	}
@@ -315,7 +315,7 @@ func TestAcceptedGrowThatRanOutOfCapacity(t *testing.T) {
 		want  string
 	}{
 		{"unchanged", removefirst.GrowObservation{State: removefirst.GrowNotApplied, Size: 2}, false,
-			"The resize of pool gpu to replace machine machine-old failed in the cloud (no capacity or quota for this machine type). The cloud could not add a machine of this type; its answer does not tell capacity from quota. Check the account's quota for this machine type first, then the provider's status for the zone. Nothing was changed."},
+			"The resize of pool gpu to replace machine machine-old failed in the cloud (no capacity or quota for this machine type). The cloud could not add a machine of this type; its answer does not tell capacity from quota. Check the account's quota for this machine type first, then the provider's status for the zone. KubeNeuron did not delete the machine, and a read of the pool showed its size as before. KubeNeuron did not uncordon node n1 at this point."},
 		{"left failed", removefirst.GrowObservation{State: removefirst.GrowChanged, Detail: "its last update failed"}, true,
 			"The resize of pool gpu to replace machine machine-old failed in the cloud (no capacity or quota for this machine type). The cloud could not add a machine of this type; its answer does not tell capacity from quota. Check the account's quota for this machine type first, then the provider's status for the zone. Machine machine-old was not removed. Check its current size. Check the machine"},
 		{"left grown", removefirst.GrowObservation{State: removefirst.GrowChanged, Size: 3, Detail: "it has 3 nodes"}, true,

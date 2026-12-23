@@ -152,7 +152,7 @@ func saveGrowth(next *types.RemoveFirstRecord, g removefirst.Grow) {
 }
 
 // settleRefusedGrow closes a grow the cloud refused outright, once a read
-// shows the pool as it was: nothing changed, and the pool is free at once.
+// shows the pool's size as it was: the pool is free at once.
 // Any other read leaves the record to the sweep.
 func (c *Controller) settleRefusedGrow(ctx context.Context, inc *types.Incident) error {
 	g, err := growOf(inc.RemoveFirst)
@@ -168,7 +168,7 @@ func (c *Controller) settleRefusedGrow(ctx context.Context, inc *types.Incident)
 		return nil
 	}
 	return c.endRemoveFirst(ctx, inc, types.RemoveFirstNotStarted,
-		fmt.Sprintf("The cloud provider refused to resize pool %s to replace machine %s. Nothing was changed.", g.Pool, g.Machine))
+		fmt.Sprintf("The cloud provider refused to resize pool %s to replace machine %s. KubeNeuron did not delete the machine, and a read of the pool showed its size as before. KubeNeuron did not uncordon node %s at this point.", g.Pool, g.Machine, inc.Target.Node))
 }
 
 // capacityFailureReason keeps provider details in the controller log.
@@ -194,7 +194,7 @@ func (c *Controller) settleCapacityGrow(ctx context.Context, inc *types.Incident
 	reason := capacityreason.FromError(failure)
 	if obs, err := c.observeGrow(ctx, g); err == nil && obs.State == removefirst.GrowNotApplied {
 		return c.endRemoveFirst(ctx, inc, types.RemoveFirstNotStarted,
-			fmt.Sprintf("The resize of pool %s to replace machine %s failed in the cloud (%s). %s Nothing was changed.", g.Pool, g.Machine, reason, reason.Guidance()))
+			fmt.Sprintf("The resize of pool %s to replace machine %s failed in the cloud (%s). %s KubeNeuron did not delete the machine, and a read of the pool showed its size as before. KubeNeuron did not uncordon node %s at this point.", g.Pool, g.Machine, reason, reason.Guidance(), inc.Target.Node))
 	}
 	next := inc.RemoveFirst.Clone()
 	next.State[stateGrowFailed] = "capacity"
@@ -232,7 +232,7 @@ func (c *Controller) sweepGrow(ctx context.Context, inc *types.Incident) error {
 			return nil
 		}
 		return c.endRemoveFirst(ctx, inc, types.RemoveFirstNotStarted,
-			fmt.Sprintf("Pool %s was not resized and still has %d nodes. Nothing was changed.", g.Pool, g.Before))
+			fmt.Sprintf("Pool %s was not resized: a read showed it with %d nodes, as before. KubeNeuron did not delete machine %s.", g.Pool, g.Before, g.Machine))
 	case err == nil && obs.State == removefirst.GrowChanged && rec.State[stateGrowFailed] != "":
 		cause := capacityreason.Known(rec.CapacityReason)
 		reason := fmt.Sprintf("The resize of pool %s to replace machine %s failed in the cloud (%s). %s Machine %s was not removed.", g.Pool, g.Machine, cause, cause.Guidance(), g.Machine)

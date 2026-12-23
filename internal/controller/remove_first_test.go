@@ -359,7 +359,7 @@ func TestRemoveFirstRestartInEveryPhase(t *testing.T) {
 			if deletes != 1 || resizes != want || p.size != p.before {
 				t.Fatalf("deletes=%d resizes=%d size=%d%s", deletes, resizes, p.size, dump(trail(t, st, id)))
 			}
-			if tc.phase == cloud.RemoveFirstPlanned && !auditHas(trail(t, st, id), "remove-first-not-started", "nothing was changed") {
+			if tc.phase == cloud.RemoveFirstPlanned && !auditHas(trail(t, st, id), "remove-first-not-started", "stopped before the delete; KubeNeuron sent neither a resize nor a delete to the cloud for it") {
 				t.Fatalf("the unstarted plan was not ended%s", dump(trail(t, st, id)))
 			}
 		})
