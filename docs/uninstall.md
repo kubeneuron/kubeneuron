@@ -231,6 +231,8 @@ After `install.sh --uninstall` without `--delete-data`, and after you removed th
 
 Read from the code. The claims, the namespace, the CRDs, the APIService and the Lease were left this way on kind clusters without a GPU, in one run with the operator installed by `install.sh` and one with the Helm chart, both from a local build.
 
+Outside the cluster, a browser that was still signed in to the panel when the uninstall happened keeps its session cookie, `__Host-kn_session` over HTTPS or `kn_session` over plain HTTP, until the cookie expires or you clear the site data; an uninstall cannot remove it. After a sign-in with a password the cookie is set for 12 hours. A panel reinstalled at the same address does not accept the cookie and shows the sign-in form. Seen in one run with Chrome on a kind cluster.
+
 ### After a reinstall that keeps the data
 
 A reinstall with the same name, namespace and storage settings uses the kept store again. The installer then prints `this installation uses the SQLite PVC <pvc> that an earlier uninstall retained`. Check with `kubeneuronctl status` and `kubeneuronctl incidents` that the incidents and health-check records are back. Three things need a step from you.

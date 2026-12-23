@@ -950,9 +950,13 @@ During and after the upgrade:
   while no incident runs a step through an agent: `kubeneuronctl incidents`
   shows the state of each incident. Read from the code.
 - Panel sessions are kept in the controller's memory, as in v1.0.0-rc.2: after
-  the controller restarts, sign in again. A browser tab that still holds a
-  token from the v1.0.0-rc.2 panel exchanges it once and erases it. Read from
-  the code.
+  the controller restarts, sign in again. A browser tab can still hold a
+  token from the panel of v1.0.0-rc.1 or v1.0.0-rc.2, in its session storage
+  under `kn-token`. When the page of this release loads in that tab, it
+  erases the token; if it finds no session, it uses the token once to open
+  one. A tab that stays open on the old page keeps the token: after the
+  upgrade, reload or close every tab that had the panel open. Read from the
+  code.
 - Incidents behave differently in two cases, see the
   [changelog](https://github.com/kubeneuron/kubeneuron/blob/main/CHANGELOG.md).
   A playbook with a GPU reset on a node whose runtime profile does not allow
