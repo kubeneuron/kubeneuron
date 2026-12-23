@@ -230,6 +230,10 @@ func TestCheckpointRightGoesOnceTheControllerReports(t *testing.T) {
 // A controller that is down reports nothing. The right goes at the limit all
 // the same, and the condition says what may be left and how to remove it.
 func TestCheckpointRightGoesAtTheLimitWithoutAReport(t *testing.T) {
+	// The longest wait a workload can have been given, and time to report.
+	if checkpointCleanupLimit != 40*time.Minute {
+		t.Errorf("the right outlives the switch by up to %v, want 40m", checkpointCleanupLimit)
+	}
 	rig := newCleanupRig(t)
 	rig.switchTo(false)
 	rig.reconcile()

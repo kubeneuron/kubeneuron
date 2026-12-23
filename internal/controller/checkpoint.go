@@ -250,9 +250,9 @@ type checkpointSummary struct {
 // workloads as the step resolved them before this phase; drain lists the node
 // itself.
 //
-// A disabled policy returns before touching the platform, the store, or a
-// metric, so an installation that never asked for the feature runs exactly the
-// code it ran before.
+// A disabled policy asks nobody. It only waits for what was asked before the
+// switch-off (resumeCheckpoint), and an installation that never asked for the
+// feature has nothing of that kind.
 //
 // Everything after the budget is known runs under a coordination context that
 // expires when the budget does: the listing, every request, every audit row
@@ -267,13 +267,14 @@ type checkpointSummary struct {
 // either, and the one row that says so is attempted under an already
 // cancelled child of the step's ctx for the same reason. The audit trail of
 // the pre-phase is best effort in exactly those cases; the reserve is not.
-func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incident, step *playbook.Step, op string, evictSet []platform.Workload) checkpointSummary {
-	summary := checkpointSummary{counts: map[checkpoint.Outcome]int{}}
+func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incident, step *playbook.Step, op string, evictSet []platform.Workload) *checkpointSummary {
+	summary := &checkpointSummary{counts: map[checkpoint.Outcome]int{}}
 	if !checkpointOpCoordinates(op) {
 		return summary
 	}
 	policy := c.runtimeConfig(ctx).Checkpoint
 	if !policy.Enabled {
+		c.resumeCheckpoint(ctx, inc, step, op, evictSet, summary)
 		return summary
 	}
 	// An automatic policy states how long it waits for a checkpoint before it
@@ -281,7 +282,7 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 	if pol, ok := c.automaticPolicyFor(ctx, inc); ok {
 		policy = capCheckpointWait(policy, pol.Automatic.CheckpointWait)
 	}
-	skip := func(ctx context.Context, why string) checkpointSummary {
+	skip := func(ctx context.Context, why string) *checkpointSummary {
 		summary.counts[checkpoint.OutcomeSkipped]++
 		metrics.CheckpointRequests.WithLabelValues(string(checkpoint.OutcomeSkipped)).Inc()
 		c.auditCheckpoint(ctx, inc, step, "checkpoint: skipped ("+why+")")
@@ -419,8 +420,33 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 		tr.peer = true
 		tracked = append(tracked, tr)
 	}
+	c.awaitCheckpoints(ctx, coordCtx, inc, step, checkpointWait{
+		checkpointer: checkpointer, policy: policy, tracked: tracked,
+		requestedAt: requestedAt, budgetEnd: budgetEnd, nextAction: nextAction,
+	}, summary)
+	return summary
+}
+
+// checkpointWait is what the shared wait of the pre-phase is given.
+type checkpointWait struct {
+	checkpointer platform.WorkloadCheckpointer
+	policy       checkpoint.Policy
+	tracked      []*checkpointTracked
+	// requestedAt and budgetEnd are the ends of the coordination window.
+	requestedAt, budgetEnd time.Time
+	nextAction             string
+	// resumed is true when coordination was switched off since the requests
+	// were made.
+	resumed bool
+}
+
+// awaitCheckpoints waits until every tracked request has settled, the latest
+// deadline passed or the window closed, and records the outcomes in summary.
+// ctx is the step's own context and coordCtx that of the window.
+func (c *Controller) awaitCheckpoints(ctx, coordCtx context.Context, inc *types.Incident, step *playbook.Step, w checkpointWait, summary *checkpointSummary) {
+	tracked, requestedAt, nextAction := w.tracked, w.requestedAt, w.nextAction
 	if len(tracked) == 0 {
-		return summary
+		return
 	}
 
 	// The wait ends at the LATEST deadline in force, which may already be in the
@@ -435,7 +461,11 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 		anyForeign = anyForeign || tr.foreign
 		names = append(names, checkpointWorkloadID(tr.workload))
 	}
-	c.auditCheckpoint(coordCtx, inc, step, checkpointRequestedAudit(len(tracked), names, anyForeign, latest, requestedAt, nextAction))
+	opening := checkpointRequestedAudit(len(tracked), names, anyForeign, latest, requestedAt, nextAction)
+	if w.resumed {
+		opening = checkpointResumedAudit(len(tracked), names, anyForeign, latest, requestedAt, nextAction)
+	}
+	c.auditCheckpoint(coordCtx, inc, step, opening)
 
 	// Observe until everything settles, the latest bounded deadline passes, or
 	// the coordination budget is spent. The first look happens before any
@@ -447,6 +477,7 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 	// that has ended is never used for another read: the answer would only
 	// be its own error, and each such read would be one more call after the
 	// budget was spent.
+	now := c.checkpointNowFunc()
 	poll := c.checkpointPollInterval()
 	for coordCtx.Err() == nil {
 		pending := 0
@@ -455,7 +486,7 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 			if tr.done || coordCtx.Err() != nil {
 				continue
 			}
-			obs := checkpointer.ObserveCheckpoint(coordCtx, policy, tr.node, tr.workload)
+			obs := w.checkpointer.ObserveCheckpoint(coordCtx, w.policy, tr.node, tr.workload)
 			outcome := checkpoint.Classify(at, tr.inForce(), tr.workload.Checkpoint(), obs)
 			switch {
 			case outcome.Settled():
@@ -478,7 +509,7 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 		// counts as a deferral. A sleep that would be zero or negative — the
 		// logical window already reached on the coordinator's clock — is no
 		// wait at all: nothing pauses, nothing is deferred, the loop ends.
-		d := checkpointSleepFor(at, latest, budgetEnd, poll)
+		d := checkpointSleepFor(at, latest, w.budgetEnd, poll)
 		if d <= 0 {
 			break
 		}
@@ -524,7 +555,6 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 	// is logged; the outcomes above are already counted.
 	c.auditCheckpoint(coordCtx, inc, step, fmt.Sprintf("checkpoint: complete after %v: %s; proceeding with %s",
 		settledAt.Sub(requestedAt).Round(time.Millisecond), checkpointJoin(lines), nextAction))
-	return summary
 }
 
 // checkpointRequestedAudit renders the row that opens the wait. When every
@@ -541,6 +571,18 @@ func checkpointRequestedAudit(count int, names []string, anyForeign bool, latest
 			count, checkpointJoin(names), nextAction)
 	}
 	return fmt.Sprintf("checkpoint: requested %d workload(s) %s; deadline %s (wait %v) before %s",
+		count, checkpointJoin(names), latest.UTC().Format(time.RFC3339), latest.Sub(requestedAt).Round(time.Millisecond), nextAction)
+}
+
+// checkpointResumedAudit is checkpointRequestedAudit for a step that found the
+// requests of an earlier attempt after coordination was switched off.
+func checkpointResumedAudit(count int, names []string, anyForeign bool, latest, requestedAt time.Time, nextAction string) string {
+	const off = "checkpoint: coordination is switched off and nothing new was asked; "
+	if anyForeign {
+		return off + fmt.Sprintf("honoring an already-live request on %d workload(s) %s before %s",
+			count, checkpointJoin(names), nextAction)
+	}
+	return off + fmt.Sprintf("an earlier request stands on %d workload(s) %s; deadline %s (wait %v) before %s",
 		count, checkpointJoin(names), latest.UTC().Format(time.RFC3339), latest.Sub(requestedAt).Round(time.Millisecond), nextAction)
 }
 

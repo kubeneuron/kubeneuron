@@ -912,7 +912,8 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 	// runs inside this step's own goroutine and budget, returns no error, and
 	// changes nothing about the disruption that follows: a workload that opted
 	// in is told and given a bounded deadline, then drained or evicted exactly
-	// as before. On a disabled policy (the default) it is a single boolean.
+	// as before. With the policy disabled (the default) nobody is asked, and
+	// only a request from before the switch-off is still waited for.
 	if c.successorStep(ctx, inc, step) {
 		if err := c.awaitSuccessor(ctx, inc, step.Name); err != nil {
 			return nil, stepNotStarted{err}

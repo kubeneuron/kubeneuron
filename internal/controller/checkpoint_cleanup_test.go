@@ -78,10 +78,10 @@ func assertReported(t *testing.T, kube *fake.Clientset, want string) {
 	}
 }
 
-// Nobody follows up a request once coordination is off, so the last pass
-// removes those of open incidents too, and those another step waits on. What
-// is not this installation's stays and does not keep the report back. This
-// process knows none of them, as after a restart.
+// A request that gives its workload no time any more goes once coordination is
+// off, that of an open incident too. What is not this installation's stays and
+// does not keep the report back. This process knows none of them, as after a
+// restart.
 func TestSwitchOffRemovesEveryCheckpointRequest(t *testing.T) {
 	plat := &checkpointPlatform{}
 	c, _, kube := cleanupFixture(t, plat, firstSwitchOff)
@@ -97,12 +97,10 @@ func TestSwitchOffRemovesEveryCheckpointRequest(t *testing.T) {
 		}
 	}
 	setIncidentState(t, c, fixtureIncidentID, types.StateExecuting)
-	plat.stamp(stampOf("awaited", fixtureIncidentID))
 	plat.stamp(stampOf("closed", "inc-closed"))
 	plat.stamp(stampOf("foreign", "inc-other-installation"))
 	plat.stamp(stampOf("open", fixtureIncidentID))
 	plat.stamp(stampOf("simulated", "inc-sim"))
-	c.checkpointStamps.await(t.Context(), stampOf("awaited", fixtureIncidentID))
 
 	c.finishCheckpointCoordination(t.Context())
 	assertStamps(t, plat, stampOf("foreign", "inc-other-installation"), stampOf("simulated", "inc-sim"))

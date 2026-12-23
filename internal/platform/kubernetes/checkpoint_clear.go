@@ -39,12 +39,13 @@ func (p *Platform) ListCheckpointStamps(ctx context.Context) ([]platform.ListedS
 			s := platform.StampedWorkload{Namespace: pod.Namespace, Name: pod.Name, UID: string(pod.UID)}
 			if s.IncidentID = stampedIncident(pod); s.IncidentID != "" {
 				own := p.ownCheckpoint(pod, checkpoint.AnnotationInstallation, s.IncidentID)
-				stamped = append(stamped, platform.ListedStamp{StampedWorkload: s, Own: own})
+				req, _ := checkpoint.ParseRequest(pod.Annotations)
+				stamped = append(stamped, platform.ListedStamp{StampedWorkload: s, Own: own, Node: pod.Spec.NodeName, Request: req})
 			}
 			if adv, ok := standingAdvisory(pod); ok {
 				s.IncidentID, s.Round = adv.IncidentID, adv.Round
 				own := p.ownCheckpoint(pod, checkpoint.AnnotationAdvisoryInstallation, s.IncidentID)
-				stamped = append(stamped, platform.ListedStamp{StampedWorkload: s, Own: own})
+				stamped = append(stamped, platform.ListedStamp{StampedWorkload: s, Own: own, Node: pod.Spec.NodeName})
 			}
 		}
 		if opts.Continue = list.Continue; opts.Continue == "" {

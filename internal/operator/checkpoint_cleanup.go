@@ -23,9 +23,11 @@ import (
 
 // When spec.safety.checkpointCoordination is switched off, requests and
 // standing notices of open incidents can still be on Pods, and only the right
-// that the switch takes away can remove the ones and withdraw the others. So
-// the binding to the checkpoint role stays until the controller reports that
-// it did, or until a time limit.
+// that the switch takes away can remove the ones and withdraw the others. A
+// request stays until its deadline, or until its incident is closed or with a
+// person, so that a workload that is saving keeps its time. So the binding to
+// the checkpoint role stays until the controller reports that nothing is left,
+// or until a time limit.
 //
 // The condition CheckpointCleanupPending is the record of that: while it is
 // InProgress the binding stays, and its transition time is the start of the
@@ -44,10 +46,11 @@ const (
 	// without a report.
 	checkpointCleanupNotReported = "NotReported"
 
-	// checkpointCleanupLimit is the longest the right outlives the switch. A
-	// running controller needs the time the kubelet takes to update a mounted
-	// ConfigMap, which can be more than a minute, and one pass.
-	checkpointCleanupLimit = 10 * time.Minute
+	// checkpointCleanupLimit is the longest the right outlives the switch: the
+	// longest a request can give its workload, and what a running controller
+	// needs besides, the time the kubelet takes to update a mounted ConfigMap,
+	// which can be more than a minute, and one pass.
+	checkpointCleanupLimit = checkpoint.MaxWaitCeiling + 10*time.Minute
 	// checkpointCleanupCheck is the time between two looks at the limit.
 	checkpointCleanupCheck = 30 * time.Second
 )
@@ -218,7 +221,7 @@ func (r *KubeNeuronReconciler) unbindCheckpointRole(ctx context.Context, install
 }
 
 func checkpointCleanupRunningMessage(start time.Time) string {
-	return fmt.Sprintf("Checkpoint coordination is off. The controller removes the checkpoint requests of this installation from Pods and withdraws its advisory notices. "+
+	return fmt.Sprintf("Checkpoint coordination is off. The controller withdraws the advisory notices of this installation, and removes each checkpoint request after its deadline, or earlier if its incident is closed or needs a person. "+
 		"It keeps the right to patch Pods until it reports that both are done, but not longer than until %s.",
 		start.Add(checkpointCleanupLimit).UTC().Format(time.RFC3339))
 }

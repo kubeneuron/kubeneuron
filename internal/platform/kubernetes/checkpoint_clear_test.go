@@ -226,9 +226,11 @@ func TestListCheckpointStampsReadsEveryPageAndNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []platform.ListedStamp{
-		{StampedWorkload: stampOf(asked, "inc-1")}, {StampedWorkload: noticeOf(asked, "inc-1", 1)},
-		{StampedWorkload: noticeOf(noticed, "inc-3", 4)},
-		{StampedWorkload: stampOf(finished, "inc-2")}, {StampedWorkload: noticeOf(finished, "inc-2", 1)},
+		{StampedWorkload: stampOf(asked, "inc-1"), Node: "n1", Request: checkpointRequest("inc-1")},
+		{StampedWorkload: noticeOf(asked, "inc-1", 1), Node: "n1"},
+		{StampedWorkload: noticeOf(noticed, "inc-3", 4), Node: "n1"},
+		{StampedWorkload: stampOf(finished, "inc-2"), Node: "n1", Request: checkpointRequest("inc-2")},
+		{StampedWorkload: noticeOf(finished, "inc-2", 1), Node: "n1"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
@@ -275,8 +277,8 @@ func TestListCheckpointStampsRecognizesItsOwnMark(t *testing.T) {
 			p.ConfigureInstallation(tc.uid)
 			got, err := p.ListCheckpointStamps(context.Background())
 			want := []platform.ListedStamp{
-				{StampedWorkload: stampOf(pod, "inc-1"), Own: tc.ownRequest},
-				{StampedWorkload: noticeOf(pod, "inc-1", 1), Own: tc.ownNotice},
+				{StampedWorkload: stampOf(pod, "inc-1"), Own: tc.ownRequest, Node: "n1", Request: checkpointRequest("inc-1")},
+				{StampedWorkload: noticeOf(pod, "inc-1", 1), Own: tc.ownNotice, Node: "n1"},
 			}
 			if err != nil || !slices.Equal(got, want) {
 				t.Fatalf("got %+v, %v, want %+v", got, err, want)

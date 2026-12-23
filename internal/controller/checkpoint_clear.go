@@ -70,12 +70,8 @@ type checkpointStamps struct {
 	stamping sync.RWMutex
 
 	mu sync.Mutex
-	// known holds every stamp that may be on a workload. The value is true
-	// once the stamp was found with this installation's mark, or its incident
-	// was read closed or with a person: from then on the stamp is cleared even
-	// if the store does not know the incident, because retention removed it
-	// or because the store was replaced.
-	known map[platform.StampedWorkload]bool
+	// known holds every stamp that may be on a workload.
+	known map[platform.StampedWorkload]stampNote
 	// awaited counts the steps that wait on another incident's request.
 	awaited  map[platform.StampedWorkload]int
 	listedAt time.Time
@@ -84,14 +80,37 @@ type checkpointStamps struct {
 	listedFor string
 }
 
+// stampNote is what is known of one stamp.
+type stampNote struct {
+	// ours is true once the stamp was found with this installation's mark, or
+	// its incident was read closed or with a person: from then on the stamp is
+	// cleared even if the store does not know the incident, because retention
+	// removed it or because the store was replaced.
+	ours bool
+	// deadline is the one a request gave its workload. It is zero for a
+	// notice, and for a request that was not read back.
+	deadline time.Time
+}
+
+// open says whether the workload still has time to answer. A deadline further
+// ahead than any that KubeNeuron writes is not one of ours.
+func (n stampNote) open(now time.Time) bool {
+	return now.Before(n.deadline) && !n.deadline.After(now.Add(checkpoint.MaxWaitCeiling))
+}
+
 func (r *checkpointStamps) note(stamped ...platform.ListedStamp) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.known == nil {
-		r.known = map[platform.StampedWorkload]bool{}
+		r.known = map[platform.StampedWorkload]stampNote{}
 	}
 	for _, s := range stamped {
-		r.known[s.StampedWorkload] = r.known[s.StampedWorkload] || s.Own
+		n := r.known[s.StampedWorkload]
+		n.ours = n.ours || s.Own
+		if !s.Request.DeadlineAt.IsZero() {
+			n.deadline = s.Request.DeadlineAt
+		}
+		r.known[s.StampedWorkload] = n
 	}
 }
 
@@ -101,7 +120,7 @@ func (r *checkpointStamps) forget(s platform.StampedWorkload) {
 	delete(r.known, s)
 }
 
-func (r *checkpointStamps) snapshot() map[platform.StampedWorkload]bool {
+func (r *checkpointStamps) snapshot() map[platform.StampedWorkload]stampNote {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return maps.Clone(r.known)
@@ -111,8 +130,9 @@ func (r *checkpointStamps) snapshot() map[platform.StampedWorkload]bool {
 func (r *checkpointStamps) settled(s platform.StampedWorkload) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.known[s]; ok {
-		r.known[s] = true
+	if n, ok := r.known[s]; ok {
+		n.ours = true
+		r.known[s] = n
 	}
 }
 
@@ -178,7 +198,8 @@ func (r *checkpointStamps) listed(at time.Time) {
 // answer was lost is removed too.
 //
 // The switch is read live, not from the configuration the step is pinned to:
-// once coordination is off, nothing is written that nobody will remove.
+// once coordination is off, nothing is written. A request that is already on
+// the workload stays in force until its deadline.
 func (c *Controller) stampCheckpoint(ctx context.Context, checkpointer platform.WorkloadCheckpointer, policy checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request) (checkpoint.Request, error) {
 	r := &c.checkpointStamps
 	r.stamping.RLock()
@@ -186,12 +207,24 @@ func (c *Controller) stampCheckpoint(ctx context.Context, checkpointer platform.
 	if err := ctx.Err(); err != nil {
 		return checkpoint.Request{}, err
 	}
-	if c.checkpointsOff() {
-		return checkpoint.Request{}, errCheckpointSwitchedOff
-	}
 	s := platform.StampedWorkload{Namespace: w.Namespace, Name: w.Name, UID: w.UID, IncidentID: req.IncidentID}
+	if c.checkpointsOff() {
+		live, _ := checkpoint.ParseRequest(w.Annotations)
+		if !(stampNote{deadline: live.DeadlineAt}).open(c.checkpointNowFunc()()) {
+			return checkpoint.Request{}, errCheckpointSwitchedOff
+		}
+		if live.IncidentID == req.IncidentID {
+			return live, nil
+		}
+		s.IncidentID = live.IncidentID
+		r.await(ctx, s)
+		return live, platform.ErrCheckpointForeignRequest
+	}
 	r.note(platform.ListedStamp{StampedWorkload: s})
 	inForce, err := checkpointer.RequestCheckpoint(ctx, policy, node, w, req)
+	if err == nil {
+		r.note(platform.ListedStamp{StampedWorkload: s, Request: inForce})
+	}
 	if errors.Is(err, platform.ErrCheckpointForeignRequest) && inForce.IncidentID != "" {
 		// The step may go on to wait on that request. Its own incident may
 		// close meanwhile; the request then stays until this step is done.
@@ -256,10 +289,10 @@ func (c *Controller) clearCheckpointStamps(ctx context.Context) bool {
 		return c.checkpointStampOver(ctx, s, inc)
 	}
 	var withdrawn withdrawnNotices
-	for s, settled := range known {
+	for s, n := range known {
 		inc := incidents[s.IncidentID]
 		switch {
-		case inc == nil && !settled, inc != nil && inc.DryRun:
+		case inc == nil && !n.ours, inc != nil && inc.DryRun:
 			// Another installation may have written the stamp, or anyone who
 			// may write the workload. Without our mark, a stamp of an
 			// incident this store does not know is not ours to clear.
@@ -284,7 +317,7 @@ func (c *Controller) clearCheckpointStamps(ctx context.Context) bool {
 // because advisories are switched off while coordination stays on. An older
 // configuration can have them off too, with one that has them on still to be
 // loaded.
-func (c *Controller) noticesSwitchedOff(ctx context.Context, known map[platform.StampedWorkload]bool) bool {
+func (c *Controller) noticesSwitchedOff(ctx context.Context, known map[platform.StampedWorkload]stampNote) bool {
 	if !c.advisoriesOff() || !hasNotice(known) {
 		return false
 	}
@@ -292,7 +325,7 @@ func (c *Controller) noticesSwitchedOff(ctx context.Context, known map[platform.
 	return err == nil && !notLoaded
 }
 
-func hasNotice(known map[platform.StampedWorkload]bool) bool {
+func hasNotice(known map[platform.StampedWorkload]stampNote) bool {
 	for s := range known {
 		if s.Round > 0 {
 			return true
@@ -438,11 +471,12 @@ func (c *Controller) clearCheckpointStamp(ctx context.Context, checkpointer plat
 }
 
 // finishCheckpointCoordination clears every stamp of this installation once
-// checkpoint coordination is switched off, those of open incidents too:
-// nobody will follow them up. The operator leaves the controller the right to
-// patch workloads until this has reported that none is left, or until a time
-// limit. A pass that could not see or clear everything reports nothing, and
-// the next one goes on.
+// checkpoint coordination is switched off. A notice of an open incident goes
+// at once. A request of one stays until its deadline: the workload may be
+// saving for it, and the step that follows still waits for the answer. The
+// operator leaves the controller the right to patch workloads until this has
+// reported that none is left, or until a time limit. A pass that could not see
+// everything, or left something, reports nothing, and the next one goes on.
 //
 // It acts only on the operator's word. An installation that never used the
 // feature has no such word, and its workloads are not read.
@@ -503,9 +537,10 @@ func (c *Controller) advisoriesOff() bool {
 	return !policy.Enabled || !policy.Advisory.Enabled
 }
 
-// clearEveryCheckpointStamp clears every stamp of this installation: those of
-// the incidents it knows, and those that carry its mark. The workloads are read
-// once for each switch-off: no stamp is written after it.
+// clearEveryCheckpointStamp clears every stamp of this installation, those of
+// the incidents it knows and those that carry its mark, but for a request that
+// still stands (checkpointRequestStands). The workloads are read once for each
+// switch-off: no stamp is written after it.
 func (c *Controller) clearEveryCheckpointStamp(ctx context.Context, checkpointer platform.WorkloadCheckpointer, switchOff string) error {
 	r := &c.checkpointStamps
 	if !r.wasListedFor(switchOff) {
@@ -521,17 +556,22 @@ func (c *Controller) clearEveryCheckpointStamp(ctx context.Context, checkpointer
 	if err != nil {
 		return err
 	}
-	stillOff := func(context.Context, platform.StampedWorkload, *types.Incident) (bool, error) {
-		return c.checkpointsOff(), nil
+	over := func(ctx context.Context, s platform.StampedWorkload, inc *types.Incident) (bool, error) {
+		if !c.checkpointsOff() {
+			return false, nil
+		}
+		// A notice has no deadline and nobody waits on it, so it never stands.
+		stands, err := c.checkpointRequestStands(ctx, s, inc, known[s])
+		return !stands, err
 	}
 	var withdrawn withdrawnNotices
-	for s, settled := range known {
+	for s, n := range known {
 		inc := incidents[s.IncidentID]
-		if inc == nil && !settled || inc != nil && inc.DryRun {
+		if inc == nil && !n.ours || inc != nil && inc.DryRun {
 			r.forget(s)
 			continue
 		}
-		cleared, err := c.clearCheckpointStamp(ctx, checkpointer, s, stillOff)
+		cleared, err := c.clearCheckpointStamp(ctx, checkpointer, s, over)
 		if err != nil {
 			c.logCheckpointClear(s, err)
 		}
@@ -539,6 +579,25 @@ func (c *Controller) clearEveryCheckpointStamp(ctx context.Context, checkpointer
 	}
 	c.auditWithdrawnNotices(ctx, withdrawn)
 	return nil
+}
+
+// checkpointLastLook is how long a request stays after its deadline. A step
+// that waits on it reads the answer once more at the deadline, and an answer
+// counts only next to the request it answers.
+const checkpointLastLook = 10 * time.Second
+
+// checkpointRequestStands says whether the request s of inc keeps its place
+// after coordination was switched off: a step waits on it, or its workload has
+// time left and its incident is neither closed nor with a person.
+func (c *Controller) checkpointRequestStands(ctx context.Context, s platform.StampedWorkload, inc *types.Incident, n stampNote) (bool, error) {
+	if c.checkpointStamps.isAwaited(s) {
+		return true, nil
+	}
+	if now := c.checkpointNowFunc()(); !n.open(now) && !n.open(now.Add(-checkpointLastLook)) {
+		return false, nil
+	}
+	over, err := c.checkpointStampOver(ctx, s, inc)
+	return !over, err
 }
 
 // logCheckpointClear logs the first failure to clear a stamp. The next pass

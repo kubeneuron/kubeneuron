@@ -150,12 +150,15 @@ type checkpointPlatform struct {
 	// stamped is what ListCheckpointStamps finds: a request or a notice that
 	// went out adds itself, a removal or a withdrawal takes it off. clear
 	// scripts the error of either.
-	// own holds those that carry the mark of this installation.
-	stamped  map[platform.StampedWorkload]bool
-	own      map[platform.StampedWorkload]bool
-	stampErr error
-	clear    func(s platform.StampedWorkload, attempt int) error
-	clears   map[platform.StampedWorkload]int
+	// own holds those that carry the mark of this installation, and requested
+	// what is known of a request besides.
+	stamped   map[platform.StampedWorkload]bool
+	own       map[platform.StampedWorkload]bool
+	requested map[platform.StampedWorkload]platform.ListedStamp
+	stampErr  error
+	listing   func()
+	clear     func(s platform.StampedWorkload, attempt int) error
+	clears    map[platform.StampedWorkload]int
 }
 
 func (p *checkpointPlatform) stamp(s platform.StampedWorkload) {
@@ -177,6 +180,19 @@ func (p *checkpointPlatform) stampOwn(s platform.StampedWorkload) {
 	p.own[s] = true
 }
 
+// ask puts a request on a workload of node that has until deadline.
+func (p *checkpointPlatform) ask(s platform.StampedWorkload, node string, deadline time.Time) {
+	p.stamp(s)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.requested == nil {
+		p.requested = map[platform.StampedWorkload]platform.ListedStamp{}
+	}
+	p.requested[s] = platform.ListedStamp{Node: node, Request: checkpoint.Request{
+		IncidentID: s.IncidentID, RequestedAt: deadline.Add(-5 * time.Minute), DeadlineAt: deadline,
+	}}
+}
+
 func (p *checkpointPlatform) stamps() []platform.StampedWorkload {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -187,6 +203,9 @@ func (p *checkpointPlatform) stamps() []platform.StampedWorkload {
 
 func (p *checkpointPlatform) ListCheckpointStamps(ctx context.Context) ([]platform.ListedStamp, error) {
 	p.record(ctx, "list stamps")
+	if p.listing != nil {
+		p.listing()
+	}
 	p.mu.Lock()
 	err := p.stampErr
 	p.mu.Unlock()
@@ -195,7 +214,11 @@ func (p *checkpointPlatform) ListCheckpointStamps(ctx context.Context) ([]platfo
 	}
 	var listed []platform.ListedStamp
 	for _, s := range p.stamps() {
-		listed = append(listed, platform.ListedStamp{StampedWorkload: s, Own: p.own[s]})
+		p.mu.Lock()
+		l := p.requested[s]
+		l.StampedWorkload, l.Own = s, p.own[s]
+		p.mu.Unlock()
+		listed = append(listed, l)
 	}
 	return listed, nil
 }
@@ -315,7 +338,7 @@ func (p *checkpointPlatform) RequestCheckpoint(ctx context.Context, _ checkpoint
 		inForce, err = p.request(w, req, attempt)
 	}
 	if err == nil {
-		p.stamp(platform.StampedWorkload{Namespace: w.Namespace, Name: w.Name, UID: w.UID, IncidentID: req.IncidentID})
+		p.ask(platform.StampedWorkload{Namespace: w.Namespace, Name: w.Name, UID: w.UID, IncidentID: req.IncidentID}, node, inForce.DeadlineAt)
 	}
 	return inForce, err
 }

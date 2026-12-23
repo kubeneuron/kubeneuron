@@ -1047,10 +1047,14 @@ type StampedWorkload struct {
 // ListedStamp is a stamp as it was found on its workload. Own says that it
 // carries the mark of this installation for its incident, so it is this
 // installation's to clear even if the store does not know the incident. A
-// stamp of an earlier version carries no mark.
+// stamp of an earlier version carries no mark. Node is where the workload runs,
+// and Request is what a request says; it is zero for a notice and for a request
+// that cannot be read.
 type ListedStamp struct {
 	StampedWorkload
-	Own bool
+	Own     bool
+	Node    string
+	Request checkpoint.Request
 }
 
 // Whether the device is actually free is deliberately not asked here. A
