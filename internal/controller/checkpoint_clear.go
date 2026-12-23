@@ -446,6 +446,9 @@ func (c *Controller) clearCheckpointStamp(ctx context.Context, checkpointer plat
 		inc = nil
 	case err != nil:
 		return false, err
+	case inc.State.Halted():
+		// It may have closed since the pass read its incidents.
+		r.settled(s)
 	}
 	if ok, err := over(ctx, s, inc); err != nil || !ok {
 		return false, err
@@ -480,11 +483,19 @@ func (c *Controller) clearCheckpointStamp(ctx context.Context, checkpointer plat
 //
 // It acts only on the operator's word. An installation that never used the
 // feature has no such word, and its workloads are not read.
-func (c *Controller) finishCheckpointCoordination(ctx context.Context) {
+//
+// Like clearCheckpointStamps it reports false when it could not see every
+// stamp or read every incident, or could not learn whether it has to.
+func (c *Controller) finishCheckpointCoordination(ctx context.Context) bool {
 	checkpointer, ok := c.platform.(platform.WorkloadCheckpointer)
 	record := &c.firstAlert
-	if !ok || record.maps == nil || !c.checkpointsOff() {
-		return
+	if !ok || record.maps == nil {
+		return true
+	}
+	if !c.checkpointsOff() {
+		// A pass that began before the feature was switched on has not read
+		// the workloads.
+		return c.runtimeConfig(ctx).Checkpoint.Enabled
 	}
 	ctx, cancel := context.WithTimeout(ctx, checkpointClearBudget)
 	defer cancel()
@@ -495,23 +506,27 @@ func (c *Controller) finishCheckpointCoordination(ctx context.Context) {
 		if c.logOnce.first("checkpoint-cleanup-read") {
 			c.log.Warn("reading whether checkpoint requests and notices are to be cleared failed, will retry", "err", stepLogError(err))
 		}
-		return
+		return false
 	}
 	switchOff := cm.Annotations[inventory.CheckpointCleanupRequested]
-	if switchOff == "" || cm.Data[inventory.CheckpointCleanupDone] == switchOff {
-		return
+	asked := switchOff != "" && cm.Data[inventory.CheckpointCleanupDone] != switchOff
+	if !asked && c.sawFirstJanitorPass() {
+		return true
 	}
 	// An older configuration can have the feature off too, with one that has
 	// it on still to be loaded.
 	if notLoaded, err := c.publishedConfigNotLoaded(ctx); err != nil || notLoaded {
-		return
+		return false
+	}
+	if !asked {
+		return true
 	}
 	if err := c.clearEveryCheckpointStamp(ctx, checkpointer, switchOff); err != nil {
 		c.log.Warn("clearing the checkpoint requests and notices after coordination was switched off failed, will retry", "err", stepLogError(err))
-		return
+		return false
 	}
 	if !c.checkpointStamps.noneLeft() || !c.checkpointsOff() {
-		return
+		return true
 	}
 	if cm.Data == nil {
 		cm.Data = map[string]string{}
@@ -523,9 +538,10 @@ func (c *Controller) finishCheckpointCoordination(ctx context.Context) {
 		if !apierrors.IsConflict(err) {
 			c.log.Warn("reporting that no checkpoint request or notice is left failed, will retry", "err", stepLogError(err))
 		}
-		return
+		return true
 	}
 	c.log.Info("checkpoint coordination is switched off, and no request or standing notice of this installation is left on a workload")
+	return true
 }
 
 // checkpointsOff reads the switch live, as stampCheckpoint does.
@@ -570,6 +586,9 @@ func (c *Controller) clearEveryCheckpointStamp(ctx context.Context, checkpointer
 		if inc == nil && !n.ours || inc != nil && inc.DryRun {
 			r.forget(s)
 			continue
+		}
+		if inc == nil || inc.State.Halted() {
+			r.settled(s)
 		}
 		cleared, err := c.clearCheckpointStamp(ctx, checkpointer, s, over)
 		if err != nil {

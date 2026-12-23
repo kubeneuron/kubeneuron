@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
+	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
@@ -145,37 +147,58 @@ func TestJanitorsFinishCheckpointCoordination(t *testing.T) {
 
 // Without the operator's word nothing is read from the workloads, whether the
 // feature was never used, is on, or another installation holds the summary.
+//
+// The pass says that it saw every stamp only where none has to be read:
+// retention must not take an incident whose stamp a later pass has to find.
 func TestNoLastPassWithoutTheOperatorsWord(t *testing.T) {
-	for name, prepare := range map[string]func(t *testing.T, c *Controller, kube *fake.Clientset){
-		"never asked": func(t *testing.T, _ *Controller, kube *fake.Clientset) {
+	newerConfiguration := func(_ *testing.T, c *Controller, _ *fake.Clientset) {
+		config := fake.NewClientset(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "fleet" + runtimeConfigSuffix, Namespace: "kube-neuron"},
+			Data:       map[string]string{"config-digest": "newer"},
+		})
+		c.ConfigurePublishedConfig(config.CoreV1().ConfigMaps("kube-neuron"), "fleet")
+	}
+	for name, tc := range map[string]struct {
+		prepare func(t *testing.T, c *Controller, kube *fake.Clientset)
+		seen    bool
+	}{
+		"never asked": {seen: true, prepare: func(t *testing.T, _ *Controller, kube *fake.Clientset) {
 			askForCleanup(t, kube, "")
-		},
-		"coordination on": func(_ *testing.T, c *Controller, _ *fake.Clientset) {
+		}},
+		"never asked, newer configuration not loaded": {prepare: func(t *testing.T, c *Controller, kube *fake.Clientset) {
+			askForCleanup(t, kube, "")
+			newerConfiguration(t, c, kube)
+		}},
+		"never asked, newer configuration not loaded, after the first pass": {seen: true, prepare: func(t *testing.T, c *Controller, kube *fake.Clientset) {
+			askForCleanup(t, kube, "")
+			newerConfiguration(t, c, kube)
+			close(c.firstJanitorPass)
+		}},
+		"coordination on": {seen: true, prepare: func(_ *testing.T, c *Controller, _ *fake.Clientset) {
 			switchCoordination(c, true)
-		},
-		"another installation's summary": func(_ *testing.T, c *Controller, kube *fake.Clientset) {
+		}},
+		"no summary": {prepare: func(_ *testing.T, c *Controller, kube *fake.Clientset) {
+			c.ConfigureFirstAlertRecord(kube.CoreV1().ConfigMaps("elsewhere"), "fleet", "uid-a")
+		}},
+		"another installation's summary": {prepare: func(_ *testing.T, c *Controller, kube *fake.Clientset) {
 			c.ConfigureFirstAlertRecord(kube.CoreV1().ConfigMaps("kube-neuron"), "fleet", "uid-b")
-		},
-		"no operator": func(_ *testing.T, c *Controller, _ *fake.Clientset) {
+		}},
+		"no operator": {seen: true, prepare: func(_ *testing.T, c *Controller, _ *fake.Clientset) {
 			c.ConfigureFirstAlertRecord(nil, "", "")
-		},
-		"newer configuration not loaded": func(_ *testing.T, c *Controller, _ *fake.Clientset) {
-			config := fake.NewClientset(&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "fleet" + runtimeConfigSuffix, Namespace: "kube-neuron"},
-				Data:       map[string]string{"config-digest": "newer"},
-			})
-			c.ConfigurePublishedConfig(config.CoreV1().ConfigMaps("kube-neuron"), "fleet")
-		},
-		"published configuration unreadable": func(_ *testing.T, c *Controller, _ *fake.Clientset) {
+		}},
+		"newer configuration not loaded": {prepare: newerConfiguration},
+		"published configuration unreadable": {prepare: func(_ *testing.T, c *Controller, _ *fake.Clientset) {
 			c.ConfigurePublishedConfig(fake.NewClientset().CoreV1().ConfigMaps("kube-neuron"), "fleet")
-		},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			plat := &checkpointPlatform{}
 			c, _, kube := cleanupFixture(t, plat, firstSwitchOff)
 			plat.stamp(stampOf("train", fixtureIncidentID))
-			prepare(t, c, kube)
-			c.finishCheckpointCoordination(t.Context())
+			tc.prepare(t, c, kube)
+			if seen := c.finishCheckpointCoordination(t.Context()); seen != tc.seen {
+				t.Fatalf("seen = %v, want %v", seen, tc.seen)
+			}
 			if calls := plat.Calls(); len(calls) != 0 {
 				t.Fatalf("calls = %v, want none", calls)
 			}
@@ -202,7 +225,9 @@ func TestCleanupIsNotReportedBeforeEveryRequestIsGone(t *testing.T) {
 			plat.stamp(stampOf("train", fixtureIncidentID))
 
 			plat.stampErr = errors.New("listing failed")
-			c.finishCheckpointCoordination(t.Context())
+			if c.finishCheckpointCoordination(t.Context()) {
+				t.Fatal("a pass that could not list the workloads says it saw every stamp")
+			}
 			assertReported(t, kube, "")
 			assertNotCleared(t, plat)
 
@@ -255,6 +280,128 @@ func TestSwitchOffRemovesTheRequestOfAnIncidentPastRetention(t *testing.T) {
 	assertReported(t, kube, firstSwitchOff)
 }
 
+// Nor is it forgotten what the pass itself read: retention may take the
+// incident between two attempts to clear its stamp.
+func TestSwitchOffRemembersTheIncidentsItSawClosed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stamp platform.StampedWorkload
+		state types.IncidentState
+		// listed is the state the pass begins with, if it is another.
+		listed types.IncidentState
+		// getErr fails the read before the removal.
+		getErr error
+	}{
+		"request, closed":                       {stamp: stampOf("train", fixtureIncidentID), state: types.StateResolved},
+		"request, with a person":                {stamp: stampOf("train", fixtureIncidentID), state: types.StateNeedsHuman},
+		"notice, closed":                        {stamp: noticeStamp("train", fixtureIncidentID, 1), state: types.StateResolved},
+		"request, closed during the pass":       {stamp: stampOf("train", fixtureIncidentID), state: types.StateResolved, listed: types.StateExecuting},
+		"notice, closed during the pass":        {stamp: noticeStamp("train", fixtureIncidentID, 1), state: types.StateResolved, listed: types.StateExecuting},
+		"request, closed, not read again":       {stamp: stampOf("train", fixtureIncidentID), state: types.StateResolved, listed: types.StateResolved, getErr: errors.New("store is down")},
+		"notice, with a person, not read again": {stamp: noticeStamp("train", fixtureIncidentID, 1), state: types.StateNeedsHuman, listed: types.StateNeedsHuman, getErr: errors.New("store is down")},
+		"notice, to a person during the pass":   {stamp: noticeStamp("train", fixtureIncidentID, 1), state: types.StateNeedsHuman, listed: types.StateExecuting},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plat := &checkpointPlatform{}
+			c, _, kube := cleanupFixture(t, plat, firstSwitchOff)
+			plat.stamp(tc.stamp)
+			setIncidentState(t, c, fixtureIncidentID, tc.state)
+			plat.clear = func(_ platform.StampedWorkload, attempt int) error {
+				if attempt == 1 && tc.getErr == nil {
+					return errors.New("the API server does not answer")
+				}
+				return nil
+			}
+			working := c.store
+			if tc.listed != "" {
+				c.store = &staleStore{Store: working, listed: tc.listed, getErr: tc.getErr}
+			}
+			// Retention may start: the pass has seen the stamp it leaves.
+			if !c.finishCheckpointCoordination(t.Context()) {
+				t.Error("a pass that failed to clear a stamp says that it did not see every one")
+			}
+			assertStamps(t, plat, tc.stamp)
+			assertReported(t, kube, "")
+
+			c.store = &forgetfulStore{Store: working}
+			c.finishCheckpointCoordination(t.Context())
+			assertStamps(t, plat)
+			assertReported(t, kube, firstSwitchOff)
+		})
+	}
+}
+
+// Store retention waits for the last pass too: until it has read the
+// workloads, it does not know which incidents it needs.
+func TestRetentionWaitsForTheLastPass(t *testing.T) {
+	broken := errors.New("the API server does not answer")
+	for name, failing := range map[string]func(plat *checkpointPlatform, c *Controller, on bool){
+		"the workloads are not listed": func(plat *checkpointPlatform, _ *Controller, on bool) {
+			plat.mu.Lock()
+			defer plat.mu.Unlock()
+			plat.stampErr = nil
+			if on {
+				plat.stampErr = broken
+			}
+		},
+		"the summary is not read": func(_ *checkpointPlatform, c *Controller, on bool) {
+			maps := c.firstAlert.maps.(*unreadableConfigMaps)
+			maps.broken.Store(on)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plat := &checkpointPlatform{}
+			c, _, kube := cleanupFixture(t, plat, firstSwitchOff)
+			c.firstAlert.maps = &unreadableConfigMaps{ConfigMapInterface: c.firstAlert.maps}
+			plat.stamp(stampOf("train", fixtureIncidentID))
+			setIncidentState(t, c, fixtureIncidentID, types.StateResolved)
+			failing(plat, c, true)
+			c.reconcileEvery = 10 * time.Millisecond
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() { defer close(done); c.runJanitors(ctx) }()
+			defer func() { cancel(); <-done }()
+			select {
+			case <-c.FirstJanitorPass():
+				t.Fatal("retention may start after passes that did not read the workloads")
+			case <-time.After(100 * time.Millisecond):
+			}
+			failing(plat, c, false)
+			select {
+			case <-c.FirstJanitorPass():
+			case <-time.After(10 * time.Second):
+				t.Fatal("retention may not start after a pass that read the workloads")
+			}
+			assertStamps(t, plat)
+			assertReported(t, kube, firstSwitchOff)
+		})
+	}
+}
+
+// unreadableConfigMaps fails every read while broken.
+type unreadableConfigMaps struct {
+	typedcore.ConfigMapInterface
+	broken atomic.Bool
+}
+
+func (m *unreadableConfigMaps) Get(ctx context.Context, name string, opts metav1.GetOptions) (*corev1.ConfigMap, error) {
+	if m.broken.Load() {
+		return nil, errors.New("the API server does not answer")
+	}
+	return m.ConfigMapInterface.Get(ctx, name, opts)
+}
+
+// A pass that is pinned to a configuration with the feature off, and sees it
+// switched on, has read the workloads under neither.
+func TestAPassThatCoordinationIsSwitchedOnInSawNothing(t *testing.T) {
+	plat := &checkpointPlatform{}
+	c, _, _ := cleanupFixture(t, plat, "")
+	pinned := c.pinRuntimeConfig(t.Context())
+	switchCoordination(c, true)
+	if c.finishCheckpointCoordination(pinned) {
+		t.Fatal("the pass says it saw every stamp")
+	}
+}
+
 // An unreadable incident does not become an unknown one, whose request would
 // be left behind and reported gone.
 func TestCleanupIsNotReportedWhenIncidentsCannotBeRead(t *testing.T) {
@@ -263,11 +410,15 @@ func TestCleanupIsNotReportedWhenIncidentsCannotBeRead(t *testing.T) {
 	plat.stamp(stampOf("train", fixtureIncidentID))
 	working := c.store
 	c.store = &staleStore{Store: working, listErr: errors.New("store is down")}
-	c.finishCheckpointCoordination(t.Context())
+	if c.finishCheckpointCoordination(t.Context()) {
+		t.Fatal("a pass that could not read the incidents says it did")
+	}
 	assertNotCleared(t, plat)
 	assertReported(t, kube, "")
 	c.store = working
-	c.finishCheckpointCoordination(t.Context())
+	if !c.finishCheckpointCoordination(t.Context()) {
+		t.Fatal("a pass that read the incidents says it did not")
+	}
 	assertStamps(t, plat)
 	assertReported(t, kube, firstSwitchOff)
 }
@@ -380,7 +531,9 @@ func TestCleanupReportIsRetriedAfterAConflict(t *testing.T) {
 		conflicts--
 		return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, "fleet", errors.New("changed"))
 	})
-	c.finishCheckpointCoordination(t.Context())
+	if !c.finishCheckpointCoordination(t.Context()) {
+		t.Error("a pass that failed to report says that it did not see every stamp")
+	}
 	assertReported(t, kube, "")
 	c.finishCheckpointCoordination(t.Context())
 	assertReported(t, kube, firstSwitchOff)

@@ -513,6 +513,15 @@ func (c *Controller) SetReconcileInterval(d time.Duration) {
 // before retention can prune the row that explains it.
 func (c *Controller) FirstJanitorPass() <-chan struct{} { return c.firstJanitorPass }
 
+func (c *Controller) sawFirstJanitorPass() bool {
+	select {
+	case <-c.firstJanitorPass:
+		return true
+	default:
+		return false
+	}
+}
+
 // Run starts the reconcile loop and blocks until ctx is done.
 func (c *Controller) Run(ctx context.Context) error {
 	tick := time.NewTicker(c.reconcileEvery)
@@ -620,7 +629,7 @@ func (c *Controller) runJanitors(ctx context.Context) {
 		c.releaseRepairsOfClosedIncidents(passCtx)
 		c.pollInterruptions(passCtx)
 		stampsSeen := c.clearCheckpointStamps(passCtx)
-		c.finishCheckpointCoordination(passCtx)
+		stampsSeen = c.finishCheckpointCoordination(passCtx) && stampsSeen
 		// Retention waits for a pass that saw every cordon, taint and
 		// checkpoint stamp; after a pass that could not list them it starts
 		// on its own next tick.
