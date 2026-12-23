@@ -206,6 +206,7 @@ type fakeAPIServer struct {
 	forbidden     map[string]bool
 	stop          chan struct{}
 	patched       chan string
+	refusePatches bool
 
 	mu       sync.Mutex
 	requests []apiRequest
@@ -309,6 +310,8 @@ func (s *fakeAPIServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		accessor.SetResourceVersion("1")
 		list.GetObjectKind().SetGroupVersionKind(listGVK)
 		s.write(w, http.StatusOK, list)
+	case request.verb == "patch" && s.refusePatches:
+		s.write(w, http.StatusForbidden, apierrors.NewForbidden(schema.GroupResource{Resource: request.resource}, request.name, errors.New("not now")).Status())
 	case request.verb == "patch" && request.resource == "kubeneurons" && request.subresource == "status":
 		for _, installation := range s.installations {
 			if installation.Name == request.name {
@@ -576,5 +579,80 @@ func TestOperatorWithoutAUsableNamespaceListsNothingOfANamespace(t *testing.T) {
 				t.Errorf("kinds of a namespace listed or watched = %q, want %q", listedOfANamespace, tc.ofANamespace)
 			}
 		})
+	}
+}
+
+// The manager paces failed passes as the reconciler says: with the pause that
+// the library lets grow, the last of these passes would come after minutes.
+func TestTheManagerKeepsToThePauseAfterAFailedPass(t *testing.T) {
+	const passes = 20
+	scheme := newOperatorScheme(t)
+	mapper := meta.NewDefaultRESTMapper(nil)
+	for scope, objects := range map[meta.RESTScope][]client.Object{
+		meta.RESTScopeNamespace: ownedObjects(),
+		meta.RESTScopeRoot:      append(configurationObjects(), &kubeneuronv1alpha1.KubeNeuron{}),
+	} {
+		for _, object := range objects {
+			gvk, err := apiutil.GVKForObject(object, scheme)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mapper.Add(gvk, scope)
+		}
+	}
+	installation := kubeneuronv1alpha1.KubeNeuron{ObjectMeta: metav1.ObjectMeta{Name: "lab", UID: "uid-lab", Generation: 1}}
+	installation.Spec.Namespace = "training"
+	server := newFakeAPIServer(t, scheme, mapper, installation)
+	server.refusePatches = true
+	httpServer := httptest.NewServer(server)
+	defer httpServer.Close()
+	defer close(server.stop)
+
+	unusable := map[string]string{"training": "the operator may not list configmaps there"}
+	mgr, err := ctrl.NewManager(&rest.Config{Host: httpServer.URL, ContentConfig: rest.ContentConfig{ContentType: runtime.ContentTypeJSON}}, ctrl.Options{
+		Scheme:         scheme,
+		Logger:         logr.Discard(),
+		MapperProvider: func(*rest.Config, *http.Client) (meta.RESTMapper, error) { return mapper, nil },
+		Metrics:        metricsserver.Options{BindAddress: "0"},
+		Cache:          CacheOptions((&NamespaceAccess{Unusable: unusable}).CacheNamespaces([]string{"training"}), nil),
+		Client:         client.Options{Cache: &client.CacheOptions{DisableFor: UncachedObjects()}},
+		Controller:     config.Controller{SkipNameValidation: ptr.To(true)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&KubeNeuronReconciler{
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme,
+		InstallationNamespaces: []string{"training"}, UnusableNamespaces: unusable,
+		longestRetry: 10 * time.Millisecond,
+	}).SetupWithManager(mgr); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- mgr.Start(ctx) }()
+	patches := func() (n int) {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		for _, request := range server.requests {
+			if request.verb == "patch" {
+				n++
+			}
+		}
+		return n
+	}
+	look := time.NewTicker(20 * time.Millisecond)
+	defer look.Stop()
+	for patches() < passes {
+		select {
+		case err := <-stopped:
+			t.Fatalf("the manager stopped after %d passes: %v", patches(), err)
+		case <-look.C:
+		}
+	}
+	cancel()
+	if err := <-stopped; err != nil {
+		t.Errorf("the manager stopped with %v", err)
 	}
 }

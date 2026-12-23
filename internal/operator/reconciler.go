@@ -25,8 +25,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -119,6 +121,10 @@ type KubeNeuronReconciler struct {
 	// The operator may read Services and Pods there only. Empty looks in
 	// none.
 	DCGMExporterNamespaces []string
+
+	// longestRetry replaces reconcileRetry as the longest pause after a failed
+	// pass, in tests.
+	longestRetry time.Duration
 
 	// conflicts counts each installation's reconcile passes in a row that
 	// ended in a write conflict.
@@ -295,14 +301,19 @@ func (r *KubeNeuronReconciler) endConflicts(key types.NamespacedName) {
 }
 
 func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kubeneuronv1alpha1.KubeNeuron) (ctrl.Result, error) {
-	if message := r.namespaceNotPermittedMessage(installation.Spec.Namespace); message != "" {
-		return ctrl.Result{}, r.updateNamespaceNotPermitted(ctx, &installation, message)
-	}
 	cleanupErr := r.continueCheckpointCleanup(ctx, &installation, time.Now())
 	if cleanupErr != nil {
 		cleanupErr = stepFailed("continue the clean-up of checkpoint requests and notices", cleanupErr)
 		// The pass can end before it returns this one.
 		ctrl.LoggerFrom(ctx).Error(cleanupErr, "the clean-up of checkpoint requests and notices did not move on")
+	}
+	if message := r.namespaceNotPermittedMessage(installation.Spec.Namespace); message != "" {
+		result := ctrl.Result{}
+		// The right is of the cluster, so the operator can still take it away.
+		if checkpointCleanupRunning(&installation) {
+			result.RequeueAfter = checkpointCleanupCheck
+		}
+		return result, r.updateNamespaceNotPermitted(ctx, &installation, message)
 	}
 	denied := !installation.Spec.Safety.NodeLevelActions || !r.AllowNodeLevelActions
 	var reason, message string
@@ -414,6 +425,19 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kuben
 		return fail(stepFailed("reconcile TLS material", err))
 	}
 
+	if err := r.startCheckpointCleanup(ctx, &installation, time.Now()); err != nil {
+		return fail(stepFailed("start the clean-up of checkpoint requests and notices", err))
+	}
+	// The controller must not load a switch-off without a word on what to
+	// clean up. Any other configuration is published whatever happens to the
+	// summary.
+	summaryErr := r.ensureInventorySummary(ctx, &installation)
+	if summaryErr != nil {
+		summaryErr = stepFailed("reconcile inventory summary", summaryErr)
+		if checkpointCleanupRunning(&installation) {
+			return fail(errors.Join(summaryErr, cleanupErr))
+		}
+	}
 	if err := r.ensureConfigMap(ctx, &installation, runtimeConfigMap(&installation, snapshot)); err != nil {
 		return fail(stepFailed("reconcile runtime ConfigMap", err))
 	}
@@ -426,14 +450,8 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kuben
 	if err := r.ensureAgentAuthAccess(ctx, &installation); err != nil {
 		return fail(stepFailed("reconcile agent authentication access", err))
 	}
-	if cleanupErr != nil {
-		return fail(cleanupErr)
-	}
-	if err := r.startCheckpointCleanup(ctx, &installation, time.Now()); err != nil {
-		return fail(stepFailed("start the clean-up of checkpoint requests and notices", err))
-	}
-	if err := r.ensureInventorySummary(ctx, &installation); err != nil {
-		return fail(stepFailed("reconcile inventory summary", err))
+	if err := errors.Join(summaryErr, cleanupErr); err != nil {
+		return fail(err)
 	}
 	if err := r.ensureRuntimeConfigAccess(ctx, &installation); err != nil {
 		return fail(stepFailed("reconcile runtime configuration access", err))
@@ -1666,6 +1684,17 @@ func (r *KubeNeuronReconciler) mapConfigurationToKubeNeuron(_ context.Context, o
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: kubeNeuronRef}}}
 }
 
+// retries paces the passes after a failed one. The library would let the pause
+// grow to 1000 seconds, but a pass also ends what a time limit ends: the right
+// to patch Pods after checkpoint coordination is switched off.
+func (r *KubeNeuronReconciler) retries() workqueue.TypedRateLimiter[reconcile.Request] {
+	longest := reconcileRetry
+	if r.longestRetry > 0 {
+		longest = r.longestRetry
+	}
+	return workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](5*time.Millisecond, longest)
+}
+
 // SetupWithManager registers the root reconciler and maps configuration CR
 // changes back to the referenced KubeNeuron installation.
 //
@@ -1673,7 +1702,8 @@ func (r *KubeNeuronReconciler) mapConfigurationToKubeNeuron(_ context.Context, o
 // UncachedObjects): a TLS Secret deleted or replaced, by cert-manager for
 // example, is seen at the next reconcile, at the latest at the periodic one.
 func (r *KubeNeuronReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	watches := ctrl.NewControllerManagedBy(mgr).For(&kubeneuronv1alpha1.KubeNeuron{})
+	watches := ctrl.NewControllerManagedBy(mgr).For(&kubeneuronv1alpha1.KubeNeuron{}).
+		WithOptions(controller.Options{RateLimiter: r.retries()})
 	// With no namespace to work in, nothing of a namespace is watched: an
 	// informer there could not list, and an empty cache namespace list would
 	// be the whole cluster.
