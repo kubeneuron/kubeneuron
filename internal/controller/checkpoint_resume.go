@@ -20,6 +20,10 @@ import (
 // starts under the new configuration waits for it here, as the step that wrote
 // it would have done.
 
+// checkpointLookFailed is the audit text of a step that could not look for the
+// requests from before the switch-off.
+const checkpointLookFailed = "checkpoint: coordination is switched off, and looking for the requests made before that failed; proceeding without them"
+
 // resumeCheckpoint is the pre-phase of a step while coordination is off. It
 // waits for the requests that still stand on the workloads the step disrupts,
 // and for those of the group peers this incident asked, each until the deadline
@@ -48,7 +52,7 @@ func (c *Controller) resumeCheckpoint(ctx context.Context, inc *types.Incident, 
 	if w.tracked, err = c.standingCheckpoints(coordCtx, inc, step, op, evictSet, w); err != nil {
 		c.log.Warn("checkpoint: looking for the requests made before coordination was switched off failed; proceeding without them",
 			"incident", inc.ID, "node", inc.Target.Node, "err", stepLogError(err))
-		c.auditCheckpoint(coordCtx, inc, step, "checkpoint: coordination is switched off, and looking for the requests made before that failed; proceeding without them")
+		c.auditCheckpoint(coordCtx, inc, step, checkpointLookFailed)
 		return
 	}
 	// The adapter reads a workload only in a namespace the policy lists, and
@@ -62,7 +66,8 @@ func (c *Controller) resumeCheckpoint(ctx context.Context, inc *types.Incident, 
 // checkpointRequestsMayStand says whether a request from before the switch-off
 // can still be there, so that no workload is read in an installation that never
 // used the feature. This process may know of a request, the audit of the
-// incident may, and the operator asks for the clean-up while any can be left.
+// incident may, and the operator asks for the clean-up while any can be left. An
+// earlier look that failed shows nothing: what called for it is checked again.
 func (c *Controller) checkpointRequestsMayStand(ctx context.Context, inc *types.Incident) bool {
 	for s := range c.checkpointStamps.snapshot() {
 		if s.Round == 0 {
@@ -74,7 +79,7 @@ func (c *Controller) checkpointRequestsMayStand(ctx context.Context, inc *types.
 		return true
 	}
 	for _, e := range trail {
-		if strings.HasPrefix(e.Result, "checkpoint: ") {
+		if strings.HasPrefix(e.Result, "checkpoint: ") && e.Result != checkpointLookFailed {
 			return true
 		}
 	}

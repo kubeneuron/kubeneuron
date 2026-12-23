@@ -478,6 +478,13 @@ func TestSwitchedOffStepReadsWorkloadsOnlyAfterTheFeatureWasUsed(t *testing.T) {
 		"asked before by this incident": {func(t *testing.T, c *Controller, inc *types.Incident, _ *fake.Clientset) {
 			c.auditCheckpoint(t.Context(), inc, &playbook.Step{Name: "drain"}, "checkpoint: requested 1 workload(s)")
 		}, true},
+		"a look failed before": {func(t *testing.T, c *Controller, inc *types.Incident, _ *fake.Clientset) {
+			c.auditCheckpoint(t.Context(), inc, &playbook.Step{Name: "drain"}, checkpointLookFailed)
+		}, false},
+		"asked, then a look failed": {func(t *testing.T, c *Controller, inc *types.Incident, _ *fake.Clientset) {
+			c.auditCheckpoint(t.Context(), inc, &playbook.Step{Name: "drain"}, "checkpoint: requested 1 workload(s)")
+			c.auditCheckpoint(t.Context(), inc, &playbook.Step{Name: "evict"}, checkpointLookFailed)
+		}, true},
 		"clean-up asked": {func(t *testing.T, _ *Controller, _ *types.Incident, kube *fake.Clientset) {
 			askForCleanup(t, kube, firstSwitchOff)
 		}, true},
