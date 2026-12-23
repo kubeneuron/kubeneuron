@@ -880,9 +880,10 @@ accepted it. `kubeneuronctl incidents show <id>` shows
 `notice: sent <time>`, `pending`, `not sent (no notification channel)`, or
 `not sent (the operation was settled first)` where the settlement command ran
 before a channel accepted the notice.
-Without a notification channel, the notice is written to the controller log;
-a controller that restarts, or cannot save the result right after the line,
-writes it again. The audit trail gets a `successor-notice-skipped` entry
+Without a notification channel, the notice is written to the controller log.
+If the controller stops after it wrote the line and before it saved the
+result, or cannot save the result, it writes the line again. Once the result
+is saved, a restart does not write it again. The audit trail gets a `successor-notice-skipped` entry
 without the notice text, and `kubeneuronctl incidents show` shows the kept
 machine with `notice: not sent (no notification channel)`. On an incident that
 is still open, the command settles a replacement from an earlier attempt, and
