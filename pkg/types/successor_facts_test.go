@@ -64,7 +64,8 @@ func TestSuccessorPoolSizeLine(t *testing.T) {
 		want string
 	}{
 		"nothing to write": {nil, ""},
-		"to write":         {&PoolSizeRecord{State: PoolSizePending}, "being recorded with GKE"},
+		"to check":         {&PoolSizeRecord{State: PoolSizePending}, "to be checked with GKE, and recorded there if needed"},
+		"refused once":     {&PoolSizeRecord{State: PoolSizePending, Refusals: 1}, "being recorded with GKE"},
 		"sent":             {&PoolSizeRecord{State: PoolSizeSending, Size: "4 nodes per zone"}, "being recorded with GKE"},
 		"recorded":         {&PoolSizeRecord{State: PoolSizeSet, Size: "4 nodes per zone"}, "recorded with GKE: 4 nodes per zone"},
 		"it was":           {&PoolSizeRecord{State: PoolSizeUnchanged, Size: "4 nodes per zone"}, ""},

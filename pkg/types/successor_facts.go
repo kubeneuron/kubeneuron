@@ -64,6 +64,9 @@ func (s *SuccessorRecord) Facts(now time.Time, settlement *CloudSettlement) []Su
 // or "" when none was needed.
 func (p *PoolSizeRecord) text() string {
 	switch {
+	case p.Open() && p.State == PoolSizePending && p.Refusals == 0:
+		// No write was sent, and the check may find that none is needed.
+		return "to be checked with GKE, and recorded there if needed"
 	case p.Open():
 		return "being recorded with GKE"
 	case p == nil:

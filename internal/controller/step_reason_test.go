@@ -257,7 +257,7 @@ func TestStepReasonOfAWait(t *testing.T) {
 	short, stop := context.WithTimeout(t.Context(), 2*time.Second)
 	defer stop()
 	err = fmt.Errorf("platform.replace_node: %w", c.awaitPoolSize(short, waits))
-	want = errPoolSizeOpen.Error() + ": node pool train waits until its size is recorded with GKE after the replacement of incident inc-1"
+	want = errPoolSizeOpen.Error() + ": node pool train waits for the check of the size GKE has on record after the replacement of incident inc-1"
 	if got := stepFailureDetail(err); !errors.Is(err, errPoolSizeOpen) || !strings.HasPrefix(got, want) {
 		t.Fatalf("detail %q, want %q", got, want)
 	}
@@ -314,7 +314,7 @@ func (s *atSecondSave) WithTx(ctx context.Context, fn func(store.Tx) error) erro
 // An add-first step that ends while it waits for the size of the pool names
 // the replacement it waits for in the same way.
 func TestStepReasonOfAnAddFirstWait(t *testing.T) {
-	const wait = ": node pool train waits until its size is recorded with GKE after the replacement of incident inc-1"
+	const wait = ": node pool train waits for the check of the size GKE has on record after the replacement of incident inc-1"
 	want := errPoolSizeOpen.Error() + wait
 	refusal := &removefirst.PoolRestriction{Reason: "node pool train has 3 of 4 nodes"}
 	hold := &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Reason: "The pool could not be read.", Action: "Retry later."}

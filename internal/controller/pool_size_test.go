@@ -809,7 +809,7 @@ func TestRemoveFirstWaitsForThePoolSize(t *testing.T) {
 	inc := sizeOpen(t, st, p, "inc-1", "n2", time.Minute)
 	p.change(func() { p.waiting = true })
 	id := openOn(t, c, "n1")
-	const hold = "node pool train waits until its size is recorded with GKE after the replacement of incident inc-1"
+	const hold = "node pool train waits for the check of the size GKE has on record after the replacement of incident inc-1"
 	waitSettled(t, c, st, id, func(*types.Incident) bool {
 		return slices.ContainsFunc(trail(t, st, id), func(e *types.AuditEntry) bool { return strings.Contains(e.Result, hold) })
 	})
@@ -840,7 +840,7 @@ func TestRemoveFirstPlanRefusedWhileThePoolSizeIsOpen(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
-	const why = "node pool train waits until its size is recorded with GKE after the replacement of incident inc-1"
+	const why = "node pool train waits for the check of the size GKE has on record after the replacement of incident inc-1"
 	if err := c.awaitPoolSize(ctx, next); !errors.Is(err, errPoolSizeOpen) || !strings.Contains(err.Error(), why) {
 		t.Fatalf("awaitPoolSize = %v", err)
 	}

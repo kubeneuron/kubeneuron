@@ -49,11 +49,11 @@ const poolSizeAutoscaledResult = "size not recorded: the pool is under the clust
 // follow-up on.
 const poolSizeStepTime = 30 * time.Second
 
-// errPoolSizeOpen is a pool whose recorded size is still being written after
-// an add-first replacement: a write that crossed another change of the pool's
+// errPoolSizeOpen is a pool whose recorded size is still to be checked or
+// written after an add-first replacement: a write that crossed another change of the pool's
 // size would undo it, and a remove-first plan would take the pool for a short
 // one.
-var errPoolSizeOpen = errors.New("the node pool's size is still being recorded after another replacement")
+var errPoolSizeOpen = errors.New("the size GKE has on record for the node pool is not settled yet after another replacement")
 
 // poolSizeRecorder is the platform's recorder, or nil when its cloud keeps no
 // pool size of its own.
@@ -97,7 +97,7 @@ func openPoolSize(ctx context.Context, st incidentLister, provider, pool string)
 
 // poolSizeWaits says that pool waits for the follow-up of other.
 func poolSizeWaits(pool string, other *types.Incident) string {
-	return fmt.Sprintf("node pool %s waits until its size is recorded with GKE after the replacement of incident %s", pool, other.ID)
+	return fmt.Sprintf("node pool %s waits for the check of the size GKE has on record after the replacement of incident %s", pool, other.ID)
 }
 
 // refusePoolSizeOpen is errPoolSizeOpen while a follow-up on the pool is

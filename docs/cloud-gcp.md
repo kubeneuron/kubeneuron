@@ -539,7 +539,7 @@ arrived: it is not sent again, and only a later read of GKE ends it
 for up to an hour. A pause of automation does not hold this write: it completes
 an operation that already ran and adds or removes no machine. While it is open,
 other replacements in the same pool wait, with
-`node pool <pool> waits until its size is recorded with GKE after the replacement of incident <id>`:
+`node pool <pool> waits for the check of the size GKE has on record after the replacement of incident <id>`:
 remove-first before the cordon and again at the replacement step, add-first
 before it asks for a node.
 
@@ -579,7 +579,9 @@ or the settings, you want; it prints no command. For a pool that is under the
 cluster autoscaler when no such write was sent, and for a pool that no longer
 exists after such a write, there is the audit entry and no notice. GKE's own
 error text is only in the controller log. `kubeneuronctl incidents show` and
-the panel have a `pool size` line: `being recorded with GKE`,
+the panel have a `pool size` line:
+`to be checked with GKE, and recorded there if needed` while KubeNeuron has sent
+no write, `being recorded with GKE` once it has started one,
 `recorded with GKE: <N> nodes per zone`, `not recorded with GKE: <why>`,
 `could not be confirmed with GKE: <why>`, or
 `not recorded: the pool is under the cluster autoscaler, which owns its size`.
