@@ -171,8 +171,16 @@ spec:
 ```
 
 `deploy/install.sh --uninstall` removes the label when no other
-installation remains in the cluster. After an uninstall with Helm or by
-hand, remove it yourself:
+installation remains in the cluster. It looks for other installations again
+before it changes each Node. An installation that is created while the
+uninstall runs can still have the label removed from a Node; its controller
+sets the label again in its next pass that succeeds, while it still chooses
+a journal directory for the node. Until then the node can change to an agent
+Pod without the journal mount, and a kernel fault that is recorded only in
+the journal can be reported late or missed. Removing the label does not
+change the journal on the host. After an uninstall with Helm or by
+hand, remove it yourself, and only when no KubeNeuron installation in the
+cluster still uses the label:
 
 ```sh
 kubectl label nodes --all kubeneuron.io/journal-dir-
