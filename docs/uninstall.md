@@ -221,6 +221,7 @@ After `install.sh --uninstall` without `--delete-data`, and after you removed th
 - **The SQLite volume claim `<name>-controller-state` and its volume**, with the incidents, their audit history and the node records. A reinstall with the same name, namespace and storage settings uses it again. The script prints no command that deletes it. If you do not want the data, delete the claim yourself; this cannot be undone: `kubectl -n <namespace> delete pvc <name>-controller-state`. What happens to the volume behind the claim follows the volume's reclaim policy: a volume with the policy `Retain` keeps the database.
 - **The managed metrics claim `<name>-metrics-store`**, if the installation had one. The script prints the command that deletes it. The reclaim policy decides about its volume in the same way.
 - **Secrets the script kept.** Each is named in a `kept secret/<name>` line; see step 3.
+- **Playbooks and policies the script kept.** A `GPUPlaybook` or `GPURemediationPolicy` that names this installation in `spec.kubeNeuronRef` stays in two cases: it does not have the label `kubeneuron.io/installed-by=install-sh`, or its labels say that `install.sh` created it for another installation. Each is named in a `kept gpuplaybook/<name>` or `kept gpuremediationpolicy/<name>` line that says which case it is and gives the command that deletes it. If the script could not list the objects of one case, it says so, prints the command that lists all objects of that kind, and goes on. A later install with the same installation name keeps an object without the label as it is, says so in a line that starts with `Keeping`, and creates its policy pack. It stops before it creates any object of the pack in two cases: an object without the label has the kind and name of an object of the pack, or the labels of an object say that `install.sh` created it for another installation or another policy pack. The message starts with `Conflicting recovery object`, gives the `kubectl delete` command and says to run `install.sh` again; save the object first if you need it.
 - **`/var/lib/kube-neuron` on every node where an agent ran**, control-plane nodes included. The script says so and prints no command. The row "Agent files" in the table under [Remove the installation and clean up its data](#remove-the-installation-and-clean-up-its-data) says what the directory holds and gives the command.
 - **The agent data mark** `kubeneuron.io/agent-data-<installation UID>=true`, an annotation on each node where the controller saw an agent Pod of the installation. It holds no other value. A later uninstall with `--delete-data` of the last installation reads it to find the nodes to empty, so leave it while the directory is there. Once `/var/lib/kube-neuron` is empty on the node, remove it with `kubectl annotate node <node> kubeneuron.io/agent-data-<installation UID>-`.
 - **The runtime namespace**, with everything else that is in it. Deleting the namespace also deletes the kept claims and Secrets in it.
@@ -264,7 +265,11 @@ bash install.sh --uninstall --name kubeneuron --namespace kube-neuron --delete-d
 ```
 
 The script removes the Secrets this installation made (see step 3), and the
-playbooks and policies `install.sh` created.
+playbooks and policies `install.sh` created for it. Any other playbook or
+policy that names this installation stays, also with `--delete-data`; see
+"Playbooks and policies the script kept" under [What stays after an uninstall
+that keeps the
+data](#what-stays-after-an-uninstall-that-keeps-the-data).
 
 The script ends with exit code 4 when it removed the installation but did not
 confirm that it emptied `/var/lib/kube-neuron` on a node where the agent ran:
