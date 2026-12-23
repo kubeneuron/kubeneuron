@@ -3,12 +3,14 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -281,15 +283,37 @@ func waitFor(t *testing.T, done func() bool) {
 	}
 }
 
-// Without a notification channel the notice is not kept waiting: the audit
-// and incidents show say it was not sent. Paused automation does not hold it.
+// logOnly is the notifier of a controller with no notification channel, and
+// logged reads the notices that it wrote to the controller log.
+func logOnly(t *testing.T) (notify.Notifier, func() []loggedNotice) {
+	var out bytes.Buffer
+	return notify.Multi{&notify.Log{Logger: slog.New(slog.NewJSONHandler(&out, nil))}}, func() []loggedNotice {
+		t.Helper()
+		var lines []loggedNotice
+		for dec := json.NewDecoder(bytes.NewReader(out.Bytes())); dec.More(); {
+			var l loggedNotice
+			if err := dec.Decode(&l); err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, l)
+		}
+		return lines
+	}
+}
+
+type loggedNotice struct{ Kind, Incident, Message string }
+
+// Without a notification channel the notice is not kept waiting: the log gets
+// its text once, and the audit and incidents show say it was not sent. Paused
+// automation does not hold it.
 func TestKeptSuccessorNoticeWithoutAChannel(t *testing.T) {
+	log, logged := logOnly(t)
 	for _, tc := range []struct {
 		name     string
 		notifier notify.Notifier
 		want     string
 	}{
-		{"log only", notify.Multi{&notify.Log{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}}, types.SuccessorNoticeSkipped},
+		{"log only", log, types.SuccessorNoticeSkipped},
 		{"none", nil, types.SuccessorNoticeSkipped},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -303,12 +327,47 @@ func TestKeptSuccessorNoticeWithoutAChannel(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.sweepSuccessors(ctx)
-			c.sweepSuccessorNotices(ctx)
+			for range 2 {
+				c.sweepSuccessorNotices(ctx)
+			}
 			got, entries := mustIncident(t, st, inc.ID), trail(t, st, inc.ID)
 			if got.Successor.NoticeState != tc.want || !auditHas(entries, "successor-notice-skipped", "no notification channel") {
 				t.Fatalf("notice %q; want %q%s", got.Successor.NoticeState, tc.want, dump(entries))
 			}
+			if tc.notifier == nil {
+				return
+			}
+			want := []loggedNotice{{string(notify.EventSuccessorKept), inc.ID, got.Successor.Notice}}
+			if lines := logged(); got.Successor.Notice == "" || !slices.Equal(lines, want) {
+				t.Fatalf("logged %+v; want %+v", lines, want)
+			}
 		})
+	}
+}
+
+// A record that could not be saved keeps the notice waiting: the next pass
+// logs it again rather than lose it.
+func TestKeptSuccessorNoticeIsLoggedAgainWhenItsEndIsNotSaved(t *testing.T) {
+	log, logged := logOnly(t)
+	c, _, _ := successorFixture(t, recoverymode.Automatic, newSuccessorPlatform(), "")
+	c.notifier = log
+	inc := keptIncident(types.StateResolved, cloud.SuccessorRequested, "", "")
+	ends := 0
+	for _, failure := range []error{errors.New("the store is away"), nil} {
+		err := c.sendOperationNotice(t.Context(), inc, notify.EventSuccessorKept, "op-1", "the text", func(context.Context, string, string, string) error {
+			ends++
+			return failure
+		})
+		if !errors.Is(err, failure) || ends != len(logged()) {
+			t.Fatalf("error %v, %d ends, logged %+v", err, ends, logged())
+		}
+	}
+	err := c.sendOperationNotice(t.Context(), nil, notify.EventSuccessorKept, "op-1", "the text", func(context.Context, string, string, string) error {
+		ends++
+		return nil
+	})
+	if err == nil || ends != 2 {
+		t.Fatalf("a notice that the log refused: error %v, %d ends", err, ends)
 	}
 }
 

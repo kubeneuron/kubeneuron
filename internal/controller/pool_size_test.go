@@ -1814,19 +1814,37 @@ func TestPoolSizeNoticeOfTheAttemptBeforeWhenNeitherIsRecorded(t *testing.T) {
 	}
 }
 
-// Without a channel an earlier notice ends as skipped, as the last one does.
-func TestPoolSizeNoticeOfTheAttemptBeforeWithoutAChannel(t *testing.T) {
+// Without a channel both the notice of an earlier attempt and the last one's
+// end as skipped, and the log gets the text of each once.
+func TestPoolSizeNoticesWithoutAChannel(t *testing.T) {
 	p := newSizedPlatform()
 	c, st, _ := sizedFixture(t, p, "")
-	c.notifier = nil
+	log, logged := logOnly(t)
+	c.notifier = log
 	id := sizeOpen(t, st, p, "inc-1", "n2", time.Minute).ID
+	var last string
 	changeRecord(t, st, id, func(s *types.SuccessorRecord) {
-		s.PoolSize = nil
+		last = s.Operation
+		s.PoolSize = &types.PoolSizeRecord{State: types.PoolSizeNotSet}
+		s.NoticeState, s.Notice = types.SuccessorNoticePending, "the last attempt's size was not recorded"
 		s.EarlierNotices = []types.EarlierNotice{{Operation: "inc-1-b", Pool: "train", Notice: "the size was not recorded"}}
 	})
-	c.sweepSuccessorNotices(t.Context())
-	if s := mustIncident(t, st, id).Successor; s.FollowUp() || !auditHas(trail(t, st, id), "successor-notice-skipped", "no notification channel") {
-		t.Fatalf("successor %+v%s", s, dump(trail(t, st, id)))
+	for range 2 {
+		c.sweepSuccessorNotices(t.Context())
+	}
+	var skipped []string
+	for _, e := range trail(t, st, id) {
+		if e.Action == "successor-notice-skipped" && e.Result == "no notification channel" {
+			skipped = append(skipped, e.Params["operation"])
+		}
+	}
+	if s := mustIncident(t, st, id).Successor; s.FollowUp() || s.NoticeState != types.SuccessorNoticeSkipped || !slices.Equal(skipped, []string{"inc-1-b", last}) {
+		t.Fatalf("successor %+v, skipped %q", s, skipped)
+	}
+	kind := string(notify.EventPoolSizeNotRecorded)
+	want := []loggedNotice{{kind, id, "the size was not recorded"}, {kind, id, "the last attempt's size was not recorded"}}
+	if lines := logged(); !slices.Equal(lines, want) {
+		t.Fatalf("logged %+v; want %+v", lines, want)
 	}
 }
 

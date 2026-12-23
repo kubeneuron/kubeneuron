@@ -207,10 +207,14 @@ func (c *Controller) sendSuccessorNotice(ctx context.Context, inc *types.Inciden
 }
 
 // sendOperationNotice sends operation's notice when it is due, and calls end once a
-// channel accepted it or when none is configured.
+// channel accepted it. With no channel but the log, it calls end once the log
+// has the notice; when end fails, the next pass logs it again.
 func (c *Controller) sendOperationNotice(ctx context.Context, inc *types.Incident, kind notify.EventKind, operation, message string,
 	end func(ctx context.Context, state, action, result string) error) error {
 	if len(notify.Channels(c.notifier)) == 0 {
+		if err := c.notify(ctx, notify.NotifyEvent{Kind: kind, Incident: inc, Message: message}); err != nil {
+			return err
+		}
 		return end(ctx, types.SuccessorNoticeSkipped, "successor-notice-skipped", "no notification channel")
 	}
 	due, before := c.successorNotices.due(inc.ID, operation, time.Now())
