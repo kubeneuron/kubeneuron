@@ -12,9 +12,11 @@
 #   - the agent fleet clientAuth leaf whose ONLY URI SAN is the
 #     installation identity; the controller rejects leaves valid >100 days.
 #
-# The issued leaf Secrets carry ca.crt alongside the key pair, so spec.tls
-# CA references point at the leaf Secrets (key ca.crt) — the operator
-# mounts only that key and no CA private key ever reaches a workload.
+# This file does not create the two Secrets that the spec.tls CA references
+# name, <name>-server-ca-bundle and <name>-client-ca-bundle. README.md shows
+# how to copy each CA certificate into one, without its key. The issued leaf
+# Secrets carry ca.crt too, but a CA reference must not name them: the
+# operator refuses a spec.tls in which two references name the same Secret.
 #
 # Renewal: cert-manager rotates the Secrets in place. No restart is needed:
 # the operator rolls the workloads that mount the Secret at its next
@@ -88,7 +90,8 @@ spec:
     secretName: kubeneuron-client-ca
 ---
 # Controller serving leaf (spec.tls.serverSecretRef). Agents verify it
-# against this Secret's ca.crt (spec.tls.serverCASecretRef -> same Secret).
+# against the copy of the server CA certificate in <name>-server-ca-bundle
+# (spec.tls.serverCASecretRef).
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
