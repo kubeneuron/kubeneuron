@@ -203,7 +203,7 @@ func TestSingleObjectCommandsRefuseAnAnswerWithoutTheObject(t *testing.T) {
 		{"health n1 --json", "GET /api/v1/accelerator-health?node=n1", "accelerator health", false},
 		{"readiness n1", "GET /api/v1/nodes/n1/readiness", "readiness", true},
 		{"runtime-contracts coverage n1 --vendor nvidia", "GET /api/v1/nodes/n1/runtime-contract?vendor=nvidia", "runtime contract coverage", true},
-		{"candidates upload " + file + " --actor test-actor", "POST /api/v1/candidates?actor=test-actor", "candidate", true},
+		{"candidates upload " + file + " --actor test-actor", "POST /api/v1/candidates", "candidate", true},
 		{"candidates show c1", "GET /api/v1/candidates/c1", "candidate", true},
 		{"candidates revoke c1 --reason r", "DELETE /api/v1/candidates/c1", "candidate", true},
 		{"preview c1", "POST /api/v1/candidates/c1/preview", "preview", false},
@@ -245,8 +245,7 @@ func TestSingleObjectCommandsRefuseAnAnswerWithoutTheObject(t *testing.T) {
 			}))
 			stdout, stderr, err := runCLI(server.URL, strings.Fields(tc.args)...)
 			server.Close()
-			// The error line names the path without the query: the
-			// upload's query carries the actor's name.
+			// The error line names the path without the query.
 			said, _, _ := strings.Cut(tc.request, "?")
 			want := said + ": the answer holds no " + tc.what + otherServerHint
 			if err == nil || err.Error() != want || stdout != "" || stderr != "" {

@@ -5,14 +5,74 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
+
+func TestCandidateUploadActor(t *testing.T) {
+	t.Setenv("USER", "local user")
+	const actor = "Å Lee/ops+50%"
+	const expires = "2030-06-01T01:02:03+02:00"
+	const path = "POST /api/v1/candidates"
+	scope := "cluster=east&expires_at=" + url.QueryEscape(expires) + "&tenant=team"
+	for _, tc := range []struct {
+		name, file, payload, contentType, header string
+		flags, want                              []string
+	}{
+		{"default", "in.json", "{\"name\":\"x\"}\n", "application/json", "local%20user", nil, []string{path}},
+		{"older controller", "in.yaml", "name: x\n", "application/yaml", "%C3%85%20Lee%2Fops+50%25",
+			[]string{"--actor", actor, "--tenant", "team", "--cluster", "east", "--expires-at", expires},
+			[]string{path + "?" + scope, path + "?actor=" + url.QueryEscape(actor) + "&" + scope}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), tc.file)
+			if err := os.WriteFile(file, []byte(tc.payload), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var keys []string
+			server, requests := queryServer(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				body, err := io.ReadAll(r.Body)
+				if err != nil || string(body) != tc.payload || r.Header.Get("Content-Type") != tc.contentType {
+					t.Errorf("content type %q, body %q, error %v", r.Header.Get("Content-Type"), body, err)
+				}
+				keys = append(keys, r.Header.Get("Idempotency-Key"))
+				if len(keys) == 1 {
+					checkActorHeaders(t, r, tc.header, "")
+					if len(tc.want) == 2 {
+						http.Error(w, "actor is required with the static operator token", http.StatusBadRequest)
+						return
+					}
+				} else {
+					checkActorHeaders(t, r, "", "")
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, `{"id":"cand-1"}`)
+			})
+			out, err := runRoot(t, append([]string{"--server", server.URL, "--token", "t", "candidates", "upload", file}, tc.flags...)...)
+			server.Close()
+			if err != nil || !strings.Contains(out, "cand-1") {
+				t.Fatalf("output %q, error %v", out, err)
+			}
+			if got := requests(); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("requests %q, want %q", got, tc.want)
+			}
+			if keys[0] == "" || keys[0] != keys[len(keys)-1] {
+				t.Errorf("idempotency keys %q", keys)
+			}
+		})
+	}
+}
 
 // A controller of an earlier release sends a candidate with the profiles
 // and policies under their Go field names and the recovery settings under

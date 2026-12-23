@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/kubeneuron/kubeneuron/internal/httpapi"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/operations"
 )
@@ -341,16 +342,25 @@ func cmdCandidates() *cobra.Command {
 			if strings.EqualFold(filepath.Ext(args[0]), ".json") {
 				contentType = "application/json"
 			}
-			actor, _ := cmd.Flags().GetString("actor")
-			query := url.Values{"actor": []string{actorOrLocalUserValue(actor)}}
+			actor := actorOrLocalUser(cmd)
+			query := url.Values{}
 			for _, flag := range []string{"tenant", "cluster", "expires-at"} {
 				if value, _ := cmd.Flags().GetString(flag); strings.TrimSpace(value) != "" {
 					query.Set(strings.ReplaceAll(flag, "-", "_"), value)
 				}
 			}
-			path := "/api/v1/candidates?" + query.Encode()
+			path := "/api/v1/candidates"
+			request := url.URL{Path: path, RawQuery: query.Encode()}
+			headers := map[string]string{"Idempotency-Key": operationKey(), httpapi.ActorHeader: url.PathEscape(actor)}
 			var candidate json.RawMessage
-			err = client.doBytes("POST", path, data, contentType, &candidate, map[string]string{"Idempotency-Key": operationKey()})
+			err = client.doBytes("POST", request.RequestURI(), data, contentType, &candidate, headers)
+			if retryWithActorQuery(err) {
+				// Preserve the original file, scope and idempotency key.
+				query.Set("actor", actor)
+				request.RawQuery = query.Encode()
+				delete(headers, httpapi.ActorHeader)
+				err = client.doBytes("POST", request.RequestURI(), data, contentType, &candidate, headers)
+			}
 			if err := holdsObject(err, "POST", path, "candidate", func() bool { return rawHoldsString(candidate, "id") }); err != nil {
 				return err
 			}
@@ -839,7 +849,7 @@ func cmdAuditEvents() *cobra.Command {
 			return err
 		}
 		query := url.Values{}
-		for _, flag := range []string{"kind", "tenant", "cluster", "actor", "resource-id", "decision-id", "request-id", "action", "since", "until", "cursor"} {
+		for _, flag := range []string{"kind", "tenant", "cluster", "resource-id", "decision-id", "request-id", "action", "since", "until", "cursor"} {
 			if value, _ := cmd.Flags().GetString(flag); value != "" {
 				query.Set(strings.ReplaceAll(flag, "-", "_"), value)
 			}
@@ -852,7 +862,11 @@ func cmdAuditEvents() *cobra.Command {
 		if encoded := query.Encode(); encoded != "" {
 			path += "?" + encoded
 		}
-		if err := client.do("GET", path, nil, &response); err != nil {
+		var headers map[string]string
+		if actor, _ := cmd.Flags().GetString("actor"); strings.TrimSpace(actor) != "" {
+			headers = map[string]string{httpapi.AuditActorHeader: url.PathEscape(strings.TrimSpace(actor))}
+		}
+		if err := client.doHeaders("GET", path, nil, &response, headers); err != nil {
 			return err
 		}
 		return printOperationJSON(cmd, response)

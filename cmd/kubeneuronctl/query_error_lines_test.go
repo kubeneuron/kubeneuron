@@ -43,8 +43,8 @@ func runAgainst(t *testing.T, server string, args ...string) error {
 	return err
 }
 
-// An error answer names the request's path without its query, which can
-// carry the actor's name; the request itself is sent with its query.
+// An error answer names the path without the query. The first request's
+// URL includes the other filters and scope, but no actor.
 func TestErrorLinesNameThePathWithoutTheQuery(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "candidates.json")
 	if err := os.WriteFile(file, []byte(`{"name":"x"}`), 0o600); err != nil {
@@ -58,7 +58,7 @@ func TestErrorLinesNameThePathWithoutTheQuery(t *testing.T) {
 	}{
 		{[]string{"resume"}, "DELETE /api/v1/pause", "DELETE /api/v1/pause"},
 		{[]string{"resume", "--actor", "test-actor"}, "DELETE /api/v1/pause", "DELETE /api/v1/pause"},
-		{[]string{"candidates", "upload", file, "--actor", "test-actor"}, "POST /api/v1/candidates?actor=test-actor", "POST /api/v1/candidates"},
+		{[]string{"candidates", "upload", file, "--actor", "test-actor"}, "POST /api/v1/candidates", "POST /api/v1/candidates"},
 		{[]string{"report"}, "GET /api/v1/report/recovery?window=168h0m0s", "GET /api/v1/report/recovery"},
 		{[]string{"health", "--node", "n1"}, "GET /api/v1/accelerator-health?node=n1", "GET /api/v1/accelerator-health"},
 		{[]string{"health", "n1"}, "GET /api/v1/accelerator-health?node=n1", "GET /api/v1/accelerator-health"},
@@ -68,12 +68,12 @@ func TestErrorLinesNameThePathWithoutTheQuery(t *testing.T) {
 		{[]string{"incidents", "impact", "inc-1", "--round", "2"}, "GET /api/v1/incidents/inc-1/impact-preview?round=2", "GET /api/v1/incidents/inc-1/impact-preview"},
 		{[]string{"runtime-contracts", "coverage", "--vendor", "nvidia"}, "GET /api/v1/runtime-contracts/coverage?vendor=nvidia", "GET /api/v1/runtime-contracts/coverage"},
 		{[]string{"runtime-contracts", "coverage", "n1", "--vendor", "nvidia"}, "GET /api/v1/nodes/n1/runtime-contract?vendor=nvidia", "GET /api/v1/nodes/n1/runtime-contract"},
-		{[]string{"audit-events", "--actor", "test-actor"}, "GET /api/v1/audit-events?actor=test-actor", "GET /api/v1/audit-events"},
+		{[]string{"audit-events", "--actor", "test-actor"}, "GET /api/v1/audit-events", "GET /api/v1/audit-events"},
 		{[]string{"runtime-qualifications", "list", "--state", "Observing"}, "GET /api/v1/runtime-contract-qualifications?state=Observing", "GET /api/v1/runtime-contract-qualifications"},
 		{[]string{"runtime-qualifications", "list", "--tenant", "t1", "--cluster", "c1"}, "GET /api/v1/runtime-contract-qualifications?cluster=c1&tenant=t1", "GET /api/v1/runtime-contract-qualifications"},
 		{[]string{"runtime-contracts", "coverage", "--vendor", "nvidia", "--tenant", "t1", "--cluster", "c1"}, "GET /api/v1/runtime-contracts/coverage?cluster=c1&tenant=t1&vendor=nvidia", "GET /api/v1/runtime-contracts/coverage"},
 		{[]string{"audit-events", "--tenant", "t1", "--cluster", "c1", "--resource-id", "r1"}, "GET /api/v1/audit-events?cluster=c1&resource_id=r1&tenant=t1", "GET /api/v1/audit-events"},
-		{[]string{"candidates", "upload", file, "--actor", "test-actor", "--tenant", "t1", "--cluster", "c1"}, "POST /api/v1/candidates?actor=test-actor&cluster=c1&tenant=t1", "POST /api/v1/candidates"},
+		{[]string{"candidates", "upload", file, "--actor", "test-actor", "--tenant", "t1", "--cluster", "c1"}, "POST /api/v1/candidates?cluster=c1&tenant=t1", "POST /api/v1/candidates"},
 		{[]string{"readiness"}, "GET /api/v1/readiness?limit=500", "GET /api/v1/readiness"},
 		{[]string{"candidates", "list"}, "GET /api/v1/candidates?limit=500", "GET /api/v1/candidates"},
 		{[]string{"health-check", "list"}, "GET /api/v1/health-checks?limit=500", "GET /api/v1/health-checks"},

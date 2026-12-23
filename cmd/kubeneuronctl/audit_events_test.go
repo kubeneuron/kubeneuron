@@ -12,6 +12,55 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// Older controllers ignore the header and can return the whole audit log.
+// With an actor filter, print nothing unless the controller confirms it.
+func TestAuditEventsActorFilter(t *testing.T) {
+	t.Setenv("USER", "local-user")
+	const actor = "  Å Lee/ops+50% "
+	const escaped = "%C3%85%20Lee%2Fops+50%25"
+	const path = "GET /api/v1/audit-events"
+	for _, tc := range []struct {
+		name                        string
+		flags                       []string
+		query, header, confirmation string
+		wantError                   string
+	}{
+		{"absent", nil, "", "", "", ""},
+		{"blank", []string{"--actor", "  "}, "", "", "", ""},
+		{"actor alone", []string{"--actor", actor}, "", escaped, "applied", ""},
+		{"next page", []string{"--actor", actor, "--tenant", "team", "--cluster", "east", "--cursor", "c2", "--limit", "7", "--kind", "approval"},
+			"?cluster=east&cursor=c2&kind=approval&limit=7&tenant=team", escaped, "applied", ""},
+		{"missing confirmation", []string{"--actor", actor}, "", escaped, "", "actor filter"},
+		{"wrong confirmation", []string{"--actor", actor}, "", escaped, "ignored", "actor filter"},
+		{"write refusal", []string{"--actor", actor}, "", escaped, "", "400 Bad Request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, requests := queryServer(t, func(w http.ResponseWriter, r *http.Request) {
+				checkActorHeaders(t, r, "", tc.header)
+				if tc.wantError == "400 Bad Request" {
+					http.Error(w, "actor is required with the static operator token", http.StatusBadRequest)
+					return
+				}
+				if tc.confirmation != "" {
+					w.Header().Set("X-KubeNeuron-Actor-Filter", tc.confirmation)
+				}
+				_, _ = w.Write([]byte(`{"items":[{"id":7,"action":"pause"}]}`))
+			})
+			out, err := runRoot(t, append([]string{"--server", server.URL, "--token", "t", "audit-events"}, tc.flags...)...)
+			if got := requests(); len(got) != 1 || got[0] != path+tc.query {
+				t.Fatalf("requests %q, want one %s", got, path+tc.query)
+			}
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || out != "" {
+					t.Fatalf("output %q, error %v, want no output and %q", out, err, tc.wantError)
+				}
+			} else if err != nil || !strings.Contains(out, "pause") {
+				t.Fatalf("output %q, error %v", out, err)
+			}
+		})
+	}
+}
+
 // audit-events prints a kind it does not know, such as the automation pause,
 // as it prints any other.
 func TestAuditEventsPrintsAKindItDoesNotKnow(t *testing.T) {

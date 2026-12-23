@@ -18,6 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/kubeneuron/kubeneuron/internal/httpapi"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -92,9 +93,14 @@ func rootsWithCAFile(path string) (*x509.CertPool, error) {
 type responseError struct {
 	code int
 	error
-	// body is the answer as the controller sent it, without surrounding
-	// white space.
-	body string
+	legacyActorRequired bool
+}
+
+// Only a resume and a candidate upload can use the query compatibility
+// retry. Never infer a controller version from a generic bad request.
+func retryWithActorQuery(err error) bool {
+	var response *responseError
+	return errors.As(err, &response) && response.legacyActorRequired
 }
 
 // do performs a request; when out is non-nil the JSON response is decoded
@@ -136,6 +142,11 @@ func (c *client) doHeaders(method, path string, in, out any, headers map[string]
 	if resp.StatusCode >= 300 {
 		return c.responseFailure(method, path, resp)
 	}
+	// On an audit read the actor is a selector. A server that ignored it
+	// would otherwise give the caller an unfiltered page and cursor.
+	if method == http.MethodGet && headers[httpapi.AuditActorHeader] != "" && resp.Header.Get(httpapi.ActorFilterHeader) != "applied" {
+		return guidanceError("The response did not confirm the actor filter. No events or cursor were printed for this page. Check that --server points to the controller. A controller that does not know the actor filter header does not confirm it: upgrade the controller before you retry. If a proxy is in between, make sure it passes the filter header and its confirmation unchanged.")
+	}
 	if out == nil {
 		return nil
 	}
@@ -146,16 +157,23 @@ func (c *client) doHeaders(method, path string, in, out any, headers map[string]
 // explained; any other keeps the method, path without its query, status and
 // body.
 func (c *client) responseFailure(method, path string, resp *http.Response) error {
-	detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	detail, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	body := string(detail)
 	state := types.IncidentState(resp.Header.Get("X-Incident-Terminal-State"))
 	if state.Terminal() && (resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusBadRequest) {
 		return &types.TerminalIncidentError{State: state, Err: fmt.Errorf("%s %s: %s", method, withoutQuery(path), resp.Status)}
 	}
-	if explained := explainResponse(resp, body, c.command, c.token != ""); explained != nil {
-		return &responseError{resp.StatusCode, explained, strings.TrimSpace(body)}
+	// The two earlier releases sent this exact http.Error before the
+	// write. A controller that knows the header marks its errors, even
+	// when a proxy stripped the actor. Check before trimming the body.
+	const missingActor = "actor is required with the static operator token\n"
+	legacy := resp.StatusCode == http.StatusBadRequest && readErr == nil && body == missingActor &&
+		len(resp.Header.Values("KubeNeuron-Error")) == 0 && resp.Request != nil && resp.Request.Response == nil
+	explanation := explainResponse(resp, body, c.command, c.token != "")
+	if explanation == nil {
+		explanation = fmt.Errorf("%s %s: %s: %s", method, withoutQuery(path), resp.Status, strings.TrimSpace(body))
 	}
-	return &responseError{resp.StatusCode, fmt.Errorf("%s %s: %s: %s", method, withoutQuery(path), resp.Status, strings.TrimSpace(body)), strings.TrimSpace(body)}
+	return &responseError{code: resp.StatusCode, error: explanation, legacyActorRequired: legacy}
 }
 
 func (c *client) doBytes(method, path string, payload []byte, contentType string, out any, headers map[string]string) error {
