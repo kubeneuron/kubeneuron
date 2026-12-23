@@ -853,6 +853,7 @@ function resetReads(){
 function sessionEnded(){
   resetReads();
   hideDrawer();
+  $("toasts").innerHTML = "";
   if(me.authenticated){ me = {authenticated:false, basic:me.basic, sso:me.sso}; $("loginErr").textContent = "Your session ended. Sign in again."; }
   showLogin();
 }
@@ -1048,6 +1049,7 @@ function actionRefused(e, note){
   else toast(e.message, "bad");
 }
 function toast(msg, cls){
+  if(msg === "unauthorized") return; // the session ended; the sign-in form says so
   const el = document.createElement("div");
   el.className = "toast " + (cls||"");
   el.textContent = msg;

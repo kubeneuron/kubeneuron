@@ -315,10 +315,33 @@ const cases = {
       p.routes.incidents = 401;
       await p.poll();
       assert.equal(p.$("shell").style.display, "none");
+      p.routes.list = new Promise(() => {}); // a new read would clear the message again
       arrive();
       await settle(); await settle();
-      assert.equal(p.$("toasts").textContent, "unauthorized");
+      assert.equal(p.$("toasts").textContent, "");
       assert(!p.isOpen() && p.$("drawer").inert);
+    }
+  },
+  // The messages of the panel lie over the whole page. The end of the session
+  // removes those on the screen, and an action that ends it adds none.
+  async "no message over the sign-in form"(html) {
+    for (const byAction of [false, true]) {
+      const p = await panel(html);
+      p.context.prompt = () => "";
+      await openByKey(p);
+      await p.click(p.button("dActions", "acknowledge"));
+      assert.equal(p.$("toasts").textContent, "acknowledged inc-1");
+      if (byAction) {
+        p.routes["incidents/inc-1/resolve"] = 401;
+        await p.click(p.button("dActions", "resolve"));
+        assert.equal(p.sent.length, 2);
+      } else {
+        p.routes.incidents = 401;
+        await p.poll();
+      }
+      assert.equal(p.$("shell").style.display, "none");
+      assert.equal(p.$("toasts").textContent, "");
+      assert.equal(p.$("loginErr").textContent, "Your session ended. Sign in again.");
     }
   },
   // Two GPUs of one node with a long name have IDs that differ only at the
