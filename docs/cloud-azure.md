@@ -116,8 +116,15 @@ AKS:
   resize writes. After a controller restart, the pool is compared with that
   record; the resize is never sent again from it. A pool at the target with
   the tag and the new machine moves on to the delete, which is decided again
-  like any other change. A pool with neither, still at its count two
-  minutes after the record, ends the replacement with nothing changed. Any
+  like any other change. A pool whose last update succeeded, without the tag
+  and still at its count two minutes after the record, has the replacement
+  recorded as not started: KubeNeuron did not delete the machine. It does not
+  uncordon the node, which earlier steps of the playbook may have cordoned
+  and drained, and the incident can still go to an operator. A pool whose
+  last update has neither succeeded nor failed, or that is at the target with
+  the tag while its machine list does not yet have the new machine, is read
+  again, for up to an hour after the record, and needs an operator if it is
+  still so then. Any
   other pool needs an operator. Azure does not report the resize operation
   itself, so the result rests on the pool's final state. Once the pool's machine list no longer has the machine, the tag is
   removed if the pool is back at its count and its machines agree with
