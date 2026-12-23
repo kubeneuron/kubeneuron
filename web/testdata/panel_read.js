@@ -1105,7 +1105,36 @@ async function approvalOrder() {
   }
 }
 
+// The quiet-install check looks for visible warnings, including ones
+// with no text. Keep the empty regions hidden even before the first read.
+async function warningVisibility() {
+  for (const [tag, id] of markup.matchAll(/<div\b[^>]*\bid="(pauseRead|\w+Warning)"[^>]*>/g)) {
+    assert.match(tag, /class="[^"]*\bhide\b/, "empty warning visible at startup: " + id);
+  }
+  const p = await panel("overview");
+  const ids = ["overviewWarning", "reportWarning", "pauseRead"];
+  function check(visible) {
+    for (const id of ids) {
+      const el = p.$(id);
+      assert.equal(!!p.text(id), visible, id + " text");
+      assert.equal(el.classList.contains("hide"), !visible, id + " visibility");
+      assert(el.classList.contains("readWarning"), id + " warning style");
+    }
+  }
+  check(false);
+  const good = {...p.routes};
+  p.routes.nodes = p.routes.pause = p.routes["report/recovery"] = 503;
+  await p.advance(60000); // allow another recovery report
+  await p.poll();
+  check(true);
+  Object.assign(p.routes, good);
+  await p.advance(60000);
+  await p.poll();
+  check(false);
+}
+
 async function main() {
+  await warningVisibility();
   // The first paint precedes the first successful fetch.
   assert(!/class="live"[^>]*>live</.test(markup), "live before a read");
   assert(!/id="(?:node|inc)Count">0</.test(markup), "zero badge before a read");
