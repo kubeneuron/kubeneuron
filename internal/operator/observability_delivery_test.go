@@ -253,10 +253,23 @@ func TestStoreDeliveryNeverReached(t *testing.T) {
 	d.look(time.Minute, condFalse, "NotDelivering")
 }
 
-// The read interval is on a page of the docs, the window in the texts.
+// The read interval is on a page of the docs, the window in the texts. A look
+// waits for the collector inside a reconcile, so its limit is short.
 func TestDeliveryTimes(t *testing.T) {
-	if deliveryLookPeriod != time.Minute || deliveryWindow != 3*time.Minute {
-		t.Errorf("look period %v, window %v, want 1m and 3m", deliveryLookPeriod, deliveryWindow)
+	if deliveryLookPeriod != time.Minute || deliveryWindow != 3*time.Minute || deliveryReadTimeout != 3*time.Second {
+		t.Errorf("look period %v, window %v, read limit %v, want 1m, 3m and 3s", deliveryLookPeriod, deliveryWindow, deliveryReadTimeout)
+	}
+	d := newDeliveryRun(t)
+	d.reconciler.deliveryRead = func(ctx context.Context, _ string) ([]byte, error) {
+		d.reads++
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 3*time.Second {
+			t.Errorf("a look reads with deadline %v (set: %v), want at most 3s ahead", deadline, ok)
+		}
+		return nil, errDeliveryRead
+	}
+	d.look(0, condUnknown, "DeliveryUnknown")
+	if d.reads != 1 {
+		t.Errorf("%d reads, want 1", d.reads)
 	}
 	for _, verdict := range []deliveryVerdict{verdictStuck, verdictIdle} {
 		if message := deliveryCondition(verdict).Message; !strings.Contains(message, "for 3 minutes") {
@@ -279,6 +292,25 @@ func TestStoreDeliveryNothingToSend(t *testing.T) {
 		d.page(200, -1, 0, float64(140+60*i))
 		d.look(time.Minute, status, want)
 	}
+}
+
+// A failure counts for the whole window: silence after it, with an empty queue,
+// is not yet a collector with nothing to send.
+func TestStoreDeliverySilenceAfterFailure(t *testing.T) {
+	d := newDeliveryRun(t)
+	d.page(100, 0, 0, 20)
+	d.look(0, condUnknown, "DeliveryUnknown")
+	// Longer than the window, so that the last accepted point is no reason.
+	for i := range 4 {
+		d.page(100, float64(10*(i+1)), 0, float64(80+60*i))
+		d.look(time.Minute, condFalse, "NotDelivering")
+	}
+	for i := range 2 {
+		d.page(100, 40, 0, float64(320+60*i))
+		d.look(time.Minute, condFalse, "NotDelivering")
+	}
+	d.page(100, 40, 0, 440)
+	d.look(time.Minute, condUnknown, "NothingToDeliver")
 }
 
 func TestStoreDeliveryWithoutAnswer(t *testing.T) {
