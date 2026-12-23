@@ -459,6 +459,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		ctrl.ConfigureNodeAgentPods(kubePlatform.Client(), agentServer.Namespace, agentServer.InstallationUID, splitNonEmpty(agentServer.DaemonSet, ","))
 		ctrl.ConfigureAgentDataMarks(kubePlatform.Client(), agentServer.Namespace, agentServer.InstallationUID, splitNonEmpty(agentServer.DaemonSet, ","))
 		ctrl.ConfigureFirstAlertRecord(kubePlatform.Client().CoreV1().ConfigMaps(agentServer.Namespace), agentServer.InstallationName, agentServer.InstallationUID)
+		kubePlatform.ConfigureInstallation(agentServer.InstallationUID)
 		ctrl.ConfigurePublishedConfig(kubePlatform.Client().CoreV1().ConfigMaps(agentServer.Namespace), agentServer.InstallationName)
 	}
 	api := httpapi.New(ctrl)

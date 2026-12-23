@@ -43,8 +43,10 @@ mkdir "$tmp/bin"
 #                     several claims joined by +. fail: the list fails
 #   REQUESTS          Pods that carry a checkpoint request, a notice or both,
 #                     separated by spaces, each NAMESPACE/POD:INCIDENT[:STATE],
-#                     where INCIDENT is ID for a request, /ID for a notice and
-#                     ID/ID for both: forbidden
+#                     where INCIDENT is ID for a request, /ID for a notice,
+#                     ID/ID for both and /- for the withdrawal key alone; ID@MARK
+#                     adds a mark, with ~ for its /, and % in an ID is a line
+#                     break. STATE: forbidden
 #                     refuses every patch, moved the first one, gone has no
 #                     Pod any more, cleared no request any more, unreadable
 #                     fails the read. fail: the list fails
@@ -112,9 +114,11 @@ case " $* " in
 		cleared) echo '{"metadata":{"uid":"uid-pod","annotations":{"team":"ml"}}}' ;;
 		*) jq -n --arg incident "$incident" --arg reads "$(cat "$s/patched-$5" 2>/dev/null)" '{metadata:{uid:"uid-pod", annotations:{team:"ml",
 			"kubeneuron.io/checkpoint":"true", "kubeneuron.io/checkpoint-state":"started:x"}
-			+ ($incident | split("/") |
-				(if .[0] == "" then {} else {"kubeneuron.io/checkpoint-incident":.[0], "kubeneuron.io/checkpoint-reason":("a \"quoted\" reason" + $reads)} end)
-				+ (if .[1] then {"kubeneuron.io/checkpoint-advisory-incident":.[1], "kubeneuron.io/checkpoint-advisory-withdrawn-at":"a time"} else {} end))}}' ;;
+			+ ($incident | split("/") | map(split("@")) |
+				(if .[0] == [] then {} else {"kubeneuron.io/checkpoint-incident":(.[0][0] | sub("%"; "\n")), "kubeneuron.io/checkpoint-reason":("a \"quoted\" reason" + $reads)}
+					+ (if .[0][1] then {"kubeneuron.io/checkpoint-installation":(.[0][1] | sub("~"; "/"))} else {} end) end)
+				+ (if .[1] == ["-"] then {"kubeneuron.io/checkpoint-advisory-withdrawn-at":"a time"} elif .[1] then {"kubeneuron.io/checkpoint-advisory-incident":.[1][0], "kubeneuron.io/checkpoint-advisory-withdrawn-at":"a time"}
+					+ (if .[1][1] then {"kubeneuron.io/checkpoint-advisory-installation":(.[1][1] | sub("~"; "/"))} else {} end) else {} end))}}' ;;
 		esac
 	elif [[ $state == forbidden || ( $state == moved && ! -e $s/patched-$5 ) ]]; then
 		printf ' of a later read' >"$s/patched-$5"
@@ -451,8 +455,9 @@ done
 # The controller that removes a checkpoint request and withdraws a notice when
 # their incident ends is gone. The last installation's uninstall removes both,
 # each as it was read; what it could not remove it prints with the command, and it still
-# ends. While another installation remains, it changes none of them.
-keys="kubeneuron.io/checkpoint-requested-at- kubeneuron.io/checkpoint-deadline-at- kubeneuron.io/checkpoint-incident- kubeneuron.io/checkpoint-reason- kubeneuron.io/checkpoint-next-action- kubeneuron.io/checkpoint-advisory- kubeneuron.io/checkpoint-advisory-at- kubeneuron.io/checkpoint-advisory-incident- kubeneuron.io/checkpoint-advisory-round- kubeneuron.io/checkpoint-advisory-reason- kubeneuron.io/checkpoint-advisory-next-action- kubeneuron.io/checkpoint-advisory-withdrawn-at-"
+# ends. While another installation remains, it removes only what carries the mark
+# of the uninstalled one.
+keys="kubeneuron.io/checkpoint-requested-at- kubeneuron.io/checkpoint-deadline-at- kubeneuron.io/checkpoint-incident- kubeneuron.io/checkpoint-reason- kubeneuron.io/checkpoint-next-action- kubeneuron.io/checkpoint-installation- kubeneuron.io/checkpoint-advisory- kubeneuron.io/checkpoint-advisory-at- kubeneuron.io/checkpoint-advisory-incident- kubeneuron.io/checkpoint-advisory-round- kubeneuron.io/checkpoint-advisory-reason- kubeneuron.io/checkpoint-advisory-next-action- kubeneuron.io/checkpoint-advisory-installation- kubeneuron.io/checkpoint-advisory-withdrawn-at-"
 of_others="A request or notice can belong to another KubeNeuron installation, and that one can still need it. Remove it only if no remaining installation has its incident: kubeneuronctl incidents show <incident>."
 root_writes=("annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes")
 # patch_of NAMESPACE/POD INCIDENT [REASON END]: the write that removes a request
@@ -484,7 +489,7 @@ if grep -F -e 'ml/' -e 'Could not' "$tmp/requests-removed.out" >&2; then fail "r
 REQUESTS='ml/denied:inc-1:forbidden ml/train-0:inc-2 ops/unread:inc-3:unreadable ops/odd:a;id:forbidden' requests requests-left
 expect_mutations requests-left "${root_writes[@]}" "$(patch_of ml/train-0 inc-2)"
 expect_lines requests-left "==> Removed the checkpoint request or notice from 1 Pod.
-==> Could not remove the checkpoint request or notice from these Pods. No KubeNeuron controller is left to do it. The command under a Pod removes both from it:
+==> Could not remove the checkpoint request or notice from these Pods. The controller of the uninstalled installation is gone and cannot do it. The command under a Pod removes both from it:
   Pod ml/denied, incident inc-1:
   kubectl annotate pod -n ml denied $keys
   Pod ops/odd, incident unknown:
@@ -528,6 +533,64 @@ expect_lines notices-of-others "  Pod ml/both, incident inc-1 and inc-9:
   Pod ml/same, incident inc-9:
   kubectl annotate pod -n ml same $keys"
 if [[ $(grep -Fc 'Pod ml/both' "$tmp/notices-of-others.out") != 1 ]]; then fail "notices-of-others: a Pod with both is named twice"; fi
+# Beside another installation, a request or a notice is removed by its own mark:
+# <UID>/<incident>. One Pod can carry the request of one installation and the
+# notice of the other. A mark that names another incident is an old one, which
+# says nothing of the request it stands beside. An incident that ends with a line
+# break is not a plain one.
+mark='{"op":"test","path":"/metadata/annotations/kubeneuron.io~1checkpoint-installation","value":"uid-1/inc-1"}'
+mark_removal='{"op":"remove","path":"/metadata/annotations/kubeneuron.io~1checkpoint-installation"}'
+marked=$(patch_of ml/own inc-1)
+marked=${marked/',{"op":"remove"'/",$mark,{\"op\":\"remove\""}
+marked="${marked%]},$mark_removal]"
+notice_mark='{"op":"test","path":"/metadata/annotations/kubeneuron.io~1checkpoint-advisory-installation","value":"uid-1/inc-9"}'
+notice_mark_removal='{"op":"remove","path":"/metadata/annotations/kubeneuron.io~1checkpoint-advisory-installation"}'
+own_notice='[{"op":"test","path":"/metadata/uid","value":"uid-pod"}'
+own_notice+=,${notice_test/',{'/",$notice_mark,{"}
+own_notice+=,${notice_removal/',{'/",$notice_mark_removal,{"}]
+own_request=${marked/own/request}
+REMAINING=$remaining REQUESTS='ml/own:inc-1@uid-1~inc-1 ml/other:inc-1@uid-2~inc-1 ml/stale:inc-1@uid-1~inc-0 ml/bare:inc-1@uid-1 ml/line:inc-1% ml/notice:inc-1@uid-2~inc-1/inc-9@uid-1~inc-9 ml/request:inc-1@uid-1~inc-1/inc-9 ml/denied:inc-1@uid-1~inc-1:forbidden' requests marks
+expect_mutations marks "annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" \
+	"patch ml/notice $own_notice" "$marked" "$own_request"
+expect_lines marks "==> Removed the checkpoint request or notice from 3 Pods.
+==> These Pods carry a checkpoint request or notice, and this uninstall left it on them. $of_others The command under a Pod removes both from it:
+  Pod ml/bare, incident inc-1:
+  kubectl annotate pod -n ml bare $keys
+  Pod ml/line, incident unknown:
+  kubectl annotate pod -n ml line $keys
+  Pod ml/notice, incident inc-1:
+  kubectl annotate pod -n ml notice $keys
+  Pod ml/other, incident inc-1:
+  kubectl annotate pod -n ml other $keys
+  Pod ml/request, incident inc-9:
+  kubectl annotate pod -n ml request $keys
+  Pod ml/stale, incident inc-1:
+  kubectl annotate pod -n ml stale $keys
+==> Could not remove the checkpoint request or notice from these Pods. The controller of the uninstalled installation is gone and cannot do it. $of_others The command under a Pod removes both from it:
+  Pod ml/denied, incident inc-1:
+  kubectl annotate pod -n ml denied $keys"
+if grep -F 'Pod ml/own' "$tmp/marks.out" >&2; then fail "marks: named a Pod with nothing left on it"; fi
+# With no other installation left, whatever mark there is goes too.
+REQUESTS='ml/own:inc-1@uid-1~inc-1' requests marks-last
+expect_mutations marks-last "${root_writes[@]}" "$marked"
+# So does a key of a notice that lost the name of its incident. Beside another
+# installation nothing says whose that key is, so it stays.
+orphan='{"op":"test","path":"/metadata/annotations/kubeneuron.io~1checkpoint-advisory-withdrawn-at","value":"a time"}'
+orphan_removal='{"op":"remove","path":"/metadata/annotations/kubeneuron.io~1checkpoint-advisory-withdrawn-at"}'
+orphaned=${marked/',{"op":"remove"'/",$orphan,{\"op\":\"remove\""}
+orphaned="${orphaned%]},$orphan_removal]"
+REQUESTS='ml/own:inc-1@uid-1~inc-1/-' requests orphan-last
+expect_mutations orphan-last "${root_writes[@]}" "$orphaned"
+REMAINING=$remaining REQUESTS='ml/own:inc-1@uid-1~inc-1/-' requests orphan-of-others
+expect_mutations orphan-of-others "annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "$marked"
+# Once the installation is gone, its UID cannot be read any more.
+ROOT='' PVC='' REMAINING=$remaining REQUESTS='ml/own:inc-1@uid-1~inc-1 ml/empty:inc-1@~inc-1' run marks-root-gone
+[[ $status == 0 ]] || fail "marks-root-gone: exit status $status, want 0"
+if grep -F patch "$tmp/marks-root-gone/mutations" >&2; then fail "marks-root-gone: removed a mark it could not compare"; fi
+expect_lines marks-root-gone "  Pod ml/empty, incident inc-1:
+  kubectl annotate pod -n ml empty $keys
+  Pod ml/own, incident inc-1:
+  kubectl annotate pod -n ml own $keys"
 # A run after the installation is gone removes them too, as one that deletes
 # the data does; a run that stops before the controller is gone removes none.
 ROOT='' PVC='' REQUESTS='ml/train-0:inc-1' run requests-root-gone

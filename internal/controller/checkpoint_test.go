@@ -150,7 +150,9 @@ type checkpointPlatform struct {
 	// stamped is what ListCheckpointStamps finds: a request or a notice that
 	// went out adds itself, a removal or a withdrawal takes it off. clear
 	// scripts the error of either.
+	// own holds those that carry the mark of this installation.
 	stamped  map[platform.StampedWorkload]bool
+	own      map[platform.StampedWorkload]bool
 	stampErr error
 	clear    func(s platform.StampedWorkload, attempt int) error
 	clears   map[platform.StampedWorkload]int
@@ -165,6 +167,16 @@ func (p *checkpointPlatform) stamp(s platform.StampedWorkload) {
 	p.stamped[s] = true
 }
 
+func (p *checkpointPlatform) stampOwn(s platform.StampedWorkload) {
+	p.stamp(s)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.own == nil {
+		p.own = map[platform.StampedWorkload]bool{}
+	}
+	p.own[s] = true
+}
+
 func (p *checkpointPlatform) stamps() []platform.StampedWorkload {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -173,7 +185,7 @@ func (p *checkpointPlatform) stamps() []platform.StampedWorkload {
 	})
 }
 
-func (p *checkpointPlatform) ListCheckpointStamps(ctx context.Context) ([]platform.StampedWorkload, error) {
+func (p *checkpointPlatform) ListCheckpointStamps(ctx context.Context) ([]platform.ListedStamp, error) {
 	p.record(ctx, "list stamps")
 	p.mu.Lock()
 	err := p.stampErr
@@ -181,7 +193,11 @@ func (p *checkpointPlatform) ListCheckpointStamps(ctx context.Context) ([]platfo
 	if err != nil {
 		return nil, err
 	}
-	return p.stamps(), nil
+	var listed []platform.ListedStamp
+	for _, s := range p.stamps() {
+		listed = append(listed, platform.ListedStamp{StampedWorkload: s, Own: p.own[s]})
+	}
+	return listed, nil
 }
 
 func (p *checkpointPlatform) ClearCheckpointRequest(ctx context.Context, s platform.StampedWorkload) (bool, error) {

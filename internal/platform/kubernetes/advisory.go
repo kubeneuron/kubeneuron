@@ -29,12 +29,13 @@ import (
 // a withdrawal can never remove what a workload wrote.
 var (
 	checkpointAdvisoryKeys = map[string]struct{}{
-		checkpoint.AnnotationAdvisory:           {},
-		checkpoint.AnnotationAdvisoryAt:         {},
-		checkpoint.AnnotationAdvisoryIncident:   {},
-		checkpoint.AnnotationAdvisoryRound:      {},
-		checkpoint.AnnotationAdvisoryReason:     {},
-		checkpoint.AnnotationAdvisoryNextAction: {},
+		checkpoint.AnnotationAdvisory:             {},
+		checkpoint.AnnotationAdvisoryAt:           {},
+		checkpoint.AnnotationAdvisoryIncident:     {},
+		checkpoint.AnnotationAdvisoryRound:        {},
+		checkpoint.AnnotationAdvisoryReason:       {},
+		checkpoint.AnnotationAdvisoryNextAction:   {},
+		checkpoint.AnnotationAdvisoryInstallation: {},
 	}
 	checkpointWithdrawalKeys = map[string]struct{}{
 		checkpoint.AnnotationAdvisoryWithdrawnAt: {},
@@ -79,6 +80,7 @@ func (p *Platform) AdviseCheckpoint(ctx context.Context, policy checkpoint.Polic
 		adv.AdvisedAt = last.Add(time.Nanosecond)
 	}
 	desired := adv.Annotations()
+	p.markCheckpoint(desired, checkpoint.AnnotationAdvisoryInstallation, adv.IncidentID)
 	for key := range desired {
 		if _, allowed := checkpointAdvisoryKeys[key]; !allowed || !checkpoint.IsOwnedAnnotation(key) {
 			return fmt.Errorf("checkpoint advisory: refusing to write annotation %q on %s/%s: not an operator-owned advisory key", key, w.Namespace, w.Name)

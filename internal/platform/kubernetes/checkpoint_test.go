@@ -134,6 +134,7 @@ func TestRequestCheckpointWritesOnlyOperatorOwnedRequestKeys(t *testing.T) {
 	p1 := trainingPod()
 	client := fake.NewSimpleClientset(p1)
 	p := &Platform{client: client}
+	p.ConfigureInstallation("cr-1")
 	patches, last := recordPatches(client)
 
 	inForce, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(p1), checkpointRequest("inc-1"))

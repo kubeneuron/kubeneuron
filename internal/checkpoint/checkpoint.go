@@ -51,6 +51,9 @@ const (
 	AnnotationReason = "kubeneuron.io/checkpoint-reason"
 	// AnnotationNextAction is written by KubeNeuron: the disruption that follows.
 	AnnotationNextAction = "kubeneuron.io/checkpoint-next-action"
+	// AnnotationInstallation is written by KubeNeuron: the InstallationMark of
+	// the request.
+	AnnotationInstallation = "kubeneuron.io/checkpoint-installation"
 
 	// AnnotationState is patched back by a workload that stays alive after
 	// checkpointing. Only the value StateCompleteFor renders for the incident
@@ -70,6 +73,20 @@ const (
 // removes together.
 var RequestAnnotations = []string{
 	AnnotationRequestedAt, AnnotationDeadlineAt, AnnotationIncident, AnnotationReason, AnnotationNextAction,
+	AnnotationInstallation,
+}
+
+// InstallationMark says which installation wrote the request or the notice of
+// incidentID. It is how an installation recognizes its own after its store was
+// replaced and no longer knows the incident. The incident is part of the mark
+// because a version that does not know the key leaves an old one beside the
+// request it writes: that mark then names another incident and says nothing.
+// It is empty, and so marks nothing, without an installation UID.
+func InstallationMark(installationUID, incidentID string) string {
+	if installationUID == "" || incidentID == "" {
+		return ""
+	}
+	return installationUID + "/" + incidentID
 }
 
 // StateCompleteFor renders the one AnnotationState value that acknowledges

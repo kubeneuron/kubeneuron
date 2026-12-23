@@ -36,6 +36,8 @@ const (
 	// AnnotationAdvisoryNextAction is the disruption that may follow, in the
 	// same wire form a request uses ("platform.drain").
 	AnnotationAdvisoryNextAction = "kubeneuron.io/checkpoint-advisory-next-action"
+	// AnnotationAdvisoryInstallation is the InstallationMark of the advisory.
+	AnnotationAdvisoryInstallation = "kubeneuron.io/checkpoint-advisory-installation"
 	// AnnotationAdvisoryWithdrawnAt is written when the notice no longer
 	// stands: the round ended without the disruption (rejected, expired or
 	// resolved by hand), the incident ended with the workload still there, or
@@ -52,7 +54,7 @@ const (
 // controller never removes them from a workload; an uninstall does.
 var AdvisoryAnnotations = []string{
 	AnnotationAdvisory, AnnotationAdvisoryAt, AnnotationAdvisoryIncident, AnnotationAdvisoryRound,
-	AnnotationAdvisoryReason, AnnotationAdvisoryNextAction, AnnotationAdvisoryWithdrawnAt,
+	AnnotationAdvisoryReason, AnnotationAdvisoryNextAction, AnnotationAdvisoryInstallation, AnnotationAdvisoryWithdrawnAt,
 }
 
 // Advisory budget bounds. The budget is the whole of what an advisory round

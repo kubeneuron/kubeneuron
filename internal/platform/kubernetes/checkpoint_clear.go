@@ -26,8 +26,8 @@ import (
 const stampListPage = 500
 
 // ListCheckpointStamps implements platform.WorkloadCheckpointer.
-func (p *Platform) ListCheckpointStamps(ctx context.Context) ([]platform.StampedWorkload, error) {
-	var stamped []platform.StampedWorkload
+func (p *Platform) ListCheckpointStamps(ctx context.Context) ([]platform.ListedStamp, error) {
+	var stamped []platform.ListedStamp
 	opts := metav1.ListOptions{Limit: stampListPage}
 	for {
 		list, err := p.client.CoreV1().Pods(metav1.NamespaceAll).List(ctx, opts)
@@ -38,11 +38,13 @@ func (p *Platform) ListCheckpointStamps(ctx context.Context) ([]platform.Stamped
 			pod := &list.Items[i]
 			s := platform.StampedWorkload{Namespace: pod.Namespace, Name: pod.Name, UID: string(pod.UID)}
 			if s.IncidentID = stampedIncident(pod); s.IncidentID != "" {
-				stamped = append(stamped, s)
+				own := p.ownCheckpoint(pod, checkpoint.AnnotationInstallation, s.IncidentID)
+				stamped = append(stamped, platform.ListedStamp{StampedWorkload: s, Own: own})
 			}
 			if adv, ok := standingAdvisory(pod); ok {
 				s.IncidentID, s.Round = adv.IncidentID, adv.Round
-				stamped = append(stamped, s)
+				own := p.ownCheckpoint(pod, checkpoint.AnnotationAdvisoryInstallation, s.IncidentID)
+				stamped = append(stamped, platform.ListedStamp{StampedWorkload: s, Own: own})
 			}
 		}
 		if opts.Continue = list.Continue; opts.Continue == "" {

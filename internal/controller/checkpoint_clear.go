@@ -71,8 +71,10 @@ type checkpointStamps struct {
 
 	mu sync.Mutex
 	// known holds every stamp that may be on a workload. The value is true
-	// once its incident was read closed, or with a person: from then on the
-	// stamp is cleared even if retention removes the incident first.
+	// once the stamp was found with this installation's mark, or its incident
+	// was read closed or with a person: from then on the stamp is cleared even
+	// if the store does not know the incident, because retention removed it
+	// or because the store was replaced.
 	known map[platform.StampedWorkload]bool
 	// awaited counts the steps that wait on another incident's request.
 	awaited  map[platform.StampedWorkload]int
@@ -82,16 +84,14 @@ type checkpointStamps struct {
 	listedFor string
 }
 
-func (r *checkpointStamps) note(stamped ...platform.StampedWorkload) {
+func (r *checkpointStamps) note(stamped ...platform.ListedStamp) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.known == nil {
 		r.known = map[platform.StampedWorkload]bool{}
 	}
 	for _, s := range stamped {
-		if _, ok := r.known[s]; !ok {
-			r.known[s] = false
-		}
+		r.known[s.StampedWorkload] = r.known[s.StampedWorkload] || s.Own
 	}
 }
 
@@ -190,7 +190,7 @@ func (c *Controller) stampCheckpoint(ctx context.Context, checkpointer platform.
 		return checkpoint.Request{}, errCheckpointSwitchedOff
 	}
 	s := platform.StampedWorkload{Namespace: w.Namespace, Name: w.Name, UID: w.UID, IncidentID: req.IncidentID}
-	r.note(s)
+	r.note(platform.ListedStamp{StampedWorkload: s})
 	inForce, err := checkpointer.RequestCheckpoint(ctx, policy, node, w, req)
 	if errors.Is(err, platform.ErrCheckpointForeignRequest) && inForce.IncidentID != "" {
 		// The step may go on to wait on that request. Its own incident may
@@ -213,7 +213,7 @@ func (c *Controller) stampAdvisory(ctx context.Context, checkpointer platform.Wo
 	if c.advisoriesOff() {
 		return errAdvisoriesSwitchedOff
 	}
-	r.note(platform.StampedWorkload{Namespace: w.Namespace, Name: w.Name, UID: w.UID, IncidentID: adv.IncidentID, Round: adv.Round})
+	r.note(platform.ListedStamp{StampedWorkload: platform.StampedWorkload{Namespace: w.Namespace, Name: w.Name, UID: w.UID, IncidentID: adv.IncidentID, Round: adv.Round}})
 	return checkpointer.AdviseCheckpoint(ctx, policy, node, w, adv)
 }
 
@@ -260,9 +260,9 @@ func (c *Controller) clearCheckpointStamps(ctx context.Context) bool {
 		inc := incidents[s.IncidentID]
 		switch {
 		case inc == nil && !settled, inc != nil && inc.DryRun:
-			// The value may have been written by anyone who may write the
-			// workload. An incident this store does not know is not ours to
-			// clean up after.
+			// Another installation may have written the stamp, or anyone who
+			// may write the workload. Without our mark, a stamp of an
+			// incident this store does not know is not ours to clear.
 			r.forget(s)
 			continue
 		case inc == nil || inc.State.Halted():
@@ -363,9 +363,10 @@ func (c *Controller) checkpointIncidents(ctx context.Context, stamped []platform
 }
 
 // checkpointStampOver says whether nobody will act on the stamp s of inc any
-// more; inc is nil once retention removed it. The deadline of a request alone
-// does not say so: a step that is tried again relies on the deadline it left
-// on the workload, so that no retry waits twice.
+// more; inc is nil for a stamp of our own whose incident the store does not
+// know. The deadline of a request alone does not say so: a step that is tried
+// again relies on the deadline it left on the workload, so that no retry waits
+// twice.
 //
 // A cloud interruption that went to a person is different: the cloud still
 // takes the node, so what it asked for stands until the deadline it gave. That
@@ -408,7 +409,7 @@ func (c *Controller) clearCheckpointStamp(ctx context.Context, checkpointer plat
 	inc, err := c.store.GetIncident(ctx, s.IncidentID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		// The caller read it before; retention removed it since.
+		// The caller knows the stamp as our own, also without its incident.
 		inc = nil
 	case err != nil:
 		return false, err
@@ -502,9 +503,9 @@ func (c *Controller) advisoriesOff() bool {
 	return !policy.Enabled || !policy.Advisory.Enabled
 }
 
-// clearEveryCheckpointStamp clears the stamps of every incident this
-// installation knows. The workloads are read once for each switch-off: no
-// stamp is written after it.
+// clearEveryCheckpointStamp clears every stamp of this installation: those of
+// the incidents it knows, and those that carry its mark. The workloads are read
+// once for each switch-off: no stamp is written after it.
 func (c *Controller) clearEveryCheckpointStamp(ctx context.Context, checkpointer platform.WorkloadCheckpointer, switchOff string) error {
 	r := &c.checkpointStamps
 	if !r.wasListedFor(switchOff) {

@@ -30,11 +30,31 @@ var _ platform.WorkloadCheckpointer = (*Platform)(nil)
 // object, and this list is what confines it to the operator-owned request keys.
 // The workload-owned opt-in, max-wait and state keys are deliberately absent.
 var checkpointRequestKeys = map[string]struct{}{
-	checkpoint.AnnotationRequestedAt: {},
-	checkpoint.AnnotationDeadlineAt:  {},
-	checkpoint.AnnotationIncident:    {},
-	checkpoint.AnnotationReason:      {},
-	checkpoint.AnnotationNextAction:  {},
+	checkpoint.AnnotationRequestedAt:  {},
+	checkpoint.AnnotationDeadlineAt:   {},
+	checkpoint.AnnotationIncident:     {},
+	checkpoint.AnnotationReason:       {},
+	checkpoint.AnnotationNextAction:   {},
+	checkpoint.AnnotationInstallation: {},
+}
+
+// ConfigureInstallation names the installation this platform acts for. Without
+// it, no request or notice is marked as the installation's own, and none is
+// recognized as such.
+func (p *Platform) ConfigureInstallation(uid string) { p.installationUID = uid }
+
+// markCheckpoint adds the installation's mark for incidentID to desired.
+func (p *Platform) markCheckpoint(desired map[string]string, key, incidentID string) {
+	if mark := checkpoint.InstallationMark(p.installationUID, incidentID); mark != "" {
+		desired[key] = mark
+	}
+}
+
+// ownCheckpoint says whether the mark under key on pod is the installation's
+// own for incidentID.
+func (p *Platform) ownCheckpoint(pod *corev1.Pod, key, incidentID string) bool {
+	mark := checkpoint.InstallationMark(p.installationUID, incidentID)
+	return mark != "" && pod.Annotations[key] == mark
 }
 
 // RequestCheckpoint stamps req on the exact pod the caller listed.
@@ -93,6 +113,7 @@ func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Poli
 	}
 
 	desired := inForce.Annotations()
+	p.markCheckpoint(desired, checkpoint.AnnotationInstallation, inForce.IncidentID)
 	for key := range desired {
 		if _, allowed := checkpointRequestKeys[key]; !allowed || !checkpoint.IsOwnedAnnotation(key) {
 			return checkpoint.Request{}, fmt.Errorf("checkpoint: refusing to write annotation %q on %s/%s: not an operator-owned request key", key, w.Namespace, w.Name)

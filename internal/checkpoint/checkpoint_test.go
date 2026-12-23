@@ -728,3 +728,13 @@ func TestPolicyMethodsNeverMutate(t *testing.T) {
 		t.Fatalf("policy changed under read-only use: %+v vs %+v", p, before)
 	}
 }
+
+func TestInstallationMarkNeedsBothParts(t *testing.T) {
+	for _, tc := range []struct{ uid, incident, want string }{
+		{"uid", "inc-1", "uid/inc-1"}, {"", "inc-1", ""}, {"uid", "", ""},
+	} {
+		if got := InstallationMark(tc.uid, tc.incident); got != tc.want {
+			t.Errorf("InstallationMark(%q, %q) = %q, want %q", tc.uid, tc.incident, got, tc.want)
+		}
+	}
+}

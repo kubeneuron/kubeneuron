@@ -254,6 +254,7 @@ func TestWithdrawalOlderThanTheStampIsNotThisRounds(t *testing.T) {
 func TestAdvisoryAnnotationsAreWhatIsWritten(t *testing.T) {
 	written := Advisory{IncidentID: "inc-1", Round: 1, AdvisedAt: time.Now(), Reason: "ecc-dbe", NextAction: "platform.drain"}.Annotations()
 	maps.Copy(written, WithdrawalAnnotations(time.Now()))
+	written[AnnotationAdvisoryInstallation] = InstallationMark("uid", "inc-1")
 	want := slices.Sorted(maps.Keys(written))
 	if got := slices.Sorted(slices.Values(AdvisoryAnnotations)); !slices.Equal(got, want) {
 		t.Fatalf("AdvisoryAnnotations = %q, want %q", got, want)

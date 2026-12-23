@@ -30,6 +30,9 @@ func askedPod(incident string) *corev1.Pod {
 	maps.Copy(p.Annotations, checkpointRequest(incident).Annotations())
 	p.Annotations[checkpoint.AnnotationState] = checkpoint.StateCompleteFor(incident)
 	maps.Copy(p.Annotations, checkpointAdvisory(incident, 1).Annotations())
+	mark := checkpoint.InstallationMark("cr-1", incident)
+	p.Annotations[checkpoint.AnnotationInstallation] = mark
+	p.Annotations[checkpoint.AnnotationAdvisoryInstallation] = mark
 	return p
 }
 
@@ -222,9 +225,10 @@ func TestListCheckpointStampsReadsEveryPageAndNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []platform.StampedWorkload{
-		stampOf(asked, "inc-1"), noticeOf(asked, "inc-1", 1), noticeOf(noticed, "inc-3", 4),
-		stampOf(finished, "inc-2"), noticeOf(finished, "inc-2", 1),
+	want := []platform.ListedStamp{
+		{StampedWorkload: stampOf(asked, "inc-1")}, {StampedWorkload: noticeOf(asked, "inc-1", 1)},
+		{StampedWorkload: noticeOf(noticed, "inc-3", 4)},
+		{StampedWorkload: stampOf(finished, "inc-2")}, {StampedWorkload: noticeOf(finished, "inc-2", 1)},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
@@ -238,6 +242,108 @@ func TestListCheckpointStampsReadsEveryPageAndNamespace(t *testing.T) {
 	})
 	if got, err := p.ListCheckpointStamps(context.Background()); err == nil || got != nil {
 		t.Fatalf("got %v, err = %v; a listing that lost a page is not an answer", got, err)
+	}
+}
+
+// The mark counts for the stamp it stands beside: the request and the notice
+// each have their own, and one of another installation, of another incident or
+// of no incident is not ours.
+func TestListCheckpointStampsRecognizesItsOwnMark(t *testing.T) {
+	for name, tc := range map[string]struct {
+		uid, request, notice  string
+		ownRequest, ownNotice bool
+	}{
+		"both":         {uid: "cr-1", request: "cr-1/inc-1", notice: "cr-1/inc-1", ownRequest: true, ownNotice: true},
+		"request only": {uid: "cr-1", request: "cr-1/inc-1", ownRequest: true},
+		"notice only":  {uid: "cr-1", request: "cr-2/inc-1", notice: "cr-1/inc-1", ownNotice: true},
+		// An earlier version wrote its request beside our old mark.
+		"another incident":     {uid: "cr-1", request: "cr-1/inc-0", notice: "cr-1/inc-0"},
+		"another installation": {uid: "cr-1", request: "cr-2/inc-1", notice: "cr-2/inc-1"},
+		"no incident":          {uid: "cr-1", request: "cr-1", notice: "cr-1/"},
+		"UID not known":        {request: "/inc-1", notice: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pod := askedPod("inc-1")
+			for key, mark := range map[string]string{
+				checkpoint.AnnotationInstallation: tc.request, checkpoint.AnnotationAdvisoryInstallation: tc.notice,
+			} {
+				if delete(pod.Annotations, key); mark != "" {
+					pod.Annotations[key] = mark
+				}
+			}
+			p := &Platform{client: fake.NewSimpleClientset(pod)}
+			p.ConfigureInstallation(tc.uid)
+			got, err := p.ListCheckpointStamps(context.Background())
+			want := []platform.ListedStamp{
+				{StampedWorkload: stampOf(pod, "inc-1"), Own: tc.ownRequest},
+				{StampedWorkload: noticeOf(pod, "inc-1", 1), Own: tc.ownNotice},
+			}
+			if err != nil || !slices.Equal(got, want) {
+				t.Fatalf("got %+v, %v, want %+v", got, err, want)
+			}
+		})
+	}
+}
+
+// What the platform writes is what it recognizes. A request of the same
+// incident without the mark, as an earlier version left it, gets it with the
+// next attempt; its deadline stays.
+func TestCheckpointStampsCarryTheMarkOfTheInstallation(t *testing.T) {
+	pod := trainingPod()
+	maps.Copy(pod.Annotations, checkpointRequest("inc-1").Annotations())
+	client := fake.NewSimpleClientset(pod)
+	p := &Platform{client: client}
+	p.ConfigureInstallation("cr-1")
+	later := checkpointRequest("inc-1")
+	later.RequestedAt, later.DeadlineAt = later.RequestedAt.Add(time.Minute), later.DeadlineAt.Add(time.Minute)
+	if _, err := p.RequestCheckpoint(context.Background(), checkpointPolicy(), "n1", listedWorkload(pod), later); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.AdviseCheckpoint(context.Background(), advisoryPolicy(), "n1", listedWorkload(pod), checkpointAdvisory("inc-1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	live := livePod(t, client, "training", "trainer")
+	for _, key := range []string{checkpoint.AnnotationInstallation, checkpoint.AnnotationAdvisoryInstallation} {
+		if live.Annotations[key] != "cr-1/inc-1" {
+			t.Errorf("%s = %q", key, live.Annotations[key])
+		}
+	}
+	if req, ok := checkpoint.ParseRequest(live.Annotations); !ok || !req.DeadlineAt.Equal(checkpointRequest("inc-1").DeadlineAt) {
+		t.Errorf("request = %+v (%v), want the deadline of the first attempt", req, ok)
+	}
+	stamps, err := p.ListCheckpointStamps(context.Background())
+	if err != nil || len(stamps) != 2 || !stamps[0].Own || !stamps[1].Own {
+		t.Fatalf("stamps = %+v, %v, want both as our own", stamps, err)
+	}
+	if cleared, err := p.ClearCheckpointRequest(context.Background(), stamps[0].StampedWorkload); err != nil || !cleared {
+		t.Fatalf("cleared = %v, %v", cleared, err)
+	}
+	if mark, ok := livePod(t, client, "training", "trainer").Annotations[checkpoint.AnnotationInstallation]; ok {
+		t.Fatalf("the mark %q outlived its request", mark)
+	}
+}
+
+// A notice of an earlier version carries no mark, and one that another
+// installation left carries its own. The next round writes ours with the notice.
+func TestNextAdvisoryRoundWritesTheMark(t *testing.T) {
+	for name, mark := range map[string]string{"earlier version": "", "another installation": "cr-2/inc-1"} {
+		t.Run(name, func(t *testing.T) {
+			pod := askedPod("inc-1")
+			if delete(pod.Annotations, checkpoint.AnnotationAdvisoryInstallation); mark != "" {
+				pod.Annotations[checkpoint.AnnotationAdvisoryInstallation] = mark
+			}
+			client := fake.NewSimpleClientset(pod)
+			p := &Platform{client: client}
+			p.ConfigureInstallation("cr-1")
+			patches, _ := recordPatches(client)
+			if err := p.AdviseCheckpoint(context.Background(), advisoryPolicy(), "n1", listedWorkload(pod), checkpointAdvisory("inc-1", 2)); err != nil {
+				t.Fatal(err)
+			}
+			live := livePod(t, client, "training", "trainer").Annotations
+			if *patches != 1 || live[checkpoint.AnnotationAdvisoryInstallation] != "cr-1/inc-1" || live[checkpoint.AnnotationAdvisoryRound] != "2" {
+				t.Fatalf("after %d patches: %v", *patches, live)
+			}
+		})
 	}
 }
 

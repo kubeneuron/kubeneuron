@@ -1007,7 +1007,7 @@ type WorkloadCheckpointer interface {
 	// stays on its workload after the namespace left the allowlist or the
 	// feature was switched off, and this is how it is found again. Nothing is
 	// written.
-	ListCheckpointStamps(ctx context.Context) ([]StampedWorkload, error)
+	ListCheckpointStamps(ctx context.Context) ([]ListedStamp, error)
 
 	// ClearCheckpointRequest removes the operator-owned request keys from the
 	// exact object s names, while the request on it still belongs to
@@ -1042,6 +1042,15 @@ type StampedWorkload struct {
 	UID        string
 	IncidentID string
 	Round      int
+}
+
+// ListedStamp is a stamp as it was found on its workload. Own says that it
+// carries the mark of this installation for its incident, so it is this
+// installation's to clear even if the store does not know the incident. A
+// stamp of an earlier version carries no mark.
+type ListedStamp struct {
+	StampedWorkload
+	Own bool
 }
 
 // Whether the device is actually free is deliberately not asked here. A

@@ -7,15 +7,27 @@ package controller
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ktypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+
 	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
+	kubernetesplatform "github.com/kubeneuron/kubeneuron/internal/platform/kubernetes"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -147,6 +159,188 @@ func TestCheckpointRequestOfAnotherOwnerStays(t *testing.T) {
 	}
 	assertStamps(t, plat, stampOf("a", "inc-other-installation"), stampOf("b", "inc-sim"))
 	assertNotCleared(t, plat)
+}
+
+// A store that was replaced knows none of the incidents before it. What
+// carries the mark of this installation is cleared all the same: by the next
+// pass, and by the last one after the switch-off. The rest stays.
+func TestMarkedCheckpointStampsGoWithoutTheirIncident(t *testing.T) {
+	foreign := []platform.StampedWorkload{noticeStamp("other", "inc-foreign", 2), stampOf("train", "inc-foreign")}
+	fill := func(plat *checkpointPlatform) {
+		for _, s := range foreign {
+			plat.stamp(s)
+		}
+		plat.stampOwn(stampOf("other", "inc-lost"))
+		plat.stampOwn(noticeStamp("train", "inc-lost", 1))
+	}
+	t.Run("pass", func(t *testing.T) {
+		plat := &checkpointPlatform{}
+		c, _, _ := checkpointFixture(t, plat, advisoryPolicy())
+		fill(plat)
+		if !c.clearCheckpointStamps(t.Context()) {
+			t.Fatal("the pass did not see every stamp")
+		}
+		assertStamps(t, plat, foreign...)
+	})
+	t.Run("switch-off", func(t *testing.T) {
+		plat := &checkpointPlatform{}
+		c, _, kube := cleanupFixture(t, plat, firstSwitchOff)
+		fill(plat)
+		c.finishCheckpointCoordination(t.Context())
+		assertStamps(t, plat, foreign...)
+		assertReported(t, kube, firstSwitchOff)
+	})
+}
+
+// An installation that is removed with its data kept and then installed again has
+// the same store and a new UID. A stamp its uninstall could not remove carries
+// the old mark. The store still knows the incident, so the incident decides:
+// the mark matters only for one the store does not know.
+func TestReinstallClearsStampsWithItsOldMark(t *testing.T) {
+	stamped := func(name, incident string) *corev1.Pod {
+		mark := checkpoint.InstallationMark("uid-old", incident)
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "training", Name: name, UID: ktypes.UID("uid-" + name), Annotations: map[string]string{
+			checkpoint.AnnotationIncident:             incident,
+			checkpoint.AnnotationDeadlineAt:           "2026-09-29T11:00:00Z",
+			checkpoint.AnnotationInstallation:         mark,
+			checkpoint.AnnotationAdvisory:             checkpoint.AdvisoryValue,
+			checkpoint.AnnotationAdvisoryAt:           "2026-09-29T09:00:00Z",
+			checkpoint.AnnotationAdvisoryIncident:     incident,
+			checkpoint.AnnotationAdvisoryRound:        "1",
+			checkpoint.AnnotationAdvisoryInstallation: mark,
+		}}}
+	}
+	for _, tc := range []struct {
+		state   types.IncidentState
+		cleared bool
+	}{{types.StateResolved, true}, {types.StateAwaitingApproval, false}} {
+		t.Run(string(tc.state), func(t *testing.T) {
+			client := fake.NewClientset(stamped("train", fixtureIncidentID), stamped("other", "inc-unknown"))
+			plat := podAPIPlatform(t, client)
+			plat.ConfigureInstallation("uid-new")
+			c, _, _ := checkpointFixture(t, plat, advisoryPolicy())
+			setApprovalRound(t, c, fixtureIncidentID, 1)
+			setIncidentState(t, c, fixtureIncidentID, tc.state)
+			if !c.clearCheckpointStamps(t.Context()) {
+				t.Fatal("the pass did not see every stamp")
+			}
+			for name, cleared := range map[string]bool{"train": tc.cleared, "other": false} {
+				pod, err := client.CoreV1().Pods("training").Get(t.Context(), name, metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, key := range checkpoint.RequestAnnotations {
+					before := stamped(name, "inc").Annotations[key] != ""
+					if _, present := pod.Annotations[key]; present != (before && !cleared) {
+						t.Errorf("%s: %s present = %v", name, key, present)
+					}
+				}
+				if checkpoint.IsAdvisoryWithdrawn(pod.Annotations) != cleared {
+					t.Errorf("%s: notice withdrawn = %v, want %v", name, !cleared, cleared)
+				}
+			}
+		})
+	}
+}
+
+// podAPIPlatform is the production platform adapter over the Pods of client.
+func podAPIPlatform(t *testing.T, client *fake.Clientset) *kubernetesplatform.Platform {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var result any
+		var err error
+		namespace, name, named := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/namespaces/"), "/pods/")
+		pods := client.CoreV1().Pods(namespace)
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pods":
+			result, err = client.CoreV1().Pods("").List(r.Context(), metav1.ListOptions{})
+		case r.Method == http.MethodGet && named:
+			result, err = pods.Get(r.Context(), name, metav1.GetOptions{})
+		case r.Method == http.MethodPatch && named:
+			var body []byte
+			if body, err = io.ReadAll(r.Body); err == nil {
+				result, err = pods.Patch(r.Context(), name, ktypes.PatchType(r.Header.Get("Content-Type")), body, metav1.PatchOptions{})
+			}
+		default:
+			err = fmt.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		if err != nil {
+			t.Error(err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(result); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	path := filepath.Join(t.TempDir(), "kubeconfig")
+	config := fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters:\n- name: test\n  cluster:\n    server: %s\ncontexts:\n- name: test\n  context:\n    cluster: test\ncurrent-context: test\n", server.URL)
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	plat, err := kubernetesplatform.New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plat
+}
+
+// The process that wrote a stamp learns of its mark from the next full read,
+// so it clears it too if the store is replaced while it runs. What it writes
+// afterwards does not undo that.
+func TestMarkOfACheckpointStampIsLearnedAndKept(t *testing.T) {
+	s := stampOf("train", "inc-lost")
+	for name, notes := range map[string][]platform.ListedStamp{
+		"learned": {{StampedWorkload: s}, {StampedWorkload: s, Own: true}},
+		"kept":    {{StampedWorkload: s, Own: true}, {StampedWorkload: s}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plat := &checkpointPlatform{}
+			c, _, clock := checkpointFixture(t, plat, enabledPolicy())
+			c.clearCheckpointStamps(t.Context())
+			clock.Advance(time.Second)
+			plat.stamp(s)
+			for _, n := range notes {
+				c.checkpointStamps.note(n)
+			}
+			c.clearCheckpointStamps(t.Context())
+			assertStamps(t, plat)
+		})
+	}
+}
+
+// The mark says whose a stamp is, not that it is over.
+func TestMarkedCheckpointStampStaysWhileItsIncidentGoesOn(t *testing.T) {
+	plat := &checkpointPlatform{}
+	c, _, clock := checkpointFixture(t, plat, advisoryPolicy())
+	setApprovalRound(t, c, fixtureIncidentID, 1)
+	now := time.Now()
+	if err := c.store.CreateIncident(t.Context(), &types.Incident{
+		ID: "inc-sim", Target: types.Target{Node: "n2"}, Class: types.ClassECCDBE, State: types.StateResolved,
+		DryRun: true, OpenedAt: now, UpdatedAt: now, StateChangedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	simulated, request, notice := stampOf("a", "inc-sim"), stampOf("b", fixtureIncidentID), noticeStamp("c", fixtureIncidentID, 1)
+	awaited := stampOf("d", "inc-lost")
+	for _, s := range []platform.StampedWorkload{simulated, request, notice, awaited} {
+		plat.stampOwn(s)
+	}
+	waiting, done := context.WithCancel(t.Context())
+	defer done()
+	c.checkpointStamps.await(waiting, awaited)
+	for range 2 {
+		c.clearCheckpointStamps(t.Context())
+		assertStamps(t, plat, simulated, request, notice, awaited)
+		clock.Advance(checkpointListEvery)
+	}
+	done()
+	waitNotAwaited(t, c, awaited)
+	c.clearCheckpointStamps(t.Context())
+	assertStamps(t, plat, simulated, request, notice)
 }
 
 // An incident can close while its step still waits. The request goes then, not
@@ -418,14 +612,19 @@ func TestAwaitedCheckpointRequestStaysUntilTheWaitEnds(t *testing.T) {
 	assertStamps(t, plat, first)
 
 	cancel()
-	for deadline := time.Now().Add(10 * time.Second); c.checkpointStamps.isAwaited(first); {
+	waitNotAwaited(t, c, first)
+	c.clearCheckpointStamps(t.Context())
+	assertStamps(t, plat)
+}
+
+func waitNotAwaited(t *testing.T, c *Controller, s platform.StampedWorkload) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); c.checkpointStamps.isAwaited(s); {
 		if time.Now().After(deadline) {
 			t.Fatal("the request is still awaited after the step ended")
 		}
 		time.Sleep(time.Millisecond)
 	}
-	c.clearCheckpointStamps(t.Context())
-	assertStamps(t, plat)
 }
 
 // While a request is being written nothing is removed, and the pass does not
@@ -502,7 +701,7 @@ func TestCloudInterruptionKeepsItsRequestUntilTheDeadline(t *testing.T) {
 	assertStamps(t, plat)
 
 	plat.stamp(stamp)
-	c.checkpointStamps.note(stamp)
+	c.checkpointStamps.note(platform.ListedStamp{StampedWorkload: stamp})
 	setIncidentState(t, c, inc.ID, types.StateNeedsHuman)
 	clock.Advance(time.Minute)
 	c.clearCheckpointStamps(t.Context())

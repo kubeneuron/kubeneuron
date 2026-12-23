@@ -236,6 +236,8 @@ type Platform struct {
 	agentAuthClient kubernetes.Interface
 	client          kubernetes.Interface
 	recycler        platform.InstanceRecycler
+	// installationUID is what ConfigureInstallation was given.
+	installationUID string
 	// cloudHealthTimeout overrides the bound of one read of the cloud's
 	// monitoring; zero is cloudHealthTimeout.
 	cloudHealthTimeout time.Duration
