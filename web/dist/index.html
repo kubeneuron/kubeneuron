@@ -178,6 +178,11 @@ tr.selected td{background:#5b8cff14}
 
 /* ============ operations ============ */
 .opsgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:.75rem}
+/* Operations: an empty field shows its whole hint, which holds the only examples. */
+#view-operations .opsgrid{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+#opsTenant,#opsCluster{width:min(100%,170px)}
+#simulationAction,#simulationScope{flex:1 0 min(100%,185px)}
+#simulationClass,#simulationDevice{flex:1 0 min(100%,115px)}
 .panel{padding:1rem;min-width:0;overflow-wrap:anywhere}
 .panel label{font-size:.76rem;color:var(--dimmer)}
 .panel h2{font-size:.92rem;margin-bottom:.2rem}.panel p{font-size:.76rem;color:var(--dim);margin-bottom:.8rem}

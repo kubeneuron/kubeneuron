@@ -61,6 +61,62 @@ func TestPanelStackedTablesNameTheirColumns(t *testing.T) {
 	}
 }
 
+// The Operations fields are wide enough for their hints, which hold the only
+// examples. The widths were measured in a browser for these words and nothing
+// here lays the page out, so a new hint or width has to be measured again.
+func TestPanelOperationsFieldsFitTheirHints(t *testing.T) {
+	raw, err := dist.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	style := page[strings.Index(page, "<style>"):strings.Index(page, "</style>")]
+	for _, rule := range []string{
+		`#view-operations .opsgrid{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}`,
+		`#opsTenant,#opsCluster{width:min(100%,170px)}`,
+		`#simulationAction,#simulationScope{flex:1 0 min(100%,185px)}`,
+		`#simulationClass,#simulationDevice{flex:1 0 min(100%,115px)}`,
+	} {
+		if !strings.Contains(style, "\n"+rule+"\n") {
+			t.Errorf("no rule %s", rule)
+		}
+		// A second rule for the same place could take the width back.
+		for _, selector := range strings.Split(rule[:strings.Index(rule, "{")], ",") {
+			if n := strings.Count(style, selector); n != 1 {
+				t.Errorf("%d rules for %s, want 1", n, selector)
+			}
+		}
+	}
+	if !regexp.MustCompile(`\.row\{[^}]*flex-wrap:wrap`).MatchString(style) {
+		t.Error("the fields of a row do not wrap")
+	}
+
+	view := page[strings.Index(page, `id="view-operations"`):strings.Index(page, `id="view-autonomy"`)]
+	var hints []string
+	for _, m := range regexp.MustCompile(`<input id="(\w+)"[^<>]* placeholder="([^"]*)"`).FindAllStringSubmatch(view, -1) {
+		hints = append(hints, m[1]+": "+m[2])
+	}
+	want := []string{
+		"opsTenant: tenant scope (optional)",
+		"opsCluster: cluster scope (optional)",
+		"candidateActor: audited actor (required with shared token)",
+		"healthNode: node (required)",
+		"healthReason: reason (required)",
+		"healthDevice: device ID",
+		"healthActor: audited actor",
+		"simulationNode: node",
+		"simulationClass: problem class",
+		"simulationAction: action, e.g. reset-device",
+		"simulationScope: scope, e.g. physical-device",
+		"simulationDevice: device ID",
+		"simulationRationale: operator rationale",
+		"simulationActor: audited actor",
+	}
+	if got := strings.Join(hints, "\n"); got != strings.Join(want, "\n") {
+		t.Errorf("the hints are not the measured ones:\n%s", got)
+	}
+}
+
 // Every select and file field of the panel has a name of its own. A text field
 // without a label is named by its placeholder.
 func TestPanelFieldsHaveNames(t *testing.T) {
