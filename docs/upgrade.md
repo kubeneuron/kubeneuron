@@ -207,6 +207,26 @@ Before you upgrade:
   the upgrade. A restore of a backup taken before the
   upgrade can bring such a record back. Read from the code; no upgrade
   with an open replacement was run.
+- **An External store with a Managed collector.** `ObservabilityStoreReady`
+  is no longer `True` with reason `External`: it now says whether the store
+  accepts what the collector sends, see
+  [Whether an External store accepts the metrics](observability.md#whether-an-external-store-accepts-the-metrics).
+  After the upgrade, and after a later change of the KubeNeuron's spec that
+  replaces the collector's Pod, it is `Unknown` until the operator has reads
+  to compare. A script that waits for `True` must allow for `Unknown`, and
+  one that matches the reason `External` finds it no longer. The upgrade
+  changes the collector's configuration and replaces its Pod once; the
+  collector then serves its delivery counters on port 8888 of its Pod, to
+  the operator alone. If a policy of your own limits what the operator's Pod
+  may connect to, allow port 8888 of the collector's Pods, or the condition
+  stays `Unknown`. If you set
+  `--otel-collector-image` on the operator, see
+  [Metrics path](install.md#metrics-path-specobservability) for what the
+  image must report. A script that matches the line `✓ KubeNeuron is Ready.`
+  of install.sh does not find it while the condition is `False`. Read from
+  the code, with no policy of that kind tried; an upgrade from v1.0.0-rc.2 with an External store was not run,
+  and the collector's memory and CPU use with the new setting were not
+  measured.
 
 ## Upgrading from v1.0.0-rc.2
 

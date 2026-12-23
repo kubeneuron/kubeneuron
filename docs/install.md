@@ -347,6 +347,14 @@ operator; see [Metrics path](#metrics-path-specobservability).
   `invalid header field value` that does not hold the value. With an empty
   value or a value of only white space the collector stops when it starts
   and sends nothing; its log says that the credentials file `is empty`.
+- **Whether the store accepts the metrics.** With an `External` store and a
+  Managed collector, the condition `ObservabilityStoreReady` says whether
+  the store accepts what the collector sends: `True`, `False` with reason
+  `NotDelivering`, or `Unknown` while the operator has no answer, as after
+  an installation, an upgrade to this version or a change of the spec that
+  replaces the collector's Pod. The reasons are in
+  [Observability](observability.md#whether-an-external-store-accepts-the-metrics).
+  With an `External` collector the operator does not check the store.
 - **An external collector with a Managed store is rejected**: the external
   collector decides where metrics go. With an external collector the
   store's `endpoint` is not used.
@@ -419,7 +427,8 @@ operator; see [Metrics path](#metrics-path-specobservability).
 - The collector's NetworkPolicy admits OTLP from the installation's
   controller and agents and from the operator. For an external store it
   allows egress to the store's port on any address, since a NetworkPolicy
-  cannot name a host.
+  cannot name a host, and it admits the operator alone on port 8888, where
+  the operator reads the collector's delivery counters.
 - **GPU metrics from the dcgm-exporter already in the cluster.** A Managed
   collector scrapes dcgm-exporter, for example the one GPU Operator
   installs. **KubeNeuron does not install dcgm-exporter**; without one there
@@ -497,7 +506,17 @@ operator; see [Metrics path](#metrics-path-specobservability).
   their publishers, not redistributed by KubeNeuron. With a store credential
   set, a collector image of your own must include the `headers_setter`
   extension with its setting `value_file`; without it the collector stops
-  when it starts. With a Grafana data source credential set, a Grafana image
+  when it starts. With an `External` store, a collector image of your own
+  must also take the settings the operator writes for the collector's own
+  metrics and report the delivery counters. An image that rejects the
+  settings does not start; with an image that starts and does not report
+  the counters, `ObservabilityStoreReady` is `Unknown` with reason
+  `DeliveryUnknown`. Tried locally with `otel/opentelemetry-collector-k8s`,
+  without a store credential: 0.110.0, 0.135.0, 0.140.0 and 0.143.0 rejected
+  the configuration and did not start; 0.144.0, 0.147.0 and 0.155.0 started
+  and did not report the counters; 0.165.0, the pinned version, reports
+  them. The versions between 0.155.0 and 0.165.0 were not tried. With a
+  Grafana data source credential set, a Grafana image
   of your own must have `/bin/sh` and `/run.sh`; without them Grafana does
   not start.
 - **A Managed Grafana installs Grafana (AGPL-3.0), unmodified, pulled from
@@ -613,7 +632,15 @@ grant nothing until you bind them; see
     Ready, it waits up to 120 seconds for the components of the metrics
     path that the operator runs. Its summary names those that are not
     running by then, with the scheduler's message for a Pod that cannot be
-    scheduled, and the run still ends with status 0. A re-run on an existing
+    scheduled, and the run still ends with status 0. With an External store
+    and a Managed collector it also prints what `ObservabilityStoreReady`
+    says when that is not `True`, with the command to read it again. It
+    does not wait for an answer: right after an installation or a change
+    the condition can still be `Unknown` or not reported. When the condition
+    is `False` and the components the operator runs are available, the
+    summary starts with
+    `KubeNeuron is Ready; condition ObservabilityStoreReady is False` and
+    not with `✓ KubeNeuron is Ready.` A re-run on an existing
     installation keeps what it has: the API and webhook tokens, the panel
     users and the KubeNeuron's spec, including its `observability` block
     (External endpoints and Secret references) or its lack of one. It

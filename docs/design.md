@@ -161,7 +161,10 @@ revisions roll exactly the consumers that mount changed material. With
 bundle, with which the standby verifies the leader on its pair connection, so
 a change of the server CA rolls the controller as well as the agents. The operator
 does not check the availability of an `External` collector or store: their
-condition says so with the reason `External`. Store backup is a controller
+condition says so with the reason `External`. The one exception is an
+`External` store with a `Managed` collector: there `ObservabilityStoreReady`
+says whether the store accepts what the collector sends, from the
+collector's delivery counters. Store backup is a controller
 API (`GET /api/v1/backup`), not an operator-scheduled policy. When the root
 is deleted, owner-reference garbage collection removes what it owns; a
 retained SQLite claim (§8) and the claim of a `Managed` store have no owner

@@ -158,7 +158,56 @@ A component never waits for telemetry: a failed export is dropped and
 counted in `kubeneuron_telemetry_export_failures_total`, and the next one
 carries current values. `ObservabilityCollectorReady`,
 `ObservabilityStoreReady`, `ObservabilityRulesReady` and
-`ObservabilityGrafanaReady` report each Managed part.
+`ObservabilityGrafanaReady` report each Managed part. With a Managed
+Collector and an External store, `ObservabilityStoreReady` says instead
+whether the store accepts what the Collector sends, see the next section.
+
+## Whether an External store accepts the metrics
+
+With a Managed Collector and an External store, the operator reads the
+Collector's delivery counters about once a minute and writes what they show
+to the condition `ObservabilityStoreReady` of the KubeNeuron resource:
+
+| Status | Reason | What the counters show |
+|---|---|---|
+| `True` | `Delivering` | the store accepted metrics from the Collector |
+| `True` | `DeliveringWithRefusals` | the store accepted metrics, and part of the data was refused or given up and is lost |
+| `False` | `NotDelivering` | the store accepted nothing: what the Collector sent was refused or given up and is lost, or data has waited in the Collector for 3 minutes and the Collector keeps retrying |
+| `Unknown` | `NothingToDeliver` | the Collector has had no metrics to send for 3 minutes |
+| `Unknown` | `DeliveryUnknown` | no answer: the operator has too few reads to compare, could not read the counters, or the Collector does not report them |
+
+The condition's message says which case it is and what to check. "Accepted"
+means that the store answered the Collector's write with success; the
+operator does not check that the data can be queried.
+
+`Unknown` is not a fault by itself. After an installation, after an upgrade
+to this version and after a change of the KubeNeuron's spec that replaces
+the Collector's Pod (another endpoint, for example) the condition is
+`Unknown` with `DeliveryUnknown` until the operator has reads to compare: a
+script that waits for `True` must allow for it. For a store the Collector
+has never reached, the condition is `Unknown` until the Collector gives up
+its first data, and `False` after that. When a read fails, the operator
+restarts or the Collector's Pod is new, the last answer given for the
+present spec stands for up to 3 minutes; if the operator has no new answer
+by then, the condition turns `Unknown`. A read that fails never turns the
+condition `False`. If a policy of your own limits what the operator's Pod
+may connect to, allow port 8888 of the Collector's Pods, or the condition
+stays `Unknown`.
+
+For this the Collector serves the counters on port 8888 of its Pod, and its
+NetworkPolicy admits only the operator there;
+[Data and privacy](data-and-privacy.md#connections) names the
+series. In every other setup the Collector does not serve them, and for an
+External store without a Managed Collector the condition is `True` with
+reason `External`: the operator does not check that store.
+
+Seen on a local kind cluster with a made-up credential: with a credential
+that the store refused, the condition was `False`, and after the Secret was
+corrected it turned `True` without a restart of the Collector. When the
+store went away, the condition was `False`. After a change to an endpoint
+where nothing listens it was `Unknown` and then `False`. The rest is read
+from the code and checked in unit tests; the sentence on a policy of your
+own is by reading, and no such policy was tried.
 
 ## Uninstalling
 
