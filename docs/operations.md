@@ -927,8 +927,9 @@ what happened, what to check, and the settlement command above for that
 incident. It can name the node, the pool, node counts, the policy, the classes
 of the signals recorded while the machine was being removed, and the machine:
 the EC2 instance ID on AWS, the machine's name on Azure and on a GKE autoscaled
-pool. For an incident that has not ended, also one that has gone on to another
-attempt, the hand-over is told as before: the incident goes to NEEDS_HUMAN and
+pool. For an incident that has not ended and does not already wait for an
+operator, also one that has gone on to another attempt, the hand-over is told
+as before: the incident goes to NEEDS_HUMAN and
 its own `needs_human` notice carries the text; no `remove_first_handover`
 notice is sent then. The notice is stored with the end of the replacement's
 record; when it cannot be stored, the record stays open, nothing is sent, and
