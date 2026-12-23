@@ -7,22 +7,38 @@ import (
 	"testing"
 )
 
-func TestRootHelpWidth(t *testing.T) {
-	help := func(original bool) string {
-		t.Helper()
-		root := newRootCommand()
-		if original {
-			root.SetHelpFunc(nil)
-		}
-		var out strings.Builder
-		root.SetOut(&out)
-		root.SetArgs([]string{"--help"})
-		if err := root.Execute(); err != nil {
-			t.Fatal(err)
-		}
-		return out.String()
+func renderHelp(t *testing.T, original bool, args ...string) string {
+	t.Helper()
+	root := newRootCommand()
+	if original {
+		root.SetHelpFunc(nil)
 	}
-	before, after := help(true), help(false)
+	var out strings.Builder
+	root.SetOut(&out)
+	root.SetArgs(args)
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+func TestSubcommandHelpUnchanged(t *testing.T) {
+	for _, args := range [][]string{{"nodes", "--help"}, {"help", "nodes"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			want := renderHelp(t, true, args...)
+			if !strings.Contains(want, "kubeneuronctl nodes") {
+				t.Fatal("expected Cobra to render the nodes help")
+			}
+			if got := renderHelp(t, false, args...); got != want {
+				t.Error("root wrapping changed the nodes help")
+			}
+		})
+	}
+}
+
+func TestRootHelpWidth(t *testing.T) {
+	before := renderHelp(t, true, "--help")
+	after := renderHelp(t, false, "--help")
 	if after == "" || strings.Join(strings.Fields(after), " ") != strings.Join(strings.Fields(before), " ") {
 		t.Fatal("wrapping changed the words in the help")
 	}
