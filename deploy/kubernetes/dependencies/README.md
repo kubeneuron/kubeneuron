@@ -630,8 +630,10 @@ cluster-wide mode, a ClusterRole and ClusterRoleBinding named
 `monitoring:kubeneuron-monitoring:vmagent-kubeneuron`, bound to the
 ServiceAccount `vmagent-kubeneuron` it also creates, and that role grants
 `get`, `list`, `watch` on core `nodes`, `nodes/metrics`, `services`,
-`endpoints`, `pods` and `namespaces` (plus endpointslices, ingresses and the
-`/metrics` non-resource URLs). No write verb is granted. This was verified in
+`endpoints`, `pods` and `namespaces`, and on endpointslices and ingresses. It
+also grants `get` alone on the `/metrics` non-resource URLs and on two
+OpenShift resources, `routers/metrics` and `registry/metrics`. No write verb
+is granted. This was verified in
 the VictoriaMetrics operator v0.75.2 source
 (`internal/controller/operator/factory/vmagent/rbac.go`, functions
 `getClusterWideRules` and `createK8sAPIAccess`), not assumed from
