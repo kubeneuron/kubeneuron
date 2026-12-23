@@ -3,7 +3,7 @@
 // node testdata/panel_sections.js < dist/index.html
 "use strict";
 const assert = require("node:assert/strict");
-const {panel, settle} = require("./panel_read.js");
+const {panel, settle, incident} = require("./panel_read.js");
 
 const lists = [
   ["readiness", "readiness", "readinessRows", "readinessWarning", "readyCluster"],
@@ -237,10 +237,56 @@ async function checkOperations() {
   late.checkPrivate();
 }
 
+// A write must start a fresh read even when the preceding poll has
+// no answer. The late answer must not undo what the new read painted.
+async function writeDuringPoll(view, before, after, action, data, path, check) {
+  const p = await panel(view, before);
+  let finish;
+  const delayed = new Promise(resolve => { finish = resolve; });
+  const paths = Object.keys(after);
+  for (const route of paths) p.routes[route] = delayed.then(() => before[route]);
+  const start = p.calls.length;
+  await p.poll();
+  for (const route of paths) assert(p.calls.slice(start).some(([path]) => path === route), route);
+  Object.assign(p.routes, after);
+  if (view === "autonomy") p.$("autonomyJSON").value = "{}";
+  await p.click(action, data);
+  assert.deepEqual(p.calls.filter(([, method]) => method === "POST"), [[path, "POST"]]);
+  check(p);
+  finish();
+  await settle();
+  check(p);
+}
+
+async function writes() {
+  await writeDuringPoll("overview", {pause: {paused: false}}, {pause: {paused: true}},
+    "pause", {}, "pause", p => {
+      assert.equal(p.$("pauseChip").style.display, "block");
+      assert.equal(p.$("pauseButton").style.display, "none");
+    });
+
+  const row = {...incident("held"), state: "AWAITING_APPROVAL", approval_epoch: 7};
+  await writeDuringPoll("incidents", {incidents: [row], "incidents/held": {incident: row}},
+    {incidents: [{...row, state: "NEEDS_HUMAN"}]},
+    "decide", {id: row.id, decision: "reject", round: "7"}, "incidents/held/reject",
+    p => assert.match(p.text("incRows"), /NEEDS HUMAN/));
+
+  const results = name => Object.fromEntries(operations.map(([, route]) => [route, sample(route, name)]));
+  await writeDuringPoll("operations", results("before"), results("after"),
+    "create-preview", {id: "before"}, "candidates/before/preview", p => {
+      for (const [, route, rows] of operations) assert.match(p.text(rows), /after/, route);
+    });
+
+  const plans = "autonomy/plans";
+  await writeDuringPoll("autonomy", {[plans]: sample(plans, "before")}, {[plans]: sample(plans, "after")},
+    "create-autonomy-plan", {}, plans, p => assert.match(p.text("autonomyRows"), /after/));
+}
+
 (async () => {
   for (const list of lists) await checkList(list);
   for (const list of lists) await slowList(list);
   await interruptedList();
   await changeDuringRead();
   await checkOperations();
+  await writes();
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -475,6 +475,7 @@ let me = {authenticated:false};
 let cache = {incidents:[], nodes:[], pause:{paused:false}, readiness:[], candidates:[], healthChecks:[], simulations:[], executionMode:"", autonomy:[], audit:[]};
 let openIncident = null;
 let drawerRequest = 0;
+let drawerIncident = null;
 let filter = sessionStorage.getItem("kn-filter") || "active";
 
 /* ---------- read state ---------- */
@@ -1649,7 +1650,14 @@ async function loadView(view){
 }
 
 /* ---------- drawer ---------- */
+// Compare with the full list, including rows hidden by the local filter.
+// Either the list or the detail can be the last response to arrive.
+function drawerMatchesList(inc){
+  const row = cache.incidents.find(i => i.id === inc.id);
+  return row && row.state === inc.state && row.approval_epoch === inc.approval_epoch;
+}
 function clearDrawerDetails(){
+  drawerIncident = null;
   // The pill draws a status dot even without text.
   $("dState").className = "";
   $("dImpactNotice").style.display = "none";
@@ -1992,14 +2000,14 @@ function playbookLadder(inc, audit){
   return {html, closed};
 }
 
-async function renderDrawer(poll=false){
+async function renderDrawer(poll=false, listRead){
   if(!openIncident || (poll && renderDrawer.loading === drawerRequest)) return;
   const id = openIncident, request = ++drawerRequest;
   renderDrawer.loading = request;
-  try { await drawIncident(id, request); }
+  try { await drawIncident(id, request, listRead); }
   finally { if(renderDrawer.loading === request) renderDrawer.loading = null; }
 }
-async function drawIncident(id, request){
+async function drawIncident(id, request, listRead){
   let d;
   const current = () => request === drawerRequest && openIncident === id;
   try { d = await api("/api/v1/incidents/" + encodeURIComponent(id)); }
@@ -2016,6 +2024,20 @@ async function drawIncident(id, request){
   }
   if(!current() || d.incident.id !== id) return;
   const inc = d.incident;
+  if(!drawerMatchesList(inc)){
+    clearDrawerDetails();
+    // Retire an older row confirmation too, including its pending GET.
+    const entry = pendingRows.get(id);
+    if(entry && entry.row.resource_version < inc.resource_version){
+      pendingRows.set(id, {row:entry.row, pending:false, error:""});
+      renderIncidents();
+    }
+    // Detail can be first on a poll that changes the state or round.
+    // Only the list from that poll can still confirm this answer.
+    if(!listRead) return;
+    await listRead;
+    if(!current() || !drawerMatchesList(inc)) return;
+  }
   if(inc.state === "AWAITING_APPROVAL" && !d.decision && decidedRounds.get(id) >= inc.approval_epoch){
     // The panel has already seen a decision for this round. Discard the older answer.
     $("dActions").innerHTML = "";
@@ -2025,6 +2047,7 @@ async function drawIncident(id, request){
     rememberDecision(id, inc.approval_epoch);
     renderIncidents();
   }
+  drawerIncident = inc;
   $("dLoadError").textContent = "";
   $("dState").className = "pill " + esc(inc.state);
   $("dState").textContent = inc.state.replace("_"," ");
@@ -2085,8 +2108,9 @@ async function drawIncident(id, request){
   // off", any other failure a failed read that Approve does not go past.
   if(inc.state === "AWAITING_APPROVAL" && inc.approval_epoch > 0){
     const key = inc.id + "#" + inc.approval_epoch;
-    if(!impactSeen[key] || (d.impact_preview_digest && impactSeen[key].digest !== d.impact_preview_digest)) await readImpact(inc.id, inc.approval_epoch, current);
-    if(!current()) return;
+    const shown = () => current() && drawerIncident === inc;
+    if(!impactSeen[key] || (d.impact_preview_digest && impactSeen[key].digest !== d.impact_preview_digest)) await readImpact(inc.id, inc.approval_epoch, shown);
+    if(!shown()) return;
     impactSeen[key].inc = inc; // lets the items toggle re-render without a refetch
     impactSeen[key].shown = true;
     $("dImpact").innerHTML = renderImpact(impactSeen[key].doc, inc, impactSeen[key].off, impactSeen[key].failed);
@@ -2164,7 +2188,15 @@ async function tick(afterWrite){
     $("incCount").className = "count";
   }
   const incidentRead = readSection("incidents", "", () => list("/api/v1/incidents"), rows => {
+    // A delayed snapshot can predate the detail already on screen. Treat
+    // that list as stale instead of rolling back the confirmed incident.
+    if(openIncident && drawerIncident){
+      const row = rows.find(i => i.id === openIncident);
+      if(row && row.resource_version < drawerIncident.resource_version) throw new Error();
+    }
     cache.incidents = rows;
+    // Retire the old display, but let the in-flight detail confirm the new row.
+    if(openIncident && drawerIncident && !drawerMatchesList(drawerIncident)) clearDrawerDetails();
     // Drop confirmations for rounds no longer in the list, including hidden rows.
     const waiting = new Map(rows.filter(i => i.state === "AWAITING_APPROVAL").map(i => [i.id, i.approval_epoch]));
     for(const [id, entry] of pendingRows){
@@ -2235,7 +2267,7 @@ async function tick(afterWrite){
   const view = location.hash.replace("#/","") || "overview";
   const extra = ["overview","readiness","operations","autonomy","audit"].includes(view) && loadView(view);
   await Promise.all([pause, incidentRead.then(updateOverview), nodeRead.then(updateOverview),
-    extra, openIncident && renderDrawer(afterWrite !== "incidents")]);
+    extra, openIncident && renderDrawer(afterWrite !== "incidents", incidentRead)]);
 }
 setInterval(() => { if($("shell").style.display !== "none") tick(); }, 5000);
 // A row or button that acts on a value from the server carries the value in
