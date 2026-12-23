@@ -258,7 +258,8 @@ func TestExpiryWarningsStayWithinTheEventLimit(t *testing.T) {
 }
 
 // The operator does not renew a leaf under a CA that is not its own, whoever
-// issued the leaf, and says so of each one that is close to its expiry.
+// issued the leaf, and says so of each one that is close to its expiry, and of
+// each Secret that holds no certificate.
 func TestLeavesUnderAnUnmanagedCAAreWarnedAbout(t *testing.T) {
 	now := time.Now()
 	installation := pkiInstallation()
@@ -285,7 +286,7 @@ func TestLeavesUnderAnUnmanagedCAAreWarnedAbout(t *testing.T) {
 			{name: "own leaf", cert: leaf.CertPEM, why: "the Secret does not have the label kubeneuron.io/managed-pki=true"},
 			{name: "labelled leaf", cert: leaf.CertPEM, labels: map[string]string{managedPKILabel: "true"},
 				why: "its CA Secret " + names[leafAuthorities[role]] + " does not have the label kubeneuron.io/managed-pki=true"},
-			{name: "no certificate"},
+			{name: "no certificate", why: "the Secret does not have the label kubeneuron.io/managed-pki=true"},
 		} {
 			t.Run(string(role)+" "+tc.name, func(t *testing.T) {
 				plan, err := planPKI(installation, pkiInputs{
@@ -296,10 +297,11 @@ func TestLeavesUnderAnUnmanagedCAAreWarnedAbout(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var want []string
-				if tc.why != "" {
-					want = []string{"The certificate in Secret " + names[role] + " expires on " + notAfter.UTC().Format(time.RFC3339) +
-						". The operator does not renew it, because " + tc.why + ". Make sure that something else does."}
+				want := []string{"The certificate in Secret " + names[role] + " expires on " + notAfter.UTC().Format(time.RFC3339) +
+					". The operator does not renew it, because " + tc.why + ". Make sure that something else does."}
+				if tc.cert == nil {
+					want = []string{"The operator cannot read the certificate in Secret " + names[role] +
+						". The operator does not renew it, because " + tc.why + "."}
 				}
 				if !slices.Equal(plan.Warnings, want) {
 					t.Fatalf("warnings = %q\nwant %q", plan.Warnings, want)

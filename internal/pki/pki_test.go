@@ -275,6 +275,10 @@ func TestRenewalDueCapsTheLeadForLongLivedMaterial(t *testing.T) {
 		t.Fatal("a healthy decade-long CA must not be due for renewal three years early")
 	}
 
+	// The lead is 45 days.
+	if RenewalDue(ca.CertPEM, ca.NotAfter().Add(-46*24*time.Hour)) || !RenewalDue(ca.CertPEM, ca.NotAfter().Add(-44*24*time.Hour)) {
+		t.Fatal("a CA must be due 44 days before its expiry and not 46 days before")
+	}
 	// Within the absolute lead of real expiry, renewal is due.
 	nearExpiry := ca.NotAfter().Add(-10 * 24 * time.Hour)
 	if !RenewalDue(ca.CertPEM, nearExpiry) {

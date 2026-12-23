@@ -349,12 +349,14 @@ func TestExternalIssuerJudgesAManagedCAByItsCertificate(t *testing.T) {
 		t.Fatalf("near the CAs' expiry: %q\nwant %q", plan.Warnings, all)
 	}
 	broken := existing[RoleClientCA].DeepCopy()
-	broken.Data["ca.crt"] = []byte("garbage")
 	existing[RoleClientCA] = broken
 	unreadable := []string{"The operator cannot read the certificate in Secret " + names[RoleClientCA] +
 		". The operator does not renew it, because spec.tls.issuer is External."}
-	if plan := planUnissued(installation, existing, now); !slices.Equal(plan.Warnings, unreadable) {
-		t.Fatalf("with a broken CA: %q\nwant %q", plan.Warnings, unreadable)
+	for name, data := range map[string]map[string][]byte{"garbage": {"ca.crt": []byte("garbage")}, "empty": {"ca.crt": {}}, "no data": nil} {
+		broken.Data = data
+		if plan := planUnissued(installation, existing, now); !slices.Equal(plan.Warnings, unreadable) {
+			t.Errorf("with a broken CA (%s): %q\nwant %q", name, plan.Warnings, unreadable)
+		}
 	}
 }
 

@@ -1043,17 +1043,15 @@ func planUnissued(installation *kubeneuronv1alpha1.KubeNeuron, existing pkiInput
 const withoutManagedLabel = "the Secret does not have the label " + managedPKILabel + "=true"
 
 // warnNotRenewed warns about a certificate that the operator does not renew,
-// once it is close to expiry, or when it cannot be read. Whether something else
-// renews it, as cert-manager does, the operator does not know.
+// once it is close to expiry, or when it cannot be read, as in a Secret that
+// holds none. Whether something else renews it, as cert-manager does, the
+// operator does not know.
 //
 // It uses the absolute-lead-capped predicate, not the bare 1/3-life fraction:
 // an externally supplied 10-year CA has less than a third of its life left for
 // its final ~3.3 years, and NeedsRenewal would warn for years before it actually
 // matters. RenewalDue only fires near real expiry.
 func warnNotRenewed(plan *PKIPlan, name string, certPEM []byte, why string, now time.Time) {
-	if len(certPEM) == 0 {
-		return
-	}
 	notAfter, err := pki.NotAfter(certPEM)
 	if err != nil {
 		plan.Warnings = append(plan.Warnings, fmt.Sprintf(

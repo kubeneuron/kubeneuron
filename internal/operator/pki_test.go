@@ -378,6 +378,64 @@ func TestLongLivedForeignCADoesNotWarnEarly(t *testing.T) {
 	}
 }
 
+// A CA Secret without the operator's label that holds no certificate under the
+// key the installation names is reported: the workloads mount that key.
+func TestForeignCAWithoutACertificateIsWarnedAbout(t *testing.T) {
+	installation := pkiInstallation()
+	installation.Spec.TLS.ClientCASecretRef.Key = "clients.pem"
+	authority, err := pki.NewAuthority("someone-elses-ca", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]map[string][]byte{
+		"no data": nil, "empty": {"clients.pem": {}}, "another key": {"ca.crt": authority.CertPEM},
+	} {
+		plan, err := planPKI(installation, pkiInputs{RoleClientCA: {
+			ObjectMeta: metav1.ObjectMeta{Name: "kubeneuron-agent-client-ca"}, Data: data,
+		}}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"The operator cannot read the certificate in Secret kubeneuron-agent-client-ca. " +
+			"The operator does not renew it, because the Secret does not have the label kubeneuron.io/managed-pki=true."}; !slices.Equal(plan.Warnings, want) {
+			t.Errorf("%s: warnings = %q\nwant %q", name, plan.Warnings, want)
+		}
+	}
+}
+
+// The operator's own first issue is no reason for that warning, wherever it
+// stopped: a Secret of its own that holds no certificate yet gets one.
+func TestFirstIssueSendsNoExpiryWarning(t *testing.T) {
+	now := time.Now()
+	installation := pkiInstallation()
+	initial, err := planPKI(installation, pkiInputs{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for written := range len(initial.Secrets) + 1 {
+		stopped := &PKIPlan{Secrets: initial.Secrets[:written]}
+		plan, err := planPKI(installation, issuedInputs(installation, pkiInputs{}, stopped), now)
+		if err != nil {
+			t.Fatalf("%d Secrets written: %v", written, err)
+		}
+		if len(plan.Warnings) != 0 {
+			t.Errorf("%d Secrets written: warnings = %q, want none", written, plan.Warnings)
+		}
+	}
+	for _, role := range []PKIRole{RoleServer, RoleClient} {
+		existing := issuedInputs(installation, pkiInputs{}, initial)
+		existing[role] = existing[role].DeepCopy()
+		existing[role].Data = nil
+		plan, err := planPKI(installation, existing, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(plan.Warnings) != 0 || len(plan.Secrets) != 1 || plan.Secrets[0].Name != existing[role].Name {
+			t.Errorf("%s without a certificate: warnings = %q, %d Secrets planned; want that one issued and no warning", role, plan.Warnings, len(plan.Secrets))
+		}
+	}
+}
+
 // Fix H-F3: a managed leaf that no longer chains to the CURRENT authority — a CA
 // Secret recreated out from under a still-fresh leaf — must be reissued, even
 // though it is nowhere near expiry and authorityChanged is false.
@@ -528,6 +586,8 @@ func TestManagedLeafUnderUnmanagedCAIsWarned(t *testing.T) {
 	const why = "The operator does not renew it, because its CA Secret kubeneuron-agent-client-ca does not have the label kubeneuron.io/managed-pki=true."
 	broken := managedLeaf.DeepCopy()
 	broken.Data[corev1.TLSCertKey] = []byte("garbage")
+	empty := managedLeaf.DeepCopy()
+	empty.Data = nil
 	for _, tc := range []struct {
 		name string
 		leaf *corev1.Secret
@@ -543,6 +603,8 @@ func TestManagedLeafUnderUnmanagedCAIsWarned(t *testing.T) {
 			"The certificate in Secret kubeneuron-agent-tls expired on " + notAfter.UTC().Format(time.RFC3339) + ". " + why +
 				" Make sure that something else does."}},
 		{name: "unreadable", leaf: broken, at: now, want: []string{
+			"The operator cannot read the certificate in Secret kubeneuron-agent-tls. " + why}},
+		{name: "no certificate", leaf: empty, at: now, want: []string{
 			"The operator cannot read the certificate in Secret kubeneuron-agent-tls. " + why}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
