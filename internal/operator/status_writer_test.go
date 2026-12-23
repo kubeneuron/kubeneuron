@@ -17,6 +17,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -188,8 +189,8 @@ func TestAConditionWriteKeepsTheRefusalForTheRestOfThePass(t *testing.T) {
 	}
 }
 
-// A status write takes nothing from the API server's answer: not the stored
-// spec, and not a newer one that somebody wrote during the pass.
+// A status write takes nothing from the API server's answer but the version
+// that it made, so that the pass can write again: not the stored spec.
 func TestAStatusWriteLeavesTheObjectOfThePassAsItIs(t *testing.T) {
 	ctx := context.Background()
 	installation := testKubeNeuron()
@@ -200,18 +201,53 @@ func TestAStatusWriteLeavesTheObjectOfThePassAsItIs(t *testing.T) {
 	if err := api.Get(ctx, client.ObjectKeyFromObject(installation), pass); err != nil {
 		t.Fatal(err)
 	}
-	newer := pass.DeepCopy()
-	newer.Generation = 2
-	newer.Spec.Agent.Image = "example/agent:v2"
-	if err := api.Update(ctx, newer); err != nil {
+	pass.Spec.Safety.NodeLevelActions = false
+	for _, condition := range []string{"First", "Second"} {
+		before := pass.DeepCopy()
+		meta.SetStatusCondition(&pass.Status.Conditions, metav1.Condition{Type: condition, Status: metav1.ConditionTrue, Reason: "Test"})
+		want := pass.DeepCopy()
+		if err := r.Status().Patch(ctx, pass, client.MergeFrom(before)); err != nil {
+			t.Fatalf("%s: %v", condition, err)
+		}
+		stored := &kubeneuronv1alpha1.KubeNeuron{}
+		if err := api.Get(ctx, client.ObjectKeyFromObject(installation), stored); err != nil {
+			t.Fatal(err)
+		}
+		want.ResourceVersion = stored.ResourceVersion
+		if !reflect.DeepEqual(pass, want) {
+			t.Errorf("%s: the object of the pass after the write = %+v\nwant %+v", condition, pass, want)
+		}
+		if meta.FindStatusCondition(stored.Status.Conditions, condition) == nil {
+			t.Errorf("%s: the condition is not stored", condition)
+		}
+		if !stored.Spec.Safety.NodeLevelActions {
+			t.Errorf("%s: the write changed the stored spec: %+v", condition, stored.Spec)
+		}
+	}
+}
+
+// A merge patch replaces the whole list of conditions, so a pass that read the
+// installation before another write would drop what that one recorded. Its
+// status write is refused instead, and changes neither object.
+func TestAStatusWriteOfAStalePassIsRefused(t *testing.T) {
+	ctx := context.Background()
+	installation := testKubeNeuron()
+	api, scheme := pkiAPI(t, installation, interceptor.Funcs{})
+	r := &KubeNeuronReconciler{Client: api, Scheme: scheme}
+	pass := &kubeneuronv1alpha1.KubeNeuron{}
+	if err := api.Get(ctx, client.ObjectKeyFromObject(installation), pass); err != nil {
 		t.Fatal(err)
 	}
-	pass.Spec.Safety.NodeLevelActions = false
-	before := pass.DeepCopy()
-	meta.SetStatusCondition(&pass.Status.Conditions, metav1.Condition{Type: "Example", Status: metav1.ConditionTrue, Reason: "Test"})
-	want := pass.DeepCopy()
-	if err := r.Status().Patch(ctx, pass, client.MergeFrom(before)); err != nil {
+	newer := pass.DeepCopy()
+	meta.SetStatusCondition(&newer.Status.Conditions, metav1.Condition{Type: "Recorded", Status: metav1.ConditionTrue, Reason: "Test"})
+	if err := api.Status().Update(ctx, newer); err != nil {
 		t.Fatal(err)
+	}
+	before := pass.DeepCopy()
+	meta.SetStatusCondition(&pass.Status.Conditions, metav1.Condition{Type: "Stale", Status: metav1.ConditionTrue, Reason: "Test"})
+	want := pass.DeepCopy()
+	if err := r.Status().Patch(ctx, pass, client.MergeFrom(before)); !apierrors.IsConflict(err) {
+		t.Fatalf("error = %v, want a conflict", err)
 	}
 	if !reflect.DeepEqual(pass, want) {
 		t.Errorf("the object of the pass after the write = %+v\nwant %+v", pass, want)
@@ -220,11 +256,14 @@ func TestAStatusWriteLeavesTheObjectOfThePassAsItIs(t *testing.T) {
 	if err := api.Get(ctx, client.ObjectKeyFromObject(installation), stored); err != nil {
 		t.Fatal(err)
 	}
-	if meta.FindStatusCondition(stored.Status.Conditions, "Example") == nil {
-		t.Error("the condition is not stored")
+	if !reflect.DeepEqual(stored.Status, newer.Status) {
+		t.Errorf("status = %+v, want %+v", stored.Status, newer.Status)
 	}
-	if !stored.Spec.Safety.NodeLevelActions || stored.Spec.Agent.Image != "example/agent:v2" {
-		t.Errorf("the write changed the stored spec: %+v", stored.Spec)
+
+	// Without a version the API server would take any write.
+	pass.ResourceVersion = ""
+	if err := r.Status().Patch(ctx, pass, client.MergeFrom(before)); err == nil {
+		t.Error("a status write without a version is sent")
 	}
 }
 

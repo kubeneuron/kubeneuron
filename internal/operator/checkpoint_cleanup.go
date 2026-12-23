@@ -205,7 +205,7 @@ func (r *KubeNeuronReconciler) setCheckpointCleanup(ctx context.Context, install
 	if !meta.SetStatusCondition(&installation.Status.Conditions, wanted) {
 		return nil
 	}
-	if err := r.patchCheckpointCleanup(ctx, installation, before); err != nil {
+	if err := r.Status().Patch(ctx, installation, client.MergeFrom(before)); err != nil {
 		installation.Status = before.Status
 		return fmt.Errorf("set condition %s: %w", checkpointCleanupCondition, err)
 	}
@@ -220,18 +220,11 @@ func (r *KubeNeuronReconciler) clearCheckpointCleanup(ctx context.Context, insta
 	if !meta.RemoveStatusCondition(&installation.Status.Conditions, checkpointCleanupCondition) {
 		return nil
 	}
-	if err := r.patchCheckpointCleanup(ctx, installation, before); err != nil {
+	if err := r.Status().Patch(ctx, installation, client.MergeFrom(before)); err != nil {
 		installation.Status = before.Status
 		return fmt.Errorf("clear condition %s: %w", checkpointCleanupCondition, err)
 	}
 	return nil
-}
-
-// patchCheckpointCleanup writes the status of installation. The answer of the
-// API server holds the spec as it is stored, without what this pass changed in
-// memory, so it goes to a copy.
-func (r *KubeNeuronReconciler) patchCheckpointCleanup(ctx context.Context, installation, before *kubeneuronv1alpha1.KubeNeuron) error {
-	return r.Status().Patch(ctx, installation.DeepCopy(), client.MergeFrom(before))
 }
 
 // checkpointRoleBound says whether the installation's controller has the

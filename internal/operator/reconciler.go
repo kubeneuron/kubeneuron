@@ -358,9 +358,7 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kuben
 		// a wall-clock deadline, so a transient failure to list child configuration
 		// must not freeze leaf renewal. Renew best-effort, then report the failure.
 		if _, pkiErr := r.ReconcilePKI(ctx, &installation, time.Now()); pkiErr != nil {
-			ctrl.LoggerFrom(ctx).Error(pkiErr, "reconcile TLS material while configuration is unlistable")
-			r.event(&installation, corev1.EventTypeWarning, "ReconcileFailed",
-				reconcileFailureText(stepFailed("reconcile TLS material while configuration is unlistable", pkiErr)))
+			r.reportTLSFailure(ctx, &installation, stepFailed("reconcile TLS material while configuration is unlistable", pkiErr))
 		}
 		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, nil, err)
 	}
@@ -386,9 +384,7 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kuben
 		// mistake that never changed anything at runtime. Renew here, best-effort,
 		// and still report the configuration failure as the reconcile outcome.
 		if _, pkiErr := r.ReconcilePKI(ctx, &installation, time.Now()); pkiErr != nil {
-			ctrl.LoggerFrom(ctx).Error(pkiErr, "reconcile TLS material while configuration is invalid")
-			r.event(&installation, corev1.EventTypeWarning, "ReconcileFailed",
-				reconcileFailureText(stepFailed("reconcile TLS material while configuration is invalid", pkiErr)))
+			r.reportTLSFailure(ctx, &installation, stepFailed("reconcile TLS material while configuration is invalid", pkiErr))
 		}
 		// The root's ConfigurationValid says why the configuration is
 		// invalid; a failed child status write is not part of that answer.
@@ -964,6 +960,17 @@ func (r *KubeNeuronReconciler) updateReconcileFailure(
 		return errors.Join(reconcileErr, fmt.Errorf("update KubeNeuron failure status: %w", statusErr))
 	}
 	return reconcileErr
+}
+
+// reportTLSFailure reports a failure to settle the TLS material in a pass that
+// ends with another error. A write conflict is no failure: the next pass reads
+// again.
+func (r *KubeNeuronReconciler) reportTLSFailure(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, err error) {
+	if apierrors.IsConflict(err) {
+		return
+	}
+	ctrl.LoggerFrom(ctx).Error(err, "the TLS material could not be settled")
+	r.event(installation, corev1.EventTypeWarning, "ReconcileFailed", reconcileFailureText(err))
 }
 
 // installationCompileFailed is the Ready message of a child configuration

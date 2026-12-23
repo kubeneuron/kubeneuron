@@ -4,8 +4,12 @@ package operator
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
 )
 
 // Status hides the status writer of the embedded client, so that every status
@@ -22,9 +26,16 @@ func (r *KubeNeuronReconciler) Status() client.SubResourceWriter {
 // stored spec back for the rest of the pass, or a newer one that the pass did
 // not compile.
 //
-// The object of the pass so keeps the resourceVersion it was read with. A
-// later write of the KubeNeuron itself in the same pass, such as one of its
-// metadata, must read it again first, or it fails with a conflict.
+// The status of the KubeNeuron is patched only as the pass knows it. A patch
+// replaces the whole list of conditions, and a pass can begin with an object
+// that the cache has not caught up with, so without this it would remove a
+// condition that an earlier pass stored. CheckpointCleanupPending is one that
+// must not get lost: it holds the time at which the operator takes a right
+// away. A write that is based on an older object fails with a conflict, and
+// Reconcile starts again with a new read. For the next write of the pass, the
+// object takes over the resourceVersion of the answer, and nothing else. Its
+// spec can still differ from the stored one, so a pass never writes the
+// KubeNeuron itself without reading it again.
 //
 // Only Patch does this. Update, Create and Apply are the client's own: they
 // decode the answer into the object. This reconciler uses none of them, as
@@ -36,5 +47,47 @@ type passStatusWriter struct {
 }
 
 func (w passStatusWriter) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-	return w.SubResourceWriter.Patch(ctx, obj.DeepCopyObject().(client.Object), patch, opts...)
+	written := obj.DeepCopyObject().(client.Object)
+	installation, guarded := obj.(*kubeneuronv1alpha1.KubeNeuron)
+	if guarded {
+		patch = unchangedSince{patch, installation.ResourceVersion}
+	}
+	if err := w.SubResourceWriter.Patch(ctx, written, patch, opts...); err != nil {
+		return err
+	}
+	if guarded {
+		installation.ResourceVersion = written.GetResourceVersion()
+	}
+	return nil
+}
+
+// unchangedSince is a merge patch that the API server refuses with a conflict
+// once the object is no longer at resourceVersion.
+type unchangedSince struct {
+	client.Patch
+	resourceVersion string
+}
+
+func (p unchangedSince) Data(obj client.Object) ([]byte, error) {
+	if p.resourceVersion == "" {
+		return nil, errors.New("the KubeNeuron has no resourceVersion to compare with the stored one")
+	}
+	data, err := p.Patch.Data(obj)
+	if err != nil {
+		return nil, err
+	}
+	fields, metadata := map[string]json.RawMessage{}, map[string]any{}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	if len(fields["metadata"]) > 0 {
+		if err := json.Unmarshal(fields["metadata"], &metadata); err != nil {
+			return nil, err
+		}
+	}
+	metadata["resourceVersion"] = p.resourceVersion
+	if fields["metadata"], err = json.Marshal(metadata); err != nil {
+		return nil, err
+	}
+	return json.Marshal(fields)
 }

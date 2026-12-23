@@ -43,6 +43,11 @@ type cleanupRig struct {
 	// calls, by the name of the object.
 	reads, writes map[string]error
 	statusWrites  error
+	// lists is the error of a list of policies.
+	lists error
+	// cached is what the operator's next read of the installation returns, as
+	// from a cache that lags behind.
+	cached *kubeneuronv1alpha1.KubeNeuron
 }
 
 const (
@@ -83,7 +88,18 @@ func newUnusedCheckpointRig(t *testing.T) *cleanupRig {
 			if err := rig.reads[key.Name]; err != nil {
 				return err
 			}
+			if installation, ok := object.(*kubeneuronv1alpha1.KubeNeuron); ok && rig.cached != nil {
+				rig.cached.DeepCopyInto(installation)
+				rig.cached = nil
+				return nil
+			}
 			return c.Get(ctx, key, object, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*kubeneuronv1alpha1.GPURemediationPolicyList); ok && rig.lists != nil {
+				return rig.lists
+			}
+			return c.List(ctx, list, opts...)
 		},
 		SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, object client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			if rig.statusWrites != nil {
@@ -162,6 +178,19 @@ func (rig *cleanupRig) startedAgo(d time.Duration) {
 	}
 }
 
+// breakPolicy makes the policy name a playbook that does not exist.
+func (rig *cleanupRig) breakPolicy() {
+	rig.t.Helper()
+	var policy kubeneuronv1alpha1.GPURemediationPolicyList
+	if err := rig.api.List(rig.t.Context(), &policy); err != nil || len(policy.Items) != 1 {
+		rig.t.Fatalf("policies = %d, %v", len(policy.Items), err)
+	}
+	policy.Items[0].Spec.PlaybookRef = "does-not-exist"
+	if err := rig.api.Update(rig.t.Context(), &policy.Items[0]); err != nil {
+		rig.t.Fatal(err)
+	}
+}
+
 func (rig *cleanupRig) summary() *corev1.ConfigMap {
 	rig.t.Helper()
 	var summary corev1.ConfigMap
@@ -218,11 +247,16 @@ func (rig *cleanupRig) assertCondition(reason string) *metav1.Condition {
 }
 
 func (rig *cleanupRig) cleanupEvents() []string {
+	return rig.eventsWith(checkpointCleanupCondition)
+}
+
+// eventsWith empties the recorder and returns the events that contain text.
+func (rig *cleanupRig) eventsWith(text string) []string {
 	var found []string
 	for {
 		select {
 		case event := <-rig.events.Events:
-			if strings.Contains(event, checkpointCleanupCondition) {
+			if strings.Contains(event, text) {
 				found = append(found, event)
 			}
 		default:
@@ -320,20 +354,90 @@ func TestCheckpointRightGoesAtTheLimitWithABrokenConfiguration(t *testing.T) {
 	rig.switchTo(false)
 	rig.reconcile()
 	rig.startedAgo(checkpointCleanupLimit)
-	var policy kubeneuronv1alpha1.GPURemediationPolicyList
-	if err := rig.api.List(t.Context(), &policy); err != nil || len(policy.Items) != 1 {
-		t.Fatalf("policies = %d, %v", len(policy.Items), err)
-	}
-	policy.Items[0].Spec.PlaybookRef = "does-not-exist"
-	if err := rig.api.Update(t.Context(), &policy.Items[0]); err != nil {
-		t.Fatal(err)
-	}
+	rig.breakPolicy()
 	_, _ = rig.operator.Reconcile(t.Context(), fleetRequest)
 	if ready := meta.FindStatusCondition(rig.installation().Status.Conditions, "ConfigurationValid"); ready == nil || ready.Status != metav1.ConditionFalse {
 		t.Fatalf("the configuration is not broken: %+v", rig.installation().Status.Conditions)
 	}
 	rig.assertBound(false)
 	rig.assertCondition(checkpointCleanupNotReported)
+}
+
+// A pass can begin with an installation as it was before the switch-off was
+// recorded. However that pass ends, the clean-up keeps its condition with the
+// time it started, so the right goes at the limit.
+func TestAStalePassDoesNotForgetTheCleanup(t *testing.T) {
+	broken := errors.New("the API server refuses it")
+	for name, breakPass := range map[string]func(rig *cleanupRig){
+		"the pass succeeds":                    func(*cleanupRig) {},
+		"the configuration does not compile":   func(rig *cleanupRig) { rig.breakPolicy() },
+		"the configuration is not listed":      func(rig *cleanupRig) { rig.lists = broken },
+		"a later step fails":                   func(rig *cleanupRig) { rig.reads = map[string]error{"fleet-agent-auth-reader": broken} },
+		"the namespace is not permitted":       func(rig *cleanupRig) { rig.operator.InstallationNamespaces = []string{"elsewhere"} },
+		"node-level actions are refused first": func(rig *cleanupRig) { rig.operator.AllowNodeLevelActions = false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newCleanupRig(t)
+			rig.operator.APIReader = rig.api
+			rig.switchTo(false)
+			stale := rig.installation()
+			rig.reconcile()
+			started := *rig.assertCondition(checkpointCleanupInProgress)
+			breakPass(rig)
+			rig.eventsWith("")
+
+			rig.cached = stale
+			// A conflict is no failure: the pass starts again soon.
+			if again := rig.reconcile(); again != time.Second {
+				t.Fatalf("looks again after %v, want %v", again, time.Second)
+			}
+			if events := rig.eventsWith("ReconcileFailed"); len(events) > 0 {
+				t.Errorf("events = %q", events)
+			}
+			if again := *rig.assertCondition(checkpointCleanupInProgress); again != started {
+				t.Fatalf("condition = %+v, was %+v", again, started)
+			}
+			for range 3 {
+				_, _ = rig.operator.Reconcile(t.Context(), fleetRequest)
+			}
+			if again := *rig.assertCondition(checkpointCleanupInProgress); again != started {
+				t.Fatalf("condition = %+v, was %+v", again, started)
+			}
+			rig.assertBound(true)
+			rig.startedAgo(checkpointCleanupLimit)
+			_, _ = rig.operator.Reconcile(t.Context(), fleetRequest)
+			rig.assertBound(false)
+			rig.assertCondition(checkpointCleanupNotReported)
+		})
+	}
+}
+
+// The TLS material is settled also in a pass that ends with a broken
+// configuration. A write conflict there is no failure to report.
+func TestAConflictOverTheTLSMaterialIsNotReported(t *testing.T) {
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "secrets"}, "fleet-controller-server-ca", errors.New("read it again"))
+	refused := errors.New("the API server refuses it")
+	const text = "reconcile TLS material while"
+	for name, breakPass := range map[string]func(rig *cleanupRig){
+		"the configuration does not compile": func(rig *cleanupRig) { rig.breakPolicy() },
+		"the configuration is not listed":    func(rig *cleanupRig) { rig.lists = refused },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newCleanupRig(t)
+			breakPass(rig)
+			rig.eventsWith("")
+			rig.reads = map[string]error{"fleet-controller-server-ca": conflict}
+			_, _ = rig.operator.Reconcile(t.Context(), fleetRequest)
+			if events := rig.eventsWith(text); len(events) != 0 {
+				t.Errorf("events after a conflict = %q", events)
+			}
+			rig.reads = map[string]error{"fleet-controller-server-ca": refused}
+			_, _ = rig.operator.Reconcile(t.Context(), fleetRequest)
+			if events := rig.eventsWith(text); len(events) != 1 {
+				t.Errorf("events after a failure = %q, want one", events)
+			}
+		})
+	}
 }
 
 // The limit runs from the switch, whatever step of a pass fails after it, and
