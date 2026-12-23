@@ -598,7 +598,7 @@ func (c *Controller) requestCheckpoint(ctx context.Context, checkpointer platfor
 		err     error
 	)
 	for attempt := 0; attempt < 2; attempt++ {
-		inForce, err = checkpointer.RequestCheckpoint(ctx, policy, node, w, req)
+		inForce, err = c.stampCheckpoint(ctx, checkpointer, policy, node, w, req)
 		if !errors.Is(err, platform.ErrCheckpointConflict) || ctx.Err() != nil {
 			// A conflict is retried once, but not after the coordination
 			// window closed: no call goes out on a spent context.
@@ -619,6 +619,9 @@ func (c *Controller) requestCheckpoint(ctx context.Context, checkpointer platfor
 			requestedAt: checkpoint.RequestStart(inForce.RequestedAt, req.RequestedAt),
 			deadline:    checkpointCapDeadline(inForce.DeadlineAt, req.DeadlineAt),
 		}, ""
+	case errors.Is(err, errCheckpointSwitchedOff):
+		c.log.Info("checkpoint: coordination was switched off; nothing was asked", "incident", inc.ID, "workload", checkpointWorkloadID(w))
+		return nil, checkpoint.OutcomeSkipped
 	case errors.Is(err, platform.ErrCheckpointWorkloadGone), errors.Is(err, platform.ErrCheckpointScope):
 		// Gone, replaced, or moved: the instance the decision was made about is
 		// no longer there to ask, which is the zero-RBAC acknowledgement.

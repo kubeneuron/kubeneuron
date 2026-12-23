@@ -221,6 +221,9 @@ type Controller struct {
 	// it.
 	checkpointNow  func() time.Time
 	checkpointPoll time.Duration
+	// checkpointRequests is what this process knows of the checkpoint
+	// requests on workloads (checkpoint_clear.go).
+	checkpointRequests checkpointRequests
 
 	// signalNodeRead runs after ingest read a signal's Node, or skipped the
 	// read, and before the transaction that takes the signal. It is nil in
@@ -593,8 +596,9 @@ func (c *Controller) reconcileNodeHolds(ctx context.Context) (bool, bool) {
 // taint must not outlive the incident that placed it, incidents on deleted
 // nodes must be closed as replaced, an agent-down incident must not wait for
 // an agent that the agent selector took off its node nor stay open once its
-// agent reports again, and a closed incident must not keep the repair of its
-// node from the incidents after it. Each
+// agent reports again, a closed incident must not keep the repair of its
+// node from the incidents after it, and its checkpoint request must not stay
+// on a workload. Each
 // reads the cluster's own residue rather than this process's memory, so
 // recovery survives a restart.
 func (c *Controller) runJanitors(ctx context.Context) {
@@ -616,9 +620,11 @@ func (c *Controller) runJanitors(ctx context.Context) {
 		c.resolveAgentDownOnReportingNodes(passCtx)
 		c.releaseRepairsOfClosedIncidents(passCtx)
 		c.pollInterruptions(passCtx)
-		// Retention waits for a pass that saw every cordon and taint; after a
-		// pass that could not list them it starts on its own next tick.
-		if cordonsSeen && taintsSeen {
+		requestsSeen := c.clearCheckpointRequests(passCtx)
+		// Retention waits for a pass that saw every cordon, taint and
+		// checkpoint request; after a pass that could not list them it starts
+		// on its own next tick.
+		if cordonsSeen && taintsSeen && requestsSeen {
 			c.firstJanitorPassOnce.Do(func() { close(c.firstJanitorPass) })
 		}
 	wait:
