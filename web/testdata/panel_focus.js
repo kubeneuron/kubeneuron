@@ -483,23 +483,106 @@ const cases = {
       if (how === "poll") assert.equal(p.$("loginErr").textContent, "Your session ended. Sign in again.", at);
     }
   },
-  // An upload goes to the tenant and cluster that were entered when it was
-  // started, not to what is entered while the file is read.
+  // Read the actor and scope before waiting for the file. No name goes in
+  // the request URL, even after a controller refuses a missing actor.
   async "upload keeps its scope"(html) {
-    const p = await panel(html, "operations");
-    let finish;
-    p.$("candidateFile").files = [{name: "plan.json", arrayBuffer: () => new Promise(resolve => { finish = resolve; })}];
-    p.$("opsTenant").value = "first";
+    for (const refused of [false, true]) {
+      const p = await panel(html, "operations");
+      let finish;
+      const bytes = new ArrayBuffer(2);
+      p.$("candidateFile").files = [{name: "plan.json", arrayBuffer: () => new Promise(resolve => { finish = resolve; })}];
+      p.$("opsTenant").value = "first";
+      p.$("opsCluster").value = refused ? "east" : "";
+      const actor = refused ? "Éva + ops/%" : "";
+      p.$("candidateActor").value = " " + actor + " ";
+      const asked = [], fetch = p.context.fetch;
+      p.context.fetch = async (url, opts = {}) => {
+        if (opts.method !== "POST") return fetch(url, opts);
+        asked.push({url, opts});
+        if (refused && asked.length === 1) return {ok: false, status: 400, headers: new Map(),
+          text: async () => "actor is required with the static operator token\n"};
+        return {ok: true, status: 200, headers: new Map(), json: async () => ({id: "upload-1"})};
+      };
+      vm.runInContext("uploadCandidate()", p.context);
+      p.$("candidateActor").value = "another";
+      p.$("opsTenant").value = "second";
+      p.$("opsCluster").value = "second";
+      finish(bytes);
+      await settle();
+      assert.equal(asked.length, 1);
+      const {url, opts} = asked[0];
+      const target = new URL(url, "http://panel.invalid");
+      assert.equal(target.pathname, "/api/v1/candidates");
+      assert.deepEqual([...target.searchParams].sort(), refused
+        ? [["cluster", "east"], ["tenant", "first"]] : [["tenant", "first"]]);
+      assert.equal(opts.headers["X-KubeNeuron-Actor"], encodeURIComponent(actor || "user:alice"));
+      assert(opts.headers["Idempotency-Key"]);
+      assert.equal(opts.headers["Content-Type"], "application/json");
+      assert.equal(opts.body, bytes);
+    }
+  },
+  // The actor is part of the selection even though the URL does not
+  // change. Do not offer a page or a cursor from an unconfirmed search.
+  async "audit requires confirmation of the selected actor"(html) {
+    const p = await panel(html, "audit", {"audit-events": {items: []}});
+    p.$("auditKind").value = "candidate";
+    p.$("auditTenant").value = "training";
+    p.$("auditCluster").value = "east";
+    p.$("auditAction").value = "upload";
     const asked = [], fetch = p.context.fetch;
-    p.context.fetch = (url, opts = {}) => { if (opts.method === "POST") { asked.push(url); opts = {...opts, body: "{}"}; } return fetch(url, opts); };
-    vm.runInContext("uploadCandidate()", p.context);
-    p.$("opsTenant").value = "second";
-    p.$("opsCluster").value = "second";
-    finish(new ArrayBuffer(2));
-    for (let i = 0; i < 4; i++) await settle();
-    assert.equal(asked.length, 1);
-    const query = new URL(asked[0], "http://panel.invalid").searchParams;
-    assert.deepEqual([query.get("tenant"), query.get("cluster")], ["first", null]);
+    let reply;
+    p.context.fetch = async (url, opts = {}) => {
+      if (!url.startsWith("/api/v1/audit-events")) return fetch(url, opts);
+      asked.push({url, opts});
+      return reply;
+    };
+    const page = (id, marker) => ({ok: true, status: 200,
+      headers: new Map(marker ? [["X-KubeNeuron-Actor-Filter", marker]] : []),
+      json: async () => ({items: [{kind: "candidate", resource_id: "row-" + id}], next_cursor: "cursor-" + id})});
+    const read = async (actor, response) => {
+      p.$("auditActor").value = " " + actor + " ";
+      reply = response;
+      await p.poll();
+      assert.equal(asked.length, 1, "one audit GET per search");
+      const {url, opts} = asked.pop();
+      const target = new URL(url, "http://panel.invalid");
+      assert.equal(opts.method, "GET");
+      assert.equal(target.pathname, "/api/v1/audit-events");
+      assert.deepEqual([...target.searchParams].sort(), [
+        ["action", "upload"], ["cluster", "east"], ["kind", "candidate"], ["limit", "100"], ["tenant", "training"]]);
+      assert.equal(opts.headers["X-KubeNeuron-Audit-Actor"], actor ? encodeURIComponent(actor) : undefined);
+      assert.equal(opts.headers["X-KubeNeuron-Actor"], undefined);
+    };
+    const text = id => p.$("audit" + id).textContent;
+    const actor = "Éva + ops/%";
+    const current = () => {
+      assert.match(text("Rows"), /row-current/);
+      assert.match(text("Latest"), /--cursor cursor-current/);
+      assert(text("Latest").includes("--actor '" + actor + "'"));
+      assert.doesNotMatch(text("Rows") + text("Latest"), /previous|unconfirmed/);
+    };
+    let finish;
+    await read("previous", new Promise(resolve => { finish = resolve; }));
+    await read(actor, page("current", "applied"));
+    current();
+    finish(page("previous", "applied"));
+    await settle();
+    current();
+    assert.equal(text("Warning"), "");
+    for (const marker of [null, "ignored"]) {
+      await read(actor, page("unconfirmed", marker));
+      assert.match(text("Warning"), /Stale/);
+      current();
+    }
+    await read("another", page("unconfirmed", null));
+    assert.match(text("Warning"), /Read failed/);
+    assert.doesNotMatch(text("Rows"), /row-/);
+    assert.equal(text("Latest"), "");
+    await read("", page("all", null));
+    assert.equal(text("Warning"), "");
+    assert.match(text("Rows"), /row-all/);
+    assert.match(text("Latest"), /--cursor cursor-all/);
+    assert.doesNotMatch(text("Latest"), /--actor/);
   },
   // Its own 401 ends the session of a read an action waits for.
   async "a refused read ends the action"(html) {

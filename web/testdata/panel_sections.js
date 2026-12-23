@@ -11,7 +11,7 @@ const lists = [
   ["operations", "health-checks", "healthRows", "healthWarning", "opsCluster"],
   ["operations", "simulations", "simulationRows", "simulationsWarning", "opsTenant"],
   ["autonomy", "autonomy/plans", "autonomyRows", "autonomyWarning"],
-  ["audit", "audit-events", "auditRows", "auditWarning", "auditActor"],
+  ["audit", "audit-events", "auditRows", "auditWarning", "auditTenant"],
 ];
 const operations = lists.filter(([view]) => view === "operations");
 const failures = [403, 503, "network", "broken"];

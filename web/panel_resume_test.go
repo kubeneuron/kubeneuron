@@ -31,26 +31,23 @@ const toast = () => {}, tick = async () => {}, sessionEnded = () => {}, decidedH
 	}
 }
 
-// A session signed in with the shared token has no actor of its own, so the
-// controller needs the claimed one. When the header does not reach it, or the
-// controller reads the query only, the panel names the actor once more in the
-// query, as kubeneuronctl does; any other refusal is shown as it is.
-func TestPanelResumeRetriesWithTheQueryOnlyOnTheNoActorRefusal(t *testing.T) {
+// A missing actor can mean a proxy dropped the header. The panel must
+// surface the refusal without sending a second request containing a name.
+func TestPanelResumeDoesNotRetryWithTheActorInTheQuery(t *testing.T) {
 	const wantsActor = "actor is required with the static operator token"
 	for _, tc := range []struct {
 		name   string
 		status int
 		body   string
 		marked bool
-		calls  []string
 		toast  string
 	}{
-		{"accepted", 204, "", true, []string{"DELETE /api/v1/pause token"}, "good Automation resumed"},
-		{"no actor, legacy", 400, wantsActor + "\n", false, []string{"DELETE /api/v1/pause token", "DELETE /api/v1/pause?actor=token "}, "good Automation resumed"},
-		{"no actor", 400, wantsActor + "\n", true, []string{"DELETE /api/v1/pause token", "DELETE /api/v1/pause?actor=token "}, "good Automation resumed"},
-		{"proxy", 400, wantsActor + " private", false, []string{"DELETE /api/v1/pause token"}, "bad HTTP 400"},
-		{"other 400", 400, "X-KubeNeuron-Actor is not path-escaped\n", true, []string{"DELETE /api/v1/pause token"}, "bad X-KubeNeuron-Actor is not path-escaped"},
-		{"same text, other status", 403, wantsActor + "\n", true, []string{"DELETE /api/v1/pause token"}, "bad " + wantsActor},
+		{"accepted", 204, "", true, "good Automation resumed"},
+		{"no actor, unmarked", 400, wantsActor + "\n", false, "bad HTTP 400"},
+		{"no actor", 400, wantsActor + "\n", true, "bad " + wantsActor},
+		{"proxy", 400, wantsActor + " private", false, "bad HTTP 400"},
+		{"other 400", 400, "X-KubeNeuron-Actor is not path-escaped\n", true, "bad X-KubeNeuron-Actor is not path-escaped"},
+		{"same text, other status", 403, wantsActor + "\n", true, "bad " + wantsActor},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got struct {
@@ -75,8 +72,8 @@ const toast = (text, kind) => toasts.push(kind + " " + text), tick = async () =>
   process.stdout.write(JSON.stringify({calls, toasts}));
 })();
 `, []any{tc.status, tc.body, tc.marked}, &got)
-			if !reflect.DeepEqual(got.Calls, tc.calls) {
-				t.Errorf("requests %q, want %q", got.Calls, tc.calls)
+			if want := []string{"DELETE /api/v1/pause token"}; !reflect.DeepEqual(got.Calls, want) {
+				t.Errorf("requests %q, want %q", got.Calls, want)
 			}
 			if !reflect.DeepEqual(got.Toasts, []string{tc.toast}) {
 				t.Errorf("toasts %q, want %q", got.Toasts, []string{tc.toast})

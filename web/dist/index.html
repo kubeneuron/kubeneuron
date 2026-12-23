@@ -735,8 +735,10 @@ function listItems(response){
   if(!Array.isArray(response?.items)) throw new Error();
   return response.items;
 }
-function readList(name, key, rows, columns, url, command, render){
-  return readSection(name, url, () => api(url), response => {
+function readList(name, key, rows, columns, url, command, render, headers){
+  // Audit searches can differ by actor alone, with the same URL.
+  const scope = headers ? JSON.stringify([url, headers]) : url;
+  return readSection(name, scope, () => api(url, "GET", null, headers), response => {
     cache[key] = listItems(response);
     render(name);
     $(name+"Latest").innerHTML = latestLine(response, typeof command === "function" ? command(response) : command);
@@ -780,16 +782,12 @@ async function panelRequest(path, opts, {sessionRequired=false, ignoreBody=false
   if(!resp.ok){
     const marked = resp.headers?.get("KubeNeuron-Error") === "v1" &&
       (resp.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase() === "text/plain";
-    // Older controllers require the actor in the query. Recognize just
-    // that refusal without showing an unmarked response to the operator.
-    const resume = resp.status === 400 && path === "/api/v1/pause" && opts.method === "DELETE";
     const err = new Error("HTTP " + resp.status);
     err.status = resp.status;
-    if((marked || resume) && !(opts.method === "GET" && resp.status === 403)){
+    if(marked && !(opts.method === "GET" && resp.status === 403)){
       try {
         const text = (await resp.text()).trim();
-        if(marked && text) err.message = text;
-        err.actorRequired = resume && text === "actor is required with the static operator token";
+        if(text) err.message = text;
       } catch(_){}
     }
     if(marked){
@@ -801,6 +799,10 @@ async function panelRequest(path, opts, {sessionRequired=false, ignoreBody=false
       err.approvalConflict = "request-changed";
     }
     throw err;
+  }
+  // A dropped filter would turn an actor search into a wider result.
+  if(opts.headers?.["X-KubeNeuron-Audit-Actor"] && resp.headers?.get("X-KubeNeuron-Actor-Filter") !== "applied"){
+    throw new Error("Read failed");
   }
   if(ignoreBody || (sessionRequired && resp.status === 204)) return null;
   let body;
@@ -1247,16 +1249,7 @@ async function resolveIncident(id, version){
 async function setPause(paused){
   try {
     if(paused) await api("/api/v1/pause","POST",{actor: actor()});
-    else {
-      // A controller that finds no actor refuses the resume with this answer,
-      // whether it reads the query only or the header did not reach it: only
-      // then does the name go in the URL.
-      try { await api("/api/v1/pause","DELETE",null,{"X-KubeNeuron-Actor": encodeURIComponent(actor())}); }
-      catch(e){
-        if(!e.actorRequired) throw e;
-        await api("/api/v1/pause?actor="+encodeURIComponent(actor()),"DELETE");
-      }
-    }
+    else await api("/api/v1/pause","DELETE",null,{"X-KubeNeuron-Actor":encodeURIComponent(actor())});
     toast(paused ? "Automation paused" : "Automation resumed", paused ? "bad" : "good");
     await tick("pause");
   } catch(e){ toast(e.message, "bad"); }
@@ -1792,11 +1785,14 @@ async function uploadCandidate(){
   const claimed=$("candidateActor").value.trim() || actor();
   try {
     const type=file.name.toLowerCase().endsWith(".json") ? "application/json" : "application/yaml";
-    const query = new URLSearchParams({actor:claimed});
+    const query = new URLSearchParams();
     if($("opsTenant").value.trim()) query.set("tenant", $("opsTenant").value.trim());
     if($("opsCluster").value.trim()) query.set("cluster", $("opsCluster").value.trim());
     const content=await inSession(file.arrayBuffer());
-    const candidate=await apiBytes("/api/v1/candidates?"+query.toString(), content, type, {"Idempotency-Key":operationKey()});
+    const path="/api/v1/candidates" + (query.toString() ? "?" + query : "");
+    const candidate=await apiBytes(path, content, type, {
+      "X-KubeNeuron-Actor":encodeURIComponent(claimed), "Idempotency-Key":operationKey()
+    });
     toast(`candidate ${candidate.id} uploaded`, "good"); await loadOperations(true);
   } catch(e){ toast(e.message, "bad"); }
 }
@@ -1926,10 +1922,12 @@ async function loadAudit(){
   if($("auditKind").value.trim()) query.set("kind",$("auditKind").value.trim());
   if($("auditTenant").value.trim()) query.set("tenant",$("auditTenant").value.trim());
   if($("auditCluster").value.trim()) query.set("cluster",$("auditCluster").value.trim());
-  if($("auditActor").value.trim()) query.set("actor",$("auditActor").value.trim());
   if($("auditAction").value.trim()) query.set("action",$("auditAction").value.trim());
+  const filter=$("auditActor").value.trim();
+  const headers=filter ? {"X-KubeNeuron-Audit-Actor":encodeURIComponent(filter)} : undefined;
+  const filters=filter ? [...query, ["actor",filter]] : query;
   return readList("audit","audit","auditRows",6,"/api/v1/audit-events?"+query.toString(),
-    response => auditCommand(query, response.next_cursor),renderAudit);
+    response => auditCommand(filters, response.next_cursor),renderAudit,headers);
 }
 function reportDuration(seconds){
   if(!Number.isFinite(seconds)) return "Unknown";
