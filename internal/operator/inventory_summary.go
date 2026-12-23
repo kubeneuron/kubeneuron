@@ -27,6 +27,7 @@ func (r *KubeNeuronReconciler) ensureInventorySummary(ctx context.Context, insta
 		}
 		// Only the controller writes Data. Reconcile metadata without clearing its report.
 		cm.Labels = resourceLabels(installation, "inventory-summary")
+		setCheckpointCleanupRequest(installation, cm)
 		return setOwner(r.Scheme, installation, cm)
 	})
 	if err != nil {

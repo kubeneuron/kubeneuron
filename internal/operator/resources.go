@@ -230,16 +230,14 @@ var controllerClusterRoles = []controllerClusterRole{
 	// (the request annotations are patched onto the workload's own Pod), and
 	// RBAC cannot narrow a patch to an annotation prefix or to an allowlist of
 	// namespaces, so only an installation that enabled
-	// spec.safety.checkpointCoordination is bound to it. The in-code
+	// spec.safety.checkpointCoordination is bound to it, and for a limited
+	// time after the switch-off (see checkpoint_cleanup.go). The in-code
 	// confinement of that patch lives in
 	// internal/platform/kubernetes/checkpoint.go.
 	{
-		suffix: "checkpoint",
-		needed: func(installation *kubeneuronv1alpha1.KubeNeuron) bool {
-			policy := installation.Spec.Safety.CheckpointCoordination
-			return policy != nil && policy.Enabled
-		},
-		rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"patch"}}},
+		suffix: checkpointClusterRole,
+		needed: checkpointCoordinationEnabled,
+		rules:  []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"patch"}}},
 	},
 	// The read-only Dynamic Resource Allocation grant the topology classifier
 	// and the DRA health source need, bound ONLY while

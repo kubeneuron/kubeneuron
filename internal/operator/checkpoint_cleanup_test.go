@@ -1,0 +1,634 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package operator
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/jsonpath"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
+	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
+)
+
+// cleanupRig is an installation on a fake API server, whose controller has
+// the checkpoint role, and the operator that reconciles it.
+type cleanupRig struct {
+	t        *testing.T
+	api      client.Client
+	operator *KubeNeuronReconciler
+	events   *record.FakeRecorder
+	// bindingUpdates scripts the error of a write to the checkpoint binding.
+	bindingUpdates error
+}
+
+func newCleanupRig(t *testing.T) *cleanupRig {
+	t.Helper()
+	rig := newUnusedCheckpointRig(t)
+	rig.switchTo(true)
+	rig.reconcile()
+	rig.assertBound(true)
+	rig.assertCondition("")
+	return rig
+}
+
+func newUnusedCheckpointRig(t *testing.T) *cleanupRig {
+	t.Helper()
+	var roles []client.Object
+	for _, role := range staticControllerClusterRoles(t) {
+		roles = append(roles, role)
+	}
+	api, operator := reconcileObservabilityFixture(t, testKubeNeuron(), roles...)
+	rig := &cleanupRig{t: t, api: api, operator: operator, events: record.NewFakeRecorder(100)}
+	operator.Recorder = rig.events
+	operator.Client = interceptor.NewClient(api.(client.WithWatch), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
+			if object.GetName() == "fleet-controller-checkpoint" && rig.bindingUpdates != nil {
+				return rig.bindingUpdates
+			}
+			return c.Update(ctx, object, opts...)
+		},
+	})
+	return rig
+}
+
+func (rig *cleanupRig) installation() *kubeneuronv1alpha1.KubeNeuron {
+	rig.t.Helper()
+	var installation kubeneuronv1alpha1.KubeNeuron
+	if err := rig.api.Get(rig.t.Context(), fleetRequest.NamespacedName, &installation); err != nil {
+		rig.t.Fatal(err)
+	}
+	return &installation
+}
+
+func (rig *cleanupRig) edit(change func(*kubeneuronv1alpha1.KubeNeuron)) {
+	rig.t.Helper()
+	installation := rig.installation()
+	change(installation)
+	installation.Generation++
+	if err := rig.api.Update(rig.t.Context(), installation); err != nil {
+		rig.t.Fatal(err)
+	}
+}
+
+func (rig *cleanupRig) switchTo(on bool) {
+	rig.t.Helper()
+	rig.edit(func(installation *kubeneuronv1alpha1.KubeNeuron) {
+		installation.Spec.Safety.CheckpointCoordination = &kubeneuronv1alpha1.CheckpointCoordinationSpec{Enabled: on, Namespaces: []string{"ml"}}
+	})
+}
+
+func (rig *cleanupRig) reconcile() time.Duration {
+	rig.t.Helper()
+	result, err := rig.operator.Reconcile(rig.t.Context(), fleetRequest)
+	if err != nil {
+		rig.t.Fatalf("Reconcile() error = %v", err)
+	}
+	return result.RequeueAfter
+}
+
+// startedAgo moves the start of the clean-up into the past.
+func (rig *cleanupRig) startedAgo(d time.Duration) {
+	rig.t.Helper()
+	installation := rig.installation()
+	condition := meta.FindStatusCondition(installation.Status.Conditions, checkpointCleanupCondition)
+	if condition == nil {
+		rig.t.Fatal("no clean-up")
+	}
+	condition.LastTransitionTime = metav1.NewTime(time.Now().Add(-d))
+	if err := rig.api.Status().Update(rig.t.Context(), installation); err != nil {
+		rig.t.Fatal(err)
+	}
+}
+
+func (rig *cleanupRig) summary() *corev1.ConfigMap {
+	rig.t.Helper()
+	var summary corev1.ConfigMap
+	if err := rig.api.Get(rig.t.Context(), client.ObjectKey{Namespace: "kube-neuron-system", Name: "fleet" + inventory.Suffix}, &summary); err != nil {
+		rig.t.Fatal(err)
+	}
+	return &summary
+}
+
+func (rig *cleanupRig) asked() string {
+	rig.t.Helper()
+	return rig.summary().Annotations[inventory.CheckpointCleanupRequested]
+}
+
+// report does what the controller does once no request is left.
+func (rig *cleanupRig) report(token string) {
+	rig.t.Helper()
+	summary := rig.summary()
+	if summary.Data == nil {
+		summary.Data = map[string]string{}
+	}
+	summary.Data[inventory.CheckpointCleanupDone] = token
+	if err := rig.api.Update(rig.t.Context(), summary); err != nil {
+		rig.t.Fatal(err)
+	}
+}
+
+func (rig *cleanupRig) assertBound(want bool) {
+	rig.t.Helper()
+	var binding rbacv1.ClusterRoleBinding
+	if err := rig.api.Get(rig.t.Context(), client.ObjectKey{Name: "fleet-controller-checkpoint"}, &binding); err != nil {
+		rig.t.Fatal(err)
+	}
+	if got := len(binding.Subjects) == 1; got != want {
+		rig.t.Fatalf("subjects of the checkpoint binding = %v, want bound = %v", binding.Subjects, want)
+	}
+}
+
+// assertCondition checks the reason of CheckpointCleanupPending; an empty
+// reason wants no condition.
+func (rig *cleanupRig) assertCondition(reason string) *metav1.Condition {
+	rig.t.Helper()
+	condition := meta.FindStatusCondition(rig.installation().Status.Conditions, checkpointCleanupCondition)
+	if reason == "" {
+		if condition != nil {
+			rig.t.Fatalf("condition = %+v, want none", condition)
+		}
+		return nil
+	}
+	if condition == nil || condition.Reason != reason || condition.Status != metav1.ConditionTrue {
+		rig.t.Fatalf("condition = %+v, want reason %s", condition, reason)
+	}
+	return condition
+}
+
+func (rig *cleanupRig) cleanupEvents() []string {
+	var found []string
+	for {
+		select {
+		case event := <-rig.events.Events:
+			if strings.Contains(event, checkpointCleanupCondition) {
+				found = append(found, event)
+			}
+		default:
+			return found
+		}
+	}
+}
+
+// The right outlives the switch until the controller reports, and no longer.
+func TestCheckpointRightGoesOnceTheControllerReports(t *testing.T) {
+	rig := newCleanupRig(t)
+	rig.switchTo(false)
+	if again := rig.reconcile(); again != checkpointCleanupCheck {
+		t.Fatalf("looks again after %v, want %v", again, checkpointCleanupCheck)
+	}
+	rig.assertBound(true)
+	started := rig.assertCondition(checkpointCleanupInProgress)
+	if limit := started.LastTransitionTime.Add(checkpointCleanupLimit).UTC().Format(time.RFC3339); !strings.Contains(started.Message, limit) {
+		t.Fatalf("message %q does not name the limit %s", started.Message, limit)
+	}
+	token := rig.asked()
+	if token == "" {
+		t.Fatal("the controller was not asked")
+	}
+
+	// A report on another switch-off is none.
+	rig.report("2020-01-01T00:00:00Z")
+	rig.reconcile()
+	rig.assertBound(true)
+	if again := rig.assertCondition(checkpointCleanupInProgress); !again.LastTransitionTime.Equal(&started.LastTransitionTime) || rig.asked() != token {
+		t.Fatalf("a second pass moved the start: %+v, %q", again, rig.asked())
+	}
+
+	rig.report(token)
+	rig.reconcile()
+	rig.assertBound(false)
+	rig.assertCondition("")
+	if asked := rig.asked(); asked != "" {
+		t.Fatalf("the controller is still asked: %q", asked)
+	}
+	// It is over: nothing starts again.
+	rig.reconcile()
+	rig.assertBound(false)
+	rig.assertCondition("")
+	if events := rig.cleanupEvents(); len(events) != 0 {
+		t.Fatalf("events = %q, want none", events)
+	}
+}
+
+// A controller that is down reports nothing. The right goes at the limit all
+// the same, and the condition says what may be left and how to remove it.
+func TestCheckpointRightGoesAtTheLimitWithoutAReport(t *testing.T) {
+	rig := newCleanupRig(t)
+	rig.switchTo(false)
+	rig.reconcile()
+	rig.startedAgo(checkpointCleanupLimit - time.Minute)
+	rig.reconcile()
+	rig.assertBound(true)
+	rig.assertCondition(checkpointCleanupInProgress)
+
+	rig.startedAgo(checkpointCleanupLimit)
+	rig.reconcile()
+	rig.assertBound(false)
+	left := rig.assertCondition(checkpointCleanupNotReported)
+	for _, key := range checkpoint.RequestAnnotations {
+		if !strings.Contains(left.Message, " "+key+"-") {
+			t.Errorf("the command does not remove %s: %s", key, left.Message)
+		}
+	}
+	rig.reconcile()
+	rig.assertBound(false)
+	if events := rig.cleanupEvents(); len(events) != 1 || !strings.HasPrefix(events[0], corev1.EventTypeWarning) {
+		t.Fatalf("events = %q, want one warning", events)
+	}
+
+	// The controller is back, and either found nothing or someone ran the
+	// command: its late report ends the condition.
+	if rig.asked() == "" {
+		t.Fatal("the controller is not asked any more")
+	}
+	rig.report(rig.asked())
+	rig.reconcile()
+	rig.assertCondition("")
+	rig.assertBound(false)
+}
+
+// The limit does not wait for a configuration that can be published.
+func TestCheckpointRightGoesAtTheLimitWithABrokenConfiguration(t *testing.T) {
+	rig := newCleanupRig(t)
+	rig.switchTo(false)
+	rig.reconcile()
+	rig.startedAgo(checkpointCleanupLimit)
+	var policy kubeneuronv1alpha1.GPURemediationPolicyList
+	if err := rig.api.List(t.Context(), &policy); err != nil || len(policy.Items) != 1 {
+		t.Fatalf("policies = %d, %v", len(policy.Items), err)
+	}
+	policy.Items[0].Spec.PlaybookRef = "does-not-exist"
+	if err := rig.api.Update(t.Context(), &policy.Items[0]); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rig.operator.Reconcile(t.Context(), fleetRequest)
+	if ready := meta.FindStatusCondition(rig.installation().Status.Conditions, "ConfigurationValid"); ready == nil || ready.Status != metav1.ConditionFalse {
+		t.Fatalf("the configuration is not broken: %+v", rig.installation().Status.Conditions)
+	}
+	rig.assertBound(false)
+	rig.assertCondition(checkpointCleanupNotReported)
+}
+
+// The condition never says the right is gone while it is not.
+func TestFailedRemovalOfTheCheckpointRightIsReportedAndRetried(t *testing.T) {
+	rig := newCleanupRig(t)
+	rig.switchTo(false)
+	rig.reconcile()
+	rig.startedAgo(checkpointCleanupLimit)
+	rig.bindingUpdates = errors.New("the API server does not answer")
+	if _, err := rig.operator.Reconcile(t.Context(), fleetRequest); !errors.Is(err, rig.bindingUpdates) {
+		t.Fatalf("Reconcile() error = %v", err)
+	}
+	rig.assertBound(true)
+	rig.assertCondition(checkpointCleanupInProgress)
+	rig.bindingUpdates = nil
+	rig.reconcile()
+	rig.assertBound(false)
+	rig.assertCondition(checkpointCleanupNotReported)
+}
+
+// Coordination that is switched on again needs the right and no clean-up,
+// whether the clean-up still ran or had passed its limit. The next switch-off
+// is a new one.
+func TestCheckpointCoordinationSwitchedOnAgain(t *testing.T) {
+	for name, age := range map[string]time.Duration{"during the clean-up": time.Minute, "after the limit": checkpointCleanupLimit} {
+		t.Run(name, func(t *testing.T) {
+			rig := newCleanupRig(t)
+			rig.switchTo(false)
+			rig.reconcile()
+			rig.startedAgo(age)
+			rig.reconcile()
+			earlier := rig.asked()
+			rig.switchTo(true)
+			rig.reconcile()
+			rig.assertBound(true)
+			rig.assertCondition("")
+			if asked := rig.asked(); asked != "" {
+				t.Fatalf("the controller is still asked: %q", asked)
+			}
+			// The controller had already sent the report on the earlier one.
+			rig.report(earlier)
+			rig.switchTo(false)
+			rig.reconcile()
+			rig.reconcile()
+			rig.assertBound(true)
+			rig.assertCondition(checkpointCleanupInProgress)
+			if asked := rig.asked(); asked == "" || asked == earlier {
+				t.Fatalf("asked for %q after %q, want a new word", asked, earlier)
+			}
+		})
+	}
+}
+
+// Coordination that is on again needs no limit, although the clean-up has
+// passed it: the right is not taken away for a moment, and nothing is warned
+// about.
+func TestCheckpointRightStaysWhenSwitchedOnAtTheLimit(t *testing.T) {
+	rig := newCleanupRig(t)
+	rig.switchTo(false)
+	rig.reconcile()
+	rig.startedAgo(checkpointCleanupLimit)
+	rig.switchTo(true)
+	rig.bindingUpdates = errors.New("the binding was changed")
+	rig.reconcile()
+	rig.assertBound(true)
+	rig.assertCondition("")
+	if events := rig.cleanupEvents(); len(events) != 0 {
+		t.Fatalf("events = %q, want none", events)
+	}
+}
+
+// What the condition means for a pass, by its reason and the switch.
+func TestCheckpointCleanupStateFollowsTheConditionAndTheSwitch(t *testing.T) {
+	start := time.Date(2026, time.September, 29, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, reason string
+		on, running  bool
+		token        string
+	}{
+		{name: "never switched off"},
+		{name: "in progress", reason: checkpointCleanupInProgress, running: true, token: "2026-09-29T10:00:00Z"},
+		{name: "past the limit", reason: checkpointCleanupNotReported, token: "2026-09-29T10:00:00Z"},
+		{name: "on again", reason: checkpointCleanupInProgress, on: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installation := testKubeNeuron()
+			installation.Spec.Safety.CheckpointCoordination = &kubeneuronv1alpha1.CheckpointCoordinationSpec{Enabled: tc.on}
+			settled := settledRequeue(installation)
+			if settled <= checkpointCleanupCheck {
+				t.Fatalf("a settled installation is looked at after %v", settled)
+			}
+			if tc.reason != "" {
+				installation.Status.Conditions = append(installation.Status.Conditions, metav1.Condition{
+					Type: checkpointCleanupCondition, Status: metav1.ConditionTrue, Reason: tc.reason, LastTransitionTime: metav1.NewTime(start),
+				})
+			}
+			want := settled
+			if tc.running {
+				want = checkpointCleanupCheck
+			}
+			if got := settledRequeue(installation); got != want {
+				t.Errorf("looks again after %v, want %v", got, want)
+			}
+			if got := checkpointCleanupRunning(installation); got != tc.running {
+				t.Errorf("running = %v, want %v", got, tc.running)
+			}
+			if got := checkpointCleanupToken(installation); got != tc.token {
+				t.Errorf("token = %q, want %q", got, tc.token)
+			}
+		})
+	}
+}
+
+// Only the checkpoint role waits for the clean-up. The role of a feature that
+// is switched off with it goes at once.
+func TestCheckpointCleanupKeepsNoOtherRole(t *testing.T) {
+	rig := newCleanupRig(t)
+	draSubjects := func() int {
+		var binding rbacv1.ClusterRoleBinding
+		if err := rig.api.Get(t.Context(), client.ObjectKey{Name: "fleet-controller-dra"}, &binding); err != nil {
+			t.Fatal(err)
+		}
+		return len(binding.Subjects)
+	}
+	rig.edit(func(installation *kubeneuronv1alpha1.KubeNeuron) {
+		installation.Spec.Safety.AcceleratorHealth = &kubeneuronv1alpha1.AcceleratorHealthSpec{DRA: &kubeneuronv1alpha1.AcceleratorHealthDRASpec{Enabled: true}}
+	})
+	rig.reconcile()
+	if draSubjects() != 1 {
+		t.Fatal("the dra role is not bound")
+	}
+	rig.edit(func(installation *kubeneuronv1alpha1.KubeNeuron) {
+		installation.Spec.Safety.AcceleratorHealth = nil
+		installation.Spec.Safety.CheckpointCoordination.Enabled = false
+	})
+	rig.reconcile()
+	rig.assertBound(true)
+	if draSubjects() != 0 {
+		t.Fatal("the dra role is still bound")
+	}
+}
+
+// A binding of that name that belongs to somebody else is no right of this
+// installation.
+func TestAForeignBindingStartsNoCleanup(t *testing.T) {
+	rig := newCleanupRig(t)
+	var binding rbacv1.ClusterRoleBinding
+	if err := rig.api.Get(t.Context(), client.ObjectKey{Name: "fleet-controller-checkpoint"}, &binding); err != nil {
+		t.Fatal(err)
+	}
+	binding.OwnerReferences[0].UID = "another-installation"
+	if err := rig.api.Update(t.Context(), &binding); err != nil {
+		t.Fatal(err)
+	}
+	rig.switchTo(false)
+	if err := rig.operator.startCheckpointCleanup(t.Context(), rig.installation(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rig.assertCondition("")
+}
+
+// An installation that never had the right starts nothing, and is not read
+// past the cache to find that out.
+func TestNoCleanupWithoutTheCheckpointRight(t *testing.T) {
+	rig := newUnusedCheckpointRig(t)
+	rig.operator.APIReader = interceptor.NewClient(rig.api.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+			if key.Name == "fleet-controller-checkpoint" {
+				t.Error("the API server was asked for the binding")
+			}
+			return c.Get(ctx, key, object, opts...)
+		},
+	})
+	for range 2 {
+		rig.reconcile()
+		rig.assertCondition("")
+		if asked := rig.asked(); asked != "" {
+			t.Fatalf("the controller was asked: %q", asked)
+		}
+	}
+}
+
+// The cache can show the binding as it was before the clean-up took its
+// subject. That does not start another one.
+func TestAStaleBindingStartsNoCleanup(t *testing.T) {
+	rig := newCleanupRig(t)
+	rig.switchTo(false)
+	installation := rig.installation()
+	rig.operator.APIReader = interceptor.NewClient(rig.api.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, object, opts...); err != nil {
+				return err
+			}
+			if binding, ok := object.(*rbacv1.ClusterRoleBinding); ok {
+				binding.Subjects = nil
+			}
+			return nil
+		},
+	})
+	if err := rig.operator.startCheckpointCleanup(t.Context(), installation, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rig.assertCondition("")
+}
+
+// A clean-up that runs is not started again: its limit does not move, in the
+// condition's time and in its text.
+func TestARunningCleanupIsNotStartedAgain(t *testing.T) {
+	rig := newCleanupRig(t)
+	rig.switchTo(false)
+	rig.reconcile()
+	started := *rig.assertCondition(checkpointCleanupInProgress)
+	if err := rig.operator.startCheckpointCleanup(t.Context(), rig.installation(), time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if again := *rig.assertCondition(checkpointCleanupInProgress); again != started {
+		t.Fatalf("condition = %+v, was %+v", again, started)
+	}
+}
+
+// Only the report in this installation's own summary counts. Without one the
+// clean-up waits, and ends at the limit.
+func TestCheckpointCleanupTakesNoOtherReport(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, rig *cleanupRig, summary *corev1.ConfigMap){
+		"no summary": func(t *testing.T, rig *cleanupRig, summary *corev1.ConfigMap) {
+			if err := rig.api.Delete(t.Context(), summary); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"another installation's summary": func(t *testing.T, rig *cleanupRig, summary *corev1.ConfigMap) {
+			summary.OwnerReferences[0].UID = "another-installation"
+			if err := rig.api.Update(t.Context(), summary); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newCleanupRig(t)
+			rig.switchTo(false)
+			rig.reconcile()
+			rig.report(rig.asked())
+			change(t, rig, rig.summary())
+			start := rig.assertCondition(checkpointCleanupInProgress).LastTransitionTime
+			if err := rig.operator.continueCheckpointCleanup(t.Context(), rig.installation(), start.Time); err != nil {
+				t.Fatal(err)
+			}
+			rig.assertBound(true)
+			rig.assertCondition(checkpointCleanupInProgress)
+			if err := rig.operator.continueCheckpointCleanup(t.Context(), rig.installation(), start.Add(checkpointCleanupLimit)); err != nil {
+				t.Fatal(err)
+			}
+			rig.assertBound(false)
+			rig.assertCondition(checkpointCleanupNotReported)
+		})
+	}
+}
+
+// The status write of the clean-up does not bring back what the operator
+// refused in memory: the API server's answer holds the spec as it is stored.
+func TestCheckpointCleanupKeepsTheRefusalOfNodeLevelActions(t *testing.T) {
+	rig := newCleanupRig(t)
+	rig.switchTo(false)
+	installation := rig.installation()
+	if !installation.Spec.Safety.NodeLevelActions {
+		t.Fatal("the installation does not opt in")
+	}
+	installation.Spec.Safety.NodeLevelActions = false
+	if err := rig.operator.startCheckpointCleanup(t.Context(), installation, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rig.assertCondition(checkpointCleanupInProgress)
+	if installation.Spec.Safety.NodeLevelActions {
+		t.Fatal("starting the clean-up allowed node-level actions again")
+	}
+	if err := rig.operator.continueCheckpointCleanup(t.Context(), installation, time.Now().Add(checkpointCleanupLimit)); err != nil {
+		t.Fatal(err)
+	}
+	rig.assertCondition(checkpointCleanupNotReported)
+	installation.Spec.Safety.CheckpointCoordination.Enabled = true
+	if err := rig.operator.startCheckpointCleanup(t.Context(), installation, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rig.assertCondition("")
+	if installation.Spec.Safety.NodeLevelActions {
+		t.Fatal("ending the clean-up allowed node-level actions again")
+	}
+}
+
+// A clean-up is no reason to start the controller again: it would lose the
+// time it has.
+func TestCheckpointCleanupDoesNotRestartTheController(t *testing.T) {
+	rig := newCleanupRig(t)
+	rig.switchTo(false)
+	template := func() string {
+		var deployment appsv1.Deployment
+		if err := rig.api.Get(t.Context(), client.ObjectKey{Namespace: "kube-neuron-system", Name: "fleet-controller"}, &deployment); err != nil {
+			t.Fatal(err)
+		}
+		return deployment.Spec.Template.String()
+	}
+	rig.reconcile()
+	during := template()
+	rig.report(rig.asked())
+	rig.reconcile()
+	rig.assertCondition("")
+	if after := template(); after != during {
+		t.Fatalf("the end of the clean-up changed the controller's Pod template:\n%s\n%s", during, after)
+	}
+}
+
+// The printed command lists the Pods that carry a request, and only those.
+func TestCheckpointCleanupMessageListsThePods(t *testing.T) {
+	message := checkpointCleanupNotReportedMessage(time.Now())
+	if !strings.Contains(message, "-o jsonpath='"+checkpointRequestTemplate+"'") {
+		t.Fatalf("message = %q", message)
+	}
+	pod := func(name string, annotations map[string]any) any {
+		metadata := map[string]any{"namespace": "ml", "name": name}
+		if annotations != nil {
+			metadata["annotations"] = annotations
+		}
+		return map[string]any{"metadata": metadata}
+	}
+	list := map[string]any{"items": []any{
+		pod("plain", nil),
+		pod("other", map[string]any{"example.com/owner": "a"}),
+		pod("train", map[string]any{checkpoint.AnnotationIncident: "inc-1", "example.com/owner": "a"}),
+		pod("eval", map[string]any{checkpoint.AnnotationIncident: "inc-2"}),
+	}}
+	// kubectl allows missing keys by default.
+	parser := jsonpath.New("pods").AllowMissingKeys(true)
+	if err := parser.Parse(checkpointRequestTemplate); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := parser.Execute(&out, list); err != nil {
+		t.Fatal(err)
+	}
+	if want := "ml train inc-1\nml eval inc-2\n"; out.String() != want {
+		t.Fatalf("listed %q, want %q", out.String(), want)
+	}
+}
+
+// The Event holds the whole text: the commands are at its end.
+func TestCheckpointCleanupMessageFitsAnEvent(t *testing.T) {
+	message := checkpointCleanupNotReportedMessage(time.Now())
+	if eventNote(message) != message {
+		t.Fatalf("the message has %d bytes, an Event takes %d", len(message), maxEventNote)
+	}
+}

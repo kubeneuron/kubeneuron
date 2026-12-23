@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package operator
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
+	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
+)
+
+// When spec.safety.checkpointCoordination is switched off, requests of open
+// incidents can still be on Pods, and only the right that the switch takes
+// away can remove them. So the binding to the checkpoint role stays until the
+// controller reports that it removed them, or until a time limit.
+//
+// The condition CheckpointCleanupPending is the record of that: while it is
+// InProgress the binding stays, and its transition time is the start of the
+// limit. It is not in the inventory summary, over which the two sides talk,
+// because the controller may write that object and must not be able to extend
+// a right of its own.
+const (
+	// checkpointClusterRole is the suffix of the role that may patch pods.
+	checkpointClusterRole = "checkpoint"
+
+	checkpointCleanupCondition = "CheckpointCleanupPending"
+	// checkpointCleanupInProgress is the reason while the controller still
+	// has the right to patch Pods.
+	checkpointCleanupInProgress = "InProgress"
+	// checkpointCleanupNotReported is the reason once the right is gone
+	// without a report.
+	checkpointCleanupNotReported = "NotReported"
+
+	// checkpointCleanupLimit is the longest the right outlives the switch. A
+	// running controller needs the time the kubelet takes to update a mounted
+	// ConfigMap, which can be more than a minute, and one pass.
+	checkpointCleanupLimit = 10 * time.Minute
+	// checkpointCleanupCheck is the time between two looks at the limit.
+	checkpointCleanupCheck = 30 * time.Second
+)
+
+// checkpointCoordinationEnabled says whether the installation's controller
+// may ask workloads to checkpoint.
+func checkpointCoordinationEnabled(installation *kubeneuronv1alpha1.KubeNeuron) bool {
+	policy := installation.Spec.Safety.CheckpointCoordination
+	return policy != nil && policy.Enabled
+}
+
+// checkpointCleanupRunning says whether the controller keeps the checkpoint
+// role although coordination is off.
+func checkpointCleanupRunning(installation *kubeneuronv1alpha1.KubeNeuron) bool {
+	condition := meta.FindStatusCondition(installation.Status.Conditions, checkpointCleanupCondition)
+	return condition != nil && condition.Reason == checkpointCleanupInProgress && !checkpointCoordinationEnabled(installation)
+}
+
+// checkpointCleanupToken names one switch-off to the controller, so that its
+// report on an earlier one is not taken for this one. It is empty when there
+// is nothing to clean up.
+func checkpointCleanupToken(installation *kubeneuronv1alpha1.KubeNeuron) string {
+	condition := meta.FindStatusCondition(installation.Status.Conditions, checkpointCleanupCondition)
+	if condition == nil || checkpointCoordinationEnabled(installation) {
+		return ""
+	}
+	return condition.LastTransitionTime.UTC().Format(time.RFC3339)
+}
+
+// setCheckpointCleanupRequest tells the controller, on its inventory summary,
+// whether to remove the requests.
+func setCheckpointCleanupRequest(installation *kubeneuronv1alpha1.KubeNeuron, summary *corev1.ConfigMap) {
+	token := checkpointCleanupToken(installation)
+	if token == "" {
+		delete(summary.Annotations, inventory.CheckpointCleanupRequested)
+		return
+	}
+	if summary.Annotations == nil {
+		summary.Annotations = map[string]string{}
+	}
+	summary.Annotations[inventory.CheckpointCleanupRequested] = token
+}
+
+// startCheckpointCleanup starts a clean-up when coordination was switched off,
+// and forgets one when it is on. It runs once the configuration with the
+// switch is published, and before the summary and the controller's bindings
+// are reconciled, which both follow the condition.
+func (r *KubeNeuronReconciler) startCheckpointCleanup(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, now time.Time) error {
+	if checkpointCoordinationEnabled(installation) {
+		return r.clearCheckpointCleanup(ctx, installation)
+	}
+	if meta.FindStatusCondition(installation.Status.Conditions, checkpointCleanupCondition) != nil {
+		return nil
+	}
+	// The cache comes first, so that an installation that does not use the
+	// feature costs the API server no read in each pass.
+	bound, err := r.checkpointRoleBound(ctx, r.Client, installation)
+	if err != nil || !bound {
+		return err
+	}
+	// It can still show the binding as it was before the end of a clean-up
+	// took its subject, also in the same pass.
+	if bound, err = r.checkpointRoleBound(ctx, r.reader(), installation); err != nil || !bound {
+		return err
+	}
+	start := metav1.NewTime(now)
+	return r.setCheckpointCleanup(ctx, installation, metav1.Condition{
+		Reason: checkpointCleanupInProgress, Message: checkpointCleanupRunningMessage(start.Time), LastTransitionTime: start,
+	})
+}
+
+// continueCheckpointCleanup ends a clean-up that is reported done, and takes
+// the right away at the limit. It runs first in every pass, so that the limit
+// holds for an installation whose configuration cannot be published too.
+func (r *KubeNeuronReconciler) continueCheckpointCleanup(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, now time.Time) error {
+	current := meta.FindStatusCondition(installation.Status.Conditions, checkpointCleanupCondition)
+	if current == nil || checkpointCoordinationEnabled(installation) {
+		return nil
+	}
+	var summary corev1.ConfigMap
+	key := client.ObjectKey{Namespace: installation.Spec.Namespace, Name: installation.Name + inventory.Suffix}
+	if err := r.Get(ctx, key, &summary); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("read ConfigMap %s: %w", key.Name, err)
+	}
+	done := metav1.IsControlledBy(&summary, installation) &&
+		summary.Data[inventory.CheckpointCleanupDone] == checkpointCleanupToken(installation)
+	start := current.LastTransitionTime
+	if !done && now.Before(start.Add(checkpointCleanupLimit)) {
+		return nil
+	}
+	// The right goes before the condition that says it did.
+	if err := r.unbindCheckpointRole(ctx, installation); err != nil {
+		return err
+	}
+	if done {
+		return r.clearCheckpointCleanup(ctx, installation)
+	}
+	return r.setCheckpointCleanup(ctx, installation, metav1.Condition{
+		Reason: checkpointCleanupNotReported, Message: checkpointCleanupNotReportedMessage(start.Time), LastTransitionTime: start,
+	})
+}
+
+func (r *KubeNeuronReconciler) setCheckpointCleanup(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron, wanted metav1.Condition) error {
+	wanted.Type, wanted.Status, wanted.ObservedGeneration = checkpointCleanupCondition, metav1.ConditionTrue, installation.Generation
+	before := installation.DeepCopy()
+	current := meta.FindStatusCondition(before.Status.Conditions, checkpointCleanupCondition)
+	// The status stays True, so the transition time stays the start.
+	if !meta.SetStatusCondition(&installation.Status.Conditions, wanted) {
+		return nil
+	}
+	if err := r.patchCheckpointCleanup(ctx, installation, before); err != nil {
+		return fmt.Errorf("set condition %s: %w", checkpointCleanupCondition, err)
+	}
+	if wanted.Reason == checkpointCleanupNotReported && current.Reason != wanted.Reason {
+		r.event(installation, corev1.EventTypeWarning, checkpointCleanupCondition, wanted.Message)
+	}
+	return nil
+}
+
+func (r *KubeNeuronReconciler) clearCheckpointCleanup(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron) error {
+	before := installation.DeepCopy()
+	if !meta.RemoveStatusCondition(&installation.Status.Conditions, checkpointCleanupCondition) {
+		return nil
+	}
+	if err := r.patchCheckpointCleanup(ctx, installation, before); err != nil {
+		return fmt.Errorf("clear condition %s: %w", checkpointCleanupCondition, err)
+	}
+	return nil
+}
+
+// patchCheckpointCleanup writes the status of installation. The answer of the
+// API server holds the spec as it is stored, without what this pass changed in
+// memory, so it goes to a copy.
+func (r *KubeNeuronReconciler) patchCheckpointCleanup(ctx context.Context, installation, before *kubeneuronv1alpha1.KubeNeuron) error {
+	return r.Status().Patch(ctx, installation.DeepCopy(), client.MergeFrom(before))
+}
+
+// checkpointRoleBound says whether the installation's controller has the
+// checkpoint role, as reader sees it.
+func (*KubeNeuronReconciler) checkpointRoleBound(ctx context.Context, reader client.Reader, installation *kubeneuronv1alpha1.KubeNeuron) (bool, error) {
+	name := installation.Name + "-controller-" + checkpointClusterRole
+	var binding rbacv1.ClusterRoleBinding
+	err := reader.Get(ctx, client.ObjectKey{Name: name}, &binding)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read controller ClusterRoleBinding %s: %w", name, err)
+	}
+	return len(binding.Subjects) > 0 && metav1.IsControlledBy(&binding, installation), nil
+}
+
+func (r *KubeNeuronReconciler) unbindCheckpointRole(ctx context.Context, installation *kubeneuronv1alpha1.KubeNeuron) error {
+	bound, err := r.checkpointRoleBound(ctx, r.Client, installation)
+	if err != nil || !bound {
+		return err
+	}
+	for _, role := range controllerClusterRoles {
+		if role.suffix != checkpointClusterRole {
+			continue
+		}
+		binding := controllerClusterRoleBinding(installation, role, false)
+		if err := r.ensureClusterRoleBinding(ctx, installation, binding); err != nil {
+			return fmt.Errorf("reconcile controller ClusterRoleBinding %s: %w", binding.Name, err)
+		}
+	}
+	return nil
+}
+
+func checkpointCleanupRunningMessage(start time.Time) string {
+	return fmt.Sprintf("Checkpoint coordination is off. The controller removes the checkpoint requests of this installation from Pods. "+
+		"It keeps the right to patch Pods until it reports that none is left, but not longer than until %s.",
+		start.Add(checkpointCleanupLimit).UTC().Format(time.RFC3339))
+}
+
+// checkpointRequestTemplate prints the Pods that carry a request, and the
+// incident each request names.
+const checkpointRequestTemplate = `{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-incident)]}` +
+	`{.metadata.namespace} {.metadata.name} {.metadata.annotations.kubeneuron\.io/checkpoint-incident}{"\n"}{end}`
+
+func checkpointCleanupNotReportedMessage(start time.Time) string {
+	return fmt.Sprintf("Checkpoint coordination is off, and the controller no longer has the right to patch Pods. "+
+		"It did not report by %s that it removed every checkpoint request, so Pods can still carry one. "+
+		"This lists them, with the incident that each request names: kubectl get pods -A -o jsonpath='%s'. "+
+		"This removes a request: kubectl annotate pod -n <namespace> <pod> %s-. "+
+		"A Pod in the list can carry the request of another installation. "+
+		"This condition goes once the controller reports that none of this installation is left.",
+		start.Add(checkpointCleanupLimit).UTC().Format(time.RFC3339), checkpointRequestTemplate,
+		strings.Join(checkpoint.RequestAnnotations, "- "))
+}

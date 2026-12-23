@@ -298,6 +298,12 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kuben
 	if message := r.namespaceNotPermittedMessage(installation.Spec.Namespace); message != "" {
 		return ctrl.Result{}, r.updateNamespaceNotPermitted(ctx, &installation, message)
 	}
+	cleanupErr := r.continueCheckpointCleanup(ctx, &installation, time.Now())
+	if cleanupErr != nil {
+		cleanupErr = stepFailed("continue the clean-up of checkpoint requests", cleanupErr)
+		// The pass can end before it returns this one.
+		ctrl.LoggerFrom(ctx).Error(cleanupErr, "the clean-up of checkpoint requests did not move on")
+	}
 	denied := !installation.Spec.Safety.NodeLevelActions || !r.AllowNodeLevelActions
 	var reason, message string
 	if denied {
@@ -420,6 +426,12 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kuben
 	if err := r.ensureAgentAuthAccess(ctx, &installation); err != nil {
 		return fail(stepFailed("reconcile agent authentication access", err))
 	}
+	if cleanupErr != nil {
+		return fail(cleanupErr)
+	}
+	if err := r.startCheckpointCleanup(ctx, &installation, time.Now()); err != nil {
+		return fail(stepFailed("start the clean-up of checkpoint requests", err))
+	}
 	if err := r.ensureInventorySummary(ctx, &installation); err != nil {
 		return fail(stepFailed("reconcile inventory summary", err))
 	}
@@ -522,6 +534,10 @@ func withUnsignedLeaves(message string, secrets []string) string {
 }
 
 func settledRequeue(installation *kubeneuronv1alpha1.KubeNeuron) time.Duration {
+	// A time limit is running.
+	if checkpointCleanupRunning(installation) {
+		return checkpointCleanupCheck
+	}
 	// Nothing tells the operator that a store it does not run stopped
 	// accepting metrics.
 	if deliveryWatched(installation) {

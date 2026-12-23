@@ -25,6 +25,8 @@ const legacyControllerRoleCondition = "LegacyControllerRole"
 // own namespace and binds it to the base cluster role and to the role of each
 // feature the installation enables. A binding to a role the installation no
 // longer needs loses its subject; nothing is made for a role it never needed.
+// The binding to the checkpoint role is left as it is while the controller
+// uses it to clean up (see checkpoint_cleanup.go).
 // It returns the roles the installation needs that do not exist, as when the
 // install manifest was applied only in part: RBAC lets the operator bind a
 // role that does not exist, and the binding gives the controller nothing.
@@ -35,6 +37,9 @@ func (r *KubeNeuronReconciler) ensureControllerAccess(ctx context.Context, insta
 	}
 	var missing []string
 	for _, clusterRole := range controllerClusterRoles {
+		if clusterRole.suffix == checkpointClusterRole && checkpointCleanupRunning(installation) {
+			continue
+		}
 		needed := clusterRole.needed(installation)
 		binding := controllerClusterRoleBinding(installation, clusterRole, needed)
 		if !needed {
