@@ -47,48 +47,67 @@ KubeNeuron one-command installer.
   ./deploy/install.sh                    # from a repo checkout
   ./install.sh --version vX.Y.Z          # from a release asset
   In an empty directory, replace vX.Y.Z with the release tag:
-  curl -fsSLO https://github.com/kubeneuron/kubeneuron/releases/download/vX.Y.Z/install.sh && bash install.sh --version vX.Y.Z
+  curl -fsSLO \
+ https://github.com/kubeneuron/kubeneuron/releases/download/vX.Y.Z/install.sh &&
+  bash install.sh --version vX.Y.Z
   This saves the installer as install.sh in the current directory and runs it.
   To read it first, run only the curl part.
 
 Flags:
   --name NAME            root object name           (default: kubeneuron)
   --policy-pack PACK     cloud (new installation default) or bare-metal-alpha
-                         --policy-pack bare-metal-alpha enables node-level actions on the operator and on this installation (Alpha, not validated on real hardware). These actions can reboot hosts and reset GPUs.
+                         --policy-pack bare-metal-alpha enables node-level
+                         actions on the operator and on this installation
+                         (Alpha, not validated on real hardware). These actions
+                         can reboot hosts and reset GPUs.
   --namespace NS         runtime namespace          (default: kube-neuron)
   --version vX.Y.Z|latest  released install manifest (public curl, gh fallback)
   --manifest FILE        pre-downloaded install manifest
-  --profile PROFILE      auto (default), host-al2023, gpu-operator-ubuntu, or none
+  --profile PROFILE      auto (default), host-al2023, gpu-operator-ubuntu,
+                         or none
   --admin USER           panel username to create   (default: admin; "" skips)
   --controller-image I / --agent-image I   image overrides (air-gapped/dev)
-  --observability MODE   managed: Collector, metrics store, alert rules and Grafana
-                         in the namespace; disabled: none of them. Omitted: managed
-                         for a new installation; an existing one keeps its own
-  --uninstall            remove this installation; retain SQLite state and metrics by default
-  --delete-data          with --uninstall: also delete the SQLite PVC with the audit
-                         data and the Managed metrics store's PVC. For the last installation,
-                         also clear /var/lib/kube-neuron on nodes, including diagnostic bundles.
-                         The action journal exists only on the node; copy it first if you need the record.
-                         Exit code 4: the uninstall finished, but it did not confirm that it emptied
-                         the directory on a node where the agent ran; it names each such node.
-  --allow-gpu-nodes      for a cluster where every node has a GPU: let the operator and
-                         the controller run on GPU nodes, labelled nvidia.com/gpu.present=true,
+  --observability MODE   managed: Collector, metrics store, alert rules and
+                         Grafana in the namespace; disabled: none of them.
+                         Omitted: managed for a new installation; an
+                         existing one keeps its own
+  --uninstall            remove this installation; retain SQLite state and
+                         metrics by default
+  --delete-data          with --uninstall: also delete the SQLite PVC with
+                         the audit data and the Managed metrics store's PVC.
+                         For the last installation, also clear
+                         /var/lib/kube-neuron on nodes, including diagnostic
+                         bundles. The action journal exists only on the node;
+                         copy it first if you need the record.
+                         Exit code 4: the uninstall finished, but it did not
+                         confirm that it emptied the directory on a node
+                         where the agent ran; it names each such node.
+  --allow-gpu-nodes      for a cluster where every node has a GPU: let the
+                         operator and the controller run on GPU nodes,
+                         labelled nvidia.com/gpu.present=true,
                          nvidia.com/gpu=true, cloud.google.com/gke-accelerator,
-                         eks.amazonaws.com/instance-gpu-count, neuron.amazonaws.com/present=true
+                         eks.amazonaws.com/instance-gpu-count,
+                         neuron.amazonaws.com/present=true
                          or karpenter.azure.com/sku-gpu-manufacturer
                          (spec.controller.allowGPUNodes). A re-run keeps it
-  --allow-node-level-actions   allow node-level actions on the operator, for every
-                         installation in this cluster; does not change this installation
-                         (docs/install.md#allow-node-level-actions-on-a-cloud-cluster).
+  --allow-node-level-actions
+                         allow node-level actions on the operator, for every
+                         installation in this cluster; does not change this
+                         installation
+                  (docs/install.md#allow-node-level-actions-on-a-cloud-cluster).
                          A re-run without it keeps the permission
-  --skip-open-incident-check   uninstall even with unfinished cloud replacements; the check
-                         still runs and lists them as a warning
+  --skip-open-incident-check
+                         uninstall even with unfinished cloud replacements;
+                         the check still runs and lists them as a warning
   --yes                  confirm --delete-data without an interactive prompt
 
 Environment:
-  KUBENEURON_REPO OWNER/REPO  GitHub repository where --version looks up and downloads
-                         the release (default: kubeneuron/kubeneuron). The images still
-                         come from ghcr.io/kubeneuron/kubeneuron. No effect with --manifest.
+  KUBENEURON_REPO OWNER/REPO
+                         GitHub repository where --version looks up and
+                         downloads the release (default: kubeneuron/kubeneuron).
+                         The images still come from
+                         ghcr.io/kubeneuron/kubeneuron. No effect with
+                         --manifest.
 USAGE
 }
 
