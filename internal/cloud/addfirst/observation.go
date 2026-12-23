@@ -8,6 +8,7 @@ package addfirst
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 )
@@ -76,6 +77,19 @@ type SuccessorUnchecked struct {
 
 func (e *SuccessorUnchecked) Error() string {
 	return "the successor was not checked for running work; nothing was deleted"
+}
+
+// DesiredRaised is wrapped, with cloud.ErrNeedsOperator, by an EKS
+// ReleaseSuccessor when the cloud refused the one launch it made for the
+// request and the group's desired size is still one above Before, its size
+// before the request. The group can launch a machine later.
+type DesiredRaised struct {
+	Group  string
+	Before string
+}
+
+func (e *DesiredRaised) Error() string {
+	return fmt.Sprintf("ASG %s still has increased desired capacity after a failed launch; inspect pending launches before restoring desired to %s", e.Group, e.Before)
 }
 
 // Observation is what the cloud shows of the delete of a created successor's

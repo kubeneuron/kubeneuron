@@ -91,8 +91,15 @@ func TestObserveSuccessor(t *testing.T) {
 			if !errors.Is(err, want) || result.ProviderID != "" || result.Phase != cloud.SuccessorRequested {
 				t.Fatalf("got %+v, %v; want %v", result, err, want)
 			}
-			if err := reader.ReleaseSuccessor(t.Context(), s); !errors.Is(err, cloud.ErrNeedsOperator) {
+			// One refused launch is told as the group's raised size; a second
+			// launch is not known to be this request's.
+			err = reader.ReleaseSuccessor(t.Context(), s)
+			var raised *addfirst.DesiredRaised
+			if !errors.Is(err, cloud.ErrNeedsOperator) || errors.As(err, &raised) != errors.Is(want, cloud.ErrReplacementCapacity) {
 				t.Fatalf("release with increased desired: %v", err)
+			}
+			if raised != nil && (raised.Group != s.Pool || raised.Before != s.State["before"] || raised.Before == "") {
+				t.Fatalf("raised = %+v of %+v", raised, s)
 			}
 			history[""].Activities = append(history[""].Activities, a)
 		}

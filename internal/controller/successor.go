@@ -1155,7 +1155,10 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 		// Persist the handover before touching the cordon. After a restart
 		// the janitor can retry the uncordon without repeating cloud cleanup.
 		h := unconfirmedSuccessorHandover(inc.Target.Node, rec.Pool, inc.ID)
-		if errors.Is(err, addfirst.ErrOldInstanceGone) {
+		var raised *addfirst.DesiredRaised
+		if errors.As(err, &raised) {
+			h = desiredRaisedHandover(raised, inc.ID)
+		} else if errors.Is(err, addfirst.ErrOldInstanceGone) {
 			h = oldMachineGoneHandover(inc)
 			// Gone from its pool: an operator is told at once when the
 			// machine itself is not terminated, or could not be read.
@@ -1288,6 +1291,17 @@ func unidentifiedSuccessorHandover(node, pool, id string) handover {
 
 func unconfirmedSuccessorHandover(node, pool, id string) handover {
 	return handover{What: fmt.Sprintf("KubeNeuron could not confirm that the replacement node for %s was removed from pool %s. The pool may not have the planned number of nodes; a node more than planned can be billed.", node, pool), Check: fmt.Sprintf("Check which machines remain in pool %s and its size, then run", pool), Command: settlementCommand(id)}
+}
+
+// desiredRaisedHandover is for an EKS successor whose one launch the cloud
+// refused, while the Auto Scaling group's desired size stays raised: the
+// group can still launch a machine.
+func desiredRaisedHandover(raised *addfirst.DesiredRaised, id string) handover {
+	return handover{
+		What:    fmt.Sprintf("The cloud refused the new node, and the desired size of Auto Scaling group %s is still above %s, its size before KubeNeuron's request. KubeNeuron does not lower it. The group can still launch a machine, which can be billed.", raised.Group, raised.Before),
+		Check:   fmt.Sprintf("Check the group for a machine that is being launched or was launched. If there is none, set the desired size back to %s. If there is one, decide which machine to remove before you lower the size: lowering the desired size alone lets Auto Scaling choose the machine. Then run", raised.Before),
+		Command: settlementCommand(id),
+	}
 }
 
 // remainingSuccessorHandover is for a successor that is leaving its pool, or

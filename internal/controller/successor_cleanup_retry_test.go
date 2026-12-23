@@ -275,6 +275,35 @@ func TestCancelledRequestOnGKEThatCannotBePolledHasTheLimit(t *testing.T) {
 	}
 }
 
+// An EKS group whose desired size stays raised after the cloud refused its
+// launch is handed over with that cause and the way back; any other release
+// that needs a person keeps the general words.
+func TestARaisedGroupIsHandedOverWithItsCause(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cause error
+		want  func(id string) string
+	}{
+		"raised": {&addfirst.DesiredRaised{Group: "eks-train", Before: "4"}, func(id string) string {
+			return "The cloud refused the new node, and the desired size of Auto Scaling group eks-train is still above 4, its size before KubeNeuron's request. KubeNeuron does not lower it. The group can still launch a machine, which can be billed. " +
+				"Check the group for a machine that is being launched or was launched. If there is none, set the desired size back to 4. If there is one, decide which machine to remove before you lower the size: lowering the desired size alone lets Auto Scaling choose the machine. Then run " + settlementCommand(id)
+		}},
+		"other": {errors.New("503 UnauthorizedOperation i-0secret"), func(id string) string {
+			return "KubeNeuron could not confirm that the replacement node for n1 was removed from pool train. The pool may not have the planned number of nodes; a node more than planned can be billed. Check which machines remain in pool train and its size, then run " + settlementCommand(id)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, st, p, id := abandonedReplacement(t, false, func(cloud.Successor) error { return fmt.Errorf("%w: %w", cloud.ErrNeedsOperator, tc.cause) })
+			unseen(t, c, st, id, cloud.SuccessorRequested)
+			p.unlisted = true
+			inc, err := release(t, c, st, id)
+			if err != nil || inc.State != types.StateNeedsHuman || inc.Successor.Outcome != types.SuccessorHandedOver || inc.Successor.Reason != tc.want(id) {
+				t.Fatalf("release = %v, %s, successor %+v; want %q", err, inc.State, inc.Successor, tc.want(id))
+			}
+			cloudAnswerOnlyInTheLog(t, inc, trail(t, st, id))
+		})
+	}
+}
+
 // firstSeen is a release that is the first to see the new machine.
 func firstSeen(s cloud.Successor) error {
 	s.Phase, s.ProviderID = cloud.SuccessorCreated, "aws:///zone/i-"+successorNodeName

@@ -309,19 +309,23 @@ AWS bills the additional instance while it exists. If the operation is
 abandoned after the successor was created, KubeNeuron confirms the successor
 and terminates it itself. Before that terminate call it reads the node group
 and the node group's update history again. When one of these reads fails or is
-throttled, when the node group is `UPDATING`, or when an update is in
-progress, it sends no terminate call on that pass and reads again on a later
-one. When the node group is in any other status that is not `ACTIVE`, when it
-or its Auto Scaling group is no longer the one of the plan, or when KubeNeuron
-cannot interpret the update history (an update status it does not know, a list
-it cannot use, an update with no creation time or with one in the future), it
+throttled, when the node group is `UPDATING`, or when an update is in progress,
+it sends no terminate call on that pass and reads again on a later one. When
+the node group is in any other status that is not `ACTIVE`, when it or its Auto
+Scaling group is no longer the one of the plan, or when KubeNeuron cannot
+interpret the update history (an update status it does not know, a list it
+cannot use, an update with no creation time or with one in the future), it
 sends no terminate call and hands the replacement to an operator at once.
-Otherwise, for example when the launch
-failed, the termination was denied or the old instance is already gone or
-terminating, the group can retain the extra capacity until an operator
-intervenes.
-A failed launch can also leave desired capacity elevated, allowing a later
-launch when capacity becomes available.
+Otherwise, for example when the launch failed, the termination was denied or
+the old instance is already gone or terminating, the group can retain the extra
+capacity until an operator intervenes. A failed launch can also leave desired
+capacity elevated, allowing a later launch when capacity becomes available.
+When KubeNeuron read a single refused launch for its request and the desired
+size still one above the size before it, the hand-over names the group and its
+size before the request, and says to check the group for a launched or pending
+machine before the desired size is set back. In other cases the hand-over says
+that KubeNeuron could not confirm that the replacement node was removed.
+KubeNeuron does not lower the desired size itself.
 
 An instance can leave its Auto Scaling group and keep running, for example
 when it is detached. When the group is back at its planned members and size
