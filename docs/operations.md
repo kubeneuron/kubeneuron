@@ -3814,7 +3814,7 @@ suite is a separate, gated target that always destroys its cluster afterward.
 - **`deploy-observability`:** installs the VictoriaMetrics half of the same
   checked-in dependency profile on the ephemeral cluster, in the order
   `deploy/kubernetes/dependencies/README.md` prescribes: the operator release
-  manifest (`v0.73.1`, `install-no-webhook`) is downloaded, compared against
+  manifest (`v0.75.2`, `install-no-webhook`) is downloaded, compared against
   the SHA-256 in `versions.lock.yaml` (the script repeats the pin and refuses
   to run if the two disagree) and applied server-side only when it verifies;
   then the five CRDs are waited on, the operator rolled out, and the

@@ -915,7 +915,7 @@ note "dynamic: a lock that disagrees with the script is refused before any downl
 mkdir -p "$work/drift/hack" "$work/drift/deploy/kubernetes/dependencies"
 cp "$script" "$work/drift/hack/hw-e2e.sh"
 cp -R "$profile_dir" "$work/drift/deploy/kubernetes/dependencies/observability"
-sed -E 's/^(    sha256: )28f0ab84/\1deadbeef/' "$lock" >"$work/drift/deploy/kubernetes/dependencies/versions.lock.yaml"
+sed -E 's/^(    sha256: )22eb3d17/\1deadbeef/' "$lock" >"$work/drift/deploy/kubernetes/dependencies/versions.lock.yaml"
 grep -q deadbeef "$work/drift/deploy/kubernetes/dependencies/versions.lock.yaml" || bad "lock-drift fixture did not alter the sha256"
 run_obs lock-drift 1 "$work/drift/hack/hw-e2e.sh" ""
 grep -q 'locks manifest SHA-256' "$work/obs.lock-drift.err" || bad "lock-drift: stderr lacks the lock disagreement: $(tr '\n' ' ' <"$work/obs.lock-drift.err")"

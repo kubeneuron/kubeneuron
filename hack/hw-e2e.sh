@@ -232,9 +232,9 @@ readonly OBS_PIPELINE_FIELD="DCGM_FI_DEV_GPU_TEMP"
 # download is verified against this pin before anything is applied.
 readonly DEPENDENCIES_LOCK_REL="deploy/kubernetes/dependencies/versions.lock.yaml"
 readonly OBSERVABILITY_PROFILE_REL="deploy/kubernetes/dependencies/observability"
-readonly VM_OPERATOR_VERSION="v0.73.1"
-readonly VM_OPERATOR_MANIFEST_URL="https://github.com/VictoriaMetrics/operator/releases/download/v0.73.1/install-no-webhook.yaml"
-readonly VM_OPERATOR_MANIFEST_SHA256="28f0ab848df7a00f9d46685cd2864024a0d998df4840bb9a1fce471dd4163628"
+readonly VM_OPERATOR_VERSION="v0.75.2"
+readonly VM_OPERATOR_MANIFEST_URL="https://github.com/VictoriaMetrics/operator/releases/download/v0.75.2/install-no-webhook.yaml"
+readonly VM_OPERATOR_MANIFEST_SHA256="22eb3d1715487936c7fe6c997afc81a4ad52ef071fbc013f431e30d3350a4bad"
 readonly VM_OPERATOR_NAMESPACE="vm"
 readonly VM_OPERATOR_FIELD_MANAGER="kubeneuron-dependencies"
 # The in-cluster endpoints the profile generates (README, "What this profile

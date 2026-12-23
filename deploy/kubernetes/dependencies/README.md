@@ -32,7 +32,7 @@ Alertmanager workloads with different versions and service names.
 ## Locked versions
 
 The machine-readable source of truth is [versions.lock.yaml](versions.lock.yaml).
-On 2026-12-19 the four files in the lock were downloaded from the addresses
+On 2026-12-19 the four files then in the lock were downloaded from the addresses
 in the lock and their SHA-256 compared with the lock, the seven image digests
 then in the lock were compared with the digest each registry returns for the
 tag, and every image tag in the lock was found in its registry, the NVIDIA
@@ -40,7 +40,7 @@ driver tag with the `ubuntu22.04` and `ubuntu24.04` suffixes. Five more
 image digests were added to the lock later (Node Feature Discovery, the
 VictoriaMetrics Operator, vmagent, Alertmanager and Kueue): each is the
 digest of the image index that the registry returned for the tag in the lock
-on 2026-12-21 (UTC).
+on 2026-12-21 (UTC). The VictoriaMetrics Operator manifest and image digest now in the lock are those of v0.75.2 and replace the earlier ones: on 2026-12-23 (UTC) the manifest was downloaded from the address in the lock and its SHA-256 compared with the lock, and the digest is the one the registry returned for the tag.
 
 | Component | Pin | Installation source |
 |---|---:|---|
@@ -53,7 +53,7 @@ on 2026-12-21 (UTC).
 | NVIDIA dcgm-exporter | `4.5.3-4.8.2-distroless` | GPU Operator chart value |
 | NVIDIA MIG Manager | `v0.14.5` | GPU Operator chart value |
 | NVIDIA DCGM | `4.5.2-1-ubuntu22.04` | GPU Operator chart value; off in this profile (`dcgm.enabled: false`) |
-| VictoriaMetrics Operator | `v0.73.1` | Upstream no-webhook release manifest |
+| VictoriaMetrics Operator | `v0.75.2` | Upstream no-webhook release manifest |
 | VictoriaMetrics, vmagent, and vmalert | `v1.157.0` | Explicit custom-resource image tags |
 | Alertmanager | `v0.32.2` | Explicit custom-resource image tag |
 | OpenTelemetry Collector (k8s distribution) | `0.165.0` | Not installed by this profile; default image of the collector the KubeNeuron operator runs when `spec.observability.collector.mode` is `Managed` |
@@ -67,7 +67,7 @@ on 2026-12-21 (UTC).
 The locked GPU Operator chart SHA-256 is
 `59abb5852a24b3ae0ef757bfea3051f419acbf559ee5efd72f0672d28af56a68`.
 The locked VictoriaMetrics Operator manifest SHA-256 is
-`28f0ab848df7a00f9d46685cd2864024a0d998df4840bb9a1fce471dd4163628`.
+`22eb3d1715487936c7fe6c997afc81a4ad52ef071fbc013f431e30d3350a4bad`.
 
 The lock holds a SHA-256 for the four downloaded files: the GPU Operator
 chart, the VictoriaMetrics Operator manifest, the Kueue manifest and the
@@ -79,7 +79,7 @@ They name the NVIDIA images by version tag, not by digest. The
 VictoriaMetrics Operator runs from the upstream manifest, which names its
 image by version tag; the lock records a digest for that tag, and nothing in
 this profile uses it. The operator also starts its config-reloader image
-(`victoriametrics/operator:config-reloader-v0.73.1`) next to vmagent, vmalert
+(`victoriametrics/operator:config-reloader-v0.75.2`) next to vmagent, vmalert
 and Alertmanager; that is the operator's default, by version tag, and the
 profile does not set it. The lock records a digest for twelve images
 (VictoriaMetrics, vmagent, vmalert, Alertmanager, Node Feature Discovery,
@@ -89,7 +89,7 @@ named by digest, pin the NVIDIA images, the VictoriaMetrics Operator image
 and its config-reloader image yourself.
 
 `vmalertmanager.yaml` sets Alertmanager's `--enable-feature=utf8-strict-mode`
-in `extraArgs`: the VictoriaMetrics Operator v0.73.1 sets that flag from the
+in `extraArgs`: the VictoriaMetrics Operator v0.75.2 sets that flag from the
 version in the image tag and, by reading its code, does not do so when a
 digest follows the tag. Keep that line while the image is named with a
 digest.
@@ -259,12 +259,12 @@ printf '%s  %s\n' \
   59abb5852a24b3ae0ef757bfea3051f419acbf559ee5efd72f0672d28af56a68 \
   "$GPU_CHART" | sha256sum -c -
 
-VM_OPERATOR_MANIFEST="$ARTIFACT_DIR/vm-operator-v0.73.1-no-webhook.yaml"
+VM_OPERATOR_MANIFEST="$ARTIFACT_DIR/vm-operator-v0.75.2-no-webhook.yaml"
 curl -fsSL \
-  https://github.com/VictoriaMetrics/operator/releases/download/v0.73.1/install-no-webhook.yaml \
+  https://github.com/VictoriaMetrics/operator/releases/download/v0.75.2/install-no-webhook.yaml \
   -o "$VM_OPERATOR_MANIFEST"
 printf '%s  %s\n' \
-  28f0ab848df7a00f9d46685cd2864024a0d998df4840bb9a1fce471dd4163628 \
+  22eb3d1715487936c7fe6c997afc81a4ad52ef071fbc013f431e30d3350a4bad \
   "$VM_OPERATOR_MANIFEST" | sha256sum -c -
 ```
 
@@ -632,7 +632,7 @@ ServiceAccount `vmagent-kubeneuron` it also creates, and that role grants
 `get`, `list`, `watch` on core `nodes`, `nodes/metrics`, `services`,
 `endpoints`, `pods` and `namespaces` (plus endpointslices, ingresses and the
 `/metrics` non-resource URLs). No write verb is granted. This was verified in
-the VictoriaMetrics operator v0.73.1 source
+the VictoriaMetrics operator v0.75.2 source
 (`internal/controller/operator/factory/vmagent/rbac.go`, functions
 `getClusterWideRules` and `createK8sAPIAccess`), not assumed from
 documentation; a unit test fails if the operator pin changes without this
@@ -714,6 +714,43 @@ Never make dependency upgrades from the KubeNeuron reconciler. Update the
 lock, values, and manifests through a separate reviewed change, verify new
 artifact checksums, read every intervening upstream release note, and keep
 KubeNeuron remediation in `DryRun` throughout the maintenance window.
+
+Read this before step 2 when the cluster runs VictoriaMetrics Operator
+v0.73.1, the release the profile of v1.0.0-rc.2 names, and this profile
+brings v0.75.2:
+
+- Coming from the profile of v1.0.0-rc.2, steps 2 and 3 can replace the
+  Pods of vmagent, vmalert and Alertmanager more than once. In one
+  rehearsal on a kind cluster, from that profile, each of these three
+  Pods was replaced twice and the VMSingle Pod once. The rehearsal did
+  not record the cause. By reading, the first replacement follows the new
+  operator of step 2: each of the three runs the operator's
+  config-reloader; its image changes with the operator, and by the
+  upstream update notes of v0.75.0 it gets a new argument,
+  `--target-dir`. The second follows step 3: this profile brings newer
+  versions of the four images and names them with a digest.
+- Alertmanager in this profile has no persistent volume. By reading the
+  profile, its silences and its notification log do not survive a
+  replacement of its Pod: an alert you silenced can notify again, and an
+  alert that is still firing can be sent again. This was not checked in
+  the rehearsal. Note the silences you need before step 2 and set them
+  again after step 3, not between the two steps.
+- The manifest of step 2 changes the ClusterRole `vm-operator`. The
+  operator gets two new rights on Pods, `patch` and `delete`, and every
+  verb on NetworkPolicies. These apply in all namespaces of the cluster.
+  Several rules that allowed every verb now name the verbs, and the
+  operator no longer reads CustomResourceDefinitions.
+- Apply the whole manifest, as step 2 says, not only the Deployment.
+  By the upstream update notes of v0.75.0, the VTAgent
+  CustomResourceDefinition must be installed and the operator's
+  ClusterRole must allow `vtagents`, also when VTAgent is not used;
+  without them the operator stops. By reading the upstream code, v0.74.0
+  and later also look up NetworkPolicies on each reconcile and fail
+  without the new right.
+- The manifest adds two CustomResourceDefinitions, `vldistributed` and
+  `vtagents` in the group `operator.victoriametrics.com`. This profile
+  creates no object of either kind, and the operator still needs the
+  `vtagents` one, as said above. The manifest removes none.
 
 1. Back up or snapshot the VMSingle volume and record current CR, workload,
    target, and rule health. This README gives no command for the backup; use
@@ -840,7 +877,12 @@ GPU and without KubeNeuron installed, from the profile of v1.0.0-rc.2 with the
 Alertmanager token Secret created first, to this one, and then run once more
 with nothing changed. In that rehearsal the waits of each component ended only
 after its new Pod was ready, and the rules check only after vmalert served the
-applied rules. Both profiles pin the same VictoriaMetrics operator release.
+applied rules. That rehearsal ran when both profiles named VictoriaMetrics
+Operator v0.73.1. Steps 2 and 3 were rehearsed once more on such a
+cluster, with the Secret created first, from the profile of v1.0.0-rc.2
+with v0.73.1 to this one with v0.75.2: afterwards vmalert served every
+group of `rules.yaml` with no error, and a second run of the same steps
+replaced no Pod.
 The `helm upgrade` of step 4 was run once, in another rehearsal on such a
 cluster: no driver, device plugin, DCGM or MIG manager Pod ran, so it shows
 the GPU Operator's new values in the `ClusterPolicy`, not a driver rollout.
@@ -1007,7 +1049,7 @@ before relying on this profile in production.
 - [NVIDIA GPU Operator 26.3 uninstall](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/26.3/uninstall.html)
 - [NVIDIA GPU Operator v26.3.3 release](https://github.com/NVIDIA/gpu-operator/releases/tag/v26.3.3)
 - [VictoriaMetrics Operator setup](https://docs.victoriametrics.com/operator/setup/)
-- [VictoriaMetrics Operator v0.73.1 release](https://github.com/VictoriaMetrics/operator/releases/tag/v0.73.1)
+- [VictoriaMetrics Operator v0.75.2 release](https://github.com/VictoriaMetrics/operator/releases/tag/v0.75.2)
 - [VictoriaMetrics Operator VMSingle lifecycle and storage](https://docs.victoriametrics.com/operator/resources/vmsingle/)
 - [VictoriaMetrics v1.157.0 release](https://github.com/VictoriaMetrics/VictoriaMetrics/releases/tag/v1.157.0)
 - [Alertmanager v0.32.2 release](https://github.com/prometheus/alertmanager/releases/tag/v0.32.2)

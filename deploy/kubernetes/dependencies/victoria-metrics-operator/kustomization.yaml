@@ -5,4 +5,4 @@ resources:
   # install-no-webhook avoids making cert-manager an implicit dependency. The
   # release asset checksum and authoritative install procedure are locked in
   # ../versions.lock.yaml and ../README.md; use server-side apply for its CRDs.
-  - https://github.com/VictoriaMetrics/operator/releases/download/v0.73.1/install-no-webhook.yaml
+  - https://github.com/VictoriaMetrics/operator/releases/download/v0.75.2/install-no-webhook.yaml

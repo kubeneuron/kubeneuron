@@ -8,10 +8,10 @@ artifacts:
     url: https://helm.ngc.nvidia.com/nvidia/charts/gpu-operator-v26.3.3.tgz
     sha256: 59abb5852a24b3ae0ef757bfea3051f419acbf559ee5efd72f0672d28af56a68
   victoriaMetricsOperatorManifest:
-    version: v0.73.1
+    version: v0.75.2
     variant: install-no-webhook
-    url: https://github.com/VictoriaMetrics/operator/releases/download/v0.73.1/install-no-webhook.yaml
-    sha256: 28f0ab848df7a00f9d46685cd2864024a0d998df4840bb9a1fce471dd4163628
+    url: https://github.com/VictoriaMetrics/operator/releases/download/v0.75.2/install-no-webhook.yaml
+    sha256: 22eb3d1715487936c7fe6c997afc81a4ad52ef071fbc013f431e30d3350a4bad
 
   # Pinned for hack/kind-workload-safe.sh (the v0.8 examples fixture): the
   # Kueue release manifest and the KubeRay operator chart, by URL and sha256.
@@ -72,8 +72,8 @@ images:
     digest: sha256:f9ef2ebee55141a1758d3c0a87bb701f5db2adf6856f7218b11bc2bac7b63862
   victoriaMetricsOperator:
     repository: docker.io/victoriametrics/operator
-    tag: v0.73.1
-    digest: sha256:de263adc8ab575aa636ce9974ebf282a951559297e54e26cda77e07d003403d7
+    tag: v0.75.2
+    digest: sha256:237fac68b608c7ed7bc4c47ad25ebcb1cbe973c9a789661d2b6cfaa83093f87a
   # The digest is the image a Managed spec.observability.store runs
   # (operator.DefaultMetricsStoreImage); referenced, not redistributed.
   victoriaMetricsSingle:
