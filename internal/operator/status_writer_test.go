@@ -229,7 +229,8 @@ func TestAStatusWriteLeavesTheObjectOfThePassAsItIs(t *testing.T) {
 }
 
 // The writer above is the only way to a status in this package: nothing takes
-// the embedded client's own writer. With TestOnlyThePlanReconcilerUpdatesAStatus,
+// the embedded client's own writer, and nothing keeps a writer in a variable,
+// where the other test would not see its use. With TestOnlyThePlanReconcilerUpdatesAStatus,
 // which allows no status write of this reconciler but Patch, a new status
 // write cannot put the stored spec back into the object of the pass.
 func TestNothingGoesAroundTheStatusWriter(t *testing.T) {
@@ -247,11 +248,20 @@ func TestNothingGoesAroundTheStatusWriter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// used holds each Status() of a Status().X, which that test reads.
+		used := map[ast.Expr]bool{}
 		ast.Inspect(file, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if status, ok := call.Fun.(*ast.SelectorExpr); ok && status.Sel.Name == "Status" && len(call.Args) == 0 && !used[call] {
+					around = append(around, path+": Status() without its use")
+				}
+				return true
+			}
 			selector, ok := n.(*ast.SelectorExpr)
 			if !ok {
 				return true
 			}
+			used[selector.X] = true
 			switch selector.Sel.Name {
 			case "SubResource":
 				around = append(around, path+": SubResource")
@@ -263,7 +273,7 @@ func TestNothingGoesAroundTheStatusWriter(t *testing.T) {
 			return true
 		})
 	}
-	if want := []string{"status_writer.go: Client.Status"}; !slices.Equal(around, want) {
+	if want := []string{"status_writer.go: Status() without its use", "status_writer.go: Client.Status"}; !slices.Equal(around, want) {
 		t.Errorf("status writers taken from the client = %q, want %q", around, want)
 	}
 }
