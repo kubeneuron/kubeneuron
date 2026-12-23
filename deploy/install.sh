@@ -471,6 +471,34 @@ another_installation() {
 	[[ -n $remaining_installations ]]
 }
 
+# The list gives candidates only. Check for other installations after each
+# Node read and use that version so a label written later survives the patch.
+remove_journal_labels() {
+	local labelled_nodes node snapshot patch attempt removed=0
+	labelled_nodes=$(kubectl get nodes -l kubeneuron.io/journal-dir -o name)
+	while IFS= read -r node; do
+		[[ -n $node ]] || continue
+		node=${node#node/}
+		for attempt in 1 2; do
+			snapshot=$(kubectl get node "$node" --ignore-not-found -o json)
+			[[ -n $snapshot ]] || break
+			patch=$(jq -cer '
+				.metadata | select(.resourceVersion | type == "string" and length > 0) |
+				if .labels["kubeneuron.io/journal-dir"] == null then ""
+				else {metadata: {resourceVersion, labels: {"kubeneuron.io/journal-dir": null}}}
+				end' <<<"$snapshot")
+			[[ -n $patch ]] || break
+			if another_installation; then return 0; fi
+			if kubectl patch node "$node" --type=merge -p "$patch" >/dev/null; then
+				removed=1
+				break
+			fi
+			((attempt == 1)) || return 1
+		done
+	done <<<"$labelled_nodes"
+	((removed == 0)) || say "removed the kubeneuron.io/journal-dir node label"
+}
+
 # remove_checkpoint_stamps removes the checkpoint request and the advisory
 # notice, also one that is withdrawn, from each Pod that carries one: no
 # controller is left to do it. While another installation remains ($1 is not
@@ -822,11 +850,7 @@ if ((UNINSTALL)); then
 	remaining_installations=$(kubectl get kubeneuron -o name)
 	if [[ -z $remaining_installations ]]; then
 		cleanup_step="removing the journal directory label"
-		labelled_nodes=$(kubectl get nodes -l kubeneuron.io/journal-dir -o name)
-		kubectl label nodes --all kubeneuron.io/journal-dir- >/dev/null
-		# Only the controller of an installation with accelerator nodes sets
-		# the label, so there may be none to remove.
-		[[ -z $labelled_nodes ]] || say "removed the kubeneuron.io/journal-dir node label"
+		remove_journal_labels
 	else
 		say "left the kubeneuron.io/journal-dir node label: another KubeNeuron installation uses it"
 		# The operator, which the installations share, runs without its affinity

@@ -37,6 +37,7 @@ case " $* " in
 *" get kubeneuron kubeneuron -o jsonpath={.metadata.uid} "*)
 	printf '%s' "${ROOT_UID-root-new}" ;;
 *" get nodes -l kubeneuron.io/journal-dir -o name "*) [[ -z ${LABELLED:-} ]] || echo "$LABELLED" ;;
+*" get node "*" --ignore-not-found -o json "*) echo '{"metadata":{"resourceVersion":"7","labels":{"kubeneuron.io/journal-dir":"run"}}}' ;;
 *" get nodes -o json "*) echo '{"items":[]}' ;;
 *" get nodes -o name "*) echo node/a ;;
 *" get nodes -l "*" -o name "*) echo node/a ;;
@@ -148,11 +149,12 @@ if grep -Fq -- "$claim_read" "$tmp/calls"; then fail "the re-run read the claim"
 no_secret "re-run"
 
 # The uninstall says it removed the journal-dir label only where a node
-# carried it; it removes it from every node either way.
+# carried it. Only those nodes get a patch.
 label="==> removed the kubeneuron.io/journal-dir node label"
 for nodes in node/b $'node/a\nnode/b' ""; do
 	LABELLED=$nodes install --uninstall || fail "the uninstall failed with labelled nodes '$nodes'"
-	grep -Fq -- " label nodes --all kubeneuron.io/journal-dir- " <(sed 's/$/ /' "$tmp/calls") || fail "the uninstall did not remove the journal-dir label"
+	[[ $(awk '$2 == "patch" && $3 == "node" {print "node/" $4}' "$tmp/calls") == "$nodes" ]] ||
+		fail "the uninstall did not patch exactly the labelled nodes '$nodes'"
 	if [[ -n $nodes ]]; then
 		if [[ $(plain | grep -Fc "journal-dir") != 1 ]] || ! grep -Fxq "$label" <(plain); then
 			fail "the uninstall does not say once that it removed the label from '$nodes'"

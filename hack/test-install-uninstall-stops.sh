@@ -32,6 +32,7 @@ mkdir "$tmp/bin"
 #   REMAINING         the other installations, a line each, as name,
 #                     installation namespace and spec.controller.allowGPUNodes,
 #                     tab-separated; LIST_RC fails the list
+#   JOURNAL           a labelled Node, with the race or error named below
 #   JOINS_AT          the read of the installations, by its number, from which
 #                     on there is one more, or pod, for the first one after
 #                     a Pod was read; with JOINS_UNREAD that read fails
@@ -68,7 +69,7 @@ case " $* " in
 *" get kubeneuron kubeneuron -o json "*) echo '{"metadata":{"uid":"uid-1"},"spec":{"agent":{"image":"example/agent:test"}}}' ;;
 *" get kubeneuron -o name "*)
 	echo read >>"$s/installation-reads"
-	if [[ ${JOINS_AT:-} == pod && -e $s/pod-read ]] ||
+	if [[ -e $s/joined ]] || [[ ${JOINS_AT:-} == pod && -e $s/pod-read ]] ||
 		[[ ${JOINS_AT:-} == [0-9]* && $(grep -c . "$s/installation-reads") -ge ${JOINS_AT:-} ]]; then
 		[[ -z ${JOINS_UNREAD:-} ]] || { echo "Error from server (Forbidden): kubeneurons is forbidden" >&2; exit 1; }
 		echo kubeneuron.kubeneuron.io/second
@@ -165,8 +166,35 @@ case " $* " in
 	[[ -z ${OWN:-} ]] || echo "other-$2" ;;
 *" get gpuplaybooks -l "*|*" get gpuremediationpolicies -l "*) ;;
 *" get secret "*) [[ -z ${OBJECTS:-} ]] || printf 'kubeneuron-operator-api-token\tuid-s\t1\tinstall-sh/kubeneuron\t\n' ;;
-*" get nodes -l kubeneuron.io/journal-dir -o name "*) ;;
-*" label nodes --all "*) echo "label nodes" >>"$s/mutations" ;;
+*" get nodes -l kubeneuron.io/journal-dir -o name "*)
+	[[ -n ${JOURNAL:-} ]] || exit 0
+	echo node/gpu-a
+	[[ $JOURNAL != list ]] || touch "$s/joined"
+	[[ $JOURNAL != second ]] || echo node/gpu-b ;;
+*" get node gpu-"*" -o json "*)
+	[[ $3 != gpu-b ]] || touch "$s/joined"
+	[[ $JOURNAL != gone ]] || exit 0
+	rv=31
+	[[ $JOURNAL != unversioned ]] || rv=""
+	if [[ -e $s/conflict ]]; then
+		[[ $JOURNAL != cleared ]] || { echo '{"metadata":{"resourceVersion":"32"}}'; exit 0; }
+		rv=32
+		[[ $JOURNAL != retry ]] || touch "$s/joined"
+	fi
+	jq -n --arg name "$3" --arg rv "$rv" '{metadata:{name:$name,resourceVersion:$rv,labels:{"kubeneuron.io/journal-dir":"var","other":"keep"}}}' ;;
+*" patch node gpu-"*" --type=merge -p "*)
+	echo "attempt $3" >>"$s/mutations"
+	rv=31
+	[[ ! -e $s/conflict ]] || rv=32
+	jq -e --arg rv "$rv" '. == {metadata:{resourceVersion:$rv,labels:{"kubeneuron.io/journal-dir":null}}}' <<<"$6" >/dev/null ||
+		{ echo "unexpected: kubectl patch $6" >&2; exit 9; }
+	[[ $JOURNAL != denied ]] || exit 1
+	if [[ ( $JOURNAL == cleared || $JOURNAL == retry || $JOURNAL == conflict ) && $rv == 31 ]]; then
+		touch "$s/conflict"
+		exit 1
+	fi
+	echo "removed $3 $rv" >>"$s/mutations" ;;
+*" label nodes --all "*) echo "bulk removal" >>"$s/mutations" ;;
 *" get nodes -o json "*)
 	[[ -z ${NODES_UNREADABLE:-} ]] || { echo "Error from server (Forbidden): nodes is forbidden" >&2; exit 1; }
 	jq -n --arg nodes "${MARKED_NODES:-}" '{items:[$nodes | splits(" ") | select(length > 0) |
@@ -206,9 +234,8 @@ run() {
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall "$@" >"$tmp/$name.out" 2>"$tmp/$name.raw" || status=$?
 	sed $'s/\033\\[[0-9;]*m//g' "$tmp/$name.raw" >"$tmp/$name.err"
 	if grep -F 'unexpected: kubectl' "$tmp/$name.err" >&2; then fail "$name: the stub was asked something it does not know"; fi
-	# No node has the journal label and, unless REMAINING names some, no other
-	# installation is left, so no run prints a line about the label.
-	if [[ -z ${REMAINING:-} ]] && grep -F 'journal-dir' "$tmp/$name.out" "$tmp/$name.err" >&2; then fail "$name: printed a journal label line"; fi
+	# With no labelled Node and no other installation there is no label message.
+	if [[ -z ${JOURNAL:-} && -z ${REMAINING:-} ]] && grep -F 'journal-dir' "$tmp/$name.out" "$tmp/$name.err" >&2; then fail "$name: printed a journal label line"; fi
 }
 
 # expect_stop NAME LINE: the run stopped with this ERROR line.
@@ -246,6 +273,34 @@ interrupted() {
 }
 export ROOT PVC
 
+# A new installation may start during the list, between Nodes or on retry.
+# Its label stays, including when the repeat installation read fails.
+journal() {
+	local scenario=$1 name="journal-$1${JOINS_UNREAD:-}"
+	shift
+	ROOT=live PVC='' JOURNAL=$scenario run "$name" --skip-open-incident-check
+	[[ $status == 0 ]] || { cat "$tmp/$name.err" >&2; fail "$name: exit $status"; }
+	expect_mutations "$name" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "$@"
+	if ! grep -q '^removed ' "$STATE/mutations" && grep -Fq 'removed the kubeneuron.io/journal-dir' "$tmp/$name.out"; then
+		fail "$name: reported removal without a successful write"
+	fi
+}
+for unread in "" 1; do
+	JOINS_UNREAD=$unread journal list
+	JOINS_UNREAD=$unread journal second "attempt gpu-a" "removed gpu-a 31"
+	JOINS_UNREAD=$unread journal retry "attempt gpu-a"
+done
+journal single "attempt gpu-a" "removed gpu-a 31"
+journal conflict "attempt gpu-a" "attempt gpu-a" "removed gpu-a 32"
+journal gone
+journal cleared "attempt gpu-a"
+ROOT='' PVC='' JOURNAL=unversioned run journal-unversioned
+[[ $status != 0 ]] || fail "uninstall accepted an empty Node version"
+expect_mutations journal-unversioned
+ROOT='' PVC='' JOURNAL=denied run journal-denied
+[[ $status != 0 ]] || fail "uninstall ignored both failed writes"
+expect_mutations journal-denied "attempt gpu-a" "attempt gpu-a"
+
 # An installation already being deleted: nothing is written, in either mode.
 ROOT=deleting PVC=owned run root-deleting
 expect_stop root-deleting "$root_deleting"
@@ -266,7 +321,7 @@ expect_mutations pvc-deleting-root-gone
 ROOT=live PVC='' run pvc-gone --skip-open-incident-check
 [[ $status == 0 ]] || { cat "$tmp/pvc-gone.err" >&2; fail "pvc-gone: exit status $status, want 0"; }
 if grep -Fq 'already being deleted' "$tmp/pvc-gone.err"; then fail "pvc-gone: printed the line of a PVC being deleted"; fi
-expect_mutations pvc-gone "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes"
+expect_mutations pvc-gone "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
 # A run that deletes the data does not stop for it: it deletes the claim
 # last, after the controller is gone.
 ROOT=live PVC=deleting run pvc-deleting-data --delete-data --yes --skip-open-incident-check
@@ -274,7 +329,7 @@ ROOT=live PVC=deleting run pvc-deleting-data --delete-data --yes --skip-open-inc
 if grep -Fq 'already being deleted' "$tmp/pvc-deleting-data.err"; then fail "pvc-deleting-data: printed the line of a PVC being deleted"; fi
 grep -Fq 'deleted SQLite PVC kube-neuron/kubeneuron-controller-state; physical volume disposal follows its reclaim policy' "$tmp/pvc-deleting-data.out" ||
 	{ cat "$tmp/pvc-deleting-data.out" >&2; fail "pvc-deleting-data: missing the line of the deleted PVC"; }
-expect_mutations pvc-deleting-data "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes" \
+expect_mutations pvc-deleting-data "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" \
 	"delete /api/v1/namespaces/kube-neuron/persistentvolumeclaims/kubeneuron-controller-state"
 # Once the installation is gone, a run that deletes the data stops as a
 # run that keeps it does and changes nothing, whether the claim still names
@@ -320,7 +375,7 @@ done
 ROOT=live PVC=owned METRICS=1 POD_USERS='kubeneuron-controller-1:kubeneuron-controller-state:controller kubeneuron-metrics-store-1:kubeneuron-metrics-store:metrics-store' \
 	run own-pods-data "${data[@]}"
 [[ $status == 0 ]] || { cat "$tmp/own-pods-data.err" >&2; fail "own-pods-data: exit status $status, want 0"; }
-expect_mutations own-pods-data "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes" \
+expect_mutations own-pods-data "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" \
 	"delete /api/v1/namespaces/kube-neuron/persistentvolumeclaims/kubeneuron-controller-state" \
 	"delete /api/v1/namespaces/kube-neuron/persistentvolumeclaims/kubeneuron-metrics-store"
 # A controller Pod of another instance, or one no operator manages, is not the
@@ -336,7 +391,7 @@ expect_stop helper-twice-data "$(pods_use "$helper")"
 expect_mutations helper-twice-data
 ROOT=live PVC=owned METRICS=1 POD_USERS=kubeneuron-restore-helper:kubeneuron-controller-state run helper-keep --skip-open-incident-check
 [[ $status == 0 ]] || { cat "$tmp/helper-keep.err" >&2; fail "helper-keep: exit status $status, want 0"; }
-expect_mutations helper-keep "annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes"
+expect_mutations helper-keep "annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
 
 # A PVC owned by another object, or still by an installation that is gone.
 ROOT=live PVC=foreign run pvc-foreign --skip-open-incident-check
@@ -472,7 +527,7 @@ done
 # of the uninstalled one.
 keys="kubeneuron.io/checkpoint-requested-at- kubeneuron.io/checkpoint-deadline-at- kubeneuron.io/checkpoint-incident- kubeneuron.io/checkpoint-reason- kubeneuron.io/checkpoint-next-action- kubeneuron.io/checkpoint-installation- kubeneuron.io/checkpoint-advisory- kubeneuron.io/checkpoint-advisory-at- kubeneuron.io/checkpoint-advisory-incident- kubeneuron.io/checkpoint-advisory-round- kubeneuron.io/checkpoint-advisory-reason- kubeneuron.io/checkpoint-advisory-next-action- kubeneuron.io/checkpoint-advisory-installation- kubeneuron.io/checkpoint-advisory-withdrawn-at-"
 before_removal="A Pod can carry a request and a notice of two incidents, and one of them can belong to another KubeNeuron installation that still needs it. Before you run the command, read the Pod's annotations kubeneuron.io/checkpoint-incident and kubeneuron.io/checkpoint-advisory-incident as they are then, and check every incident they name with every KubeNeuron installation in the cluster: kubeneuronctl incidents show <incident>. Run it only if none of them has any of these incidents. If you cannot identify a record or cannot make every check, leave both."
-root_writes=("annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "label nodes")
+root_writes=("annotate pvc" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron")
 # patch_of NAMESPACE/POD INCIDENT [REASON END]: the write that removes a request
 patch_of() {
 	printf 'patch %s [{"op":"test","path":"/metadata/uid","value":"uid-pod"},{"op":"test","path":"/metadata/annotations/kubeneuron.io~1checkpoint-incident","value":"%s"},{"op":"test","path":"/metadata/annotations/kubeneuron.io~1checkpoint-reason","value":"a \\"quoted\\" reason%s"},{"op":"remove","path":"/metadata/annotations/kubeneuron.io~1checkpoint-incident"},{"op":"remove","path":"/metadata/annotations/kubeneuron.io~1checkpoint-reason"}]' "$1" "$2" "${3:-}"
@@ -652,7 +707,7 @@ expect_lines marks-root-gone "  Pod ml/empty, incident inc-1:
 # the data does; a run that stops before the controller is gone removes none.
 ROOT='' PVC='' REQUESTS='ml/train-0:inc-1' run requests-root-gone
 [[ $status == 0 ]] || fail "requests-root-gone: exit status $status, want 0"
-expect_mutations requests-root-gone "label nodes" "$(patch_of ml/train-0 inc-1)"
+expect_mutations requests-root-gone "$(patch_of ml/train-0 inc-1)"
 ROOT=live PVC=owned REQUESTS='ml/train-0:inc-1' run requests-data --delete-data --yes --skip-open-incident-check
 [[ $status == 0 ]] || { cat "$tmp/requests-data.err" >&2; fail "requests-data: exit status $status, want 0"; }
 expect_mutations requests-data "${root_writes[@]:1}" "$(patch_of ml/train-0 inc-1)" \
