@@ -598,9 +598,8 @@ func (c *Controller) reconcileNodeHolds(ctx context.Context) (bool, bool) {
 // an agent that the agent selector took off its node nor stay open once its
 // agent reports again, a closed incident must not keep the repair of its
 // node from the incidents after it, and its checkpoint request must not stay
-// on a workload. Each
-// reads the cluster's own residue rather than this process's memory, so
-// recovery survives a restart.
+// on a workload. Each reads the cluster's own residue rather than this
+// process's memory, so recovery survives a restart.
 func (c *Controller) runJanitors(ctx context.Context) {
 	tick := time.NewTicker(c.reconcileEvery)
 	defer tick.Stop()
@@ -621,6 +620,7 @@ func (c *Controller) runJanitors(ctx context.Context) {
 		c.releaseRepairsOfClosedIncidents(passCtx)
 		c.pollInterruptions(passCtx)
 		requestsSeen := c.clearCheckpointRequests(passCtx)
+		c.finishCheckpointCoordination(passCtx)
 		// Retention waits for a pass that saw every cordon, taint and
 		// checkpoint request; after a pass that could not list them it starts
 		// on its own next tick.

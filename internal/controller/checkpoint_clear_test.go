@@ -97,6 +97,36 @@ func TestCheckpointRequestStaysWhileTheIncidentGoesOn(t *testing.T) {
 	}
 }
 
+// That an incident goes on is no proof that it ended. If it is gone from the
+// store later, as with a new database, its request is one of an incident this
+// store does not know.
+func TestCheckpointRequestOfAnIncidentNeverSeenClosedStays(t *testing.T) {
+	plat := &checkpointPlatform{}
+	c, _, _ := checkpointFixture(t, plat, enabledPolicy())
+	plat.stamp(stampOf("train", fixtureIncidentID))
+	setIncidentState(t, c, fixtureIncidentID, types.StateExecuting)
+	c.clearCheckpointRequests(t.Context())
+	c.store = &forgetfulStore{Store: c.store}
+	c.clearCheckpointRequests(t.Context())
+	assertStamps(t, plat, stampOf("train", fixtureIncidentID))
+	assertNotCleared(t, plat)
+}
+
+// An installation that does not use the feature has its workloads not read.
+func TestNoCheckpointRemovalWhileCoordinationIsOff(t *testing.T) {
+	plat := &checkpointPlatform{}
+	c, _, _ := checkpointFixture(t, plat, enabledPolicy())
+	switchCoordination(c, false)
+	plat.stamp(stampOf("train", fixtureIncidentID))
+	setIncidentState(t, c, fixtureIncidentID, types.StateResolved)
+	if !c.clearCheckpointRequests(t.Context()) {
+		t.Fatal("a feature that is off kept store retention waiting")
+	}
+	if calls := plat.Calls(); len(calls) != 0 {
+		t.Fatalf("calls = %v, want none", calls)
+	}
+}
+
 // The value names whatever incident the writer put there. One this store does
 // not know, and one that only simulates, are left alone.
 func TestCheckpointRequestOfAnotherOwnerStays(t *testing.T) {
@@ -199,7 +229,7 @@ func TestFailedCheckpointRequestRemovalIsRetried(t *testing.T) {
 			c.clearCheckpointRequests(t.Context())
 			c.clearCheckpointRequests(t.Context())
 			assertStamps(t, plat)
-			if n := strings.Count(logs.String(), "could not remove the request"); n != 1 {
+			if n := strings.Count(logs.String(), "could not remove a request"); n != 1 {
 				t.Fatalf("logged the failure %d times, want once:\n%s", n, logs.String())
 			}
 			c.clearCheckpointRequests(t.Context())
@@ -208,6 +238,27 @@ func TestFailedCheckpointRequestRemovalIsRetried(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The full read that finds a request again does not undo what is known of it:
+// its incident was closed, and may be past retention by now.
+func TestAnotherListKeepsWhatIsKnownOfACheckpointRequest(t *testing.T) {
+	plat := &checkpointPlatform{}
+	plat.clear = func(_ platform.StampedWorkload, attempt int) error {
+		if attempt == 1 {
+			return errors.New("pods is forbidden")
+		}
+		return nil
+	}
+	c, _, clock := checkpointFixture(t, plat, enabledPolicy())
+	plat.stamp(stampOf("train", fixtureIncidentID))
+	setIncidentState(t, c, fixtureIncidentID, types.StateResolved)
+	c.clearCheckpointRequests(t.Context())
+	assertStamps(t, plat, stampOf("train", fixtureIncidentID))
+	c.store = &forgetfulStore{Store: c.store}
+	clock.Advance(checkpointListEvery)
+	c.clearCheckpointRequests(t.Context())
+	assertStamps(t, plat)
 }
 
 // forgetfulStore is a store whose retention removed every incident.
@@ -227,6 +278,15 @@ type staleStore struct {
 	listed  types.IncidentState
 	listErr error
 	getErr  error
+	// trailErr fails the reads of the audit trail.
+	trailErr error
+}
+
+func (s *staleStore) AuditTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
+	if s.trailErr != nil {
+		return nil, s.trailErr
+	}
+	return s.Store.AuditTrail(ctx, id)
 }
 
 func (s *staleStore) ListIncidents(ctx context.Context, f store.IncidentFilter) ([]*types.Incident, error) {
@@ -369,15 +429,20 @@ func TestAwaitedCheckpointRequestStaysUntilTheWaitEnds(t *testing.T) {
 }
 
 // While a request is being written nothing is removed, and the pass does not
-// wait for it.
+// wait for it. That is no failure to report.
 func TestCheckpointRemovalDoesNotWaitForAWrite(t *testing.T) {
 	plat := &checkpointPlatform{}
 	c, _, _ := checkpointFixture(t, plat, enabledPolicy())
 	plat.stamp(stampOf("train", fixtureIncidentID))
 	setIncidentState(t, c, fixtureIncidentID, types.StateResolved)
+	var logs bytes.Buffer
+	c.log = slog.New(slog.NewTextHandler(&logs, nil))
 	c.checkpointRequests.stamping.RLock()
 	c.clearCheckpointRequests(t.Context())
 	assertNotCleared(t, plat)
+	if logs.Len() != 0 {
+		t.Fatalf("logged: %s", logs.String())
+	}
 	c.checkpointRequests.stamping.RUnlock()
 	c.clearCheckpointRequests(t.Context())
 	assertStamps(t, plat)
@@ -426,6 +491,12 @@ func TestCloudInterruptionKeepsItsRequestUntilTheDeadline(t *testing.T) {
 	setIncidentState(t, c, inc.ID, types.StateNeedsHuman)
 	c.clearCheckpointRequests(t.Context())
 	assertStamps(t, plat, stamp)
+	// A deadline that cannot be read is not one that has passed.
+	working := c.store
+	c.store = &staleStore{Store: working, listed: types.StateNeedsHuman, trailErr: errors.New("store is down")}
+	c.clearCheckpointRequests(t.Context())
+	assertStamps(t, plat, stamp)
+	c.store = working
 	setIncidentState(t, c, inc.ID, types.StateResolved)
 	c.clearCheckpointRequests(t.Context())
 	assertStamps(t, plat)
@@ -436,6 +507,20 @@ func TestCloudInterruptionKeepsItsRequestUntilTheDeadline(t *testing.T) {
 	clock.Advance(time.Minute)
 	c.clearCheckpointRequests(t.Context())
 	assertStamps(t, plat)
+}
+
+// A step that ended while it waited for a removal writes nothing any more.
+func TestNoCheckpointRequestFromAnEndedStep(t *testing.T) {
+	plat := &checkpointPlatform{}
+	c, inc, _ := checkpointFixture(t, plat, enabledPolicy())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.stampCheckpoint(ctx, plat, enabledPolicy(), "n1", optedIn("train", true), checkpoint.Request{IncidentID: inc.ID}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stampCheckpoint() error = %v", err)
+	}
+	if calls := plat.Calls(); len(calls) != 0 {
+		t.Fatalf("calls = %v, want none", calls)
+	}
 }
 
 // A step pinned to the configuration of before the switch-off writes nothing.

@@ -29,6 +29,17 @@ const Suffix = "-inventory-summary"
 // republishing the inventory keeps it.
 const FirstAlertAcceptedAt = "firstAlertAcceptedAt"
 
+// When checkpoint coordination is switched off, the operator sets the
+// annotation CheckpointCleanupRequested on the summary, with a value of its
+// own for each time. The controller then removes the checkpoint requests of
+// the installation from the workloads, and sets the key CheckpointCleanupDone
+// to that value once none is left. The key is not part of the inventory
+// schema either.
+const (
+	CheckpointCleanupRequested = "kubeneuron.io/checkpoint-cleanup-requested"
+	CheckpointCleanupDone      = "checkpointCleanupDone"
+)
+
 // schemaKeys are the keys Data may write; Merge replaces exactly these.
 var schemaKeys = []string{"advertisedNodes", "schemaVersion", "observedAt", "reportingNodes", "gpuCount", "resetConfirmed", "diagnostic", "lastReportAt", "undeclaredEKSPool", "nvidiaNodes", "diagnosticNodes", "nodeLevelActions", "unselectedNodes"}
 

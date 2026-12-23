@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -25,9 +26,23 @@ type firstAlertRecord struct {
 }
 
 // ConfigureFirstAlertRecord binds the first-alert record to the
-// installation's inventory summary. Call before serving requests.
+// installation's inventory summary. finishCheckpointCoordination uses the
+// same binding. Call before serving requests.
 func (c *Controller) ConfigureFirstAlertRecord(maps typedcore.ConfigMapInterface, installation, uid string) {
 	c.firstAlert.maps, c.firstAlert.installation, c.firstAlert.uid = maps, installation, uid
+}
+
+// summary reads the installation's inventory summary.
+func (r *firstAlertRecord) summary(ctx context.Context) (*corev1.ConfigMap, error) {
+	cm, err := r.maps.Get(ctx, r.installation+inventory.Suffix, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	owner := metav1.GetControllerOf(cm)
+	if r.uid == "" || owner == nil || string(owner.UID) != r.uid || owner.Name != r.installation || owner.Kind != "KubeNeuron" {
+		return nil, errors.New("inventory ConfigMap belongs to another installation")
+	}
+	return cm, nil
 }
 
 // RecordAlertAccepted sets firstAlertAcceptedAt in the inventory summary if
@@ -38,15 +53,10 @@ func (c *Controller) RecordAlertAccepted(ctx context.Context) error {
 	if r.maps == nil || r.done.Load() {
 		return nil
 	}
-	name := r.installation + inventory.Suffix
 	for attempt := 0; ; attempt++ {
-		cm, err := r.maps.Get(ctx, name, metav1.GetOptions{})
+		cm, err := r.summary(ctx)
 		if err != nil {
 			return err
-		}
-		owner := metav1.GetControllerOf(cm)
-		if r.uid == "" || owner == nil || string(owner.UID) != r.uid || owner.Name != r.installation || owner.Kind != "KubeNeuron" {
-			return errors.New("inventory ConfigMap belongs to another installation")
 		}
 		if _, ok := inventory.FirstAlert(cm.Data); ok {
 			r.done.Store(true)

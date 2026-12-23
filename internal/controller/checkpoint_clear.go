@@ -10,7 +10,11 @@ import (
 	"sync"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
+	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -60,6 +64,9 @@ type checkpointRequests struct {
 	// awaited counts the steps that wait on another incident's request.
 	awaited  map[platform.StampedWorkload]int
 	listedAt time.Time
+	// listedFor is the switch-off, as the operator named it, for which the
+	// workloads were last read.
+	listedFor string
 }
 
 func (r *checkpointRequests) note(stamped ...platform.StampedWorkload) {
@@ -125,6 +132,28 @@ func (r *checkpointRequests) listDue(now time.Time) bool {
 	return r.listedAt.IsZero() || !now.Before(r.listedAt.Add(checkpointListEvery))
 }
 
+func (r *checkpointRequests) wasListedFor(switchOff string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.listedFor == switchOff
+}
+
+func (r *checkpointRequests) setListedFor(switchOff string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.listedFor = switchOff
+}
+
+// noneLeft says whether no request is known and none is being written. A
+// write that read the switch before it was turned off holds the lock.
+func (r *checkpointRequests) noneLeft() bool {
+	if !r.stamping.TryLock() {
+		return false
+	}
+	defer r.stamping.Unlock()
+	return len(r.snapshot()) == 0
+}
+
 func (r *checkpointRequests) listed(at time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -144,7 +173,7 @@ func (c *Controller) stampCheckpoint(ctx context.Context, checkpointer platform.
 	if err := ctx.Err(); err != nil {
 		return checkpoint.Request{}, err
 	}
-	if !c.runtime.Load().Checkpoint.Enabled {
+	if c.checkpointsOff() {
 		return checkpoint.Request{}, errCheckpointSwitchedOff
 	}
 	s := platform.StampedWorkload{Namespace: w.Namespace, Name: w.Name, UID: w.UID, IncidentID: req.IncidentID}
@@ -231,8 +260,9 @@ func (c *Controller) checkpointIncidents(ctx context.Context, stamped []platform
 }
 
 // checkpointRequestOver says whether nobody will act on the request s of inc
-// any more; inc is nil once retention removed it. The deadline alone does not say so: a step that is tried again relies
-// on the deadline it left on the workload, so that no retry waits twice.
+// any more; inc is nil once retention removed it. The deadline alone does not
+// say so: a step that is tried again relies on the deadline it left on the
+// workload, so that no retry waits twice.
 //
 // A cloud interruption that went to a person is different: the cloud still
 // takes the node, so its request stands until the deadline it gave.
@@ -286,8 +316,101 @@ func (c *Controller) clearCheckpointRequest(ctx context.Context, checkpointer pl
 	}
 	r.forget(s)
 	if cleared {
-		c.log.Info("checkpoint: removed the request of a finished incident",
+		c.log.Info("checkpoint: removed a request that nobody follows up any more",
 			"incident", s.IncidentID, "workload", s.Namespace+"/"+s.Name)
+	}
+	return nil
+}
+
+// finishCheckpointCoordination removes every request of this installation once
+// checkpoint coordination is switched off, those of open incidents too:
+// nobody will follow them up. The operator leaves the controller the right to
+// patch workloads until this has reported that none is left, or until a time
+// limit. A pass that could not see or remove everything reports nothing, and
+// the next one goes on.
+//
+// It acts only on the operator's word. An installation that never used the
+// feature has no such word, and its workloads are not read.
+func (c *Controller) finishCheckpointCoordination(ctx context.Context) {
+	checkpointer, ok := c.platform.(platform.WorkloadCheckpointer)
+	record := &c.firstAlert
+	if !ok || record.maps == nil || !c.checkpointsOff() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkpointClearBudget)
+	defer cancel()
+	cm, err := record.summary(ctx)
+	if err != nil {
+		// Most installations never use the feature, and this is read in every
+		// pass.
+		if c.logOnce.first("checkpoint-cleanup-read") {
+			c.log.Warn("reading whether checkpoint requests are to be removed failed, will retry", "err", stepLogError(err))
+		}
+		return
+	}
+	switchOff := cm.Annotations[inventory.CheckpointCleanupRequested]
+	if switchOff == "" || cm.Data[inventory.CheckpointCleanupDone] == switchOff {
+		return
+	}
+	// An older configuration can have the feature off too, with one that has
+	// it on still to be loaded.
+	if notLoaded, err := c.publishedConfigNotLoaded(ctx); err != nil || notLoaded {
+		return
+	}
+	if err := c.clearEveryCheckpointRequest(ctx, checkpointer, switchOff); err != nil {
+		c.log.Warn("removing the checkpoint requests after coordination was switched off failed, will retry", "err", stepLogError(err))
+		return
+	}
+	if !c.checkpointRequests.noneLeft() || !c.checkpointsOff() {
+		return
+	}
+	if cm.Data == nil {
+		cm.Data = map[string]string{}
+	}
+	cm.Data[inventory.CheckpointCleanupDone] = switchOff
+	// Update carries the resourceVersion of the read above, so it conflicts
+	// when the operator withdrew its word since.
+	if _, err := record.maps.Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
+		if !apierrors.IsConflict(err) {
+			c.log.Warn("reporting that no checkpoint request is left failed, will retry", "err", stepLogError(err))
+		}
+		return
+	}
+	c.log.Info("checkpoint coordination is switched off and no request of this installation is left on a workload")
+}
+
+// checkpointsOff reads the switch live, as stampCheckpoint does.
+func (c *Controller) checkpointsOff() bool { return !c.runtime.Load().Checkpoint.Enabled }
+
+// clearEveryCheckpointRequest removes the requests of every incident this
+// installation knows. The workloads are read once for each switch-off: no
+// request is written after it.
+func (c *Controller) clearEveryCheckpointRequest(ctx context.Context, checkpointer platform.WorkloadCheckpointer, switchOff string) error {
+	r := &c.checkpointRequests
+	if !r.wasListedFor(switchOff) {
+		stamped, err := checkpointer.ListCheckpointRequests(ctx)
+		if err != nil {
+			return err
+		}
+		r.note(stamped...)
+		r.setListedFor(switchOff)
+	}
+	known := r.snapshot()
+	incidents, err := c.checkpointIncidents(ctx, slices.Collect(maps.Keys(known)))
+	if err != nil {
+		return err
+	}
+	stillOff := func(context.Context, platform.StampedWorkload, *types.Incident) (bool, error) {
+		return c.checkpointsOff(), nil
+	}
+	for s, settled := range known {
+		if inc := incidents[s.IncidentID]; inc == nil && !settled || inc != nil && inc.DryRun {
+			r.forget(s)
+			continue
+		}
+		if err := c.clearCheckpointRequest(ctx, checkpointer, s, stillOff); err != nil {
+			c.logCheckpointClear(s, err)
+		}
 	}
 	return nil
 }
@@ -298,6 +421,6 @@ func (c *Controller) logCheckpointClear(s platform.StampedWorkload, err error) {
 	if errors.Is(err, errCheckpointClearBusy) || !c.logOnce.first("checkpoint-clear/"+s.IncidentID+"/"+s.UID) {
 		return
 	}
-	c.log.Warn("checkpoint: could not remove the request of a finished incident, will retry",
+	c.log.Warn("checkpoint: could not remove a request that nobody follows up any more, will retry",
 		"incident", s.IncidentID, "workload", s.Namespace+"/"+s.Name, "err", stepLogError(err))
 }

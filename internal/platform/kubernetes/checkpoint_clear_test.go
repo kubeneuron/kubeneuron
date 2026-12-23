@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -218,5 +219,14 @@ func TestListCheckpointRequestsReadsEveryPageAndNamespace(t *testing.T) {
 	})
 	if got, err := p.ListCheckpointRequests(context.Background()); err == nil || got != nil {
 		t.Fatalf("got %v, err = %v; a listing that lost a page is not an answer", got, err)
+	}
+}
+
+// The removal, and the command the operator prints for a request the
+// controller could not remove, take off the same keys.
+func TestCheckpointRequestKeysAreTheProtocols(t *testing.T) {
+	keys := slices.Sorted(maps.Keys(checkpointRequestKeys))
+	if want := slices.Sorted(slices.Values(checkpoint.RequestAnnotations)); !slices.Equal(keys, want) {
+		t.Fatalf("the removal takes off %q, the protocol has %q", keys, want)
 	}
 }

@@ -66,6 +66,12 @@ const (
 	StateCompletePrefix = "complete:"
 )
 
+// RequestAnnotations are the keys of a request, which KubeNeuron writes and
+// removes together.
+var RequestAnnotations = []string{
+	AnnotationRequestedAt, AnnotationDeadlineAt, AnnotationIncident, AnnotationReason, AnnotationNextAction,
+}
+
 // StateCompleteFor renders the one AnnotationState value that acknowledges
 // the request of the given incident: "complete:<incident-id>". The incident
 // ID is the value of AnnotationIncident the workload read off its own object,
