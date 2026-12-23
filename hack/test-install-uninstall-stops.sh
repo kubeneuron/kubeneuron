@@ -24,6 +24,9 @@ mkdir "$tmp/bin"
 #   CONTROLLER_STAYS  the controller Deployment is still there
 #   AGENT_NODES       the nodes where the agent runs, separated by spaces
 #   OBJECTS           there is a playbook, a policy and a Secret to delete
+#   OWN               there is a playbook and a policy without the labels of
+#                     install.sh, and one of each with the labels of another
+#                     installation; fail: their lists fail
 #   METRICS           there is a Managed metrics store PVC
 #   REMAINING         the other installations, a line each, as name,
 #                     installation namespace and spec.controller.allowGPUNodes,
@@ -93,6 +96,13 @@ case " $* " in
 	[[ -z ${OBJECTS:-} ]] || printf 'kubeneuron-observe\tuid-p\t1\tkubeneuron\n' ;;
 *" get gpuremediationpolicies -l kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation=kubeneuron "*)
 	[[ -z ${OBJECTS:-} ]] || printf 'kubeneuron-xid\tuid-r\t1\tkubeneuron\n' ;;
+*" get gpuplaybooks -l kubeneuron.io/installed-by!=install-sh "*|*" get gpuremediationpolicies -l kubeneuron.io/installed-by!=install-sh "*)
+	[[ ${OWN:-} != fail ]] || { echo "Error from server (Forbidden): the list is forbidden" >&2; exit 1; }
+	[[ -z ${OWN:-} ]] || echo "my-$2" ;;
+*" get gpuplaybooks -l kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation,kubeneuron.io/installation!=kubeneuron "*|\
+	*" get gpuremediationpolicies -l kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation,kubeneuron.io/installation!=kubeneuron "*)
+	[[ ${OWN:-} != fail ]] || { echo "Error from server (Forbidden): the list is forbidden" >&2; exit 1; }
+	[[ -z ${OWN:-} ]] || echo "other-$2" ;;
 *" get gpuplaybooks -l "*|*" get gpuremediationpolicies -l "*) ;;
 *" get secret "*) [[ -z ${OBJECTS:-} ]] || printf 'kubeneuron-operator-api-token\tuid-s\t1\tinstall-sh/kubeneuron\t\n' ;;
 *" get nodes -l kubeneuron.io/journal-dir -o name "*) ;;
@@ -369,6 +379,30 @@ for read in LIST_RC OPERATOR_READ_RC; do
 	(export "$read=1"; REMAINING=$remaining AFFINITY='' uninstall_with_others "operator-$read")
 	# Four lines, one command on each, to copy as they are.
 	[[ $(plain_out "operator-$read" | grep -Fx -A3 -- "${not_checked%%$'\n'*}") == "$not_checked" ]] || { cat "$tmp/operator-$read.out" >&2; fail "operator-$read: no line on what to check"; }
+done
+
+# Playbooks and policies without the labels of install.sh, and those with the
+# labels of another installation, stay, and each is named with the command that
+# deletes it; the uninstall also goes through when it cannot list them.
+ROOT=live PVC=owned OBJECTS=1 OWN=1 run own-objects --skip-open-incident-check
+[[ $status == 0 ]] || { cat "$tmp/own-objects.err" >&2; fail "own-objects: exit status $status, want 0"; }
+for object in gpuplaybook/my-gpuplaybooks gpuremediationpolicy/my-gpuremediationpolicies; do
+	grep -Fq "kept $object: it does not have the labels of install.sh. If you do not need it, delete it with: kubectl delete ${object/\// }" <(cat "$tmp/own-objects.out" "$tmp/own-objects.err") ||
+		fail "own-objects: $object is not named as kept"
+done
+for object in gpuplaybook/other-gpuplaybooks gpuremediationpolicy/other-gpuremediationpolicies; do
+	grep -Fq "kept $object: it names installation kubeneuron, but its labels say that install.sh created it for another one. If you do not need it, delete it with: kubectl delete ${object/\// }" <(cat "$tmp/own-objects.out" "$tmp/own-objects.err") ||
+		fail "own-objects: $object is not named as kept"
+done
+if grep -e my- -e other- "$tmp/own-objects/mutations" >&2; then fail "own-objects: deleted an object that is not of this installation"; fi
+grep -Fq /gpuplaybooks/kubeneuron-observe "$tmp/own-objects/mutations" || fail "own-objects: the installer's playbook was not deleted"
+ROOT=live PVC=owned OBJECTS=1 OWN=fail run own-objects-unread --skip-open-incident-check
+[[ $status == 0 ]] || { cat "$tmp/own-objects-unread.err" >&2; fail "own-objects-unread: exit status $status, want 0"; }
+for resource in gpuplaybooks gpuremediationpolicies; do
+	grep -Fq "could not check for $resource of installation kubeneuron that do not have the labels of install.sh; to see all of them: kubectl get $resource" <(cat "$tmp/own-objects-unread.out" "$tmp/own-objects-unread.err") ||
+		fail "own-objects-unread: does not say that $resource were not checked"
+	grep -Fq "could not check for $resource that name installation kubeneuron and have the labels of another one; to see all of them: kubectl get $resource --show-labels" <(cat "$tmp/own-objects-unread.out" "$tmp/own-objects-unread.err") ||
+		fail "own-objects-unread: does not say that $resource with the labels of another installation were not checked"
 done
 
 echo "install.sh uninstall stop lines: OK"

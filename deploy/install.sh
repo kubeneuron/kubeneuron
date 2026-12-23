@@ -878,6 +878,20 @@ if ((UNINSTALL)); then
 				say "deleted $kind/$object"
 			fi
 		done <<<"$objects"
+		# Every other one that names this installation is kept: one of the
+		# user's own, and one labeled for another installation. Name each.
+		objects=$(kubectl get "$resource" -l 'kubeneuron.io/installed-by!=install-sh' \
+			-o go-template='{{range .items}}{{if eq .spec.kubeNeuronRef "'"$NAME"'"}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}') ||
+			say "could not check for $resource of installation $NAME that do not have the labels of install.sh; to see all of them: kubectl get $resource"
+		while read -r object; do
+			[[ -z $object ]] || say "kept $kind/$object: it does not have the labels of install.sh. If you do not need it, delete it with: kubectl delete $kind $object"
+		done <<<"$objects"
+		objects=$(kubectl get "$resource" -l "kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation,kubeneuron.io/installation!=$NAME" \
+			-o go-template='{{range .items}}{{if eq .spec.kubeNeuronRef "'"$NAME"'"}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}') ||
+			say "could not check for $resource that name installation $NAME and have the labels of another one; to see all of them: kubectl get $resource --show-labels"
+		while read -r object; do
+			[[ -z $object ]] || say "kept $kind/$object: it names installation $NAME, but its labels say that install.sh created it for another one. If you do not need it, delete it with: kubectl delete $kind $object"
+		done <<<"$objects"
 	done
 	# Only the Secrets this installation made are deleted, with or without
 	# --delete-data: the ones install.sh created carry its labels, the TLS
@@ -1846,16 +1860,27 @@ report_cloud_pack_changes() {
 }
 
 # Recover from a partial create without taking ownership of existing resources.
+# A playbook or policy of the user's own stays when the installation is removed
+# and can also be there before the first install: it is kept, unless it has the
+# name of a member of the pack.
 create_pack() {
-  local manifest=$1 pack=$2 ref installed_by installation label file
+  local manifest=$1 pack=$2 ref installed_by installation label file resuming=""
   local dir="$work/pack-parts" missing="$work/missing.yaml"
   mkdir -p "$dir"
   kubectl get gpuplaybooks,gpuremediationpolicies -o go-template='{{range .items}}{{if eq .spec.kubeNeuronRef "'"$NAME"'"}}{{.kind}}/{{.metadata.name}} {{with .metadata.labels}}{{index . "kubeneuron.io/installed-by"}} {{index . "kubeneuron.io/installation"}} {{index . "kubeneuron.io/policy-pack"}}{{else}}- - -{{end}}{{"\n"}}{{end}}{{end}}' > "$dir/ownership"
+  awk '/^---$/ { named=0 } /^kind: / { kind=$2 } /^  name: / && !named { print kind "/" $2; named=1 }' "$manifest" > "$dir/members"
   while read -r ref installed_by installation label; do
-    [[ $installed_by == install-sh && $installation == "$NAME" && $label == "$pack" ]] ||
-      die "Conflicting recovery object $ref; check installation ownership and pack."
+    if [[ $installed_by == install-sh ]]; then
+      [[ $installation == "$NAME" && $label == "$pack" ]] ||
+        die "Conflicting recovery object $ref: its labels say that install.sh created it for another installation or another policy pack. This run created nothing of the $pack pack. See the labels with: kubectl get $ref --show-labels. If you do not need the object, delete it with: kubectl delete $ref. Then run install.sh again."
+      resuming=yes
+    elif grep -Fxq -- "$ref" "$dir/members"; then
+      die "Conflicting recovery object $ref: the $pack pack has an object of this name, and this one does not have the labels of install.sh. This run created nothing of the $pack pack. Save the object if you need it, delete it with: kubectl delete $ref. Then run install.sh again."
+    else
+      say "Keeping $ref: it does not have the labels of install.sh and no object of the $pack pack has its name."
+    fi
   done < "$dir/ownership"
-  if [[ -s $dir/ownership ]]; then
+  if [[ -n $resuming ]]; then
     say "Resuming interrupted installation of $pack for $NAME; preserving existing recovery objects."
     awk -v dir="$dir" '/^---$/ {close(path); n++; next} {path=dir "/" (n+1) ".yaml"; print >path}' "$manifest"
     : > "$missing"

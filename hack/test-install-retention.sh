@@ -17,7 +17,7 @@ cleanup() {
 	[[ -z $pf_pid ]] || { kill "$pf_pid" 2>/dev/null || true; wait "$pf_pid" 2>/dev/null || true; }
 	"$KUBECTL_BIN" delete kubeneuron "$name" --ignore-not-found --timeout=120s >/dev/null 2>&1 || true
 	"$KUBECTL_BIN" delete gpuplaybooks,gpuremediationpolicies -l "kubeneuron.io/installation=$name" --ignore-not-found >/dev/null 2>&1 || true
-	"$KUBECTL_BIN" delete gpuplaybook "$name-legacy" "$name-other" "$name-mislabeled" --ignore-not-found >/dev/null 2>&1 || true
+	"$KUBECTL_BIN" delete gpuplaybook "$name-legacy" "$name-other" "$name-mislabeled" "$name-own" --ignore-not-found >/dev/null 2>&1 || true
 	"$KUBECTL_BIN" delete namespace "$namespace" --ignore-not-found --timeout=120s >/dev/null 2>&1 || true
 	"$KUBECTL_BIN" delete clusterrolebinding,clusterrole "$name-controller" --ignore-not-found >/dev/null 2>&1 || true
 	rm -rf "$work"
@@ -345,6 +345,19 @@ spec:
 YAML
 done
 "$KUBECTL_BIN" label gpuplaybook "$name-mislabeled" "kubeneuron.io/installation=$name" >/dev/null
+# A playbook of the user's own names the installation and has no installer
+# labels: it stays, and does not stop a reinstall.
+"$KUBECTL_BIN" apply -f - >/dev/null <<YAML
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPUPlaybook
+metadata:
+  name: $name-own
+spec:
+  kubeNeuronRef: $name
+  target: GPU
+  steps: [{name: record, action: Observe}]
+YAML
+own_uid=$("$KUBECTL_BIN" get gpuplaybook "$name-own" -o jsonpath='{.metadata.uid}')
 # Deletion must be confirmed BEFORE touching root, PVC or other objects.
 if uninstall --delete-data </dev/null >"$work/refused.log" 2>&1; then fail "unconfirmed data deletion succeeded"; fi
 "$KUBECTL_BIN" get kubeneuron "$name" >/dev/null
@@ -457,7 +470,11 @@ grep -Fq "kubectl delete pvc $name-metrics-store -n $namespace" "$work/uninstall
 [[ -z $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" -o jsonpath='{.metadata.ownerReferences[*].uid}') ]] || fail "retained PVC is still owned"
 "$KUBECTL_BIN" get gpuplaybook "$name-other" "$name-mislabeled" >/dev/null
 [[ -z $("$KUBECTL_BIN" get gpuplaybook "$name-legacy" --ignore-not-found -o name) ]] || fail "own legacy playbook survived"
+[[ $("$KUBECTL_BIN" get gpuplaybook "$name-own" -o jsonpath='{.metadata.uid}') == "$own_uid" ]] || fail "uninstall did not keep the user's own playbook"
+grep -Fq "kept gpuplaybook/$name-own: it does not have the labels of install.sh." "$work/uninstall.log" || fail "uninstall did not name the user's own playbook as kept"
 install
+grep -Fq "Keeping GPUPlaybook/$name-own: " "$work/install.log" || fail "a reinstall did not name the user's own playbook as kept"
+"$KUBECTL_BIN" get gpuremediationpolicy "$name-cloud-xid-app" >/dev/null || fail "a reinstall next to the user's own playbook did not create the policy pack"
 [[ $("$KUBECTL_BIN" -n "$namespace" get pvc "$name-controller-state" -o jsonpath='{.metadata.uid}') == "$claim_uid" ]] || fail "reinstall replaced PVC"
 if ! grep -Fq "$retained_line" "$work/install.log" || ! grep -Fq "If automation was paused before the uninstall, it is still paused" "$work/install.log"; then
 	fail "a reinstall did not say it uses the retained claim"
