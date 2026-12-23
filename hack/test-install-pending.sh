@@ -450,4 +450,9 @@ $meaning
 $check_later"
 	[[ $(plain | tail -n 7) == "$block" ]] || fail "the long messages outside ASCII in the locale $locale are not cut at the end of a character with …"
 done
+
+# In bash 3.2, the bash of macOS, printf -v leaves the variable unset or with
+# an older value when the result is empty, as for a condition without a message.
+# A newer bash does not show that, so the installer must not use it.
+! grep -nE '^[^#]*printf[[:space:]]+-v' deploy/install.sh || fail "deploy/install.sh uses printf -v"
 echo "install pending: OK"

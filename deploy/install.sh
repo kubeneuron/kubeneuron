@@ -1462,7 +1462,9 @@ plain_message() {
 	local message
 	message=$(printf '%s\n' "$1" | sed -e 's/%0[9ABCD]/+/g' -e 's/%[01].//g' -e 's/%7F//g' -e 's/%C2%[89].//g' \
 		-e 's/+/ /g' -e 's/  */ /g' -e 's/^ //' -e 's/ $//' -e 's/%/\\x/g')
-	printf -v message '%b' "$message"
+	# Not printf -v: in bash 3.2 it leaves the variable unset or with an older
+	# value when the result is empty.
+	message=$(printf '%b' "$message")
 	if ((${#message} > message_limit)); then
 		message=${message:0:message_limit-1}
 		# Where bash counts bytes, as in the C locale, the cut can end inside
