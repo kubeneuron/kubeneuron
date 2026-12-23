@@ -516,7 +516,7 @@
     "review": []
   },
   {
-    "module": "github.com/cenkalti/backoff/v5@v5.0.3",
+    "module": "github.com/cenkalti/backoff/v7@v7.0.3",
     "files": [
       "LICENSE"
     ],
@@ -1034,25 +1034,6 @@
     "review": []
   },
   {
-    "module": "github.com/grpc-ecosystem/grpc-gateway/v2@v2.31.0",
-    "files": [
-      "LICENSE",
-      "internal/casing/LICENSE.md"
-    ],
-    "spdx": [
-      "BSD-3-Clause"
-    ],
-    "licenses": {
-      "LICENSE": [
-        "BSD-3-Clause"
-      ],
-      "internal/casing/LICENSE.md": [
-        "BSD-3-Clause"
-      ]
-    },
-    "review": []
-  },
-  {
     "module": "github.com/jackc/pgpassfile@v1.0.0",
     "files": [
       "LICENSE"
@@ -1497,7 +1478,7 @@
     "review": []
   },
   {
-    "module": "go.opentelemetry.io/auto/sdk@v1.2.1",
+    "module": "go.opentelemetry.io/auto/sdk@v1.2.2",
     "files": [
       "LICENSE"
     ],
@@ -1563,7 +1544,7 @@
     "review": []
   },
   {
-    "module": "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp@v1.47.0",
+    "module": "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp@v1.48.0",
     "files": [
       "LICENSE"
     ],
@@ -1580,7 +1561,7 @@
     "review": []
   },
   {
-    "module": "go.opentelemetry.io/otel/log@v1.47.0",
+    "module": "go.opentelemetry.io/otel/log@v1.48.0",
     "files": [
       "LICENSE"
     ],
@@ -1597,7 +1578,7 @@
     "review": []
   },
   {
-    "module": "go.opentelemetry.io/otel/metric@v1.47.0",
+    "module": "go.opentelemetry.io/otel/metric@v1.48.0",
     "files": [
       "LICENSE"
     ],
@@ -1614,7 +1595,7 @@
     "review": []
   },
   {
-    "module": "go.opentelemetry.io/otel/sdk/metric@v1.47.0",
+    "module": "go.opentelemetry.io/otel/sdk/metric@v1.48.0",
     "files": [
       "LICENSE"
     ],
@@ -1631,7 +1612,7 @@
     "review": []
   },
   {
-    "module": "go.opentelemetry.io/otel/sdk@v1.47.0",
+    "module": "go.opentelemetry.io/otel/sdk@v1.48.0",
     "files": [
       "LICENSE"
     ],
@@ -1648,7 +1629,7 @@
     "review": []
   },
   {
-    "module": "go.opentelemetry.io/otel/trace@v1.47.0",
+    "module": "go.opentelemetry.io/otel/trace@v1.48.0",
     "files": [
       "LICENSE"
     ],
@@ -1665,7 +1646,7 @@
     "review": []
   },
   {
-    "module": "go.opentelemetry.io/otel@v1.47.0",
+    "module": "go.opentelemetry.io/otel@v1.48.0",
     "files": [
       "LICENSE"
     ],
@@ -1682,7 +1663,7 @@
     "review": []
   },
   {
-    "module": "go.opentelemetry.io/proto/otlp@v1.11.1",
+    "module": "go.opentelemetry.io/proto/slim/otlp@v1.11.1",
     "files": [
       "LICENSE"
     ],
