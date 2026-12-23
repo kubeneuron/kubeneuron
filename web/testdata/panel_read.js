@@ -903,6 +903,54 @@ async function rowConfirmationFirst() {
   }
 }
 
+// Once a full list omits the open incident, even a newer detail must
+// wait for the ID to reappear. A failed list cannot establish that.
+async function drawerAfterDisappearance() {
+  const row = {...incident("held"), state: "AWAITING_APPROVAL", approval_epoch: 7, resource_version: 46};
+  const newer = {...row, approval_epoch: 8, resource_version: 47};
+  const path = "incidents/held";
+  const detail = incident => ({incident, audit: []});
+  for (const next of [row, newer, {...newer, state: "NEEDS_HUMAN"}]) {
+    const p = await panel("incidents", {incidents: [row], [path]: detail(row), [path + "/impact-preview"]: 404});
+    await p.click("open-incident", {id: row.id});
+    assert.match(p.$("dActions").innerHTML, /data-round="7"/);
+    function cleared() {
+      assert.equal(p.text("dId"), row.id);
+      assert.equal(p.$("dState").className, "");
+      for (const id of ["dMeta", "dImpact", "dActions", "dTl"]) assert.equal(p.$(id).innerHTML, "");
+    }
+    let finish;
+    p.routes[path] = new Promise(resolve => { finish = resolve; });
+    p.routes.incidents = [];
+    await p.poll();
+    assert.equal(p.text("incidentsStatus"), "live");
+    cleared();
+    finish(detail(next));
+    await settle();
+    cleared();
+
+    p.routes[path] = detail(next);
+    p.routes.incidents = 503;
+    await p.poll();
+    assert.equal(p.text("incidentsStatus"), "Stale");
+    cleared();
+
+    p.routes.incidents = [next];
+    await p.poll();
+    assert.equal(p.text("incidentsStatus"), "live");
+    assert.equal(p.$("dState").className, "pill " + next.state);
+    assert.match(p.text("dMeta"), /worker-1/);
+    for (const id of ["incRows", "dActions"]) {
+      const actions = p.$(id).innerHTML;
+      if (next.state === "NEEDS_HUMAN") assert.doesNotMatch(actions, /data-decision=/);
+      else for (const verb of ["approve", "reject"]) {
+        assert(actions.includes('data-decision="' + verb + '" data-round="' + next.approval_epoch + '"'));
+      }
+    }
+    assert(p.calls.every(([, method]) => method === "GET"));
+  }
+}
+
 // A temporary list failure gives no new information about the drawer.
 // It must still show an independently confirmed detail, even on a phone
 // where the list and its warning are behind the drawer.
@@ -1073,6 +1121,7 @@ async function main() {
   await storeWarning("store_other", "storeOther");
   await approvalOrder();
   await rowConfirmationFirst();
+  await drawerAfterDisappearance();
   await drawerDuringListFailure();
   await conflictingVersion();
   await wrongConfirmation();
