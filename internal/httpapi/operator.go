@@ -1953,11 +1953,43 @@ type PauseReasonRecorder interface {
 	SetPausedWithReason(ctx context.Context, paused bool, actor, reason string) error
 }
 
-// ActorHeader carries the actor of a resume, path-escaped as X-Approval-Actor
-// is. A header, not the query, keeps the name out of the request line; not a
-// body, because some proxies drop or refuse a body on DELETE. A proxy set to
-// log request headers still logs it.
+// ActorHeader carries a path-escaped actor claim on writes.
 const ActorHeader = "X-KubeNeuron-Actor"
+
+// AuditActorHeader selects an exact, path-escaped actor on audit reads.
+// This actor can differ from the caller.
+const AuditActorHeader = "X-KubeNeuron-Audit-Actor"
+
+// ActorFilterHeader confirms that the controller used the header filter.
+// Older controllers silently ignore the request header.
+const ActorFilterHeader = "X-KubeNeuron-Actor-Filter"
+
+// actorParameter reports whether the value came from the header. Keep the
+// query for earlier clients and for a blank header, as on resume.
+func actorParameter(r *http.Request, header string) (actor string, fromHeader bool, err error) {
+	value, err := url.PathUnescape(r.Header.Get(header))
+	if err != nil {
+		return "", false, fmt.Errorf("%s is not path-escaped", header)
+	}
+	if actor := strings.TrimSpace(value); actor != "" {
+		return actor, true, nil
+	}
+	return strings.TrimSpace(r.URL.Query().Get("actor")), false, nil
+}
+
+// Only pause, resume and candidate upload have a legacy query actor.
+// An explicit pause body wins among claims. resolveActor still gives the
+// authenticated identity precedence over any claim.
+func (s *Server) resolveRequestActor(r *http.Request, body string) (string, error) {
+	if strings.TrimSpace(body) != "" {
+		return s.resolveActor(r, body)
+	}
+	claimed, _, err := actorParameter(r, ActorHeader)
+	if err != nil {
+		return "", err
+	}
+	return s.resolveActor(r, claimed)
+}
 
 // pauseRequest is the body of POST /api/v1/pause. The route used to take a
 // whole DecisionRequest and read only its actor.
@@ -1968,30 +2000,11 @@ type pauseRequest struct {
 
 func (s *Server) handleSetPause(paused bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		claimed := strings.TrimSpace(r.URL.Query().Get("actor"))
-		// A resume names its actor in the header; clients before it, in the
-		// query.
-		if header := r.Header.Get(ActorHeader); r.Method == http.MethodDelete && header != "" {
-			unescaped, err := url.PathUnescape(header)
-			if err != nil {
-				writeAPIError(w, ActorHeader+" is not path-escaped", http.StatusBadRequest)
-				return
-			}
-			if unescaped = strings.TrimSpace(unescaped); unescaped != "" {
-				claimed = unescaped
-			}
-		}
 		var req pauseRequest
-		if r.Method == http.MethodPost {
-			if !decodeStrict(w, r, &req) {
-				return
-			}
-			// A body without an actor used to blank the one in the query.
-			if body := strings.TrimSpace(req.Actor); body != "" {
-				claimed = body
-			}
+		if r.Method == http.MethodPost && !decodeStrict(w, r, &req) {
+			return
 		}
-		actor, err := s.resolveActor(r, claimed)
+		actor, err := s.resolveRequestActor(r, req.Actor)
 		if err != nil {
 			writeAPIError(w, err.Error(), http.StatusBadRequest)
 			return

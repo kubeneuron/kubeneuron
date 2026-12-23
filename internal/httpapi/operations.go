@@ -272,7 +272,7 @@ func (s *Server) handleCreateCandidate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	actor, err := s.resolveActor(r, r.URL.Query().Get("actor"))
+	actor, err := s.resolveRequestActor(r, "")
 	if err != nil {
 		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
@@ -1152,18 +1152,33 @@ func (s *Server) handleListOperationalAuditEvents(w http.ResponseWriter, r *http
 	if manager == nil {
 		return
 	}
-	limit, err := positiveLimit(r.URL.Query().Get("limit"))
+	query := r.URL.Query()
+	limit, err := positiveLimit(query.Get("limit"))
+	if err != nil {
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// This is a selector, independent of the caller's identity. The same
+	// URL can select different rows, including a different next cursor.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Add("Vary", AuditActorHeader)
+	actor, fromHeader, err := actorParameter(r, AuditActorHeader)
 	if err != nil {
 		writeAPIError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	filter := types.OperationalAuditFilter{
-		Kind:       types.OperationalResourceKind(strings.TrimSpace(r.URL.Query().Get("kind"))),
-		ResourceID: strings.TrimSpace(r.URL.Query().Get("resource_id")), Tenant: strings.TrimSpace(r.URL.Query().Get("tenant")), Cluster: strings.TrimSpace(r.URL.Query().Get("cluster")), Actor: strings.TrimSpace(r.URL.Query().Get("actor")),
-		RequestID: strings.TrimSpace(r.URL.Query().Get("request_id")), DecisionID: strings.TrimSpace(r.URL.Query().Get("decision_id")),
-		Action: strings.TrimSpace(r.URL.Query().Get("action")), Limit: limit,
+		Kind:       types.OperationalResourceKind(strings.TrimSpace(query.Get("kind"))),
+		ResourceID: strings.TrimSpace(query.Get("resource_id")),
+		Tenant:     strings.TrimSpace(query.Get("tenant")),
+		Cluster:    strings.TrimSpace(query.Get("cluster")),
+		Actor:      actor,
+		RequestID:  strings.TrimSpace(query.Get("request_id")),
+		DecisionID: strings.TrimSpace(query.Get("decision_id")),
+		Action:     strings.TrimSpace(query.Get("action")),
+		Limit:      limit,
 	}
-	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
+	if cursor := query.Get("cursor"); cursor != "" {
 		blob, decodeErr := base64.RawURLEncoding.DecodeString(cursor)
 		var decoded auditCursor
 		if decodeErr != nil || json.Unmarshal(blob, &decoded) != nil || decoded.ID < 0 {
@@ -1175,7 +1190,7 @@ func (s *Server) handleListOperationalAuditEvents(w http.ResponseWriter, r *http
 	for _, field := range []struct {
 		raw    string
 		target *time.Time
-	}{{r.URL.Query().Get("since"), &filter.Since}, {r.URL.Query().Get("until"), &filter.Until}} {
+	}{{query.Get("since"), &filter.Since}, {query.Get("until"), &filter.Until}} {
 		if field.raw == "" {
 			continue
 		}
@@ -1194,6 +1209,9 @@ func (s *Server) handleListOperationalAuditEvents(w http.ResponseWriter, r *http
 	response := map[string]any{"items": listOrEmpty(events)}
 	if len(events) == limit {
 		response["next_cursor"] = encodeAuditCursor(events[len(events)-1].ID)
+	}
+	if fromHeader {
+		w.Header().Set(ActorFilterHeader, "applied")
 	}
 	writeJSON(w, response)
 }

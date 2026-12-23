@@ -60,6 +60,9 @@ func TestResumeTakesTheActorFromTheHeaderOrTheQuery(t *testing.T) {
 			op := &pauseRecorder{fakeOperator: &fakeOperator{paused: true}}
 			rec := httptest.NewRecorder()
 			operatorServer(op, "secret").ServeHTTP(rec, resumeRequest(tc.path, "secret", tc.header, ""))
+			if rec.Header().Get("KubeNeuron-Error") != "v1" {
+				t.Error("unmarked resume refusal can trigger a query retry")
+			}
 			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.want) || !op.paused || len(op.actors) != 0 {
 				t.Fatalf("resume = %d %s, paused %v, actors %q; want 400 %q and still paused", rec.Code, rec.Body.String(), op.paused, op.actors, tc.want)
 			}
@@ -67,33 +70,49 @@ func TestResumeTakesTheActorFromTheHeaderOrTheQuery(t *testing.T) {
 	}
 }
 
-// A pause keeps taking its actor from the body or the query: the header is
-// read on a resume only.
-func TestPauseDoesNotReadTheActorHeader(t *testing.T) {
-	op := &pauseRecorder{fakeOperator: &fakeOperator{}}
-	req := operatorRequest(http.MethodPost, "/api/v1/pause", "secret", `{"actor":"alice"}`)
-	req.Header.Set(ActorHeader, "carol")
-	rec := httptest.NewRecorder()
-	operatorServer(op, "secret").ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent || !reflect.DeepEqual(op.actors, []string{"token:alice"}) {
-		t.Fatalf("pause = %d %s, actors %q", rec.Code, rec.Body.String(), op.actors)
-	}
-
-	// A body without an actor does not let the header name one.
-	op = &pauseRecorder{fakeOperator: &fakeOperator{}}
-	req = operatorRequest(http.MethodPost, "/api/v1/pause", "secret", `{}`)
-	req.Header.Set(ActorHeader, "carol")
-	rec = httptest.NewRecorder()
-	operatorServer(op, "secret").ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "actor is required") || op.paused || len(op.actors) != 0 {
-		t.Fatalf("pause = %d %s, paused %v, actors %q; want 400 and not paused", rec.Code, rec.Body.String(), op.paused, op.actors)
+func TestPauseActorPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, header, body, actor string
+	}{
+		{"body first", "?actor=bob", "carol", `{"actor":"alice"}`, "token:alice"},
+		{"header only", "", "Ann%20Lee%2Fops", "{}", "token:Ann Lee/ops"},
+		{"query only", "?actor=bob", "", "{}", "token:bob"},
+		{"header before query", "?actor=bob", "carol", `{"actor":" "}`, "token:carol"},
+		{"blank header keeps query", "?actor=bob", "%20", "{}", "token:bob"},
+		{"no claim", "", "%20", "{}", ""},
+		{"bad escape", "?actor=bob", "%zz", "{}", ""},
+		{"body required", "", "carol", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op := &pauseRecorder{fakeOperator: &fakeOperator{}}
+			req := operatorRequest(http.MethodPost, "/api/v1/pause"+tc.query, "secret", tc.body)
+			if tc.header != "" {
+				req.Header.Set(ActorHeader, tc.header)
+			}
+			rec := httptest.NewRecorder()
+			operatorServer(op, "secret").ServeHTTP(rec, req)
+			if tc.actor == "" {
+				if rec.Code != http.StatusBadRequest || op.paused || len(op.actors) != 0 {
+					t.Fatalf("pause = %d %s, actors %q, want 400 and no change", rec.Code, rec.Body, op.actors)
+				}
+				return
+			}
+			if rec.Code != http.StatusNoContent || !op.paused || !reflect.DeepEqual(op.actors, []string{tc.actor}) {
+				t.Fatalf("pause = %d %s, actors %q, want %q", rec.Code, rec.Body, op.actors, tc.actor)
+			}
+		})
 	}
 }
 
 // With a Kubernetes identity the API records the reviewed user, whatever the
-// header or the query of a resume claims.
-func TestResumeByAKubernetesIdentityIgnoresTheClaimedActor(t *testing.T) {
+// body, header or query claims.
+func TestPauseAndResumeByAKubernetesIdentityIgnoreTheClaimedActor(t *testing.T) {
+	pause := operatorRequest(http.MethodPost, "/api/v1/pause?actor=bob", "k8s-token", "{}")
+	pause.Header.Set(ActorHeader, "carol")
+	pauseWithBody := operatorRequest(http.MethodPost, "/api/v1/pause?actor=bob", "k8s-token", "{\"actor\":\"alice\"}")
+	pauseWithBody.Header.Set(ActorHeader, "carol")
 	for _, req := range []*http.Request{
+		pause, pauseWithBody,
 		resumeRequest("/api/v1/pause", "k8s-token", "alice", ""),
 		resumeRequest("/api/v1/pause?actor=alice", "k8s-token", "", ""),
 		resumeRequest("/api/v1/pause", "k8s-token", "", ""),
@@ -105,7 +124,7 @@ func TestResumeByAKubernetesIdentityIgnoresTheClaimedActor(t *testing.T) {
 		rec := httptest.NewRecorder()
 		s.Routes().ServeHTTP(rec, req)
 		if rec.Code != http.StatusNoContent || !reflect.DeepEqual(op.actors, []string{"system:serviceaccount:ops:sre"}) {
-			t.Fatalf("resume %s = %d %s, actors %q", req.URL, rec.Code, rec.Body.String(), op.actors)
+			t.Fatalf("%s %s = %d %s, actors %q", req.Method, req.URL, rec.Code, rec.Body.String(), op.actors)
 		}
 	}
 }
