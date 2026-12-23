@@ -259,3 +259,32 @@ func TestRecomputeOfAStoredPreviewStoresItsRequest(t *testing.T) {
 		})
 	}
 }
+
+// Releases before this one stored the key of a resolve before the change, so
+// a store can hold the key of a resolve that failed. That key answers with a
+// conflict and changes nothing; another key resolves the incident.
+func TestResolveUnderAKeyLeftByAFailedResolveIsAConflict(t *testing.T) {
+	for backend, open := range pauseQueueStores() {
+		t.Run(backend, func(t *testing.T) {
+			ctx := context.Background()
+			st := open(t)
+			c := operatorRequestController(t, st)
+			id := createOperatorIncident(t, st, nil)
+			left := newOperatorRequest("resolve", id, "alice", "key", incidentOperationDigest("resolve", id, "alice", "replaced", 0))
+			if err := st.WithTx(ctx, func(tx store.Tx) error { return left.claim(ctx, tx) }); err != nil {
+				t.Fatal(err)
+			}
+			before := storedState(t, st, id)
+			if _, _, err := c.ResolveIncidentRequest(ctx, id, "alice", "replaced", 0, "key"); !errors.Is(err, store.ErrOperationalConflict) {
+				t.Fatalf("resolve under the left key: err = %v, want ErrOperationalConflict", err)
+			}
+			if after := storedState(t, st, id); after != before {
+				t.Fatalf("the refused resolve changed the store:\nbefore %s\nafter  %s", before, after)
+			}
+			inc, replayed, err := c.ResolveIncidentRequest(ctx, id, "alice", "replaced", 0, "another key")
+			if err != nil || replayed || inc.State != types.StateResolved {
+				t.Fatalf("resolve under another key: %+v replayed=%v err=%v", inc, replayed, err)
+			}
+		})
+	}
+}

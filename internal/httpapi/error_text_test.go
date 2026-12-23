@@ -171,21 +171,26 @@ func (o *failingDecisions) ResolveSettledCloudOperation(context.Context, string,
 // Resolve, settle, acknowledge and a decision send KubeNeuron's own
 // refusal, and a fixed text in place of a store's or a dependency's error.
 func TestIncidentMutationsLeaveDependencyTextToTheLog(t *testing.T) {
-	for _, path := range []struct{ name, url, body string }{
-		{"resolve", "/api/v1/incidents/inc-1/resolve", `{"actor":"alice"}`},
-		{"settle", "/api/v1/incidents/inc-1/resolve", `{"actor":"alice","cloud_operation_settled":true}`},
-		{"acknowledge", "/api/v1/incidents/inc-1/acknowledge", `{"actor":"alice"}`},
-		{"approve", "/api/v1/incidents/inc-1/approve", `{"actor":"alice"}`},
+	for _, path := range []struct {
+		name, url, body string
+		other           int // status of an error that is no conflict
+	}{
+		{"resolve", "/api/v1/incidents/inc-1/resolve", `{"actor":"alice"}`, http.StatusBadRequest},
+		{"settle", "/api/v1/incidents/inc-1/resolve", `{"actor":"alice","cloud_operation_settled":true}`, http.StatusBadRequest},
+		{"acknowledge", "/api/v1/incidents/inc-1/acknowledge", `{"actor":"alice"}`, http.StatusBadRequest},
+		{"approve", "/api/v1/incidents/inc-1/approve", `{"actor":"alice"}`, http.StatusConflict},
 	} {
 		for name, tc := range map[string]struct {
-			err   error
-			shown string
+			err      error
+			conflict bool
+			shown    string
 		}{
-			"own":                           {owntext.Errorf("%w: incident inc-1 changed since it was read", store.ErrConflict), "changed since it was read"},
-			"foreign conflict":              {fmt.Errorf("%w: %w", store.ErrConflict, foreignError{}), "the controller log has the error"},
-			"foreign refusal":               {foreignError{}, "the controller log has the error"},
-			"plain dependency error":        {errors.New(errorPoison), "the controller log has the error"},
-			"dependency prefix on sentinel": {fmt.Errorf("%s: %w", errorPoison, store.ErrConflict), "the controller log has the error"},
+			"own":                           {owntext.Errorf("%w: incident inc-1 changed since it was read", store.ErrConflict), true, "changed since it was read"},
+			"key of another change":         {owntext.Errorf("%w: prior request", store.ErrOperationalConflict), true, "prior request"},
+			"foreign conflict":              {fmt.Errorf("%w: %w", store.ErrConflict, foreignError{}), true, "the controller log has the error"},
+			"foreign refusal":               {foreignError{}, false, "the controller log has the error"},
+			"plain dependency error":        {errors.New(errorPoison), false, "the controller log has the error"},
+			"dependency prefix on sentinel": {fmt.Errorf("%s: %w", errorPoison, store.ErrConflict), true, "the controller log has the error"},
 		} {
 			t.Run(path.name+"/"+name, func(t *testing.T) {
 				logged := captureLog(t)
@@ -194,8 +199,12 @@ func TestIncidentMutationsLeaveDependencyTextToTheLog(t *testing.T) {
 				r.Header.Set("Idempotency-Key", "k1")
 				rec := httptest.NewRecorder()
 				operatorServer(op, "secret").ServeHTTP(rec, r)
-				if rec.Code < 400 || !strings.Contains(rec.Body.String(), tc.shown) || strings.Contains(rec.Body.String(), errorPoison) {
-					t.Fatalf("= %d %q, want %q", rec.Code, rec.Body.String(), tc.shown)
+				want := path.other
+				if tc.conflict {
+					want = http.StatusConflict
+				}
+				if rec.Code != want || !strings.Contains(rec.Body.String(), tc.shown) || strings.Contains(rec.Body.String(), errorPoison) {
+					t.Fatalf("= %d %q, want %d %q", rec.Code, rec.Body.String(), want, tc.shown)
 				}
 				if hasMarker := strings.Contains(tc.err.Error(), errorPoison); hasMarker != strings.Contains(logged.String(), errorPoison) {
 					t.Fatalf("log %q; want the dependency's text there: %v", logged.String(), hasMarker)
