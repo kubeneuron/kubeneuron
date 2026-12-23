@@ -66,6 +66,7 @@ func newRootCommand() *cobra.Command {
 	// help command, which takes a variable-length command path.
 	root.InitDefaultCompletionCmd()
 	requireDeclaredArgs(root)
+	wrapRootHelp(root)
 	return root
 }
 
