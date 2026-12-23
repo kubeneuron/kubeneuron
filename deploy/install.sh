@@ -453,14 +453,25 @@ checkpoint_keys=(kubeneuron.io/checkpoint-requested-at kubeneuron.io/checkpoint-
 checkpoint_pods='{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-incident)]}{.metadata.namespace} {.metadata.name}{"\n"}{end}{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-advisory-incident)]}{.metadata.namespace} {.metadata.name}{"\n"}{end}'
 checkpoint_of_others="A request or notice can belong to another KubeNeuron installation, and that one can still need it. Remove it only if no remaining installation has its incident: kubeneuronctl incidents show <incident>."
 
+# another_installation succeeds while another KubeNeuron installation is there,
+# also one that came after the uninstall began, and when it cannot read them.
+# Call it after the read of the object that is to be changed: what an
+# installation wrote there before is then not taken for a leftover.
+another_installation() {
+	[[ -n $remaining_installations ]] ||
+		remaining_installations=$(kubectl get kubeneuron -o name) ||
+		remaining_installations="unknown"
+	[[ -n $remaining_installations ]]
+}
+
 # remove_checkpoint_stamps removes the checkpoint request and the advisory
 # notice, also one that is withdrawn, from each Pod that carries one: no
 # controller is left to do it. While another installation remains ($1 is not
-# empty), it removes only those that carry the mark of the installation with the
-# UID $2, <UID>/<incident>, as the others can be that one's. It prints each Pod
-# where one is left, with the command that removes it; that stops no uninstall.
-# The API server refuses the write when the Pod is another one or a key
-# changed since it was read.
+# empty, or one is there once a Pod is read), it removes only those that carry
+# the mark of the installation with the UID $2, <UID>/<incident>, as the others
+# can be that one's. It prints each Pod where one is left, with the command
+# that removes it; that stops no uninstall. The API server refuses the write
+# when the Pod is another one or a key changed since it was read.
 remove_checkpoint_stamps() {
 	local others=$1 uid=$2 pods namespace pod snapshot stamp incident rest patch attempt removed=0 left="" failed="" command
 	if ! pods=$(kubectl get pods -A -o jsonpath="$checkpoint_pods"); then
@@ -476,6 +487,7 @@ remove_checkpoint_stamps() {
 		command="  kubectl annotate pod -n $namespace $pod ${checkpoint_keys[*]/%/-}"$'\n'
 		for attempt in 1 2; do
 			snapshot=$(kubectl -n "$namespace" get pod "$pod" --ignore-not-found -o json) || break
+			if [[ -z $others ]] && another_installation; then others=yes; fi
 			# Three lines: the incident, or the two if they differ, each if it
 			# is plain; the same of what is not to be removed; and the patch
 			# that removes the rest. The second and the third can be empty.

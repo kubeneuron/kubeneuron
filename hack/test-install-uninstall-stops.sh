@@ -32,6 +32,9 @@ mkdir "$tmp/bin"
 #   REMAINING         the other installations, a line each, as name,
 #                     installation namespace and spec.controller.allowGPUNodes,
 #                     tab-separated; LIST_RC fails the list
+#   JOINS_AT          the read of the installations, by its number, from which
+#                     on there is one more, or pod, for the first one after
+#                     a Pod was read; with JOINS_UNREAD that read fails
 #   AFFINITY          the operator Deployment's affinity, empty for none;
 #                     OPERATOR_READ_RC fails its read
 #   FAIL_DELETE       a DELETE of an API path with this text fails
@@ -47,7 +50,8 @@ mkdir "$tmp/bin"
 #                     ID/ID for both and /- for the withdrawal key alone; ID@MARK
 #                     adds a mark, with ~ for its /, and % in an ID is a line
 #                     break. STATE: forbidden
-#                     refuses every patch, moved the first one, gone has no
+#                     refuses every patch, moved the first one, taken too, after
+#                     which another installation has its request there, gone has no
 #                     Pod any more, cleared no request any more, unreadable
 #                     fails the read. fail: the list fails
 # Every write is appended to $STATE/mutations.
@@ -62,7 +66,14 @@ case " $* " in
 *" get kubeneuron kubeneuron -o jsonpath={.metadata.deletionTimestamp} "*)
 	[[ $ROOT != deleting ]] || echo 2026-01-01T00:00:00Z ;;
 *" get kubeneuron kubeneuron -o json "*) echo '{"metadata":{"uid":"uid-1"},"spec":{"agent":{"image":"example/agent:test"}}}' ;;
-*" get kubeneuron -o name "*) [[ -z ${REMAINING:-} ]] || cut -f1 <<<"$REMAINING" | sed 's|^|kubeneuron.kubeneuron.io/|' ;;
+*" get kubeneuron -o name "*)
+	echo read >>"$s/installation-reads"
+	if [[ ${JOINS_AT:-} == pod && -e $s/pod-read ]] ||
+		[[ ${JOINS_AT:-} == [0-9]* && $(grep -c . "$s/installation-reads") -ge ${JOINS_AT:-} ]]; then
+		[[ -z ${JOINS_UNREAD:-} ]] || { echo "Error from server (Forbidden): kubeneurons is forbidden" >&2; exit 1; }
+		echo kubeneuron.kubeneuron.io/second
+	fi
+	[[ -z ${REMAINING:-} ]] || cut -f1 <<<"$REMAINING" | sed 's|^|kubeneuron.kubeneuron.io/|' ;;
 *" get kubeneurons -o jsonpath={range .items[*]}{.metadata.name}{\"\\t\"}{.spec.namespace}{\"\\t\"}{.spec.controller.allowGPUNodes}"*)
 	[[ ${LIST_RC:-0} == 0 ]] || exit "$LIST_RC"
 	printf '%s\n' "${REMAINING:-}" ;;
@@ -107,7 +118,9 @@ case " $* " in
 		[[ $pod != "$2/$5" ]] || break
 	done
 	[[ $pod == "$2/$5" ]] || { echo "unexpected: kubectl $*" >&2; exit 9; }
+	[[ $state != taken || ! -e $s/patched-$5 ]] || incident=inc-8@uid-2~inc-8
 	if [[ $3 == get ]]; then
+		touch "$s/pod-read"
 		case $state in
 		gone) exit 0 ;;
 		unreadable) echo "Error from server (InternalError): read failed" >&2; exit 1 ;;
@@ -120,7 +133,7 @@ case " $* " in
 				+ (if .[1] == ["-"] then {"kubeneuron.io/checkpoint-advisory-withdrawn-at":"a time"} elif .[1] then {"kubeneuron.io/checkpoint-advisory-incident":.[1][0], "kubeneuron.io/checkpoint-advisory-withdrawn-at":"a time"}
 					+ (if .[1][1] then {"kubeneuron.io/checkpoint-advisory-installation":(.[1][1] | sub("~"; "/"))} else {} end) else {} end))}}' ;;
 		esac
-	elif [[ $state == forbidden || ( $state == moved && ! -e $s/patched-$5 ) ]]; then
+	elif [[ $state == forbidden || ( ( $state == moved || $state == taken ) && ! -e $s/patched-$5 ) ]]; then
 		printf ' of a later read' >"$s/patched-$5"
 		echo "The request is invalid: the server rejected our request due to an error in our request" >&2
 		exit 1
@@ -570,6 +583,26 @@ expect_lines marks "==> Removed the checkpoint request or notice from 3 Pods.
   Pod ml/denied, incident inc-1:
   kubectl annotate pod -n ml denied $keys"
 if grep -F 'Pod ml/own' "$tmp/marks.out" >&2; then fail "marks: named a Pod with nothing left on it"; fi
+# An installation that comes while the uninstall runs is seen before each
+# write: after the Pod was read, and again after a write that was refused. From
+# then on, and when the installations cannot be read, only what carries the mark
+# of the uninstalled one is removed.
+for unread in "" 1; do
+	JOINS_AT=2 JOINS_UNREAD=$unread REQUESTS='ml/new:inc-8@uid-2~inc-8 ml/own:inc-1@uid-1~inc-1' requests "joined-before$unread"
+	expect_mutations "joined-before$unread" "${root_writes[@]}" "$marked"
+	expect_lines "joined-before$unread" "==> Removed the checkpoint request or notice from 1 Pod.
+==> These Pods carry a checkpoint request or notice, and this uninstall left it on them. $of_others The command under a Pod removes both from it:
+  Pod ml/new, incident inc-8:
+  kubectl annotate pod -n ml new $keys"
+	JOINS_AT=pod JOINS_UNREAD=$unread REQUESTS='ml/new:inc-8@uid-2~inc-8' requests "joined-with-pod$unread"
+	expect_mutations "joined-with-pod$unread" "${root_writes[@]}"
+	JOINS_AT=3 JOINS_UNREAD=$unread REQUESTS='ml/bare:inc-1:taken ml/own:inc-1@uid-1~inc-1' requests "joined-between$unread"
+	expect_mutations "joined-between$unread" "${root_writes[@]}" "$marked"
+	expect_lines "joined-between$unread" "==> Removed the checkpoint request or notice from 1 Pod.
+==> These Pods carry a checkpoint request or notice, and this uninstall left it on them. $of_others The command under a Pod removes both from it:
+  Pod ml/bare, incident inc-8:
+  kubectl annotate pod -n ml bare $keys"
+done
 # With no other installation left, whatever mark there is goes too.
 REQUESTS='ml/own:inc-1@uid-1~inc-1' requests marks-last
 expect_mutations marks-last "${root_writes[@]}" "$marked"
