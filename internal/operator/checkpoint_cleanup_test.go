@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -1102,6 +1103,18 @@ func TestCheckpointCleanupMessageListsThePods(t *testing.T) {
 	if !strings.Contains(message, "-o jsonpath='"+checkpointStampTemplate+"'") {
 		t.Fatalf("message = %q", message)
 	}
+	// The uninstall prints the same command, so both say the same before it.
+	installer, err := os.ReadFile("../../deploy/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := regexp.MustCompile(`(?m)^checkpoint_before_removal="([^"]+)"$`).FindSubmatch(installer)
+	if check == nil {
+		t.Fatal("the installer has no checkpoint_before_removal")
+	}
+	if !strings.Contains(message, checkpoint.AdvisoryAnnotations[len(checkpoint.AdvisoryAnnotations)-1]+"-. "+string(check[1])+" ") {
+		t.Errorf("message does not say %q after the command: %q", check[1], message)
+	}
 	pod := func(name string, annotations map[string]any) any {
 		metadata := map[string]any{"namespace": "ml", "name": name}
 		if annotations != nil {
@@ -1114,7 +1127,9 @@ func TestCheckpointCleanupMessageListsThePods(t *testing.T) {
 		pod("other", map[string]any{"example.com/owner": "a"}),
 		pod("train", map[string]any{checkpoint.AnnotationIncident: "inc-1", "example.com/owner": "a"}),
 		pod("eval", map[string]any{checkpoint.AnnotationIncident: "inc-2", checkpoint.AnnotationAdvisoryIncident: "inc-3"}),
-		pod("told", map[string]any{checkpoint.AnnotationAdvisoryIncident: "inc-4", checkpoint.AnnotationAdvisoryWithdrawnAt: "2026-09-29T10:00:00Z"}),
+		pod("told", map[string]any{checkpoint.AnnotationAdvisoryIncident: "inc-4", checkpoint.AnnotationAdvisoryAt: "2026-09-29T09:00:00Z", checkpoint.AnnotationAdvisoryWithdrawnAt: "2026-09-29T10:00:00Z"}),
+		pod("again", map[string]any{checkpoint.AnnotationAdvisoryIncident: "inc-5", checkpoint.AnnotationAdvisoryAt: "2026-09-29T11:00:00Z", checkpoint.AnnotationAdvisoryWithdrawnAt: "2026-09-29T10:00:00Z"}),
+		pod("stands", map[string]any{checkpoint.AnnotationAdvisoryIncident: "inc-6", checkpoint.AnnotationAdvisoryAt: "2026-09-29T11:00:00Z"}),
 	}}
 	// kubectl allows missing keys by default.
 	parser := jsonpath.New("pods").AllowMissingKeys(true)
@@ -1125,7 +1140,8 @@ func TestCheckpointCleanupMessageListsThePods(t *testing.T) {
 	if err := parser.Execute(&out, list); err != nil {
 		t.Fatal(err)
 	}
-	if want := "ml train request inc-1\nml eval request inc-2\nml eval notice inc-3 \nml told notice inc-4 2026-09-29T10:00:00Z\n"; out.String() != want {
+	if want := "ml train request inc-1\nml eval request inc-2\nml eval notice inc-3  \nml told notice inc-4 2026-09-29T09:00:00Z 2026-09-29T10:00:00Z\n" +
+		"ml again notice inc-5 2026-09-29T11:00:00Z 2026-09-29T10:00:00Z\nml stands notice inc-6 2026-09-29T11:00:00Z \n"; out.String() != want {
 		t.Fatalf("listed %q, want %q", out.String(), want)
 	}
 }

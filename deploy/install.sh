@@ -456,7 +456,9 @@ checkpoint_keys=(kubeneuron.io/checkpoint-requested-at kubeneuron.io/checkpoint-
 # Prints the namespace and the name of each Pod that carries one, and twice if
 # it carries both.
 checkpoint_pods='{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-incident)]}{.metadata.namespace} {.metadata.name}{"\n"}{end}{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-advisory-incident)]}{.metadata.namespace} {.metadata.name}{"\n"}{end}'
-checkpoint_of_others="A request or notice can belong to another KubeNeuron installation, and that one can still need it. Remove it only if no remaining installation has its incident: kubeneuronctl incidents show <incident>."
+# Goes with every command that removes both from a Pod, whether or not another
+# installation was found: the reader runs it later.
+checkpoint_before_removal="A Pod can carry a request and a notice of two incidents, and one of them can belong to another KubeNeuron installation that still needs it. Before you run the command, read the Pod's annotations kubeneuron.io/checkpoint-incident and kubeneuron.io/checkpoint-advisory-incident as they are then, and check every incident they name with every KubeNeuron installation in the cluster: kubeneuronctl incidents show <incident>. Run it only if none of them has any of these incidents. If you cannot identify a record or cannot make every check, leave both."
 
 # another_installation succeeds while another KubeNeuron installation is there,
 # also one that came after the uninstall began, and when it cannot read them.
@@ -474,16 +476,18 @@ another_installation() {
 # controller is left to do it. While another installation remains ($1 is not
 # empty, or one is there once a Pod is read), it removes only those that carry
 # the mark of the installation with the UID $2, <UID>/<incident>, as the others
-# can be that one's. It prints each Pod where one is left, with the command
-# that removes it; that stops no uninstall. The API server refuses the write
-# when the Pod is another one or a key changed since it was read.
+# can be that one's. No release that writes the mark makes an incident ID that
+# is not plain, so such a mark is somebody else's text and does not count. It
+# prints each Pod where one is left, with the command that removes it; that
+# stops no uninstall. The API server refuses the write when the Pod is another
+# one or a key changed since it was read.
 remove_checkpoint_stamps() {
 	local others=$1 uid=$2 pods namespace pod snapshot stamp incident rest patch attempt removed=0 left="" failed="" command
 	if ! pods=$(kubectl get pods -A -o jsonpath="$checkpoint_pods"); then
 		say "Could not list the Pods in all namespaces, so a checkpoint request or notice can be left on some of them. The first command lists these Pods, the second removes both from one:"
 		printf '  %s\n' "kubectl get pods -A -o jsonpath='$checkpoint_pods'" \
 			"kubectl annotate pod -n <namespace> <pod> ${checkpoint_keys[*]/%/-}"
-		[[ -z $others ]] || say "$checkpoint_of_others"
+		say "$checkpoint_before_removal"
 		return 0
 	fi
 	while read -r namespace pod; do
@@ -502,8 +506,9 @@ remove_checkpoint_stamps() {
 					{notice: .[1], incident: $a[.[0] + "-incident"], mark: $a[.[0] + "-installation"]} |
 					select(.incident != null)] as $stamps |
 				select($stamps | length > 0) |
-				def ours: $others == "" or ($uid != "" and .mark == $uid + "/" + .incident);
-				def incidents: map(.incident | if test("\\A[a-zA-Z0-9._-]+\\z") then . else "unknown" end) | unique | join(" and ");
+				def plain: .incident | test("\\A[a-zA-Z0-9._-]{1,326}\\z");
+				def ours: $others == "" or ($uid != "" and plain and .mark == $uid + "/" + .incident);
+				def incidents: map(if plain then .incident else "unknown" end) | unique | join(" and ");
 				[$stamps[] | select(ours) | .notice] as $parts |
 				[$ARGS.positional[] | select(. as $key | $a | has($key)) |
 					select($others == "" or (startswith("kubeneuron.io/checkpoint-advisory") as $notice | any($parts[]; . == $notice)))] as $keys |
@@ -530,11 +535,11 @@ remove_checkpoint_stamps() {
 	*) say "Removed the checkpoint request or notice from $removed Pods." ;;
 	esac
 	if [[ -n $left ]]; then
-		say "These Pods carry a checkpoint request or notice, and this uninstall left it on them. $checkpoint_of_others The command under a Pod removes both from it:"
+		say "These Pods carry a checkpoint request or notice, and this uninstall left it on them. $checkpoint_before_removal The command under a Pod removes both from it:"
 		printf '%s' "$left"
 	fi
 	if [[ -n $failed ]]; then
-		say "Could not remove the checkpoint request or notice from these Pods. The controller of the uninstalled installation is gone and cannot do it.${others:+ $checkpoint_of_others} The command under a Pod removes both from it:"
+		say "Could not remove the checkpoint request or notice from these Pods. The controller of the uninstalled installation is gone and cannot do it. $checkpoint_before_removal The command under a Pod removes both from it:"
 		printf '%s' "$failed"
 	fi
 }

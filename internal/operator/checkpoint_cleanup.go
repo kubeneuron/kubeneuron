@@ -266,12 +266,13 @@ func checkpointCleanupRunningMessage(start time.Time) string {
 }
 
 // checkpointStampTemplate prints the Pods that carry a request or a notice,
-// the incident each names and, for a notice, when it was withdrawn.
+// the incident each names and, for a notice, its time and that of a withdrawal,
+// which can be of an earlier round.
 const checkpointStampTemplate = `{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-incident)]}` +
 	`{.metadata.namespace} {.metadata.name} request {.metadata.annotations.kubeneuron\.io/checkpoint-incident}{"\n"}{end}` +
 	`{range .items[?(@.metadata.annotations.kubeneuron\.io/checkpoint-advisory-incident)]}` +
 	`{.metadata.namespace} {.metadata.name} notice {.metadata.annotations.kubeneuron\.io/checkpoint-advisory-incident}` +
-	` {.metadata.annotations.kubeneuron\.io/checkpoint-advisory-withdrawn-at}{"\n"}{end}`
+	` {.metadata.annotations.kubeneuron\.io/checkpoint-advisory-at} {.metadata.annotations.kubeneuron\.io/checkpoint-advisory-withdrawn-at}{"\n"}{end}`
 
 func checkpointCleanupOverdue(start time.Time) string {
 	return fmt.Sprintf("Checkpoint coordination is off, and the controller no longer has the right to patch Pods. "+
@@ -281,9 +282,9 @@ func checkpointCleanupOverdue(start time.Time) string {
 
 func checkpointCleanupNotReportedMessage(start time.Time) string {
 	return checkpointCleanupOverdue(start) + fmt.Sprintf("This lists them, with the incident that each names: kubectl get pods -A -o jsonpath='%s'. "+
-		"A notice with a time after its incident is withdrawn already. "+
+		"A notice line ends with the time of the notice and, when the Pod has one, the time of a withdrawal; the notice is withdrawn when the withdrawal is not before the time of the notice. "+
 		"This removes the request and the notice from a Pod: kubectl annotate pod -n <namespace> <pod> %s-. "+
-		"What a Pod in the list carries can be of another installation. "+
+		"A Pod can carry a request and a notice of two incidents, and one of them can belong to another KubeNeuron installation that still needs it. Before you run the command, read the Pod's annotations kubeneuron.io/checkpoint-incident and kubeneuron.io/checkpoint-advisory-incident as they are then, and check every incident they name with every KubeNeuron installation in the cluster: kubeneuronctl incidents show <incident>. Run it only if none of them has any of these incidents. If you cannot identify a record or cannot make every check, leave both. "+
 		"This condition goes once the controller reports that nothing of this installation is left to do.",
 		checkpointStampTemplate, strings.Join(slices.Concat(checkpoint.RequestAnnotations, checkpoint.AdvisoryAnnotations), "- "))
 }
