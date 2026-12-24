@@ -984,6 +984,29 @@ const cases = {
       assert.equal(line(), "", view);
     }
   },
+  // The copy in the view goes with the next press, here one in the drawer.
+  async "a result in another view until the next press"(html) {
+    const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404});
+    let finish, refuse;
+    p.routes["incidents/inc-1/reject"] = new Promise(resolve => { finish = resolve; });
+    p.routes["incidents/inc-2/reject"] = new Promise(resolve => { refuse = resolve; });
+    const reject = (box, id) => p.click(p.$(box).querySelectorAll("button").find(b => b.dataset.decision === "reject" && b.dataset.id === id));
+    await reject("incRows", "inc-1");
+    p.context.location.hash = "#/overview";
+    await settle(); await settle();
+    finish({});
+    await settle(); await settle();
+    assert.equal(told(p, "view"), "reject recorded for inc-1");
+    p.context.openDrawer("inc-2");
+    await settle(); await settle();
+    assert.equal(told(p, "view"), "reject recorded for inc-1", "a drawer that opens is no press");
+    await reject("dActions", "inc-2");
+    assert.equal(told(p, "view"), "", "the press");
+    refuse({});
+    await settle(); await settle();
+    assert.equal(told(p, "view"), "");
+    assert.equal(told(p, "dActions"), "reject recorded for inc-2");
+  },
   // Results that do not fit their box can be reached with the Tab key, and
   // only those. A new result is shown from its start.
   async "long results can be scrolled"(html) {

@@ -215,15 +215,17 @@ tr.selected td{background:#5b8cff14}
 .dhead h2{font-size:.78rem;font-weight:400;color:var(--dim);word-break:break-all}
 .dbody:focus-visible{outline-offset:-2px}
 .dbody{overflow-y:auto;overflow-wrap:anywhere;padding:1rem 1.2rem 2rem;flex:1;min-height:25%}
-/* The last results of decisions, in the views and in the drawer. A long page
-   scrolls below them, and a control that gets the focus stops short of them.
+/* The last results of decisions, in the views and in the drawer. The incident
+   list scrolls below them, and a control that gets the focus stops short of
+   them. In the other views they scroll with the page.
    Results that need more than a third of the window scroll in their box. */
 .decisionResults{flex:none;position:sticky;top:0;z-index:5;background:var(--bg);max-height:min(33vh,13rem);overflow-y:auto}
 .decisionResults:focus-visible{outline-offset:-2px}
-html:has(main .decisionResult:not(:empty)){scroll-padding-top:min(14rem,36vh)}
+html:has(#incDecisionResult .decisionResult:not(:empty)){scroll-padding-top:min(14rem,36vh)}
 .decisionResult{font-size:.83rem;overflow-wrap:anywhere;white-space:pre-line}
 .decisionResult:not(:empty){margin:0 0 .4rem;padding:.3rem .7rem;border-left:3px solid var(--accent)}
 #dDecisionResult{margin:0 1.2rem;background:none}
+#viewDecisionResult{position:static}
 #dNewestResult:not(:empty){margin-top:.7rem}
 .decisionResult.bad{border-left-color:var(--bad)}
 .decisionResult.good{border-left-color:var(--ok)}
@@ -950,10 +952,15 @@ function route(initial){
 window.addEventListener("hashchange", () => {
   // The Incidents view keeps the results of decisions, the others do not.
   attention = {};
-  decisionResults.delete("view");
-  $("viewNewestResult").textContent = $("viewEarlierResult").textContent = "";
+  clearViewResults();
   route();
 });
+// clearViewResults takes away the copy of the results that a view other than
+// Incidents shows. The list keeps its own.
+function clearViewResults(){
+  decisionResults.delete("view");
+  $("viewNewestResult").textContent = $("viewEarlierResult").textContent = "";
+}
 // focusWhenShown is the control to focus in the view that comes next, for a
 // button that leads from the drawer to a form.
 let focusWhenShown = "";
@@ -1012,7 +1019,7 @@ let attention = {};
 /* showDecision says how a press ended, in the lines of the list or the
    drawer: where the button was pressed, and in the open drawer or else the
    list, with a copy in any other view that is open. A result stays until a
-   press made after it has one. The answer to an earlier press goes below that
+   press made after it has one, the copy only until the next press. The answer to an earlier press goes below that
    of a later one. waits marks the notice that an earlier press for the round,
    key, has no result yet: that result replaces it wherever it is shown. */
 function showDecision(text, cls, place, press, key, waits){
@@ -1053,6 +1060,7 @@ async function decide(id, verb, round, pressed){
   if(!(round > 0)) return;
   const turn = drawerTurn, asked = latestIncidents.get(id), key = id + "#" + round;
   const place = pressed.closest("#incRows,#dActions"), press = ++decisionPresses;
+  clearViewResults();
   if(attention.id !== id) attention = {id};
   const pressedAt = attention;
   const result = (text, cls, waits) => showDecision(text, cls, place, press, key, waits);

@@ -61,6 +61,25 @@ func TestPanelStackedTablesNameTheirColumns(t *testing.T) {
 	}
 }
 
+// In the incident list and the drawer the results of decisions stay in sight.
+// In the other views they scroll with the page. Nothing here lays it out.
+func TestPanelDecisionResultsScrollWithTheOtherViews(t *testing.T) {
+	raw, err := dist.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	style := page[strings.Index(page, "<style>"):strings.Index(page, "</style>")]
+	all := strings.Index(style, "\n.decisionResults{flex:none;position:sticky;top:0;")
+	view := strings.Index(style, "\n#viewDecisionResult{position:static}\n")
+	if all < 0 || view < all {
+		t.Error("the results do not stay in sight in the list, or do in the other views")
+	}
+	if !strings.Contains(style, "\nhtml:has(#incDecisionResult .decisionResult:not(:empty)){scroll-padding-top:") {
+		t.Error("a control that gets the focus can stop below the results of the list")
+	}
+}
+
 // The Operations fields are wide enough for their hints, which hold the only
 // examples. The widths were measured in a browser for these words and nothing
 // here lays the page out, so a new hint or width has to be measured again.
