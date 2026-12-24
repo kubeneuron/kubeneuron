@@ -35,6 +35,47 @@ func TestPanelFocus(t *testing.T) {
 	}
 }
 
+// The browser scrolls to what gets the focus. The page lets it do so only for
+// what a person just did: a Health button, Tab in the drawer, and closing the
+// drawer. Every other call can follow an answer or a refresh.
+func TestPanelMovesTheFocusWithoutAScroll(t *testing.T) {
+	raw, err := dist.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := map[string]int{
+		`if(focusWhenShown){ $(focusWhenShown).focus(); focusWhenShown = ""; }`:                          1,
+		`if(missing){ toast(missing, "bad"); $(node ? "healthReason" : "healthNode").focus(); return; }`: 1,
+		`(e.shiftKey ? stops[stops.length - 1] : stops[0]).focus();`:                                     1,
+		`if(id) (incidentLink(viewBox(), id) || viewHeading()).focus();`:                                 1,
+	}
+	call := regexp.MustCompile(`\bfocus\b["'\]]*\s*(?:\?\.\s*)?\(|\.focus\b`)
+	without := 0
+	for i, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		calls := len(call.FindAllString(line, -1))
+		if calls == 0 {
+			continue
+		}
+		if asked[line] > 0 {
+			asked[line]--
+			continue
+		}
+		if calls != strings.Count(line, ".focus({preventScroll: true})") {
+			t.Errorf("line %d can scroll the page to what gets the focus: %s", i+1, line)
+		}
+		without += calls
+	}
+	for line, left := range asked {
+		if left > 0 {
+			t.Errorf("the page has no line %s", line)
+		}
+	}
+	if without == 0 {
+		t.Error("found no call that moves the focus without a scroll")
+	}
+}
+
 // On a narrow screen the rows of a table with controls are blocks, and the
 // style names each cell. The names are those of the column heads.
 func TestPanelStackedTablesNameTheirColumns(t *testing.T) {

@@ -856,6 +856,9 @@ const cases = {
     await older({});
     assert.deepEqual(p.lines(), ["reject recorded for inc-2", ""]);
     assert.equal(toldLate(p, "incRows"), "Earlier press: reject recorded for inc-1");
+    // It can hold results of either kind: the block takes the color of none.
+    assert.equal(p.$("incEarlierResult").className, "decisionResult");
+    assert.equal(p.$("incNewestResult").className, "decisionResult good");
     await p.decide("incRows", "reject", long);
     assert.deepEqual(p.lines(), [recorded, ""]);
     assert.equal(toldLate(p, "incRows"), "");
