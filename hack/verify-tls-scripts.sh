@@ -227,7 +227,9 @@ emergency_annotations=$($JQ_BIN -n --arg name "$root_name" '
 # many succeed first), journal_variant (a second
 # agent DaemonSet; its content is the server CA Secret it mounts, empty for the
 # current one) with variant_lists_remaining (lists until it is gone), no_agents
-# (no node runs an agent) or no_agent_daemonsets, and rollout_open (the workload
+# (no node runs an agent) with agents_unobserved (lists until the status of the
+# agent DaemonSet is current) or agent_pods_left (lists until its last Pod is
+# gone), no_agent_daemonsets, and rollout_open (the workload
 # whose rollout does not finish) with rollout_open_remaining (for how many
 # calls of rollout status) and rollout_stuck (its progress deadline is over).
 # Every patch attempt is appended to patch.log; every applied one to
@@ -356,24 +358,32 @@ case "${args[*]}" in
 	elif [[ $output == json ]]; then
 		desired=1
 		[[ ! -e $state/no_agents ]] || desired=0
-		jq --argjson variant "$variant" --argjson desired "$desired" \
+		observed=1
+		if (($(counter agents_unobserved) > 0)); then
+			decrement agents_unobserved
+			observed=0
+		fi
+		jq --argjson variant "$variant" --argjson desired "$desired" --argjson observed "$observed" \
 			--arg variant_ca "$(cat "$state/journal_variant" 2>/dev/null || true)" '
 		  .spec.tls as $tls |
 		  def mounts($ca): {template:{spec:{volumes:[
 		    {name:"client-tls", secret:{secretName:$tls.clientSecretRef.name}},
 		    {name:"server-ca", secret:{secretName:$ca}}]}}};
-		  {items:([{metadata:{name:"integration-smoke-agent", uid:"ds-uid"},
-		      spec:mounts($tls.serverCASecretRef.name), status:{desiredNumberScheduled:$desired}}] +
-		    (if $variant then [{metadata:{name:"integration-smoke-agent-journal", uid:"ds-journal-uid"},
+		  {items:([{metadata:{name:"integration-smoke-agent", uid:"ds-uid", generation:1},
+		      spec:mounts($tls.serverCASecretRef.name),
+		      status:{desiredNumberScheduled:$desired, observedGeneration:$observed}}] +
+		    (if $variant then [{metadata:{name:"integration-smoke-agent-journal", uid:"ds-journal-uid", generation:1},
 		      spec:mounts(if $variant_ca == "" then $tls.serverCASecretRef.name else $variant_ca end),
-		      status:{desiredNumberScheduled:0}}] else [] end))}' "$root"
+		      status:{desiredNumberScheduled:0, observedGeneration:1}}] else [] end))}' "$root"
 	else
 		printf 'integration-smoke-agent\n'
 		[[ $variant == false ]] || printf 'integration-smoke-agent-journal\n'
 	fi
 	;;
 "get pods -l app.kubernetes.io/instance=integration-smoke,kubeneuron.io/agent=true")
-	if [[ -e $state/no_agents || -e $state/no_agent_daemonsets ]]; then
+	if (($(counter agent_pods_left) > 0)); then
+		decrement agent_pods_left
+	elif [[ -e $state/no_agents || -e $state/no_agent_daemonsets ]]; then
 		echo '{"items":[]}'
 		exit 0
 	fi
@@ -891,6 +901,7 @@ run_rotate server activate-leaf server-routine-v2
 expect_rc agents-unread 1
 expect_out agents-unread stderr 'could not read a current acknowledgment sequence from every managed agent'
 expect_no_out agents-unread stdout 'every managed agent completed'
+expect_no_out agents-unread stdout 'no agent Pods are expected'
 
 note "rotate: reads of the agent Pods that fail after the first acknowledgments stop the phase"
 stage_activate agent-pods-unread
@@ -907,12 +918,35 @@ run_rotate server activate-leaf server-routine-v2
 expect_rc agents-read-recovers 0
 expect_out agents-read-recovers stdout 'every managed agent completed a durable registration heartbeat'
 
-note "rotate: an installation without agents completes activate-leaf"
+note "rotate: activate-leaf says that an installation without agents has no heartbeat to check"
 stage_activate no-agents
 : >"$state/no_agents"
-rotate_args=(--timeout-seconds 5)
 run_rotate server activate-leaf server-routine-v2
 expect_rc no-agents 0
+expect_out no-agents stdout "no agent Pods are expected in namespace $namespace, so no registration heartbeat was checked"
+expect_out no-agents stdout 'the single Recreate controller caused a real ingress outage; an operator-chosen soak interval still precedes trust retirement'
+expect_no_out no-agents stdout 'every managed agent completed'
+expect_no_out no-agents stdout 'acknowledgments were verified'
+[[ $(grep -cF "$agent_pods_read" "$state/calls.log") -eq 1 ]] ||
+	bad "no-agents: the phase waited for agents that are not expected"
+
+note "rotate: an outdated count of agents is not an installation without agents"
+stage_activate agents-unobserved
+: >"$state/no_agents"
+printf '1\n' >"$state/agents_unobserved"
+run_rotate server activate-leaf server-routine-v2
+expect_rc agents-unobserved 0
+[[ $(grep -cF "$agent_pods_read" "$state/calls.log") -eq 2 ]] ||
+	bad "agents-unobserved: the agent DaemonSet was not read again"
+
+note "rotate: an agent Pod that is still there is not an installation without agents"
+stage_activate agent-pod-left
+: >"$state/no_agents"
+printf '1\n' >"$state/agent_pods_left"
+run_rotate server activate-leaf server-routine-v2
+expect_rc agent-pod-left 0
+[[ $(grep -cF "$agent_pods_read" "$state/calls.log") -eq 2 ]] ||
+	bad "agent-pod-left: the agent Pods were not read again"
 
 note "rotate: an installation whose agent DaemonSet is missing does not complete activate-leaf"
 stage_activate no-agent-daemonsets
@@ -920,6 +954,7 @@ stage_activate no-agent-daemonsets
 rotate_args=(--timeout-seconds 5)
 run_rotate server activate-leaf server-routine-v2
 expect_rc no-agent-daemonsets 1
+expect_no_out no-agent-daemonsets stdout 'no agent Pods are expected'
 expect_out no-agent-daemonsets stderr 'could not read a current acknowledgment sequence from every managed agent'
 
 note "rotate: moving a CA reference from another key to ca.crt removes the old key"

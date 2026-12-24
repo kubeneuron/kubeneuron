@@ -775,6 +775,9 @@ read_or_stop() {
 	done
 }
 
+# wait_fresh_agent_acknowledgments sets agents_expected to 0 when no node runs
+# an agent, so that there is no heartbeat to wait for.
+agents_expected=1
 wait_fresh_agent_acknowledgments() {
 	local controller_json controller_started_at
 	controller_json=$(kubectl_run -n "$namespace" get pods \
@@ -792,14 +795,13 @@ wait_fresh_agent_acknowledgments() {
 
 	local deadline=$((SECONDS + TIMEOUT_SECONDS))
 	local daemonset_json daemonset_uid agent_owners='{}' desired=0 pods_json pod_name pod_uid response sequence all_fresh
-	local baseline_taken=0 no_agents=0
+	local baseline_taken=0
 	local -A baseline_uids=()
 	local -A baseline_sequences=()
 	# Take the baseline only after the replacement controller is Ready. A later
 	# increment must therefore have been acknowledged by that controller; this
 	# avoids comparing clocks on different Kubernetes nodes.
 	while ((SECONDS < deadline)); do
-		no_agents=0
 		if ! daemonset_json=$(read_json daemonsets -l "$agent_selector") ||
 			! pods_json=$(read_json pods -l "$agent_selector"); then
 			sleep 2
@@ -812,10 +814,14 @@ wait_fresh_agent_acknowledgments() {
 		  | from_entries' <<<"$daemonset_json")
 		desired=$($JQ_BIN -r '[.[].desired] | add // 0' <<<"$agent_owners")
 		daemonset_uid=$($JQ_BIN -r --arg root "$root_name" '.[$root + "-agent"].uid // empty' <<<"$agent_owners")
-		# No node runs an agent, and both reads say so.
-		if [[ $desired == 0 && -n $daemonset_uid ]] && $JQ_BIN -e '
-		  all(.items[]; .metadata.deletionTimestamp != null)' <<<"$pods_json" >/dev/null; then
-			no_agents=1
+		# No node runs an agent: the counts are those of the current DaemonSets,
+		# and there is no agent Pod.
+		if [[ $desired == 0 && -n $daemonset_uid ]] &&
+			$JQ_BIN -e 'all(.items[]; .metadata.generation == .status.observedGeneration)' <<<"$daemonset_json" >/dev/null &&
+			$JQ_BIN -e 'all(.items[]; .metadata.deletionTimestamp != null)' <<<"$pods_json" >/dev/null; then
+			note "no agent Pods are expected in namespace $namespace, so no registration heartbeat was checked"
+			agents_expected=0
+			return 0
 		fi
 		if [[ $desired =~ ^[1-9][0-9]*$ ]] && \
 			[[ -n $daemonset_uid ]] && \
@@ -849,7 +855,7 @@ wait_fresh_agent_acknowledgments() {
 		fi
 		sleep 2
 	done
-	((baseline_taken || no_agents)) || \
+	((baseline_taken)) || \
 		die "could not read a current acknowledgment sequence from every managed agent"
 
 	deadline=$((SECONDS + TIMEOUT_SECONDS))
@@ -1184,7 +1190,11 @@ rollback-trust)
 esac
 
 if [[ $phase == activate-leaf && $producer_kind == deployment ]]; then
-	note "the single Recreate controller caused a real ingress outage; fresh post-start agent acknowledgments were verified, but an operator-chosen soak interval still precedes trust retirement"
+	if ((agents_expected)); then
+		note "the single Recreate controller caused a real ingress outage; fresh post-start agent acknowledgments were verified, but an operator-chosen soak interval still precedes trust retirement"
+	else
+		note "the single Recreate controller caused a real ingress outage; an operator-chosen soak interval still precedes trust retirement"
+	fi
 fi
 if [[ $phase == retire-old-trust ]]; then
 	note "old trust is retired only after the old consumer process was replaced; keep all external Secrets until the rollback window closes"
