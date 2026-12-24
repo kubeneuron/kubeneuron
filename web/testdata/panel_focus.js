@@ -539,7 +539,7 @@ const cases = {
       // A Reject pressed meanwhile that has its result keeps the first line.
       const message = toldLate(p, from).replace(/^Earlier press: /, "") || told(p, from);
       assert.equal(!!toldLate(p, from), ["Reject went through", "Reject refused"].includes(name), at);
-      if (drop) assert.equal(message, name === "Reject on its way" ? onItsWay("approve") : notSent("approve"), at); else assert.match(message, /^approve recorded for inc-1 /, at);
+      if (drop) assert.equal(message, notSent("approve"), at); else assert.match(message, /^approve recorded for inc-1 /, at);
     }
     // Reject and an Approve whose preview was read wait for nothing: the same
     // check holds at the press.
@@ -895,7 +895,7 @@ const cases = {
       assert.equal(p.isOpen(), left !== "Escape", at);
       if (p.isOpen()) assert.equal(p.$("dId").textContent, left || "inc-1", at);
       assert.equal(told(p, "dActions"), refused("approve"), at);
-      assert.equal(told(p, "incRows"), left === "Escape" ? refused("approve") : "", at);
+      assert.equal(told(p, "incRows"), left ? refused("approve") : "", at);
     }
   },
   // An answer that comes after the person did something else is told in its
@@ -918,6 +918,8 @@ const cases = {
       // The keys move the focus of the stand-in page by hand, as a browser does.
       "Tab to another control": [false, async p => { await p.press("Tab"); pick(p, "inc-2", "approve").focus(); }],
       "Shift+Tab to another control": [false, async p => { await p.press("Tab", true); p.button("incRows", "open-incident", "inc-1").focus(); }],
+      "the link of the open view": [false, p => p.click(p.document.querySelectorAll("a").find(a => a.dataset.view === "incidents"))],
+      "a blank place": [false, p => p.click(p.$("incidentsStatus"))],
       "a drawer opened and closed": [false, async p => { await openByKey(p, "inc-2"); await p.press("Escape"); }],
     };
     for (const [answer, data] of Object.entries(answers)) for (const [name, [opens, act]] of Object.entries(meanwhile)) {
@@ -957,6 +959,28 @@ const cases = {
     assert.match(p.$("dImpactNotice").textContent, /^reject not recorded/);
     assert.equal(told(p, "dActions"), refused("reject"));
     assert.equal(toldLate(p, "dActions"), "Earlier press: " + notSent("approve"));
+  },
+  // An Approve that waits for its preview can be overtaken by a Reject. That
+  // one is no earlier decision, and its result leaves the line of the Approve.
+  async "a later press sends first"(html) {
+    for (const first of ["preview", "reject"]) {
+      const p = await panel(html, "incidents", {impact: 404});
+      const pick = verb => p.click(p.$("incRows").querySelectorAll("button").find(b => b.dataset.decision === verb));
+      const finish = {};
+      p.routes.impact = new Promise(resolve => { finish.preview = () => resolve(404); });
+      p.routes["incidents/inc-1/reject"] = new Promise(resolve => { finish.reject = () => resolve({}); });
+      await pick("approve");
+      await pick("reject");
+      assert.equal(p.sent.length, 1, first);
+      finish[first]();
+      await settle(); await settle();
+      assert.equal(told(p, "incRows"), first === "preview" ? notSent("approve") : "reject recorded for inc-1", first);
+      finish[first === "preview" ? "reject" : "preview"]();
+      await settle(); await settle();
+      assert.equal(p.sent.length, 1, first);
+      assert.equal(told(p, "incRows"), "reject recorded for inc-1", first);
+      assert.equal(toldLate(p, "incRows"), "Earlier press: " + notSent("approve"), first);
+    }
   },
   // A view without the lines of the list shows the result at its top. It goes
   // when the person leaves the view, and the list keeps its own.

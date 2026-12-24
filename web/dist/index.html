@@ -1009,7 +1009,7 @@ function dropImpactSeen(id){
   for(const k of Object.keys(impactSeen)) if(k.startsWith(id + "#")) delete impactSeen[k];
   for(const k of impactReads.keys()) if(k.startsWith(id + "#")) impactReads.delete(k);
 }
-const decisionsOnTheWay = new Set(); // incident#round of each approve or reject not answered yet
+const decisionsOnTheWay = new Map(); // incident#round of each approve or reject not answered yet: the press that sent it
 let decisionPresses = 0; // presses of Approve and Reject, in their order
 const decisionResults = new Map(); // the results each pair of lines shows, the one of the newest press first
 // attention changes with whatever a person does in the panel, except another
@@ -1017,13 +1017,14 @@ const decisionResults = new Map(); // the results each pair of lines shows, the 
 // opens no drawer and moves no focus.
 let attention = {};
 /* showDecision says how a press ended, in the lines of the list or the
-   drawer: where the button was pressed, and in the open drawer or else the
-   list, with a copy in any other view that is open. A result stays until a
+   drawer: where the button was pressed, in the open drawer, and in the list
+   unless the drawer shows this incident. Any other open view has a copy. A result stays until a
    press made after it has one, the copy only until the next press. The answer to an earlier press goes below that
    of a later one. waits marks the notice that an earlier press for the round,
    key, has no result yet: that result replaces it wherever it is shown. */
-function showDecision(text, cls, place, press, key, waits){
+function showDecision(text, cls, place, press, id, key, waits){
   const at = [place && place.id === "dActions" ? "d" : "inc", openIncident ? "d" : "inc"];
+  if(openIncident !== id) at.push("inc");
   if(!openIncident && currentView() !== "incidents") at.push("view");
   for(const box of ["inc", "d", "view"]){
     const had = decisionResults.get(box) || [];
@@ -1063,7 +1064,7 @@ async function decide(id, verb, round, pressed){
   clearViewResults();
   if(attention.id !== id) attention = {id};
   const pressedAt = attention;
-  const result = (text, cls, waits) => showDecision(text, cls, place, press, key, waits);
+  const result = (text, cls, waits) => showDecision(text, cls, place, press, id, key, waits);
   // The one check before a decision is sent. The read of the preview takes
   // time, so what held when the button was pressed is looked at again.
   // The incident still asks for this decision and the panel knows of none.
@@ -1077,7 +1078,7 @@ async function decide(id, verb, round, pressed){
   const unchanged = () => asks() && offered();
   unchanged.approves = verb === "approve";
   const notSent = reading => {
-    const sent = decisionsOnTheWay.has(key);
+    const sent = decisionsOnTheWay.get(key) < press; // a later press can have sent one too
     result(`The panel did not send your ${verb} decision for ${id}` + (sent ? ": an earlier decision for it is already on its way."
       : reading ? ": it is still working on your earlier press for it."
       : ". Review the incident again before deciding."), "bad", sent || reading);
@@ -1127,7 +1128,7 @@ async function decide(id, verb, round, pressed){
       else unbound = seen.off ? `the controller has no impact preview for round ${round}`
         : `round ${round} has no computed impact preview` + (seen.doc && seen.doc.unavailable.reason ? ` (${seen.doc.unavailable.reason})` : "");
     }
-    decisionsOnTheWay.add(key);
+    decisionsOnTheWay.set(key, press);
     try { await api(`/api/v1/incidents/${encodeURIComponent(id)}/${verb}`, "POST", body); }
     finally { decisionsOnTheWay.delete(key); }
     recorded = true;
@@ -2674,11 +2675,11 @@ function runAction(el){
   // A control of the drawer acts only while the drawer is open, on the
   // incident it shows.
   if(el.closest("#drawer") && (!openIncident || (el.dataset.id && el.dataset.id !== openIncident))) return;
-  if(el.dataset.action !== "decide") attention = {};
   if(Object.hasOwn(ACTIONS, el.dataset.action)) ACTIONS[el.dataset.action](el.dataset, el);
 }
 document.addEventListener("click", e => {
   const el = e.target.closest && e.target.closest("[data-action]");
+  if(!el || el.dataset.action !== "decide") attention = {}; // whatever else is pressed, a blank place too
   if(el) runAction(el);
 });
 document.addEventListener("keydown", e => {
