@@ -1308,6 +1308,16 @@ const cases = {
       assert(!reject.isConnected, name);
       p.at(want(p), name);
     }
+    // An answer that opens the drawer.
+    const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 503});
+    rowButton(p, "inc-1", "approve").focus();
+    await p.press("Enter");
+    for (const then of [settle, settle, p.poll]) {
+      await then();
+      assert(!p.document.scrolledTo, "the drawer opens, the page scrolls");
+    }
+    assert.equal(p.sent.length, 0);
+    p.at(p.$("dId"), "the drawer opens");
   },
   async "a result in another view"(html) {
     for (const view of ["overview", "fleet", "audit"]) {

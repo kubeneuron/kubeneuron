@@ -2095,7 +2095,7 @@ async function openDrawer(id){
   $("scrim").classList.add("open"); $("drawer").classList.add("open");
   $("drawer").inert = false; $("shell").inert = true;
   reachResults();
-  if(opening) $("dId").focus();
+  if(opening) $("dId").focus({preventScroll: true}); // an answer can open it
   await renderDrawer();
 }
 // hideDrawer closes the drawer: from then on nothing in it takes the focus or
