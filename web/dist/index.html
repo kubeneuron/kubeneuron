@@ -2454,7 +2454,10 @@ async function renderDrawer(poll=false, listRead){
   if(!openIncident || (poll && renderDrawer.loading === drawerRequest)) return;
   const id = openIncident, request = ++drawerRequest;
   renderDrawer.loading = request;
+  // An answer that cannot be drawn is no answer to whoever waits here, such
+  // as a press of Approve: it says nothing about a decision.
   try { await drawIncident(id, request, listRead); }
+  catch(e){ console.error(e); }
   finally { if(renderDrawer.loading === request) renderDrawer.loading = null; }
 }
 async function drawIncident(id, request, listRead){
@@ -2560,8 +2563,8 @@ async function drawIncident(id, request, listRead){
     const seen = impactSeen[key];
     if(seen){
       seen.inc = inc; // lets the items toggle re-render without a refetch
-      seen.shown = true;
       $("dImpact").innerHTML = renderImpact(seen.doc, inc, seen.off, seen.failed);
+      seen.shown = true; // only now: an approve is sent for a preview that was drawn
     }
   } else {
     $("dImpact").innerHTML = `<span class="fs-78 dimmer">no pending approval round</span>`;

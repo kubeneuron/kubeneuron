@@ -1846,6 +1846,43 @@ const cases = {
       assert.equal(p.$("healthDryRun").classList.contains("hide"), !want, "the visible hint after " + answer);
     }
   },
+  // Details or a preview that the drawer cannot draw do not turn an approve
+  // that was not sent into one that may have been, and a preview that was not
+  // drawn is not approved. Nothing is left for the browser to report.
+  async "an answer that cannot be drawn"(html) {
+    const unhandled = [], note = e => unhandled.push(e.message);
+    process.on("unhandledRejection", note);
+    const digest = "sha256:cur", preview = {schema: "impact-preview/v1", digest, unavailable: null};
+    for (const [name, impact, detail, sends] of [
+      ["preview not read, bad details", 503, {audit: 5}, 0],
+      ["preview not shown, bad details", preview, {audit: 5}, 1],
+      ["bad preview", {...preview, warnings: 5}, {audit: []}, 0],
+      ["control", preview, {audit: []}, 1],
+    ]) {
+      const p = await panel(html), drawing = [];
+      p.context.console = {error: e => drawing.push(e.message)};
+      p.routes.impact = impact;
+      p.routes["incidents/inc-1"] = {incident: waiting("inc-1"), impact_preview_digest: digest, ...detail};
+      const approve = box => p.$(box).querySelectorAll("button").find(b => b.dataset.decision === "approve");
+      await p.click(approve("incRows"));
+      await settle(); await settle();
+      assert(p.isOpen(), name);
+      assert.equal(p.sent.length, 0, name);
+      for (const box of ["inc", "d"]) {
+        assert.equal(p.$(box + "NewestResult").textContent, notSent("approve"), name);
+        assert.equal(p.$(box + "EarlierResult").textContent, "", name);
+      }
+      assert.equal(drawing.length > 0, name !== "control", name);
+      await p.poll();
+      await p.click(approve("dActions"));
+      await settle(); await settle();
+      assert.equal(p.$("dImpact").textContent.includes(digest), sends === 1, name);
+      assert.deepEqual(p.sent.map(s => s.body.impact_digest), sends ? [digest] : [], name);
+      assert.equal(p.$("dNewestResult").textContent, sends ? "approve recorded for inc-1" : notSent("approve"), name);
+    }
+    process.off("unhandledRejection", note);
+    assert.deepEqual(unhandled, []);
+  },
   // Cancel in the box for the reason sends nothing; an empty answer does.
   async "Cancel on acknowledge"(html) { await cancel(html, "acknowledge"); },
   async "Cancel on resolve"(html) { await cancel(html, "resolve"); },
