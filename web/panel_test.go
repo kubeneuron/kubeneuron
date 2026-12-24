@@ -2307,7 +2307,7 @@ func TestPanelPendingAcrossListRefreshes(t *testing.T) {
 const pendingRows = new Map(), decidedRounds = new Map();
 let cache = {incidents:[]}, openIncident = null, next, help;
 const FILTERS = [["all","All",()=>true]], filter = "all", location = {hash:"#/incidents"};
-const renderOverview = () => {}, renderFleet = () => {}, playbookCell = () => "", statCard = () => "";
+const renderOverview = () => {}, renderFleet = () => {}, playbookCell = () => "", statCard = () => "", rowPlace = () => () => {};
 const els = {}, $ = id => els[id] ??= {style:{},classList:{
   toggle(_, hide){ if(id === "incHelp") help = !hide; },
   add(){ if(id === "incHelp") help = false; }

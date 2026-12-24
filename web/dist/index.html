@@ -1067,21 +1067,36 @@ function resultsPlace(){
     lines.classList.toggle("inflow", control && now.top < end && at.top < end && at.bottom > 0 && at.right > now.left);
   };
 }
-// readingPlace looks where the page below the results is before they change.
-// The function it returns scrolls by what they moved it, so that a person who
-// reads further down keeps the line. Some browsers do that themselves, some do
-// not. At the top of the page the results push it down.
+// holdPlace notes where an element is before the page changes. The function it
+// returns scrolls by as much as the change moved that element, or the one that
+// stands for it now, so that a person who reads further down keeps the line.
+// Some browsers do that themselves, some do not. At the top of the page
+// nothing is held: what comes in pushes the rest down.
+function holdPlace(el, now){
+  const page = document.documentElement;
+  if(!el || !(page.scrollTop > 0)) return () => {};
+  const top = el.getBoundingClientRect().top;
+  return () => {
+    const same = now(), moved = same ? same.getBoundingClientRect().top - top : 0;
+    if(moved) page.scrollTop += moved;
+  };
+}
+// readingPlace holds the page below the results of decisions.
 function readingPlace(){
   const box = ["incDecisionResult", "viewDecisionResult"].map($).find(el => el.getClientRects().length);
   let next = box && box.nextElementSibling;
   while(next && !next.getClientRects().length) next = next.nextElementSibling;
-  const page = document.documentElement;
-  if(!next || !(page.scrollTop > 0)) return () => {};
-  const top = next.getBoundingClientRect().top;
-  return () => {
-    const moved = next.getBoundingClientRect().top - top;
-    if(moved) page.scrollTop += moved;
-  };
+  return holdPlace(next, () => next);
+}
+// rowPlace holds the incident list over a refresh: by the row with the focus
+// while that is in sight, else by the first row that begins below the results.
+function rowPlace(){
+  const rows = [...$("incRows").children];
+  const end = Math.max(0, $("incDecisionResult").getBoundingClientRect().bottom);
+  const place = row => row.getBoundingClientRect();
+  const row = rows.find(row => row.contains(document.activeElement) && place(row).bottom > 0 && place(row).top < window.innerHeight)
+    || rows.find(row => place(row).top >= end);
+  return holdPlace(row, () => [...$("incRows").children].find(now => now.dataset.id === row.dataset.id));
 }
 // reachResults puts results that do not fit their box on the way of the Tab
 // key, so that the arrow keys can scroll them.
@@ -1344,7 +1359,8 @@ function openHealthCheck(node){
   // Setting the hash it already has fires no hashchange.
   if(location.hash === "#/operations") route(); else location.hash = "#/operations";
 }
-function renderIncidents(){
+// chosen is set when a person picked another filter: the list begins anew.
+function renderIncidents(chosen){
   const read = panelReads.get("incidents");
   const unavailable = read && !read.at;
   const f = FILTERS.find(x => x[0] === filter) || FILTERS[0];
@@ -1357,7 +1373,7 @@ function renderIncidents(){
     $("incRows").innerHTML = missingRow(7, read.error || "Loading…");
     return;
   }
-  const rows = cache.incidents.filter(f[2]);
+  const rows = cache.incidents.filter(f[2]), keepPlace = chosen ? () => {} : rowPlace();
   if(!read?.error && location.hash === "#/incidents") loadRowApprovals(rows);
   $("incHelp").classList.toggle("hide", !rows.some(rowPending));
   $("incRows").innerHTML = rows.map(inc => `<tr class="sel ${inc.id===openIncident?"selected":""}" data-action="open-incident" data-id="${esc(inc.id)}">
@@ -1369,6 +1385,7 @@ function renderIncidents(){
       <td>${inc.signals_seen}</td>
       <td class="ta-r ws-nw">${rowActions(inc, false, !rowPending(inc))}</td></tr>`).join("")
     || `<tr><td colspan="7" class="dimmer">${read?.error || (f[0] === "all" ? "No incidents to show." : "No incidents match this filter.")}</td></tr>`;
+  keepPlace();
 }
 // gpuClassFor is the colour of a GPU's square: that of its active incident,
 // else green where the node's agent is live and grey where the square is only
@@ -2689,7 +2706,7 @@ const ACTIONS = {
   "decide": (d, el) => decide(d.id, d.decision, Number(d.round) || 0, el),
   "acknowledge": d => acknowledgeIncident(d.id, Number(d.version) || 0),
   "resolve": d => resolveIncident(d.id, Number(d.version) || 0),
-  "filter": d => { filter = d.filter; sessionStorage.setItem("kn-filter", filter); renderIncidents(); },
+  "filter": d => { filter = d.filter; sessionStorage.setItem("kn-filter", filter); renderIncidents(true); },
   "show-preview": d => showPreview(d.id),
   "create-preview": d => createPreview(d.id),
   "revoke-candidate": d => revokeCandidate(d.id, Number(d.version) || 0),

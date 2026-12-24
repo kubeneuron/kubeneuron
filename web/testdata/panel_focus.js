@@ -1198,7 +1198,7 @@ const cases = {
         seen = tall();
         if (browser === "moves the page itself" && page.scrollTop > 100) page.scrollTop += more;
         if (!el.rendered) return {top: 0, bottom: 0, left: 0, right: 0, height: 0};
-        const top = 100 - page.scrollTop + (el === box ? 0 : tall());
+        const top = 100 - page.scrollTop + (el.contains(box) ? 0 : tall());
         return {top, bottom: top + 49, left: 100, right: 600, height: el === box ? tall() : 49};
       };
       const finish = {};
@@ -1217,6 +1217,50 @@ const cases = {
         // as much as they grew.
         assert.equal(page.scrollTop - before, keeps ? 49 : 0, name);
       }
+    }
+  },
+  async "a list refresh keeps the row in its place"(html) {
+    // The list begins 200 down the page, a row that asks for a decision is
+    // 100 high and any other 71. Scrolled by 480, row 2 is half above the
+    // window, row 3 begins at 20 and row 6 is below the window.
+    const decided = id => p => { p.routes.incidents = p.routes.incidents.map(i => i.id === id ? incident(id, {resource_version: 4}) : i); };
+    const added = p => { p.routes.incidents = [waiting("inc-new"), ...p.routes.incidents]; };
+    const gone = p => { p.routes.incidents = p.routes.incidents.filter(i => i.id !== "inc-r3"); };
+    for (const [name, {scroll = 480, focus, results = 0, change, choose}, want] of [
+      ["the focused row", {focus: "inc-r5", change: decided("inc-r4")}, -29],
+      ["no focus, a row further down", {change: decided("inc-r4")}, 0],
+      ["no focus, a row above", {change: decided("inc-r0")}, -29],
+      ["no focus, the row half in sight", {change: decided("inc-r2")}, -29],
+      ["the focus is above the window", {focus: "inc-r0", change: decided("inc-r1")}, -29],
+      ["the focus is below the window", {focus: "inc-r7", change: decided("inc-r4")}, 0],
+      ["a row under the results", {results: 49, change: decided("inc-r3")}, -29],
+      ["the results are above the window", {results: -90, change: decided("inc-r2")}, -29],
+      ["a new row", {change: added}, 100],
+      ["a new row over the focused one", {focus: "inc-r5", change: added}, 100],
+      ["the row is gone", {change: gone}, 0],
+      ["at the top", {scroll: 0, focus: "inc-r1", change: decided("inc-r0")}, 0],
+      ["another filter", {focus: "inc-r5", choose: "approval"}, 0],
+    ]) {
+      const p = await panel(html, "incidents", {incidents: [0, 1, 2, 3, 4, 5, 6, 7].map(n => (choose && !n ? incident : waiting)("inc-r" + n)), impact: 404});
+      const page = p.document.documentElement;
+      p.context.innerHeight = 300;
+      p.document.placeOf = el => () => {
+        if (el === p.$("incDecisionResult")) return {top: results - 49, bottom: results, left: 100, right: 600, height: 49};
+        let top = 200 - page.scrollTop;
+        for (const row of p.$("incRows").children) {
+          const height = row.querySelectorAll("button").some(b => b.dataset.decision) ? 100 : 71;
+          if (row.contains(el)) return {top, bottom: top + height, left: 100, right: 600, height};
+          top += height;
+        }
+        return {top: 0, bottom: 0, left: 0, right: 0, height: 0};
+      };
+      if (focus) p.button("incRows", "open-incident", focus).focus();
+      page.scrollTop = scroll;
+      if (choose) await p.click(filterButton(p, choose));
+      else { change(p); await p.poll(); }
+      assert.equal(page.scrollTop - scroll, want, name);
+      assert.notEqual(p.$("incRows").textContent, "Read failed", name);
+      if (focus && !choose) p.at(p.button("incRows", "open-incident", focus), name);
     }
   },
   async "a result in another view"(html) {
@@ -1259,8 +1303,13 @@ const cases = {
     p.context.openDrawer("inc-2");
     await settle(); await settle();
     assert.equal(told(p, "view"), "reject recorded for inc-1", "a drawer that opens is no press");
+    // Scrolled down, the page follows when the line goes.
+    const page = p.document.documentElement, box = p.$("viewDecisionResult");
+    p.document.placeOf = el => () => ({top: 100 - page.scrollTop + (told(p, "view") && !el.contains(box) ? 49 : 0), bottom: 0, left: 0, right: 0, height: 0});
+    page.scrollTop = 500;
     await reject("dActions", "inc-2");
     assert.equal(told(p, "view"), "", "the press");
+    assert.equal(page.scrollTop, 451, "the press");
     refuse({});
     await settle(); await settle();
     assert.equal(told(p, "view"), "");

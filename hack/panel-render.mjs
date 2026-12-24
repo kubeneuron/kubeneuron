@@ -131,6 +131,7 @@ function element(id) {
     checked: false, disabled: false,
     addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {}, getAttribute: () => null,
     focus() {}, blur() {}, click() {}, appendChild() {}, remove() {},
+    children: [], getBoundingClientRect: () => ({ top: 0, bottom: 0 }),
     querySelector: () => element(""), querySelectorAll: () => [],
   };
   e.classList = {
