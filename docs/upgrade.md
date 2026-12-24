@@ -430,14 +430,27 @@ Pods become Ready and the API answers again. SQLite also has both Pod
 replacements, but its Service keeps the same port. Seen in an upgrade
 rehearsal on a kind cluster.
 
-This release has three store migrations, up to SQLite 0044 and PostgreSQL 0035.
-The first (SQLite 0042, PostgreSQL 0033) adds the indexes by which the hourly retention pass finds
-the records it deletes. The second adds a column with a constant default,
-which records whether the notice of a kept replacement machine waits for a
-notification channel; it rewrites no rows. The third adds a column that
-records whether a replacement machine was left running for an operator and
-is not settled yet, and sets it on the incidents that have such a machine;
-it rewrites only those rows.
+The store migrations of this release go up to SQLite 0047 and PostgreSQL 0038.
+The first (SQLite 0042, PostgreSQL 0033) adds the indexes by which the hourly
+retention pass finds the records it deletes. The next (SQLite 0043, PostgreSQL
+0034) adds a column with a constant default, which records whether the notice
+of a kept replacement machine waits for a notification channel; it rewrites no
+rows. The next (SQLite 0044, PostgreSQL 0035) adds a column that records
+whether a replacement machine was left running for an operator and is not
+settled yet, and sets it on the incidents that have such a machine; it rewrites
+only those rows. The next (SQLite 0045, PostgreSQL 0036) adds an empty table
+for incident notices that wait for a notification channel; it changes no
+existing table. The next (SQLite 0046, PostgreSQL 0037) adds a column that
+marks an incident whose remove-first replacement is left for an operator and
+whose record names the node pool; it rewrites only those rows. The last (SQLite
+0047, PostgreSQL 0038) adds a column on incidents for a GPU count and fills it,
+for the records of nodes already marked as gone, on the incidents on those
+nodes that recorded no accelerators, no GPU UUID and no PCI address and no node
+UID other than the record's (see [data and
+privacy](data-and-privacy.md#deletion-and-access)); it rewrites only those
+rows. No migration deletes a row. Each migration is committed by itself, and a
+controller that starts after an interrupted upgrade continues with the
+migrations that are still missing.
 The controller builds the indexes before it starts serving, so the first start after
 the upgrade takes longer on a large store. Until the build finishes the
 controller Pod is not Ready: the controller Service has no endpoint and
@@ -546,10 +559,9 @@ with the new controller during the rolling upgrade. Read from the code.
 
 Before you upgrade:
 
-- Back up the workflow store: this release migrates it (SQLite 0042 to
-  0044, PostgreSQL 0033 to 0035), and a return to v1.0.0-rc.2 needs that
-  backup restored, because its controller refuses a store with a newer
-  schema.
+- Back up the workflow store: this release migrates it (SQLite 0042 to 0047,
+  PostgreSQL 0033 to 0038), and a return to v1.0.0-rc.2 needs that backup
+  restored, because its controller refuses a store with a newer schema.
 - A runtime profile's `allowedActions` list now limits every repair step on
   the nodes the profile selects, not only a GPU reset. Before you upgrade,
   add to each AcceleratorRuntimeProfile the entries for the steps you want
@@ -1022,23 +1034,34 @@ Under issuer Operator, start a return to v1.0.0-rc.2 by putting the signing
 key of each CA back into its CA Secret (described below for the v1.0.0-rc.2
 operator). Then restore the store:
 
-To return to rc.2 after the controller has migrated the store (SQLite 0042
-or later, PostgreSQL 0033 or later), stop writes, restore the store backup you
-made before the upgrade, and then start the rc.2 controller. If the controller
-stopped before or during the migration, for want of space or because its Pod
-was removed, the store is still at the rc.2 schema and needs no restore.
+To return to rc.2 after the controller has migrated the store (SQLite 0042 or
+later, PostgreSQL 0033 or later), stop writes, restore the store backup you
+made before the upgrade, and then start the rc.2 controller. The migrations are
+committed one by one, so a controller that stopped during the upgrade, for
+example because its Pod was removed, can leave the store at a number in
+between. The same rule holds then: a store at SQLite 0042 or later, or
+PostgreSQL 0033 or later, needs the restore, and a store still at SQLite 0041
+or PostgreSQL 0032 does not. With a SQLite store, when the controller did not
+start the migration and stopped with the message that names the space it needs
+and the space the volume has, the store is still at 0041: the controller makes
+that check before the first migration. A migration that fails later for want of
+space falls under the rule above. The rc.2 controller refuses a store that
+needs the restore with a log line that names the store's number (`database
+schema version N is newer than this binary's M; upgrade the binary instead of
+downgrading the store`). Read from the code of this release and of v1.0.0-rc.2.
 Restoring the backup also discards workflow changes made after the backup.
 Incidents and audit records written after the backup are not in the restored
-store. A node that such an incident still keeps cordoned or tainted with
+store, and neither are incident notices that were waiting for a notification
+channel. A node that such an incident still keeps cordoned or tainted with
 `kubeneuron.io/degraded` stays so: the controller of v1.0.0-rc.2 keeps the
 cordon and the taint of an incident it has no record of, and sends one notice
 naming the node. Check each such node, and uncordon it (and remove the taint)
 yourself when it can return to service. Read from the code of v1.0.0-rc.2.
-Accelerator-stack components that such an incident stopped are started again
-by the controller of v1.0.0-rc.2 on its own; if that keeps failing, it sends
-one notice for the node. Read from the code of v1.0.0-rc.2. An approval
-request of such an incident can no longer be decided: the API answers that the
-incident is not found, and no step runs. Read from the code of v1.0.0-rc.2.
+Accelerator-stack components that such an incident stopped are started again by
+the controller of v1.0.0-rc.2 on its own; if that keeps failing, it sends one
+notice for the node. Read from the code of v1.0.0-rc.2. An approval request of
+such an incident can no longer be decided: the API answers that the incident is
+not found, and no step runs. Read from the code of v1.0.0-rc.2.
 
 The rc.2 controller keeps the default retention whatever
 `spec.workflowStore.retention` says. The conditions `StoreRetention`,
@@ -1284,10 +1307,9 @@ manifest narrows its permissions. Read from its code.
 
 The controller becomes Ready after it normalizes stored timestamps. Startup time depends on the size of the store and how many timestamps need rewriting. If normalization does not finish, the controller logs a warning and starts anyway; it repeats the normalization on its next start.
 
-Back up the workflow store before upgrading. The upgrade migrates the store from
-SQLite 0037, PostgreSQL 0028 to SQLite 0044, PostgreSQL 0035, and v1.0.0-rc.1
-refuses the migrated store. Both migrations were seen in upgrade rehearsals
-on a kind cluster.
+Back up the workflow store before upgrading. The upgrade migrates the store
+from SQLite 0037, PostgreSQL 0028 to SQLite 0047, PostgreSQL 0038, and
+v1.0.0-rc.1 refuses the migrated store.
 
 The first migration (SQLite 0038, PostgreSQL 0029) stores when a signal last
 joined each incident; existing rows take their last update time.
