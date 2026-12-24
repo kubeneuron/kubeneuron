@@ -180,3 +180,52 @@ func TestListTimeFilters(t *testing.T) {
 		}
 	}
 }
+
+func TestListTimeBounds(t *testing.T) {
+	handler, closeStore := newOperationalHTTPServer(t)
+	defer closeStore()
+
+	const early = "2026-01-02T03:04:05Z"
+	const late = "2026-01-02T03:04:06Z"
+	const sameAsEarly = "2026-01-02T04:04:05+01:00"
+	for _, path := range []string{
+		"candidates", "previews", "health-checks", "nodes/gpu-a/health-checks",
+		"simulations", "autonomy/plans", "runtime-contract-qualifications", "audit-events",
+	} {
+		t.Run(path, func(t *testing.T) {
+			for _, tc := range []struct {
+				since, until string
+				status       int
+			}{
+				{early, "", http.StatusOK},
+				{"", early, http.StatusOK},
+				{early, late, http.StatusOK},
+				{early, early, http.StatusOK},
+				{" " + early + " ", " " + sameAsEarly + " ", http.StatusOK},
+				{late, early, http.StatusBadRequest},
+				{" " + late + " ", " " + sameAsEarly + " ", http.StatusBadRequest},
+				{"2026-01-02T03:04:05.000000001Z", early, http.StatusBadRequest},
+			} {
+				query := url.Values{}
+				if tc.since != "" {
+					query.Set("since", tc.since)
+				}
+				if tc.until != "" {
+					query.Set("until", tc.until)
+				}
+				target := "/api/v1/" + path + "?" + query.Encode()
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, operatorRequest(http.MethodGet, target, "secret", ""))
+				if rec.Code != tc.status {
+					t.Errorf("%s = %d %s, want %d", target, rec.Code, rec.Body, tc.status)
+					continue
+				}
+				if rec.Code == http.StatusBadRequest {
+					if marker := rec.Header().Get("KubeNeuron-Error"); marker != "v1" || rec.Body.String() != "until must not be before since\n" {
+						t.Errorf("%s: KubeNeuron-Error = %q, body = %q", target, marker, rec.Body.String())
+					}
+				}
+			}
+		})
+	}
+}

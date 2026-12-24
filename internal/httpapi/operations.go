@@ -841,8 +841,8 @@ func operationalListOptions(r *http.Request, includeExpiredDefault bool, kind ty
 		}
 		*bound.target = value.UTC()
 	}
-	if !options.CreatedSince.IsZero() && !options.CreatedUntil.IsZero() && options.CreatedUntil.Before(options.CreatedSince) {
-		return operations.OperationalListOptions{}, errors.New("until must not be before since")
+	if err := checkListTimeBounds(options.CreatedSince, options.CreatedUntil); err != nil {
+		return operations.OperationalListOptions{}, err
 	}
 	if raw := r.URL.Query().Get("cursor"); raw != "" {
 		blob, decodeErr := base64.RawURLEncoding.DecodeString(raw)
@@ -856,6 +856,13 @@ func operationalListOptions(r *http.Request, includeExpiredDefault bool, kind ty
 		options.AfterCreatedAt, options.AfterID = cursor.CreatedAt.UTC(), cursor.ID
 	}
 	return options, nil
+}
+
+func checkListTimeBounds(since, until time.Time) error {
+	if !since.IsZero() && !until.IsZero() && until.Before(since) {
+		return errors.New("until must not be before since")
+	}
+	return nil
 }
 
 func encodeOperationalCursor(createdAt time.Time, id string) string {
@@ -1201,6 +1208,10 @@ func (s *Server) handleListOperationalAuditEvents(w http.ResponseWriter, r *http
 			return
 		}
 		*field.target = parsed
+	}
+	if err := checkListTimeBounds(filter.Since, filter.Until); err != nil {
+		writeAPIError(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 	events, err := manager.ListAuditEvents(r.Context(), filter)
 	if err != nil {
