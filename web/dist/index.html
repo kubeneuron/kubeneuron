@@ -2063,10 +2063,8 @@ function restoreFocus(){
   focusMark = null;
   if(document.activeElement && document.activeElement !== document.body) return;
   const same = [...mark.box.querySelectorAll(mark.tag)].filter(x => focusKey(x) === mark.key);
-  // The page does not scroll back to the same control: the reader may have
-  // scrolled away from it.
-  if(same[mark.at]) same[mark.at].focus({preventScroll: true});
-  else (incidentLink(mark.box, mark.id) || (openIncident ? $("dId") : viewHeading())).focus();
+  // The page does not scroll to it: the reader may have scrolled away.
+  (same[mark.at] || incidentLink(mark.box, mark.id) || (openIncident ? $("dId") : viewHeading())).focus({preventScroll: true});
   // While another window is in front the browser may not tell of the new focus.
   markFocus(document.activeElement);
 }

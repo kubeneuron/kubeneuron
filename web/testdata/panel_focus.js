@@ -1283,6 +1283,32 @@ const cases = {
       if (focus && !choose) p.at(p.button("incRows", "open-incident", focus), name);
     }
   },
+  // The button of the press is gone with the next drawing of the list. The
+  // focus goes to the incident's link, or to the heading without its row, and
+  // the page does not scroll there.
+  async "the focus moves without a scroll"(html) {
+    for (const [name, leaves, want] of [
+      ["the buttons go", false, p => p.button("incRows", "open-incident", "inc-1")],
+      ["the row goes", true, p => p.$("view-incidents").querySelector("h1")],
+    ]) {
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404});
+      let finish;
+      p.routes["incidents/inc-1/reject"] = new Promise(resolve => { finish = resolve; });
+      const reject = rowButton(p, "inc-1", "reject");
+      reject.focus();
+      await p.press("Enter");
+      p.at(reject, name + ", pressed");
+      p.document.scrolledTo = null;
+      if (leaves) p.routes.incidents = [waiting("inc-2")];
+      finish({});
+      for (const then of [settle, settle, p.poll]) {
+        await then();
+        assert(!p.document.scrolledTo, name + ", the page scrolls");
+      }
+      assert(!reject.isConnected, name);
+      p.at(want(p), name);
+    }
+  },
   async "a result in another view"(html) {
     for (const view of ["overview", "fleet", "audit"]) {
       const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404});
