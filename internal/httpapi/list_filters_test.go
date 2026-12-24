@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -133,6 +134,49 @@ accelerator_profiles:
 		}
 		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &page) != nil || len(page.Items) != want {
 			t.Fatalf("state %q = %d %s, want %d items", state, rec.Code, rec.Body.String(), want)
+		}
+	}
+}
+
+func TestListTimeFilters(t *testing.T) {
+	handler, closeStore := newOperationalHTTPServer(t)
+	defer closeStore()
+
+	// One upload gives both lists a record to include or exclude.
+	rec := uploadWithActor(handler, "secret", "", "alice", "list-time")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
+	}
+	now := time.Now().UTC()
+	before := now.Add(-time.Hour).Format(time.RFC3339)
+	after := now.Add(time.Hour).Format(time.RFC3339)
+	for _, path := range []string{"/api/v1/candidates", "/api/v1/audit-events"} {
+		for _, tc := range []struct {
+			key, value    string
+			status, count int
+		}{
+			{"since", " " + before + " ", http.StatusOK, 1},
+			{"since", " " + after + " ", http.StatusOK, 0},
+			{"until", " " + before + " ", http.StatusOK, 0},
+			{"until", " " + after + " ", http.StatusOK, 1},
+			{"since", "   ", http.StatusBadRequest, 0},
+			{"until", "   ", http.StatusBadRequest, 0},
+			{"since", " yesterday ", http.StatusBadRequest, 0},
+			{"until", " tomorrow ", http.StatusBadRequest, 0},
+		} {
+			target := path + "?" + tc.key + "=" + url.QueryEscape(tc.value)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, operatorRequest(http.MethodGet, target, "secret", ""))
+			if rec.Code != tc.status {
+				t.Errorf("%s = %d %s, want %d", target, rec.Code, rec.Body, tc.status)
+				continue
+			}
+			var page struct {
+				Items []json.RawMessage `json:"items"`
+			}
+			if rec.Code == http.StatusOK && (json.Unmarshal(rec.Body.Bytes(), &page) != nil || len(page.Items) != tc.count) {
+				t.Errorf("%s = %s, want %d items", target, rec.Body, tc.count)
+			}
 		}
 	}
 }

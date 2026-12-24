@@ -835,7 +835,7 @@ func operationalListOptions(r *http.Request, includeExpiredDefault bool, kind ty
 		if raw == "" {
 			continue
 		}
-		value, parseErr := time.Parse(time.RFC3339, raw)
+		value, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(raw))
 		if parseErr != nil {
 			return operations.OperationalListOptions{}, fmt.Errorf("%s must be RFC3339", bound.name)
 		}
@@ -1195,7 +1195,7 @@ func (s *Server) handleListOperationalAuditEvents(w http.ResponseWriter, r *http
 		if field.raw == "" {
 			continue
 		}
-		parsed, parseErr := time.Parse(time.RFC3339, field.raw)
+		parsed, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(field.raw))
 		if parseErr != nil {
 			writeAPIError(w, "since and until must be RFC3339 timestamps", http.StatusBadRequest)
 			return
