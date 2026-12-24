@@ -363,7 +363,7 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 	if err != nil {
 		return summary, err
 	}
-	stepStarted := firstStepStart(trail, actionID(inc))
+	stepStarted := firstStepStart(trail, actionID(inc), inc.Attempt)
 	if waited {
 		// Nobody was asked yet. The window ends where it did, and what is
 		// promised below is measured from now. A workload is not promised less

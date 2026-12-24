@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -218,12 +219,17 @@ func TestTheSameStepKeepsItsRequest(t *testing.T) {
 // step, and its row has no action ID but one the playbook supplied. The
 // controller that replaces it in the middle of the wait resumes that wait: the
 // deadline and the answer stay, and the request names the step from then on, so
-// that the next step can tell it from its own.
+// that the next step can tell it from its own. The same holds after an
+// escalation, which that release recorded with the attempt number.
 func TestAnUpgradeInTheMiddleOfAWaitKeepsIt(t *testing.T) {
 	for _, tc := range []struct {
 		answered bool
 		supplied string
-	}{{true, ""}, {false, ""}, {true, "order-17"}, {false, "order-17"}} {
+		attempt  int
+	}{
+		{true, "", 0}, {false, "", 0}, {true, "order-17", 0}, {false, "order-17", 0},
+		{true, "", 1}, {false, "", 1},
+	} {
 		answered := tc.answered
 		c, inc, clock := checkpointFixture(t, &checkpointPlatform{}, enabledPolicy())
 		first := clock.Now()
@@ -235,8 +241,11 @@ func TestAnUpgradeInTheMiddleOfAWaitKeepsIt(t *testing.T) {
 		if answered {
 			carried[checkpoint.AnnotationState] = checkpoint.StateCompleteFor(inc.ID)
 		}
+		if tc.attempt > 0 {
+			appendRows(t, c, inc, moved(first, -time.Second, types.StateEvaluating, types.StateEvaluating, "escalate", "the step failed; escalating a -> b (attempt 1)", ""))
+		}
 		appendRows(t, c, inc, started(first, 0, tc.supplied))
-		inc.State = types.StateExecuting
+		inc.State, inc.Attempt = types.StateExecuting, tc.attempt
 		if err := c.store.UpdateIncident(t.Context(), inc); err != nil {
 			t.Fatal(err)
 		}
@@ -295,9 +304,11 @@ func TestFirstStepStart(t *testing.T) {
 	exit := func(after time.Duration, action, result string) *types.AuditEntry {
 		return moved(base, after, types.StateExecuting, types.StateEvaluating, action, result, "")
 	}
-	escalated := func(after time.Duration) *types.AuditEntry {
-		return moved(base, after, types.StateEvaluating, types.StateEvaluating, "escalate", "escalating a -> b (attempt 1)", "")
+	numbered := func(after time.Duration, attempt int) *types.AuditEntry {
+		return moved(base, after, types.StateEvaluating, types.StateEvaluating, "escalate", fmt.Sprintf("the step failed; escalating a -> b (attempt %d)", attempt), "")
 	}
+	escalated := func(after time.Duration) *types.AuditEntry { return numbered(after, 1) }
+	heldEscalate := exit(0, "escalate", errCloudRecoveryUnavailable.Error()+": the node pool is being updated (attempt 1)")
 	returned := func(after time.Duration) *types.AuditEntry {
 		return moved(base, after, types.StateEvaluating, types.StateEvaluating, quiesceAgainAction, quiesceAgainResult+" (attempt 1)", "")
 	}
@@ -314,39 +325,46 @@ func TestFirstStepStart(t *testing.T) {
 		name  string
 		trail []*types.AuditEntry
 		want  time.Duration
+		// attempt is the attempt number of the step, act-2.
+		attempt int
 	}{
-		{"no rows", nil, never},
-		{"only another step", []*types.AuditEntry{started(base, 0, "act-1")}, never},
-		{"only rows of an earlier release", []*types.AuditEntry{started(base, 0, "")}, never},
-		{"an outcome row is no start", []*types.AuditEntry{outcome}, never},
-		{"one start", []*types.AuditEntry{started(base, 0, "act-1"), exit(1, "evict", "failed"), started(base, 2, "act-2")}, 2},
-		{"started again", []*types.AuditEntry{started(base, 2, "act-2"), restart(3), started(base, 4, "act-2"), exit(5, "evict", "held"), started(base, 6, "act-2")}, 2},
-		{"an earlier release started it, then a restart", []*types.AuditEntry{started(base, 1, ""), restart(2), started(base, 3, "act-2")}, 1},
-		{"an earlier release started it twice", []*types.AuditEntry{started(base, 1, ""), restart(2), started(base, 3, ""), restart(4), started(base, 5, "act-2")}, 1},
-		{"an earlier release wrote rows of it before the restart", []*types.AuditEntry{started(base, 1, ""), outcome, restart(2), started(base, 3, "act-2")}, 1},
-		{"an earlier release held it", []*types.AuditEntry{started(base, 1, ""), exit(2, "evict", errCloudRecoveryUnavailable.Error()+": the node pool is being updated"), started(base, 3, "act-2")}, 1},
-		{"an earlier release ended it", []*types.AuditEntry{started(base, 1, ""), exit(2, "evict", "failed"), started(base, 3, "act-2")}, 3},
-		{"an earlier release ended the one before", []*types.AuditEntry{started(base, 1, ""), exit(2, "evict", "failed"), started(base, 3, ""), restart(4), started(base, 5, "act-2")}, 3},
-		{"another step's name before the restart", []*types.AuditEntry{other, restart(2), started(base, 3, "act-2")}, 3},
-		{"another action before the restart", []*types.AuditEntry{otherResult, restart(2), started(base, 3, "act-2")}, 3},
-		{"another attempt before the restart", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), escalated(3), started(base, 4, "act-2")}, 4},
-		{"another attempt of an earlier release before the restart", []*types.AuditEntry{started(base, 1, ""), restart(2), escalated(3), started(base, 4, "act-2")}, 4},
-		{"another attempt after a return to the quiesce step", []*types.AuditEntry{started(base, 1, ""), restart(2), returned(3), started(base, 4, "act-2")}, 4},
-		{"a step named as that return", []*types.AuditEntry{started(base, 1, ""), named, restart(2), started(base, 3, "act-2")}, 1},
-		// The controller writes a row with each new attempt. Releases up to
-		// v1.0.0-rc.2 wrote none for the return to the quiesce step. Without
-		// a row, the wait counts from the earlier start and gets no new window.
-		{"another attempt, and no row begins it", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), started(base, 3, "act-2")}, 1},
-		{"another attempt after a return to an earlier step", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), other, started(base, 4, "act-2")}, 4},
-		{"an earlier release started it with an action_id of the playbook", []*types.AuditEntry{started(base, 1, "order-17"), restart(2), started(base, 3, "act-2")}, 1},
-		{"an earlier release started it so twice", []*types.AuditEntry{started(base, 1, "order-17"), restart(2), started(base, 3, "order-17"), restart(4), started(base, 5, "act-2")}, 1},
-		{"an earlier release ended it, with an action_id of the playbook", []*types.AuditEntry{started(base, 1, "order-17"), exit(2, "evict", "failed"), started(base, 3, "act-2")}, 3},
+		{"no rows", nil, never, 0},
+		{"only another step", []*types.AuditEntry{started(base, 0, "act-1")}, never, 0},
+		{"only rows of an earlier release", []*types.AuditEntry{started(base, 0, "")}, never, 0},
+		{"an outcome row is no start", []*types.AuditEntry{outcome}, never, 0},
+		{"one start", []*types.AuditEntry{started(base, 0, "act-1"), exit(1, "evict", "failed"), started(base, 2, "act-2")}, 2, 0},
+		{"started again", []*types.AuditEntry{started(base, 2, "act-2"), restart(3), started(base, 4, "act-2"), exit(5, "evict", "held"), started(base, 6, "act-2")}, 2, 0},
+		{"an earlier release started it, then a restart", []*types.AuditEntry{started(base, 1, ""), restart(2), started(base, 3, "act-2")}, 1, 0},
+		{"an earlier release started it twice", []*types.AuditEntry{started(base, 1, ""), restart(2), started(base, 3, ""), restart(4), started(base, 5, "act-2")}, 1, 0},
+		{"an earlier release wrote rows of it before the restart", []*types.AuditEntry{started(base, 1, ""), outcome, restart(2), started(base, 3, "act-2")}, 1, 0},
+		{"an earlier release held it", []*types.AuditEntry{started(base, 1, ""), exit(2, "evict", errCloudRecoveryUnavailable.Error()+": the node pool is being updated"), started(base, 3, "act-2")}, 1, 0},
+		{"an earlier release ended it", []*types.AuditEntry{started(base, 1, ""), exit(2, "evict", "failed"), started(base, 3, "act-2")}, 3, 0},
+		{"an earlier release ended the one before", []*types.AuditEntry{started(base, 1, ""), exit(2, "evict", "failed"), started(base, 3, ""), restart(4), started(base, 5, "act-2")}, 3, 0},
+		{"another step's name before the restart", []*types.AuditEntry{other, restart(2), started(base, 3, "act-2")}, 3, 0},
+		{"another action before the restart", []*types.AuditEntry{otherResult, restart(2), started(base, 3, "act-2")}, 3, 0},
+		{"another attempt before the restart", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), escalated(3), started(base, 4, "act-2")}, 4, 1},
+		{"another attempt of an earlier release before the restart", []*types.AuditEntry{started(base, 1, ""), restart(2), escalated(3), started(base, 4, "act-2")}, 4, 1},
+		{"another attempt after a return to the quiesce step", []*types.AuditEntry{started(base, 1, ""), restart(2), returned(3), started(base, 4, "act-2")}, 4, 1},
+		{"a step named as that return", []*types.AuditEntry{started(base, 1, ""), named, restart(2), started(base, 3, "act-2")}, 1, 0},
+		// Releases up to v1.0.0-rc.2 wrote no row for the return to the quiesce
+		// step, and one with the attempt number for an escalation.
+		{"another attempt, and no row begins it", []*types.AuditEntry{started(base, 1, ""), restart(2), started(base, 3, "act-2")}, 3, 1},
+		{"no row begins it, and this release started it twice", []*types.AuditEntry{started(base, 1, ""), restart(2), started(base, 3, "act-2"), restart(4), started(base, 5, "act-2")}, 3, 1},
+		{"no row begins it, and one begins the attempt before", []*types.AuditEntry{escalated(0), started(base, 1, ""), restart(2), started(base, 3, "act-2")}, 3, 2},
+		{"no row begins it, and a step named escalate was held", []*types.AuditEntry{heldEscalate, started(base, 1, ""), restart(2), started(base, 3, "act-2")}, 3, 1},
+		{"an escalation begins it, and no row the attempt before", []*types.AuditEntry{started(base, 0, ""), numbered(1, 2), started(base, 2, ""), restart(3), started(base, 4, "act-2")}, 2, 2},
+		{"an escalation begins it, then a restart", []*types.AuditEntry{escalated(0), started(base, 1, ""), restart(2), started(base, 3, "act-2")}, 1, 1},
+		{"attempt 10 is not attempt 1", []*types.AuditEntry{numbered(0, 10), started(base, 1, ""), restart(2), started(base, 3, "act-2")}, 3, 1},
+		{"another attempt after a return to an earlier step", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), other, started(base, 4, "act-2")}, 4, 1},
+		{"an earlier release started it with an action_id of the playbook", []*types.AuditEntry{started(base, 1, "order-17"), restart(2), started(base, 3, "act-2")}, 1, 0},
+		{"an earlier release started it so twice", []*types.AuditEntry{started(base, 1, "order-17"), restart(2), started(base, 3, "order-17"), restart(4), started(base, 5, "act-2")}, 1, 0},
+		{"an earlier release ended it, with an action_id of the playbook", []*types.AuditEntry{started(base, 1, "order-17"), exit(2, "evict", "failed"), started(base, 3, "act-2")}, 3, 0},
 	} {
 		want := time.Time{}
 		if tc.want != never {
 			want = base.Add(tc.want)
 		}
-		if got := firstStepStart(tc.trail, "act-2"); !got.Equal(want) {
+		if got := firstStepStart(tc.trail, "act-2", tc.attempt); !got.Equal(want) {
 			t.Errorf("%s: started at %v, want %v", tc.name, got, want)
 		}
 	}
@@ -387,7 +405,7 @@ func TestTheEscalationIsRecordedBeforeTheNextAttemptStarts(t *testing.T) {
 		if earlier > escalation || next < escalation {
 			t.Fatalf("step %d: starts at rows %d and %d, the escalation is row %d%s", step, earlier, next, escalation, dump(entries))
 		}
-		got := firstStepStart(entries, actionID(&types.Incident{ID: id, StepIndex: step, Attempt: 1}))
+		got := firstStepStart(entries, actionID(&types.Incident{ID: id, StepIndex: step, Attempt: 1}), 1)
 		if !got.Equal(entries[next].Time) {
 			t.Fatalf("step %d: started at %v, want %v%s", step, got, entries[next].Time, dump(entries))
 		}
@@ -436,7 +454,7 @@ func TestTheReturnToTheQuiesceStepStartsAnotherStepFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	startOf(t, entries, inc.ID, 0, 1)
-	if got := firstStepStart(entries, actionID(evict)); !got.Equal(again) {
+	if got := firstStepStart(entries, actionID(evict), 1); !got.Equal(again) {
 		t.Fatalf("started at %v, want %v%s", got, again, dump(entries))
 	}
 }

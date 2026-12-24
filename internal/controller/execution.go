@@ -1511,7 +1511,7 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 		Kind: notify.EventActionTaken, Incident: inc,
 		Message: fmt.Sprintf("escalated to playbook %s: %s", next.Name, reason.withDetails(inc.ID)),
 	})
-	if err := c.beginAttempt(nctx, inc, escalateAction, fmt.Sprintf("%s; escalating %s -> %s", reason.said, previous, next.Name),
+	if err := c.beginAttempt(nctx, inc, escalateAction, fmt.Sprintf("%s%s%s -> %s", reason.said, escalatingText, previous, next.Name),
 		withDetail(nil, reason.auditDetail), completed); err != nil {
 		return err
 	}
@@ -1526,6 +1526,7 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 // step.
 const (
 	escalateAction     = "escalate"
+	escalatingText     = "; escalating "
 	quiesceAgainAction = "quiesce-again"
 	quiesceAgainResult = "The node carries KubeNeuron's mark that it switched the accelerator stack off, and KubeNeuron holds no current record of the repair that did it; this incident goes back to its quiesce step so that KubeNeuron can restore the stack"
 )
@@ -1537,7 +1538,7 @@ const (
 // keeps the state.
 func (c *Controller) beginAttempt(ctx context.Context, inc *types.Incident, action, result string, params map[string]string, completed bool) error {
 	inc.Attempt++
-	result = fmt.Sprintf("%s (attempt %d)", result, inc.Attempt)
+	result += attemptSuffix(inc.Attempt)
 	if action == escalateAction {
 		return c.transitionWithRepairStep(ctx, inc, types.StateEvaluating, "system", action, result, params, "", completed)
 	}
@@ -1557,6 +1558,21 @@ func (c *Controller) beginAttempt(ctx context.Context, inc *types.Incident, acti
 func beginsAttempt(e *types.AuditEntry) bool {
 	return e.Action == escalateAction && e.ToState == types.StateEvaluating ||
 		e.Action == quiesceAgainAction && strings.HasPrefix(e.Result, quiesceAgainResult)
+}
+
+// beginsAttemptNumber reports whether e is the row that began the given attempt.
+// Releases up to v1.0.0-rc.2 ended the row of an escalation in the same way. A
+// step may have the name escalate. The row that holds such a step makes the same
+// move, and its result in those releases was the text of an error, so the text of
+// an escalation counts too.
+func beginsAttemptNumber(e *types.AuditEntry, attempt int) bool {
+	return beginsAttempt(e) && strings.HasSuffix(e.Result, attemptSuffix(attempt)) &&
+		(e.Action != escalateAction || strings.Contains(e.Result, escalatingText))
+}
+
+// attemptSuffix ends the text of the row that begins the given attempt.
+func attemptSuffix(attempt int) string {
+	return fmt.Sprintf(" (attempt %d)", attempt)
 }
 
 // ladderEnd is h, the handover where the ladder ends, unless the cloud

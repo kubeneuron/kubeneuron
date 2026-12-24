@@ -180,10 +180,20 @@ type reloadPlatform struct {
 // After the return to the quiesce step the playbook may be reloaded without
 // that step, so that the step an earlier version had started comes first. It is
 // a step of another attempt: the workload is asked again, and the answer to the
-// request of the earlier version, which names no step, does not count.
+// request of the earlier version, which names no step, does not count. That holds
+// too when the earlier version made the return, which it did not record.
 func TestAReloadAfterTheReturnToTheQuiesceStepAsksAgain(t *testing.T) {
-	for _, supplied := range []string{"", "order-17"} {
-		t.Run("supplied action ID "+supplied, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, supplied string
+		unrecorded     bool
+	}{
+		{"no action ID", "", false},
+		{"supplied action ID", "order-17", false},
+		{"unrecorded return", "", true},
+		{"unrecorded return, supplied action ID", "order-17", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			supplied := tc.supplied
 			ctx := t.Context()
 			stack := &stackPlatform{Platform: &basePlatform{workloads: []platform.Workload{optedIn("trainer", true)}}, quiescedNodes: []string{"node-a"}}
 			c, st := stackTestControllerWithActuator(t, stack, &hostActuator{output: "restored"})
@@ -222,10 +232,20 @@ func TestAReloadAfterTheReturnToTheQuiesceStepAsksAgain(t *testing.T) {
 			})
 			c.platform = &reloadPlatform{stack, podAPIPlatform(t, pod.client)}
 
-			c.reconcile(ctx)
-			c.restoreAbandonedAcceleratorStacks(c.pinRuntimeConfig(ctx))
+			restored := 1
+			if tc.unrecorded {
+				appendRows(t, c, inc, moved(before, time.Minute, types.StateExecuting, types.StateEvaluating, stepRecoverAction, "controller restarted mid-step; re-evaluating (idempotent action IDs)", ""))
+				inc.State, inc.StepIndex, inc.Attempt = types.StateEvaluating, 0, 1
+				if err := st.UpdateIncident(ctx, inc); err != nil {
+					t.Fatal(err)
+				}
+				stack.quiescedNodes, restored = nil, 0
+			} else {
+				c.reconcile(ctx)
+				c.restoreAbandonedAcceleratorStacks(c.pinRuntimeConfig(ctx))
+			}
 			inc = mustIncident(t, st, inc.ID)
-			if inc.State != types.StateEvaluating || inc.StepIndex != 0 || inc.Attempt != 1 || len(stack.restored) != 1 {
+			if inc.State != types.StateEvaluating || inc.StepIndex != 0 || inc.Attempt != 1 || len(stack.restored) != restored {
 				t.Fatalf("state %s, step %d, attempt %d, %d stacks restored", inc.State, inc.StepIndex, inc.Attempt, len(stack.restored))
 			}
 			evict.Params = nil
@@ -233,9 +253,12 @@ func TestAReloadAfterTheReturnToTheQuiesceStepAsksAgain(t *testing.T) {
 			c.reconcile(ctx)
 			waitStepDone(t, c, inc.ID)
 
-			rows := trail(t, st, inc.ID)
+			rows, err := st.AuditTrail(ctx, inc.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
 			at := startOf(t, rows, inc.ID, 0, 1)
-			if got := firstStepStart(rows, actionID(inc)); !got.Equal(rows[at].Time) {
+			if got := firstStepStart(rows, actionID(inc), inc.Attempt); !got.Equal(rows[at].Time) {
 				t.Errorf("started at %v, want %v%s", got, rows[at].Time, dump(rows))
 			}
 			request, ok := checkpoint.ParseRequest(pod.live().Annotations)

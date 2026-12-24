@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -192,11 +193,14 @@ func fullCheckpointGrant(policy checkpoint.Policy, candidates []platform.Workloa
 }
 
 // firstStepStart returns the time of the first start of the step attempt id in
-// trail, and the zero time when the trail names none. A step that a release up
-// to v1.0.0-rc.2 started and this release runs again began with that release's
-// row, which namesAttempt does not recognize. A row in between that begins an
-// attempt means that the row is of an earlier attempt.
-func firstStepStart(trail []*types.AuditEntry, id string) time.Time {
+// trail, and the zero time when the trail names none. attempt is the attempt
+// number in id. A step that a release up to v1.0.0-rc.2 started and this release
+// runs again began with that release's row, which namesAttempt does not
+// recognize. A row in between that begins an attempt means that the row is of an
+// earlier attempt. Those releases wrote no row for the return to the quiesce
+// step: where the row that began this attempt is missing, an earlier start may
+// be of another attempt, and only this release's own count.
+func firstStepStart(trail []*types.AuditEntry, id string, attempt int) time.Time {
 	first := -1
 	for i, e := range trail {
 		if startsStep(e) && namesAttempt(e, id) {
@@ -206,6 +210,9 @@ func firstStepStart(trail []*types.AuditEntry, id string) time.Time {
 	}
 	if first < 0 {
 		return time.Time{}
+	}
+	if attempt > 0 && !slices.ContainsFunc(trail[:first], func(e *types.AuditEntry) bool { return beginsAttemptNumber(e, attempt) }) {
+		return trail[first].Time
 	}
 	for i := first - 1; i >= 0; i-- {
 		switch e := trail[i]; {
