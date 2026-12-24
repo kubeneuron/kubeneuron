@@ -25,7 +25,8 @@ cluster others can reach.
 - **Shared static operator token (break-glass).** For requests that require
   an actor, supply your own label. The audit records that claim as
   `token:<actor>`. Most such requests take `actor` in the JSON body.
-  Resuming automation and uploading a candidate take it in the URL query.
+  Resuming automation and uploading a candidate take it in the request
+  header `X-KubeNeuron-Actor`.
 
 Before sign-in, `GET /api/v1/session` returns `authenticated: false` and
 two flags, `basic` and `sso`, for the available sign-in methods. After a
@@ -59,8 +60,10 @@ keeps no token where its scripts can read it:
 
 - With the shared static token, the session keeps only the token's SHA-256
   digest. Each request compares it with the token the controller reads now,
-  so rotating the token ends the session. The `actor` body field is still
-  required and recorded as `token:<actor>`. The static token's sessions
+  so rotating the token ends the session. A request that requires an actor
+  still has to name one, in the `actor` body field or, for a resume and a
+  candidate upload, in the request header `X-KubeNeuron-Actor`; it is
+  recorded as `token:<actor>`. The static token's sessions
   count together, up to 256: a sign-in past 256 ends the oldest of them.
 - With a Kubernetes token, the controller runs `TokenReview` once and keeps
   who the token belongs to (user, UID, groups, extra), not the token. Each
@@ -531,7 +534,7 @@ routes. Read from the code.
 | `GET /api/v1/notification-drops` | the notifications the leader's channels lost since the controller started: `since`, and for `queue_full` (dropped because a channel's queue was full) and `dead_letter` (dead-lettered after the last delivery attempt failed) the `count`, the `approval_requests` among them, and the time and channel of the last loss (`last_at`, `last_channel`; absent while `count` is `0`). Only counts, times and channel names: no channel address and nothing a notification said. Requires operator authentication, returns 503 on standby |
 | `GET /api/v1/provider-holds` | the incidents that wait because their cloud provider does not let KubeNeuron take the node out of service, as `holds`: one entry for each reason code, one for the node pool's codes together and one for the waits without a code, each with `line` (the line `kubeneuronctl status` prints: how many incidents wait, why, what to do, up to five of the incidents and the reason codes), `incidents` (the IDs of all of them) and `codes` (their reason codes, absent for the waits without a code); an empty list when none waits. The leader counts the incidents it checked in the last two minutes: after a restart of the controller or a change of leader, an incident is counted from its first check, within a minute. See [Incidents that wait for the cloud provider](operations.md#incidents-that-wait-for-the-cloud-provider). Requires operator authentication, returns 503 on standby |
 | `GET /api/v1/pause` | current global pause state as `paused`; `changed_at` (UTC) says when the last pause or resume was made, and `actor` says who made the pause in force; `actor` is absent after a resume, and both are absent while the controller knows of no such change; `store_older` is `true` when the pause includes the controller's own pause for a store older than the one it last used; `store_other` is `true` when it includes the controller's own pause for a store that is not the one it last used |
-| `POST /api/v1/pause` | Pause automated remediation. Body `{"actor?","reason?"}`, any other field `400`. With the shared token, send `{"actor":"<label>"}` in the JSON body, or `?actor=<label>`; a body without `actor` keeps the query's. `reason?` is recorded in the audit event of the pause as `params.operator_reason`, and only when the request pauses: a pause sent while automation is already paused writes no event, so its reason is not kept. It is stored as sent and is read back only from the audit events, by everyone who can read them: put no secret or personal data in it. Repeating a pause keeps the first pause and cancels undelivered actions again without writing another audit event. See [Pausing automation](operations.md#pausing-automation). |
+| `POST /api/v1/pause` | Pause automated remediation. Body `{"actor?","reason?"}`, any other field `400`. With the shared token, send `{"actor":"<label>"}` in the JSON body. When the body has no `actor`, or a blank one, the actor is read from the request header `X-KubeNeuron-Actor`, encoded as for `DELETE /api/v1/pause`, and, without the header or with a blank one, from `?actor=<label>`, as older clients send it; a header that is not validly encoded is then refused with `400`. `reason?` is recorded in the audit event of the pause as `params.operator_reason`, and only when the request pauses: a pause sent while automation is already paused writes no event, so its reason is not kept. It is stored as sent and is read back only from the audit events, by everyone who can read them: put no secret or personal data in it. Repeating a pause keeps the first pause and cancels undelivered actions again without writing another audit event. See [Pausing automation](operations.md#pausing-automation). |
 | `DELETE /api/v1/pause` | Resume automation. With the shared token, send the actor in the request header `X-KubeNeuron-Actor: <label>`, percent-encoded as in a URL path; a header that is not validly encoded is refused with `400`. Without the header, or with a blank one, the actor is read from `?actor=<label>`, as older clients send it. The request body is not read. Repeating a resume leaves queued actions and the audit unchanged. |
 
 Seen on a kind cluster with v1.0.0-rc.2. With the shared token, pausing
@@ -1238,11 +1241,16 @@ current node.
 | `POST /api/v1/candidates/{id}/preview` | evaluate the candidate against one captured fleet inventory snapshot |
 | `GET /api/v1/candidates/{id}/preview`, `GET /api/v1/previews`, `GET /api/v1/previews/{id}` | retrieve deterministic, reviewable deltas |
 
-With the shared token, upload to `POST /api/v1/candidates?actor=<label>`.
-Send the candidate document itself as the request body and supply an
-`Idempotency-Key` header. Seen on a kind cluster with v1.0.0-rc.2. With the shared
-token, uploading a policy without the query actor returned `400`. Uploading
-the same document with the query actor returned `201`.
+With the shared token, upload to `POST /api/v1/candidates` and send the
+actor in the request header `X-KubeNeuron-Actor: <label>`, percent-encoded
+as in a URL path; a header that is not validly encoded is refused with
+`400`. Without the header, or with a blank one, the actor is read from
+`?actor=<label>`, as older clients send it. Send the candidate document
+itself as the request body and supply an `Idempotency-Key` header.
+v1.0.0-rc.1 and v1.0.0-rc.2 read the actor of an upload only from the query,
+by reading their code. Seen on a kind cluster with v1.0.0-rc.2. With the
+shared token, uploading a policy without the query actor returned `400`.
+Uploading the same document with the query actor returned `201`.
 
 Upload uses `application/yaml`, `application/x-yaml`, `text/yaml`, or
 `application/json`, is limited to 1 MiB, rejects unknown schema fields and
@@ -1530,7 +1538,7 @@ Responses present `requirements.min_duration` as a duration string.
 
 | Route | Purpose |
 |---|---|
-| `GET /api/v1/audit-events` | globally ordered, opaque-cursor-paged append-only audit events; filters `kind`, `resource_id`, `tenant`, `cluster`, `actor`, `request_id`, `decision_id`, `action`, `since`, `until`; filter values are trimmed |
+| `GET /api/v1/audit-events` | globally ordered, opaque-cursor-paged append-only audit events; filters `kind`, `resource_id`, `tenant`, `cluster`, `actor`, `request_id`, `decision_id`, `action`, `since`, `until`; filter values are trimmed. Send the `actor` filter in the request header `X-KubeNeuron-Audit-Actor: <name>`, percent-encoded as in a URL path; a header that is not validly encoded is refused with `400`. Without the header, or with a blank one, the filter is read from `?actor=<name>`, as older clients send it. A successful answer to a search filtered by the header carries the response header `X-KubeNeuron-Actor-Filter: applied`, also when no event matches; a search filtered by the query gets no such header. v1.0.0-rc.1 and v1.0.0-rc.2, by reading their code, do not read the request header: they answer such a search without the actor filter and without the confirmation. A client that sends the header should therefore use the events and the cursor only when the answer carries `applied`. The confirmation says that a filter from the header was applied, not which value arrived. A successful answer carries `Cache-Control: no-store` and `Vary: X-KubeNeuron-Audit-Actor`. |
 | `GET /api/v1/backup` | streams a transactionally consistent SQLite snapshot (`VACUUM INTO`); one at a time: while one is in progress, `503` with `Retry-After: 30`. Needs the operator API token, or a Kubernetes token whose RBAC grants `get` on the subresource `kubeneurons/backup` of this installation; `get` on the object alone is not enough. A panel session gets `403`. Each download is recorded in the operational audit (kind `workflow-store-backup`, action `download`) with the actor, the time and the sign-in method; if that record cannot be written, the answer is `500` and no snapshot is sent. The snapshot is the whole workflow store, including incidents, their audit trails, approvals with the names of the operators who decided them, and the operational audit. Grant that right only to people who may see this data. The route exists only on a controller with a SQLite workflow store; with PostgreSQL there is no such route; see [operations](operations.md#postgresql-workflow-store-ha-installations) for its backups. For SQLite, see [operations](operations.md#sqlite-workflow-store-backup-and-restore) |
 
 Operational audit events form a per-resource SHA-256 chain (`prev_hash`,
