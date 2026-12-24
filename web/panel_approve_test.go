@@ -5,7 +5,6 @@ package web
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -93,7 +92,9 @@ func runApprove(t *testing.T, previews []previewAnswer, steps ...string) approve
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, harness, script[1], file).Output()
+	cmd := nodeCommand(t, node, harness, file)
+	cmd.Stdin = strings.NewReader(script[1])
+	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}

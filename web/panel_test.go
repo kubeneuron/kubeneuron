@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"reflect"
 	"regexp"
 	"slices"
@@ -73,7 +72,7 @@ func TestPanelShowsSuccessorAndSettlement(t *testing.T) {
 const [full, empty] = JSON.parse(process.argv[1]);
 process.stdout.write(JSON.stringify({full: successorRows(full).concat(cloudSettlementRows(full)), empty: successorRows(empty).concat(cloudSettlementRows(empty))}));
 `
-	out, err := exec.Command(node, "-e", script, string(input)).Output()
+	out, err := nodeCommand(t, node, "-e", script, string(input)).Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
@@ -129,7 +128,7 @@ func TestPanelNamesTheDeviceWithoutAUUID(t *testing.T) {
 	script := escLine + "\n" + panelFunction(t, page, "targetRows") + `
 process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).map(targetRows)));
 `
-	out, err := exec.Command(node, "-e", script, string(input)).Output()
+	out, err := nodeCommand(t, node, "-e", script, string(input)).Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
@@ -277,7 +276,7 @@ process.stdout.write(JSON.stringify({
   missing: nodeConditionsSummary({node_conditions_unavailable: "NodeNotFound"}),
 }));
 `
-	out, err := exec.Command(node, "-e", script).Output()
+	out, err := nodeCommand(t, node, "-e", script).Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
@@ -321,7 +320,7 @@ const inc = {approval_epoch: 2};
 process.stdout.write(JSON.stringify({off: renderImpact(null, inc, true), none: renderImpact(null, inc, false),
   failed: renderImpact(null, inc, false, "<b>bad gateway</b>")}));
 `
-	out, err := exec.Command(node, "-e", script).Output()
+	out, err := nodeCommand(t, node, "-e", script).Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
@@ -384,7 +383,7 @@ func panelScript(t *testing.T, functions []string, script string, input, out any
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := exec.Command(node, "-e", strings.Join(source, "\n")+"\n"+script, string(arg)).CombinedOutput()
+	result, err := nodeCommand(t, node, "-e", strings.Join(source, "\n")+"\n"+script, string(arg)).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, result)
 	}
@@ -709,7 +708,7 @@ process.stdout.write(JSON.stringify([
   removeFirstHeld([{id: "a"}]),
 ]));
 `
-	out, err := exec.Command(node, "-e", script).Output()
+	out, err := nodeCommand(t, node, "-e", script).Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
@@ -1612,7 +1611,7 @@ const cache = {audit: [
 renderAudit();
 process.stdout.write(rows.innerHTML);
 `
-	out, err := exec.Command(node, "-e", script).Output()
+	out, err := nodeCommand(t, node, "-e", script).Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
@@ -1641,7 +1640,7 @@ process.stdout.write(JSON.stringify({
   confirmed: decisionBinding({decision: "withdrawn", decision_channel: "system", audit: []}),
 }));
 `
-	out, err := exec.Command(node, "-e", script).Output()
+	out, err := nodeCommand(t, node, "-e", script).Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
@@ -1697,7 +1696,7 @@ cache.nodes = [excluded];
 renderOverview();
 assert.equal($("stats").innerHTML.trim(), "0/0");
 `
-	if output, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+	if output, err := nodeCommand(t, node, "-e", script).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, output)
 	}
 }
@@ -1721,7 +1720,7 @@ const withheld = [
 const plain = [{time: "2026-11-30T10:00:00Z", actor: "system", from_state: "EXECUTING", to_state: "EVALUATING", action: "evaluate", result: "ok"}];
 process.stdout.write(renderTimeline("inc<1>", withheld) + "\n---\n" + renderTimeline("inc", plain));
 `
-	out, err := exec.Command(node, "-e", script).Output()
+	out, err := nodeCommand(t, node, "-e", script).Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
@@ -1916,7 +1915,7 @@ console.log(JSON.stringify({
   classes: [gpuClassFor("live", "a", true), gpuClassFor("stale", "GPU-s1", false), gpuClassFor("stale", "GPU-s2", false)],
 }));
 `
-	out, err := exec.Command(node, "-e", script).Output()
+	out, err := nodeCommand(t, node, "-e", script).Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
@@ -2019,7 +2018,7 @@ process.stdout.write(JSON.stringify({
   binding: decisionBinding({decision: "withdrawn", decision_channel: "system", audit: [row(4, A, A, "recovery-held", "after")]}),
 }));
 `
-	out, err := exec.Command(node, "-e", script).Output()
+	out, err := nodeCommand(t, node, "-e", script).Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}

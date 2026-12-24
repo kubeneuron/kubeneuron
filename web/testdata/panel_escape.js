@@ -4,7 +4,7 @@
 // every string is a hostile marker, then reports where each marker ended up in
 // the markup the panel built. Used by TestPanelEscapesEveryServerValue.
 //
-//   node panel_escape.js <page script> <fixtures.json> <pass>
+//   node panel_escape.js <fixtures.json> <pass> < <page script>
 //
 // A fixture answers a route with the structure the panel needs (arrays,
 // nested objects, the values its branches compare); any field the panel reads
@@ -16,7 +16,8 @@
 const fs = require("fs");
 const vm = require("vm");
 
-const [pageScript, fixturesFile, pass] = process.argv.slice(2);
+const [fixturesFile, pass] = process.argv.slice(2);
+const pageScript = fs.readFileSync(0, "utf8");
 const fixtures = JSON.parse(fs.readFileSync(fixturesFile, "utf8"));
 // "hostile": every string is a marker; "variant:<k>": fields named in
 // fixtures.variants take their k-th value, every other string is a marker.

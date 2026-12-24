@@ -32,6 +32,23 @@ func lookNode(t testing.TB, why string) string {
 	return ""
 }
 
+// maxNodeArg is the longest argument Linux passes to a program with 4 KiB
+// pages: 128 KiB with the NUL that ends it. macOS has no such limit.
+const maxNodeArg = 128<<10 - 1
+
+// nodeCommand is exec.Command for node. It fails the test on every system
+// when an argument is longer than Linux accepts: hand such text to node on
+// stdin or in a file.
+func nodeCommand(t testing.TB, node string, args ...string) *exec.Cmd {
+	t.Helper()
+	for i, arg := range args {
+		if len(arg) > maxNodeArg {
+			t.Fatalf("node argument %d is %d bytes long, and Linux accepts at most %d", i+1, len(arg), maxNodeArg)
+		}
+	}
+	return exec.Command(node, args...)
+}
+
 // TestLookNodeFailsWithoutNodeOnlyWhenRequired runs this test binary again
 // with no node on the PATH: the child test is skipped, and with
 // requireNodeEnv=1 it fails.

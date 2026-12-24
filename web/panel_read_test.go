@@ -4,7 +4,6 @@ package web
 
 import (
 	"bytes"
-	"os/exec"
 	"testing"
 )
 
@@ -18,7 +17,7 @@ func TestPanelReadStates(t *testing.T) {
 	node := lookNode(t, "the panel is not run")
 	for _, driver := range []string{"panel_read.js", "panel_sections.js", "panel_parts.js"} {
 		t.Run(driver, func(t *testing.T) {
-			cmd := exec.Command(node, "testdata/"+driver)
+			cmd := nodeCommand(t, node, "testdata/"+driver)
 			cmd.Stdin = bytes.NewReader(page)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("panel reads: %v\n%s", err, out)

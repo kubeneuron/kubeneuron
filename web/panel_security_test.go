@@ -5,7 +5,6 @@ package web
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -88,7 +87,7 @@ function resetPage(){ sessionEnded.epoch = ++resets; }
   process.stdout.write(JSON.stringify(out));
 })();
 `
-	out, err := exec.Command(node, "-e", script).Output()
+	out, err := nodeCommand(t, node, "-e", script).Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
@@ -174,7 +173,7 @@ async function panelRequest(path, opts){
   process.stdout.write(JSON.stringify(out));
 })();
 `
-	out, err := exec.Command(node, "-e", script).CombinedOutput()
+	out, err := nodeCommand(t, node, "-e", script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
@@ -230,7 +229,7 @@ async function api(){ const e = new Error(answer); e.status = 403; throw e; }
   process.stdout.write(JSON.stringify({kept, after: $("autonomyNote").textContent, toasts}));
 })();
 `
-	out, err := exec.Command(node, "-e", script).CombinedOutput()
+	out, err := nodeCommand(t, node, "-e", script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}

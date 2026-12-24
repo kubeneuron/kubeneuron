@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -238,7 +237,9 @@ func runEscapeHarness(t *testing.T, routes map[string]any, pass string) escapeRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, harness, script[1], file, pass).Output()
+	cmd := nodeCommand(t, node, harness, file, pass)
+	cmd.Stdin = strings.NewReader(script[1])
+	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -49,7 +48,7 @@ const cache = {executionMode: ""};
 		src.WriteString(panelFunction(t, page, name) + "\n")
 	}
 	src.WriteString("(async () => {\n" + script + "\n})().catch(e => { process.stdout.write(JSON.stringify({error: String(e)})); });\n")
-	got, err := exec.Command(node, "-e", src.String()).CombinedOutput()
+	got, err := nodeCommand(t, node, "-e", src.String()).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, got)
 	}

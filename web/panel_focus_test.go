@@ -5,7 +5,6 @@ package web
 import (
 	"bytes"
 	"html"
-	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -20,13 +19,13 @@ func TestPanelFocus(t *testing.T) {
 		t.Fatal(err)
 	}
 	node := lookNode(t, "the panel is not run")
-	names, err := exec.Command(node, "testdata/panel_focus.js").Output()
+	names, err := nodeCommand(t, node, "testdata/panel_focus.js").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range strings.Split(string(names), "\n") {
 		t.Run(name, func(t *testing.T) {
-			cmd := exec.Command(node, "testdata/panel_focus.js", name)
+			cmd := nodeCommand(t, node, "testdata/panel_focus.js", name)
 			cmd.Stdin = bytes.NewReader(page)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%v\n%s", err, out)

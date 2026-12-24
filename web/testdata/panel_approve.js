@@ -7,7 +7,7 @@
 // and what the drawer showed after each step, with how many decisions had
 // gone out by then. Used by the tests in panel_approve_test.go.
 //
-//   node panel_approve.js <page script> <scenario.json>
+//   node panel_approve.js <scenario.json> < <page script>
 //
 // A scenario is {previews: [answer…], steps: [step…]}. Each read of the
 // preview takes the next answer, and the last one repeats. An answer is
@@ -18,7 +18,8 @@
 const fs = require("fs");
 const vm = require("vm");
 
-const [pageScript, scenarioFile] = process.argv.slice(2);
+const [scenarioFile] = process.argv.slice(2);
+const pageScript = fs.readFileSync(0, "utf8");
 const scenario = JSON.parse(fs.readFileSync(scenarioFile, "utf8"));
 const id = "inc-1";
 const incident = {id, state: "AWAITING_APPROVAL", approval_epoch: 2, class: "gpu-xid", target: {node: "node-a"},
