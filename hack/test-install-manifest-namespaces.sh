@@ -63,7 +63,7 @@ case " $* " in
 " get validatingadmissionpolicy kubeneuron-operator-grants "*)
 	case $GRANTS_POLICY in
 	present) echo '{"metadata":{"name":"kubeneuron-operator-grants","uid":"policy-1","resourceVersion":"1"}}' ;;
-	unserved) echo "error: the server doesn't have a resource type \"validatingadmissionpolicy\"" >&2; exit 1 ;;
+	unserved) echo private-plugin-note >&2; echo "error: the server doesn't have a resource type \"validatingadmissionpolicy\"" >&2; exit 1 ;;
 	refused) echo "Error from server (Forbidden): validatingadmissionpolicies" >&2; exit 1 ;;
 	*) not_found validatingadmissionpolicies.admissionregistration.k8s.io kubeneuron-operator-grants ;;
 	esac ;;

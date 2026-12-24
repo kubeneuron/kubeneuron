@@ -20,6 +20,8 @@ mkdir "$tmp/bin"
 #   ROOT              live | deleting | empty for an installation that is gone
 #   ROOT_STAYS        the installation is still there after its DELETE
 #   PVC               owned | foreign | deleting | empty for no state PVC
+#                     collected with the root or raced at DELETE (also METRICS)
+#   AFTER_RACE        present, replaced or unreadable on the confirming GET
 #   OWNERS_STAY       the operator never releases the PVC for retention
 #   OPERATOR_NS       the operator namespaces, separated by spaces
 #   CONTROLLER_STAYS  the controller Deployment is still there
@@ -101,10 +103,21 @@ case " $* " in
 	jq -n --arg ns "${OPERATOR_NS-kube-neuron}" '{items:[$ns | splits(" ") | select(length > 0) |
 		{metadata:{name:"kubeneuron-operator",namespace:.,uid:("op-" + .),resourceVersion:"1"}}]}' ;;
 *" pvc kubeneuron-metrics-store -o json "*)
+	if [[ ${METRICS:-} == collected && -e $s/root-deleted ]]; then not_found persistentvolumeclaims kubeneuron-metrics-store; fi
 	[[ -n ${METRICS:-} && ! -e $s/metrics-deleted ]] || not_found persistentvolumeclaims kubeneuron-metrics-store
 	echo '{"metadata":{"name":"kubeneuron-metrics-store","namespace":"kube-neuron","uid":"uid-m","resourceVersion":"1","labels":{"app.kubernetes.io/instance":"kubeneuron","app.kubernetes.io/component":"metrics-store","app.kubernetes.io/managed-by":"kubeneuron-operator"}}}' ;;
 *" pvc kubeneuron-controller-state -o json "*)
+	if [[ $PVC == collected && -e $s/root-deleted ]]; then not_found persistentvolumeclaims kubeneuron-controller-state; fi
 	[[ -n $PVC && ! -e $s/pvc-deleted ]] || not_found persistentvolumeclaims kubeneuron-controller-state
+	uid=uid-pvc
+	if [[ -e $s/pvc-raced ]]; then
+		case ${AFTER_RACE:-} in
+		unreadable) exit 1 ;;
+		present) ;;
+		replaced) uid=replacement ;;
+		*) not_found persistentvolumeclaims kubeneuron-controller-state ;;
+		esac
+	fi
 	owner=uid-1
 	retained=""
 	[[ $PVC != foreign ]] || owner=uid-other
@@ -112,8 +125,8 @@ case " $* " in
 		retained=kubeneuron
 		[[ -n ${OWNERS_STAY:-} ]] || owner=""
 	fi
-	jq -n --arg pvc "$PVC" --arg owner "$owner" --arg retained "$retained" '
-		{metadata:({name:"kubeneuron-controller-state",namespace:"kube-neuron",uid:"uid-pvc",resourceVersion:"1"}
+	jq -n --arg uid "$uid" --arg pvc "$PVC" --arg owner "$owner" --arg retained "$retained" '
+		{metadata:({name:"kubeneuron-controller-state",namespace:"kube-neuron",uid:$uid,resourceVersion:"1"}
 		+ (if $pvc | endswith("deleting") then {deletionTimestamp:"2026-01-01T00:00:00Z"} else {} end)
 		+ (if $owner == "" then {} else {ownerReferences:[{uid:$owner}]} end)
 		+ (if $retained == "" then {} else {annotations:{"kubeneuron.io/retain-state-for":$retained,"kubeneuron.io/retain-state-uid":"uid-1"}} end))}' ;;
@@ -258,6 +271,14 @@ case " $* " in
 *" get rolebindings --all-namespaces "*) echo '{"items":[]}' ;;
 *" delete --raw "*)
 	cat >/dev/null
+	if [[ $PVC == raced && $3 == */persistentvolumeclaims/kubeneuron-controller-state ]]; then
+		touch "$s/pvc-raced"
+		not_found persistentvolumeclaims kubeneuron-controller-state
+	fi
+	if [[ ${METRICS:-} == raced && $3 == */persistentvolumeclaims/kubeneuron-metrics-store ]]; then
+		touch "$s/metrics-deleted"
+		not_found persistentvolumeclaims kubeneuron-metrics-store
+	fi
 	if [[ -n ${FAIL_DELETE:-} && $3 == *"$FAIL_DELETE"* ]]; then
 		echo "Error from server (Forbidden): the server does not allow this method on the requested resource" >&2
 		exit 1
@@ -415,6 +436,56 @@ grep -Fq 'deleted SQLite PVC kube-neuron/kubeneuron-controller-state; physical v
 	{ cat "$tmp/pvc-deleting-data.out" >&2; fail "pvc-deleting-data: missing the line of the deleted PVC"; }
 expect_mutations pvc-deleting-data "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" \
 	"delete /api/v1/namespaces/kube-neuron/persistentvolumeclaims/kubeneuron-controller-state"
+# No deletion report for a claim absent from the start, collected with
+# the installation, or already gone when the guarded delete reached it.
+for claim in '' collected raced; do
+	scenario=pvc-${claim:-absent}-data
+	ROOT=live PVC=$claim run "$scenario" --delete-data --yes --skip-open-incident-check
+	[[ $status == 0 ]] || fail "$scenario: exit status $status, want 0"
+	if grep -Fq 'deleted SQLite PVC' "$tmp/$scenario.out"; then fail "$scenario: reported a deletion"; fi
+	expect_mutations "$scenario" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
+	if [[ -n $claim ]]; then
+		grep -Fq 'SQLite PVC kube-neuron/kubeneuron-controller-state is gone; physical volume disposal follows its reclaim policy' "$tmp/$scenario.out" ||
+			fail "$scenario: missing the line for a vanished claim"
+	elif grep -Fq 'SQLite PVC kube-neuron/kubeneuron-controller-state is gone' "$tmp/$scenario.out"; then
+		fail "$scenario: unexpected vanished claim"
+	fi
+	if [[ $claim == raced && ! -e $STATE/pvc-raced ]]; then fail "missing raced delete"; fi
+done
+# A DELETE diagnostic alone is insufficient. Do not delete a replacement
+# or report the original gone if the confirming GET fails or contradicts it.
+for after in present replaced unreadable; do
+	scenario=pvc-raced-$after
+	ROOT=live PVC=raced AFTER_RACE=$after run "$scenario" --delete-data --yes --skip-open-incident-check
+	expect_mutations "$scenario" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
+	if grep -Fq 'SQLite PVC kube-neuron/kubeneuron-controller-state is gone' "$tmp/$scenario.out"; then fail "$scenario: false absence"; fi
+	case $after in
+	present)
+		expect_stop "$scenario" "Uninstall stopped: could not confirm that PVC kube-neuron/kubeneuron-controller-state is gone: kubectl's answer to the delete had a NotFound error, but a read after it still shows this PVC. This run does not undo the steps it had already done, and it did not run the steps after this one. Check with: kubectl -n kube-neuron get pvc kubeneuron-controller-state. If the PVC is being deleted, wait until it is gone. Otherwise check its owners and the Pods that use it before you run the same uninstall again." ;;
+	replaced)
+		[[ $status == 0 ]] || fail "$scenario: exit status $status, want 0"
+		grep -Fq 'kept pvc/kubeneuron-controller-state: changed since it was read' "$tmp/$scenario.out" ||
+			fail "$scenario: did not report the replacement" ;;
+	unreadable)
+		[[ $status == 1 ]] || fail "$scenario: exit status $status, want 1"
+		grep -Fq 'could not read pvc/kube-neuron/kubeneuron-controller-state' "$tmp/$scenario.err" ||
+			fail "$scenario: did not stop on a failed confirmation" ;;
+	esac
+done
+for metrics in '' collected raced; do
+	scenario=metrics-${metrics:-absent}-data
+	ROOT=live PVC='' METRICS=$metrics run "$scenario" --delete-data --yes --skip-open-incident-check
+	[[ $status == 0 ]] || fail "$scenario: exit status $status, want 0"
+	expect_mutations "$scenario" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
+	if grep -Fq 'deleted metrics store PVC' "$tmp/$scenario.out"; then fail "$scenario: reported a deletion"; fi
+	if [[ -n $metrics ]]; then
+		grep -Fq 'metrics store PVC kube-neuron/kubeneuron-metrics-store is gone' "$tmp/$scenario.out" ||
+			fail "$scenario: missing the line for a vanished metrics claim"
+	elif grep -Fq 'metrics store PVC kube-neuron/kubeneuron-metrics-store is gone' "$tmp/$scenario.out"; then
+		fail "$scenario: unexpected vanished metrics claim"
+	fi
+	if [[ $metrics == raced && ! -e $STATE/metrics-deleted ]]; then fail "missing raced metrics delete"; fi
+done
 # Once the installation is gone, a run that deletes the data stops as a
 # run that keeps it does and changes nothing, whether the claim still names
 # the installation as owner or an earlier uninstall retained it.

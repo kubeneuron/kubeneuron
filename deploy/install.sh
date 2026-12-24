@@ -241,7 +241,7 @@ fetch_manifest() { # $1=version $2=dest
 # --ignore-not-found because it also hides empty replies.
 cluster_read() (
 	{ set +x; } 2>/dev/null
-	local resource=$1 name=$2 namespace=$3 plural dir reply status=0
+	local resource=$1 name=$2 namespace=$3 plural dir reply last_error status=0
 	shift 3
 	local -a args=()
 	[[ -z $namespace ]] || args+=(-n "$namespace")
@@ -253,6 +253,9 @@ cluster_read() (
 	reply=$(kubectl "${args[@]}" "$@" -o json 2>"$dir/error") || status=$?
 	if ((status != 0)); then
 		[[ $status == 1 && -n $name && -z $reply ]] || return "$status"
+		# A plugin may print a note before kubectl reports the error.
+		# Accept only a matching absence on the final line.
+		last_error=$(tail -n 1 "$dir/error") || return 1
 		case "$resource" in
 		kubeneuron) plural=kubeneurons.kubeneuron.io ;;
 		pvc) plural=persistentvolumeclaims ;;
@@ -261,13 +264,13 @@ cluster_read() (
 		gpuplaybooks|gpuremediationpolicies) plural=$resource.kubeneuron.io ;;
 		validatingadmissionpolicy)
 			# Older servers do not serve this optional kind.
-			if [[ $(<"$dir/error") == "error: the server doesn't have a resource type \"validatingadmissionpolicy\"" ]]; then
+			if [[ $last_error == "error: the server doesn't have a resource type \"validatingadmissionpolicy\"" ]]; then
 				return 0
 			fi
 			plural=validatingadmissionpolicies.admissionregistration.k8s.io ;;
 		*) return 1 ;;
 		esac
-		[[ $(<"$dir/error") == "Error from server (NotFound): $plural \"$name\" not found" ]] || return 1
+		[[ $last_error == "Error from server (NotFound): $plural \"$name\" not found" ]] || return 1
 		return 0
 	fi
 
@@ -768,7 +771,19 @@ wait_gone() { # $1 = uid, $2 = message if it is not, the rest = cluster_read arg
 
 # A claim stays while a Pod uses it.
 delete_claim() { # $1 = name, $2 = uid, $3 = resourceVersion or ""; returns as delete_as_read
-	delete_as_read "pvc/$1" "/api/v1/namespaces/$NS/persistentvolumeclaims/$1" "$2" "$3" || return
+	local status=0 current
+	delete_as_read "pvc/$1" "/api/v1/namespaces/$NS/persistentvolumeclaims/$1" "$2" "$3" || status=$?
+	if ((status == 2)); then
+		# A NotFound anywhere in the DELETE diagnostic is not proof that
+		# this claim disappeared. Confirm it by name without deleting again.
+		current=$(cluster_read pvc "$1" "$NS" | jq -r '.metadata.uid') || uninstall_read_failed "pvc/$NS/$1"
+		[[ -n $current ]] || return 2
+		[[ $current != "$2" ]] || die "Uninstall stopped: could not confirm that PVC $NS/$1 is gone: kubectl's answer to the delete had a NotFound error, but a read after it still shows this PVC. This run does not undo the steps it had already done, and it did not run the steps after this one. Check with: kubectl -n $NS get pvc $1. If the PVC is being deleted, wait until it is gone. Otherwise check its owners and the Pods that use it before you run the same uninstall again."
+		say "kept pvc/$1: changed since it was read"
+		changed_since_read=1
+		return 1
+	fi
+	((status == 0)) || return "$status"
 	wait_gone "$2" "PVC $NS/$1 is still there 120 seconds after it was deleted. Check which Pod still uses it, then run the uninstall again." pvc "$1" "$NS"
 }
 
@@ -787,7 +802,7 @@ secret_identity() {
 }
 
 installer_objects() {
-	cluster_read "$1" "$2" "" "${@:3}" | jq -r --arg name "$NAME" '
+	jq -r --arg name "$NAME" '
 		(if .items then .items[] else . end) |
 		select(.spec.kubeNeuronRef == $name and
 			.metadata.labels["kubeneuron.io/installed-by"] == "install-sh" and
@@ -1074,6 +1089,7 @@ if ((UNINSTALL)); then
 	elif ((DELETE_DATA)); then
 		cleanup_step="checking mounts and cleaning agent data"
 		cleanup_pods=()
+		check_cleanup_pods=0
 		unconfirmed=""
 		emptied=0
 		# With no installation left every mark is stale: also one the
@@ -1103,11 +1119,14 @@ if ((UNINSTALL)); then
 				if active_mounts=$(cluster_read pods "" "" -A --field-selector "spec.nodeName=$node" |
 					jq -er '[.items[] | select(.status.phase != "Succeeded" and .status.phase != "Failed")
 						| .spec.volumes[]? | select(.hostPath.path == "/var/lib/kube-neuron")] | length') &&
-					[[ $active_mounts == 0 ]] && ! another_installation && pod=$(create_cleanup_pod "$node" "$cleanup_image"); then
-					cleanup_pods+=("$pod")
-				else
-					unconfirmed="${unconfirmed:+$unconfirmed, }$node"
+					[[ $active_mounts == 0 ]] && ! another_installation; then
+					if pod=$(create_cleanup_pod "$node" "$cleanup_image"); then
+						cleanup_pods+=("$pod")
+						continue
+					fi
+					check_cleanup_pods=1
 				fi
+				unconfirmed="${unconfirmed:+$unconfirmed, }$node"
 			done <<<"$agent_nodes"
 			if ((${#cleanup_pods[@]})); then
 				deadline=$((SECONDS + 50))
@@ -1125,13 +1144,14 @@ if ((UNINSTALL)); then
 					else
 						unconfirmed="${unconfirmed:+$unconfirmed, }$node"
 					fi
-					if cleanup_phase "$pod_name" "$pod_uid" "$node" >/dev/null; then
-						delete_if_unchanged "/api/v1/namespaces/$NS/pods/$pod_name" "$pod_uid" "" "pod/$pod_name" ||
-							say "Check for remaining cleanup Pods in $NS."
-					else
-						say "Check for remaining cleanup Pods in $NS."
+					if ! cleanup_phase "$pod_name" "$pod_uid" "$node" >/dev/null ||
+						! delete_if_unchanged "/api/v1/namespaces/$NS/pods/$pod_name" "$pod_uid" "" "pod/$pod_name"; then
+						check_cleanup_pods=1
 					fi
 				done
+			fi
+			if ((check_cleanup_pods)); then
+				say "Check for remaining cleanup Pods in $NS."
 			fi
 			if [[ $emptied == 1 ]]; then
 				say "Emptied /var/lib/kube-neuron on 1 node."
@@ -1215,12 +1235,14 @@ if ((UNINSTALL)); then
 		esac
 		objects=$(
 			for selector in "kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation=$NAME" "kubeneuron.io/installed-by=install-sh,!kubeneuron.io/installation"; do
-				installer_objects "$resource" "" -l "$selector" || exit 1
+				cluster_read "$resource" "" "" -l "$selector" | installer_objects || exit 1
 			done
 		) || uninstall_read_failed "the $resource for installation $NAME"
 		while IFS=$'\t' read -r object object_uid object_version; do
 			[[ -n $object ]] || continue
-			current=$(installer_objects "$resource" "$object") || uninstall_read_failed "$kind/$object"
+			current=$(cluster_read "$resource" "$object" "") || uninstall_read_failed "$kind/$object"
+			[[ -n $current ]] || continue
+			current=$(installer_objects <<<"$current") || uninstall_read_failed "$kind/$object"
 			if [[ $current != "$object"$'\t'"$object_uid"$'\t'"$object_version" ]]; then
 				say "kept $kind/$object: changed since it was read"
 				changed_since_read=1
@@ -1280,32 +1302,41 @@ if ((UNINSTALL)); then
 	if ((DELETE_DATA)); then
 		# Only the claim checked above. Deleting the root has already marked
 		# it for deletion if the installation owned it, which changes its
-		# resourceVersion, so only its uid is compared; one that is gone was
-		# deleted that way.
-		claim_status=0
+		# resourceVersion, so only its uid is compared. If it is already
+		# gone the installer cannot tell what removed it.
 		if [[ -n $claim_uid ]]; then
+			sqlite_gone="SQLite PVC $NS/$claim is gone; physical volume disposal follows its reclaim policy"
 			current=$(cluster_read pvc "$claim" "$NS" | jq -r '.metadata.uid') || uninstall_read_failed "pvc/$NS/$claim"
 			if [[ $current == "$claim_uid" ]]; then
-				delete_claim "$claim" "$claim_uid" "" || claim_status=$?
+				if delete_claim "$claim" "$claim_uid" ""; then
+					say "deleted SQLite PVC $NS/$claim; physical volume disposal follows its reclaim policy"
+				elif [[ $? == 2 ]]; then
+					say "$sqlite_gone"
+				fi
 			elif [[ -n $current ]]; then
 				say "kept pvc/$claim: changed since it was read"
 				changed_since_read=1
-				claim_status=1
+			else
+				say "$sqlite_gone"
 			fi
 		fi
-		((claim_status == 1)) || say "deleted SQLite PVC $NS/$claim; physical volume disposal follows its reclaim policy"
 		if [[ -n $metrics_uid ]]; then
 			# Only the claim checked above, while it still has the labels of
 			# this installation's store: one replaced or relabelled since is kept.
+			metrics_gone="metrics store PVC $NS/$metrics_claim is gone"
 			metrics_labels=$(metrics_claim_labels) || uninstall_read_failed "pvc/$NS/$metrics_claim"
 			if [[ $metrics_labels == "$metrics_uid"/*/"$NAME"/metrics-store/kubeneuron-operator ]]; then
 				metrics_version=${metrics_labels#*/}
 				if delete_claim "$metrics_claim" "$metrics_uid" "${metrics_version%%/*}"; then
 					say "deleted metrics store PVC $NS/$metrics_claim"
+				elif [[ $? == 2 ]]; then
+					say "$metrics_gone"
 				fi
 			elif [[ -n $metrics_labels ]]; then
 				say "kept pvc/$metrics_claim: changed since it was read"
 				changed_since_read=1
+			else
+				say "$metrics_gone"
 			fi
 		fi
 	else

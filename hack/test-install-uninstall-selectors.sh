@@ -58,6 +58,8 @@ version) ;;
 	uid=uid-$3
 	version=7
 	case "$CASE/$3" in
+	gone/current) not_found "$RESOURCE.kubeneuron.io" "$3" ;;
+	relabeled/current) item "$3" "$uid" "$version" | jq 'del(.metadata.labels["kubeneuron.io/installed-by"])'; exit ;;
 	stale-uid/current) uid=another ;;
 	stale-version/legacy) version=8 ;;
 	esac
@@ -78,7 +80,7 @@ fail() {
 }
 
 for resource in gpuplaybooks gpuremediationpolicies; do
-	for testcase in current-fail current-output-fail legacy-fail legacy-output-fail success stale-uid stale-version; do
+	for testcase in current-fail current-output-fail legacy-fail legacy-output-fail success stale-uid stale-version gone relabeled; do
 		: >"$tmp/events"
 		status=0
 		PATH="$tmp/bin:$PATH" STATE=$tmp RESOURCE=$resource CASE=$testcase \
@@ -98,7 +100,9 @@ for resource in gpuplaybooks gpuremediationpolicies; do
 				for name in current legacy; do
 					echo "read $name"
 					case "$testcase/$name" in
-					stale-uid/current|stale-version/legacy)
+					gone/current)
+						if grep -Eq '/current|An object that changed' "$tmp/output"; then fail "reported a vanished object"; fi ;;
+					relabeled/current|stale-uid/current|stale-version/legacy)
 						grep -Fq "/$name: changed since it was read" "$tmp/output" || fail "missing change notice" ;;
 					*)
 						echo "delete /apis/kubeneuron.io/v1alpha1/$resource/$name"

@@ -32,6 +32,10 @@ case "$*" in
 version) ;;
 'get kubeneuron kubeneuron -o json')
 	[[ ! -e $run/deleted ]] || missing kubeneurons.kubeneuron.io kubeneuron
+	if [[ $test_case == no-image ]]; then
+		echo '{"metadata":{"name":"kubeneuron","uid":"u1","resourceVersion":"1"},"spec":{"namespace":"kube-neuron","agent":{}}}'
+		exit 0
+	fi
 	echo '{"metadata":{"name":"kubeneuron","uid":"u1","resourceVersion":"1"},"spec":{"namespace":"kube-neuron","agent":{"image":"example.invalid/agent"}}}' ;;
 '-n kube-neuron get pvc '*)
 	if [[ $test_case == pvc-wait && $5 == kubeneuron-controller-state ]]; then
@@ -45,8 +49,12 @@ version) ;;
 '-n kube-neuron get secret '*) missing secrets "$5" ;;
 '-n kube-neuron get deployment '*) missing deployments.apps "$5" ;;
 'get nodes -o json')
-	echo '{"items":[{"metadata":{"name":"node-a","uid":"node-1","resourceVersion":"1","annotations":{"kubeneuron.io/agent-data-u1":"true"}}}]}' ;;
-'get pods -A --field-selector spec.nodeName=node-a -o json')
+	nodes='{"metadata":{"name":"node-a","uid":"node-1","resourceVersion":"1","annotations":{"kubeneuron.io/agent-data-u1":"true"}}}'
+	if [[ $test_case == create-many ]]; then
+		nodes+=',{"metadata":{"name":"node-b","uid":"node-2","resourceVersion":"1","annotations":{"kubeneuron.io/agent-data-u1":"true"}}}'
+	fi
+	printf '{"items":[%s]}\n' "$nodes" ;;
+'get pods -A --field-selector spec.nodeName=node-'[ab]' -o json')
 	case $test_case in
 	mount-object) echo '{"items":{}}' ;;
 	mount-error) echo '{"items":[]}'; echo 'private-read-error' >&2; exit 1 ;;
@@ -59,8 +67,13 @@ version) ;;
 	jq -e '.preconditions.uid == "u1"' >/dev/null
 	touch "$run/deleted" ;;
 '-n kube-neuron create -f - -o json')
+	if [[ $test_case == create-many ]]; then
+		jq -er '.spec.nodeName' >>"$run/attempts"
+		exit 1
+	fi
 	jq -e '.spec.nodeName == "node-a"' >/dev/null
 	if [[ $test_case == create-error ]]; then echo private-write-error >&2; exit 1; fi
+	if [[ $test_case == create-two ]]; then pod pod-1 node-a Pending; fi
 	pod pod-1 node-a Pending ;;
 '-n kube-neuron get pod kubeneuron-agent-cleanup-a '*)
 	case $test_case in
@@ -93,7 +106,7 @@ sleep() { echo wait >>"$run/waits"; SECONDS=$((SECONDS + 30)); }
 CLOCK
 
 export test_case run
-for test_case in root-wait controller-wait agent-wait journal nodes objects pvc-wait ok recover create-error delete-error mount-object mount-error mount-blank mount-null mount-truncated conflict other-pod other-node; do
+for test_case in root-wait controller-wait agent-wait journal nodes objects pvc-wait ok recover create-two create-error create-many no-image delete-error mount-object mount-error mount-blank mount-null mount-truncated conflict other-pod other-node; do
 	run=$tmp/$test_case
 	mkdir "$run"
 	status=0
@@ -107,28 +120,43 @@ for test_case in root-wait controller-wait agent-wait journal nodes objects pvc-
 		[[ $status == 1 ]] || fail
 		case $test_case in
 		root-wait) grep -Fq 'Could not confirm that installation kubeneuron is gone:' "$run/out" || fail ;;
-		pvc-wait) grep -Fq 'Could not confirm that PVC kube-neuron/kubeneuron-controller-state is gone:' "$run/out" || fail ;;
+		pvc-wait)
+			if grep -Fq 'deleted SQLite PVC' "$run/out"; then fail; fi
+			grep -Fq 'Could not confirm that PVC kube-neuron/kubeneuron-controller-state is gone:' "$run/out" || fail ;;
 		*) grep -Fq 'Once the installation and any PVC that is being deleted are gone, run the same uninstall again.' "$run/out" || fail ;;
 		esac
 		if [[ $test_case == objects || $test_case == pvc-wait ]]; then
 			[[ -e $run/cleared ]] || fail
 		else
 			grep -Fq 'was not confirmed on: node-a' "$run/out" || fail
-			if grep -q ' create ' "$run/calls"; then fail; fi
+			if grep -q ' create ' "$run/calls" || grep -Fq 'Check for remaining cleanup Pods' "$run/out"; then fail; fi
 		fi
 		continue ;;
 	esac
+	if [[ $test_case == no-image ]]; then
+		[[ $status == 4 ]] || fail
+		grep -Fq 'agent image could not be determined' "$run/out" || fail
+		if grep -Fq ' create ' "$run/calls" || grep -Fq 'Check for remaining cleanup Pods' "$run/out"; then fail; fi
+		continue
+	fi
 	grep -Fq 'get pods -A --field-selector spec.nodeName=node-a' "$run/calls" || fail
 	case $test_case in
-	create-error)
+	create-error|create-two|create-many)
+		if [[ $test_case == create-many ]]; then
+			[[ $(sort "$run/attempts") == $'node-a\nnode-b' ]] || fail
+			grep -Fq 'was not confirmed on: node-a, node-b' "$run/out" || fail
+		fi
 		[[ $status == 4 && ! -e $run/cleared && ! -e $run/pod-deleted ]] || fail
-		grep -Fq private-write-error "$run/out" || fail
+		if [[ $test_case == create-error ]]; then grep -Fq private-write-error "$run/out" || fail; fi
+		if grep -Fq 'get pod kubeneuron-agent-cleanup-a' "$run/calls"; then fail; fi
+		[[ $(grep -Fc 'Check for remaining cleanup Pods in kube-neuron.' "$run/out") == 1 ]] || fail
 		grep -Fq 'was not confirmed on: node-a' "$run/out" || fail ;;
 	delete-error)
 		[[ $status == 0 && -e $run/cleared && ! -e $run/pod-deleted ]] || fail
 		grep -Fq private-write-error "$run/out" || fail
-		grep -Fq 'Check for remaining cleanup Pods in kube-neuron.' "$run/out" || fail ;;
+		[[ $(grep -Fc 'Check for remaining cleanup Pods in kube-neuron.' "$run/out") == 1 ]] || fail ;;
 	ok|recover)
+		if grep -Fq "Check for remaining cleanup Pods" "$run/out"; then fail; fi
 		[[ $status == 0 && -e $run/cleared && -e $run/pod-deleted ]] || fail
 		grep -Fq 'Emptied /var/lib/kube-neuron on 1 node.' "$run/out" || fail
 		if [[ $test_case == recover ]]; then
@@ -139,7 +167,7 @@ for test_case in root-wait controller-wait agent-wait journal nodes objects pvc-
 		[[ $status == 4 && ! -e $run/cleared && ! -e $run/pod-deleted ]] || fail
 		grep -Fq 'was not confirmed on: node-a' "$run/out" || fail
 		if [[ $test_case == mount-* ]]; then
-			if grep -q ' create ' "$run/calls"; then fail; fi
+			if grep -q ' create ' "$run/calls" || grep -Fq 'Check for remaining cleanup Pods' "$run/out"; then fail; fi
 		else
 			[[ -s $run/waits ]] || fail
 		fi ;;

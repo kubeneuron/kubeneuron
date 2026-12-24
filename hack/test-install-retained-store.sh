@@ -73,7 +73,12 @@ if [[ -n ${UNINSTALL_READ:-} ]]; then
 		claim-empty) exit 0 ;;
 		claim-no-uid) uid="" ;;
 		claim-absent) not_found persistentvolumeclaims "$5" ;;
-		claim-other) not_found persistentvolumeclaims other ;;
+		claim-note-absent) echo private-plugin-note >&2; not_found persistentvolumeclaims "$5" ;;
+	claim-note-present) echo private-plugin-note >&2 ;;
+	claim-trailing)
+		printf 'Error from server (NotFound): persistentvolumeclaims "%s" not found\nprivate-trailing-error\n' "$5" >&2
+		exit 1 ;;
+	claim-other) not_found persistentvolumeclaims other ;;
 		esac
 		jq -n --arg uid "$uid" '{metadata:{name:"kubeneuron-controller-state",namespace:"kube-neuron",uid:$uid,resourceVersion:"9",ownerReferences:[{uid:"root-old"}]}}'
 		[[ $UNINSTALL_READ != claim-output-failed ]]; exit ;;
@@ -234,18 +239,22 @@ pre_delete_stop() {
 	[[ $status == 1 ]] || fail "uninstall exited $status instead of 1: $scenario"
 	grep -Fxq "ERROR: $expected" <(plain) || fail "wrong uninstall stop: $scenario"
 }
-for scenario in root-failed claim-failed claim-output-failed claim-empty claim-no-uid claim-other; do
+for scenario in root-failed claim-failed claim-output-failed claim-empty claim-no-uid claim-other claim-trailing; do
 	object=pvc/kube-neuron/kubeneuron-controller-state
 	[[ $scenario != root-failed ]] || object=kubeneuron/kubeneuron
 	pre_delete_stop "$scenario" "Uninstall stopped: could not read $object. This run changed nothing. Check that kubectl can read it, then run the same uninstall again."
+	if grep -Fq private-trailing-error "$tmp/out"; then fail "read error printed"; fi
 done
 for scenario in pods-failed pods-empty pods-wrong-type pods-no-spec pods-two; do
 	pre_delete_stop "$scenario" "Uninstall stopped: could not list the Pods in namespace kube-neuron to check which of them use the PVCs this run deletes. This run changed nothing. Check that your kubectl account can list Pods in kube-neuron, then run the uninstall again." --delete-data --yes
 done
 # Only the exact NotFound for this claim lets uninstall skip retention.
-UNINSTALL_READ=claim-absent install --uninstall --skip-open-incident-check || fail "uninstall stopped on the absent claim"
-if grep -Fq ' annotate pvc ' "$tmp/calls"; then fail "uninstall tried to retain an absent claim"; fi
-grep -Fq ' delete --raw /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron ' "$tmp/calls" || fail "uninstall left the installation with no claim"
+for scenario in claim-absent claim-note-absent; do
+	UNINSTALL_READ=$scenario install --uninstall --skip-open-incident-check || fail "uninstall stopped on the absent claim ($scenario)"
+	if grep -Fq ' annotate pvc ' "$tmp/calls"; then fail "uninstall tried to retain an absent claim"; fi
+	grep -Fq ' delete --raw /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron ' "$tmp/calls" || fail "uninstall left the installation with no claim"
+	if grep -Fq private-plugin-note "$tmp/out"; then fail "plugin note printed"; fi
+done
 
 # A failed annotation can still have reached the API. A new run reads the
 # claim again, whether the operator has released it yet or not.
@@ -253,8 +262,9 @@ if UNINSTALL_READ=mark-failed install --uninstall --skip-open-incident-check; th
 grep -Fq 'could not confirm that PVC kube-neuron/kubeneuron-controller-state was marked to be kept' "$tmp/out" || fail "missing retention failure"
 grep -Fq private-write-error "$tmp/out" || fail "kubectl write error hidden"
 if grep -Fq ' delete ' "$tmp/calls"; then fail "retention failure deleted an object"; fi
-for scenario in retry-original retry-retained; do
-	UNINSTALL_READ=$scenario install --uninstall --skip-open-incident-check || fail "uninstall failed after an unconfirmed mark ($scenario)"
+for scenario in retry-original retry-retained claim-note-present; do
+	UNINSTALL_READ=$scenario install --uninstall --skip-open-incident-check || fail "uninstall failed on an existing claim ($scenario)"
+	if grep -Fq private-plugin-note "$tmp/out"; then fail "plugin note printed"; fi
 	grep -Fq ' annotate pvc kubeneuron-controller-state --resource-version=' "$tmp/calls" || fail "missing claim version ($scenario)"
 	grep -Fq ' delete --raw /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron ' "$tmp/calls" || fail "installation kept after release ($scenario)"
 done
