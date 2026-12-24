@@ -21,10 +21,11 @@ mkdir "$tmp/bin"
 #   ROOT_STAYS        the installation is still there after its DELETE
 #   PVC               owned | foreign | deleting | empty for no state PVC
 #                     collected with the root or raced at DELETE (also METRICS)
-#   AFTER_RACE        present, replaced or unreadable on the confirming GET
+#   AFTER_RACE        present, replaced or unreadable after NotFound, or conflict on DELETE
 #   OWNERS_STAY       the operator never releases the PVC for retention
 #   OPERATOR_NS       the operator namespaces, separated by spaces
 #   CONTROLLER_STAYS  the controller Deployment is still there
+#   CONTROLLER_PODS   fail the Pod list before (fail) or after (fail-after-list) printing it
 #   AGENT_NODES       the nodes where the agent runs, separated by spaces
 #   OBJECTS           there is a playbook, a policy and a Secret to delete
 #   OWN               there is a playbook and a policy without the labels of
@@ -114,7 +115,7 @@ case " $* " in
 		case ${AFTER_RACE:-} in
 		unreadable) exit 1 ;;
 		present) ;;
-		replaced) uid=replacement ;;
+		replaced | conflict) uid=replacement ;;
 		*) not_found persistentvolumeclaims kubeneuron-controller-state ;;
 		esac
 	fi
@@ -186,7 +187,13 @@ case " $* " in
 *" get deployment kubeneuron-controller -o json "*)
 	[[ -n ${CONTROLLER_STAYS:-} ]] || not_found deployments.apps kubeneuron-controller
 	echo '{"metadata":{"name":"kubeneuron-controller","namespace":"kube-neuron","uid":"ctl","resourceVersion":"1"},"spec":{"template":{"spec":{}}}}' ;;
-*" get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,"*) echo '{"items":[]}' ;;
+*" get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,"*)
+	if [[ -n ${CONTROLLER_PODS:-} ]]; then
+		echo read >>"$s/controller-pod-reads"
+		[[ $CONTROLLER_PODS != fail-after-list ]] || echo '{"items":[]}'
+		exit 1
+	fi
+	echo '{"items":[]}' ;;
 *" get gpuplaybooks "*|*" get gpuremediationpolicies "*)
 	case "$2" in
 	gpuplaybooks) name=kubeneuron-observe; uid=uid-p ;;
@@ -272,7 +279,12 @@ case " $* " in
 *" delete --raw "*)
 	cat >/dev/null
 	if [[ $PVC == raced && $3 == */persistentvolumeclaims/kubeneuron-controller-state ]]; then
+		[[ ! -e $s/pvc-raced ]] || unexpected "$@"
 		touch "$s/pvc-raced"
+		if [[ ${AFTER_RACE:-} == conflict ]]; then
+			echo 'Error from server (Conflict): PVC UID changed' >&2
+			exit 1
+		fi
 		not_found persistentvolumeclaims kubeneuron-controller-state
 	fi
 	if [[ ${METRICS:-} == raced && $3 == */persistentvolumeclaims/kubeneuron-metrics-store ]]; then
@@ -452,20 +464,24 @@ for claim in '' collected raced; do
 	fi
 	if [[ $claim == raced && ! -e $STATE/pvc-raced ]]; then fail "missing raced delete"; fi
 done
-# A DELETE diagnostic alone is insufficient. Do not delete a replacement
-# or report the original gone if the confirming GET fails or contradicts it.
-for after in present replaced unreadable; do
+# A Conflict or a new UID after NotFound means the replacement was kept.
+# Do not report a deletion if the confirming GET fails or contradicts NotFound.
+for after in present replaced conflict unreadable; do
 	scenario=pvc-raced-$after
 	ROOT=live PVC=raced AFTER_RACE=$after run "$scenario" --delete-data --yes --skip-open-incident-check
 	expect_mutations "$scenario" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
+	[[ -e $STATE/pvc-raced ]] || fail "$scenario: missing raced delete"
+	if grep -Fq 'deleted SQLite PVC' "$tmp/$scenario.out"; then fail "$scenario: reported a deletion"; fi
 	if grep -Fq 'SQLite PVC kube-neuron/kubeneuron-controller-state is gone' "$tmp/$scenario.out"; then fail "$scenario: false absence"; fi
 	case $after in
 	present)
 		expect_stop "$scenario" "Uninstall stopped: could not confirm that PVC kube-neuron/kubeneuron-controller-state is gone: kubectl's answer to the delete had a NotFound error, but a read after it still shows this PVC. This run does not undo the steps it had already done, and it did not run the steps after this one. Check with: kubectl -n kube-neuron get pvc kubeneuron-controller-state. If the PVC is being deleted, wait until it is gone. Otherwise check its owners and the Pods that use it before you run the same uninstall again." ;;
-	replaced)
+	replaced | conflict)
 		[[ $status == 0 ]] || fail "$scenario: exit status $status, want 0"
 		grep -Fq 'kept pvc/kubeneuron-controller-state: changed since it was read' "$tmp/$scenario.out" ||
-			fail "$scenario: did not report the replacement" ;;
+			fail "$scenario: did not report the replacement"
+		grep -Fq 'An object that changed after the uninstall read it was kept. Run the uninstall again; it checks the object once more.' "$tmp/$scenario.out" ||
+			fail "$scenario: missing the summary for a changed object" ;;
 	unreadable)
 		[[ $status == 1 ]] || fail "$scenario: exit status $status, want 1"
 		grep -Fq 'could not read pvc/kube-neuron/kubeneuron-controller-state' "$tmp/$scenario.err" ||
@@ -598,6 +614,16 @@ expect_mutations controller-stays "annotate pvc" "delete /apis/kubeneuron.io/v1a
 ROOT='' PVC='' CONTROLLER_STAYS=1 run controller-stays-root-gone
 expect_stop controller-stays-root-gone "$controller_stays"
 expect_mutations controller-stays-root-gone
+
+# A missing Deployment does not prove its Pods have stopped. Even a
+# complete empty list is inconclusive when kubectl failed.
+for reply in fail fail-after-list; do
+	scenario=controller-pods-$reply
+	ROOT='' PVC='' JOURNAL=single CONTROLLER_PODS=$reply run "$scenario"
+	expect_stop "$scenario" "Uninstall stopped: could not read the controller Deployment and Pods in namespace kube-neuron. This run changed nothing. Check that kubectl can read it. Once the installation and any PVC that is being deleted are gone, run the same uninstall again."
+	expect_mutations "$scenario"
+	[[ $(wc -l <"$STATE/controller-pod-reads") -gt 1 ]] || fail "$scenario: did not retry the controller Pod list"
+done
 
 # With --delete-data and nodes to empty, the interrupted node cleanup is
 # reported next to the stop: before the installation is deleted, after it,

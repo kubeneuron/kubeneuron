@@ -31,7 +31,9 @@ set -euo pipefail
 NAME=kubeneuron NS=kube-neuron root_uid=root-1
 source "${BASH_SOURCE%/*}/check.sh"
 [[ -z ${ST_XTRACE:-} ]] || set -x
-check_open_incidents
+# Match the installer's conditional call. The first poll can run before
+# the port-forward has opened its output file.
+if check_open_incidents; then exit 0; else exit $?; fi
 RUN
 
 # A stand-in value, not a credential.
