@@ -1183,13 +1183,16 @@ async function decide(id, verb, round, pressed){
     let unbound = "";
     if(verb === "approve"){
       let seen = impactSeen[key];
+      // What the drawer had shown at the press: a preview it draws while the
+      // press waits is for the next one.
+      const read = seen && seen.shown ? seen.digest : "";
       if(!seen || seen.failed){
         const running = impactReads.get(key);
         if(running && running.press && running()){ notSent(running.press); return; } // pressed twice
         seen = await readImpact(id, round, unchanged);
       }
       if(!seen || !unchanged()){ notSent(); return; }
-      if(seen.failed || (seen.digest && !seen.shown)){
+      if(seen.failed || seen.digest !== read){
         await explain({id, verb, round, unread: seen.failed ? "failed" : "unshown"}, () => notSent());
         return;
       }
@@ -2153,7 +2156,9 @@ const impactShowAll = {}; // incident#round -> true when the operator expanded t
 function toggleImpactItems(key){
   impactShowAll[key] = !impactShowAll[key];
   const seen = impactSeen[key];
-  if(seen && seen.inc) $("dImpact").innerHTML = impactHTML(key, seen.inc);
+  if(!seen || !seen.inc) return;
+  $("dImpact").innerHTML = impactHTML(key, seen.inc);
+  if(impactSeen[key].failed) drawNotice(seen.inc); // it can still ask to read the preview
 }
 // impactHTML is what the drawer shows of a preview that was read. One that
 // cannot be drawn becomes a failed read: nobody has read it, so Approve does

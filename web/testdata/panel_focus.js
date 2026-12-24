@@ -1928,11 +1928,66 @@ const cases = {
     await q.click(q.$("dActions").querySelectorAll("button").find(b => b.dataset.decision === "approve"));
     await settle(); await settle();
     assert.equal(q.sent.length, 0);
+    // The same with a notice above the list that asks to read it.
+    const r = await panel(html);
+    r.context.console = {error() {}};
+    r.routes.impact = q.routes.impact;
+    await r.click(r.$("incRows").querySelectorAll("button").find(b => b.dataset.decision === "approve"));
+    await settle(); await settle();
+    assert.match(r.$("dImpactNotice").textContent, /not sent.*Read the impact preview of round 2/);
+    await r.click(r.$("dImpact").querySelectorAll("button").find(b => b.dataset.action === "toggle-impact-items"));
+    assert(r.$("dImpact").querySelectorAll("button").some(b => b.dataset.action === "retry-impact"));
+    assert.match(r.$("dImpactNotice").textContent, /not sent.*round 2 could not be read.*Retry/);
     q.routes.impact = preview;
     await q.poll(); // reads it again
     assert(q.$("dImpact").textContent.includes(digest));
     process.off("unhandledRejection", note);
     assert.deepEqual(unhandled, []);
+  },
+  // Approve pressed while the drawer still reads the preview: whichever read
+  // is answered first, only the next press has seen it.
+  async "a preview drawn while a press waits"(html) {
+    const preview = n => ({schema: "impact-preview/v1", digest: "sha256:round" + n, unavailable: null});
+    for (const from of ["open", "poll"]) for (const first of ["drawer", "press"]) for (const apart of [false, true]) {
+      const name = [from, first, apart].join(" "), p = await panel(html);
+      const approve = () => p.click(p.$("dActions").querySelectorAll("button").find(b => b.dataset.decision === "approve"));
+      const open = () => p.click(p.button("incRows", "open-incident", "inc-1"));
+      p.routes.impact = preview(2);
+      p.routes.digest = "sha256:round2";
+      if (from === "poll") await open();
+      p.routes.incidents[0] = {...waiting("inc-1"), approval_epoch: 3, resource_version: 4};
+      p.routes.digest = "sha256:round3";
+      const answer = {};
+      p.routes.impact = new Promise(resolve => answer.drawer = resolve);
+      await (from === "poll" ? p.poll() : open());
+      p.routes.impact = new Promise(resolve => answer.press = resolve);
+      await approve();
+      assert(!p.$("dImpact").textContent.includes("round3"), name);
+      answer[first](preview(3));
+      if (apart) await settle();
+      answer[first === "press" ? "drawer" : "press"](preview(3));
+      await settle(); await settle();
+      assert.equal(p.sent.length, 0, name);
+      assert.equal(p.$("dNewestResult").textContent, notSent("approve"), name);
+      assert.match(p.$("dImpactNotice").textContent, /not sent.*Read the impact preview of round 3/, name);
+      assert(p.$("dImpact").textContent.includes("sha256:round3"), name);
+      await approve();
+      await settle(); await settle();
+      assert.deepEqual(p.sent.map(s => [s.body.park_epoch, s.body.impact_digest]), [[3, "sha256:round3"]], name);
+    }
+    // Read by the first press and never drawn: its person did something else.
+    const p = await panel(html);
+    let answer;
+    p.routes.impact = new Promise(resolve => answer = resolve);
+    await p.click(rowButton(p, "inc-1", "approve"));
+    await p.press("Escape");
+    answer(preview(2));
+    await settle(); await settle();
+    assert(!p.isOpen());
+    await p.click(rowButton(p, "inc-1", "approve"));
+    await settle(); await settle();
+    assert.equal(p.sent.length, 0);
+    assert(p.$("dImpact").textContent.includes("sha256:round2"));
   },
   // The notice in the drawer follows the incident: it asks to read a preview
   // again only while that read failed, and to decide only while the round it
