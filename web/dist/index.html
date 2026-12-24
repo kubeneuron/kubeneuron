@@ -2153,7 +2153,20 @@ const impactShowAll = {}; // incident#round -> true when the operator expanded t
 function toggleImpactItems(key){
   impactShowAll[key] = !impactShowAll[key];
   const seen = impactSeen[key];
-  if(seen && seen.inc) $("dImpact").innerHTML = renderImpact(seen.doc, seen.inc, seen.off, seen.failed);
+  if(seen && seen.inc) $("dImpact").innerHTML = impactHTML(key, seen.inc);
+}
+// impactHTML is what the drawer shows of a preview that was read. One that
+// cannot be drawn becomes a failed read: nobody has read it, so Approve does
+// not send its digest, and Retry is offered.
+function impactHTML(key, inc){
+  const seen = impactSeen[key];
+  try { return renderImpact(seen.doc, inc, seen.off, seen.failed); }
+  catch(e){
+    console.error(e);
+    const failed = readError(e);
+    impactSeen[key] = {digest: "", unavailable: false, doc: null, failed};
+    return renderImpact(null, inc, false, failed);
+  }
 }
 /* One dimmed line under a workload item: its owner chain and the key facts
    of the resolved context (batch Job, Kueue, Ray). Absent facts are skipped. */
@@ -2572,12 +2585,12 @@ async function drawIncident(id, request, listRead){
     // Retry or Approve may be reading it now; what it reads is drawn then.
     if(!(running && running()) && (!impactSeen[key] || (d.impact_preview_digest && impactSeen[key].digest !== d.impact_preview_digest))) await readImpact(inc.id, inc.approval_epoch, shown);
     if(!shown()) return;
-    const seen = impactSeen[key];
-    if(seen){
-      drawNotice(inc, d.decision); // the read can have changed what it says
+    if(impactSeen[key]){
+      $("dImpact").innerHTML = impactHTML(key, inc);
+      const seen = impactSeen[key];
       seen.inc = inc; // lets the items toggle re-render without a refetch
-      $("dImpact").innerHTML = renderImpact(seen.doc, inc, seen.off, seen.failed);
       seen.shown = true; // only now: an approve is sent for a preview that was drawn
+      drawNotice(inc, d.decision); // the read can have changed what it says
     }
   } else {
     $("dImpact").innerHTML = `<span class="fs-78 dimmer">no pending approval round</span>`;

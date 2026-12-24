@@ -1880,6 +1880,57 @@ const cases = {
       assert.deepEqual(p.sent.map(s => s.body.impact_digest), sends ? [digest] : [], name);
       assert.equal(p.$("dNewestResult").textContent, sends ? "approve recorded for inc-1" : notSent("approve"), name);
     }
+    // A preview that cannot be drawn is a failed read, with its Retry.
+    const p = await panel(html), text = id => p.$(id).textContent;
+    p.context.console = {error() {}};
+    const approve = () => p.$("dActions").querySelectorAll("button").find(b => b.dataset.decision === "approve");
+    const retry = () => p.$("dImpact").querySelectorAll("button").find(b => b.dataset.action === "retry-impact");
+    const failed = when => {
+      assert.match(text("dImpactNotice"), /not sent.*round 2 could not be read.*Retry/, when);
+      assert.match(text("dImpact"), /could not be read/, when);
+      assert(retry(), when);
+      assert.equal(p.sent.length, 0, when);
+    };
+    p.routes.impact = {...preview, warnings: 5};
+    p.routes.digest = digest;
+    await p.click(p.$("incRows").querySelectorAll("button").find(b => b.dataset.decision === "approve"));
+    await settle(); await settle();
+    failed("first press");
+    await p.click(approve());
+    await settle(); await settle();
+    failed("second press");
+    await p.poll();
+    failed("poll");
+    await p.click(retry());
+    await settle(); await settle();
+    failed("Retry, still bad");
+    p.routes.impact = preview;
+    await p.click(retry());
+    await settle(); await settle();
+    assert(text("dImpact").includes(digest));
+    assert.match(text("dImpactNotice"), /not sent.*Read the impact preview of round 2/);
+    assert.equal(p.sent.length, 0);
+    await p.click(approve());
+    await settle(); await settle();
+    assert.deepEqual(p.sent.map(s => s.body.impact_digest), [digest]);
+    // The rest of a long list, asked for with its button.
+    const items = Array.from({length: 13}, (_, i) => ({namespace: "a", name: "w" + i}));
+    items[12] = null;
+    const q = await panel(html);
+    q.context.console = {error() {}};
+    q.routes.impact = {...preview, workloads: {items}};
+    q.routes.digest = digest;
+    await q.click(q.button("incRows", "open-incident", "inc-1"));
+    await settle(); await settle();
+    assert(q.$("dImpact").textContent.includes(digest));
+    await q.click(q.$("dImpact").querySelectorAll("button").find(b => b.dataset.action === "toggle-impact-items"));
+    assert.match(q.$("dImpact").textContent, /could not be read/);
+    await q.click(q.$("dActions").querySelectorAll("button").find(b => b.dataset.decision === "approve"));
+    await settle(); await settle();
+    assert.equal(q.sent.length, 0);
+    q.routes.impact = preview;
+    await q.poll(); // reads it again
+    assert(q.$("dImpact").textContent.includes(digest));
     process.off("unhandledRejection", note);
     assert.deepEqual(unhandled, []);
   },
