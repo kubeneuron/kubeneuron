@@ -3,7 +3,7 @@
 // Runs the panel's own script under node with a stand-in DOM and API, and
 // clicks Approve or Reject on an incident awaiting approval of round 2, from
 // the list row or the drawer, while the impact preview route answers as the
-// scenario says. Reports every request the panel sent, the toasts it showed
+// scenario says. Reports every request the panel sent, the results it told
 // and what the drawer showed after each step, with how many decisions had
 // gone out by then. Used by the tests in panel_approve_test.go.
 //
@@ -25,7 +25,7 @@ const incident = {id, state: "AWAITING_APPROVAL", approval_epoch: 2, class: "gpu
   signals_seen: 1, opened_at: "2026-12-01T00:00:00Z", resource_version: 3};
 
 // ---------- the stand-in DOM ----------
-const toasts = [];
+const results = [];
 const elements = new Map();
 function stub(where) {
   const store = {
@@ -42,7 +42,7 @@ function stub(where) {
       return () => stub(where + "." + String(key));
     },
     set(t, key, v) {
-      if (key === "textContent" && t.isToast) toasts.push(String(v));
+      if (key === "textContent" && v && /NewestResult$/.test(t.id)) results.push(String(v));
       t[key] = v;
       return true;
     },
@@ -55,11 +55,7 @@ const document = {
   },
   querySelector: q => stub(q),
   querySelectorAll: () => [],
-  createElement(tag) {
-    const el = stub("<" + tag + ">");
-    if (tag === "div") el.isToast = true; // toast() sets its text on a new div
-    return el;
-  },
+  createElement: tag => stub("<" + tag + ">"),
   addEventListener() {},
   body: stub("body"),
 };
@@ -147,6 +143,6 @@ try {
   process.exit(0);
 }
 context.__scenario.done.then(
-  () => process.stdout.write(JSON.stringify({requests, toasts, steps})),
+  () => process.stdout.write(JSON.stringify({requests, results, steps})),
   e => process.stdout.write(JSON.stringify({fatal: String(e && e.stack || e)})),
 );

@@ -30,7 +30,7 @@ type approveStep struct {
 type approveRun struct {
 	Fatal    string           `json:"fatal"`
 	Requests []approveRequest `json:"requests"`
-	Toasts   []string         `json:"toasts"`
+	Results  []string         `json:"results"`
 	Steps    []approveStep    `json:"steps"`
 }
 
@@ -227,7 +227,7 @@ func TestPanelApprovalGoesOutUnboundOnlyWhenThereIsNoPreview(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		answer previewAnswer
-		toast  string
+		result string
 	}{
 		{"404", previewAnswer{Status: 404, Body: "no impact preview for this round"}, "without an impact digest: the controller has no impact preview for round 2"},
 		{"unavailable", previewAnswer{Status: 200, Body: `{"schema":"impact-preview/v1","digest":"","unavailable":{"reason":"WorkloadListingTimeout","detail":"x"}}`},
@@ -243,8 +243,8 @@ func TestPanelApprovalGoesOutUnboundOnlyWhenThereIsNoPreview(t *testing.T) {
 				if _, bound := decisions[0].Body["impact_digest"]; bound || decisions[0].Body["park_epoch"] != 2.0 {
 					t.Fatalf("%v: approve = %+v, want round 2 and no digest", from, decisions[0])
 				}
-				if !strings.Contains(strings.Join(got.Toasts, "\n"), tc.toast) {
-					t.Fatalf("%v: toasts = %q, want %q", from, got.Toasts, tc.toast)
+				if !strings.Contains(strings.Join(got.Results, "\n"), tc.result) {
+					t.Fatalf("%v: results = %q, want %q", from, got.Results, tc.result)
 				}
 			}
 		})

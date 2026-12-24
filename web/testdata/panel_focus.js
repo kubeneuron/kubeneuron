@@ -35,7 +35,8 @@ async function panel(html, view = "incidents", more = {}) {
     else if (one) {
       await routes.detail;
       const found = routes.incidents.find(i => i.id === one[1]);
-      data = found ? {incident: found, audit: [], impact_preview_digest: routes.digest} : 404;
+      if (Object.hasOwn(routes, route)) data = routes[route];
+      else data = found ? {incident: found, audit: [], impact_preview_digest: routes.digest} : 404;
     }
     else if (Object.hasOwn(routes, route)) data = routes[route];
     data = await data;
@@ -63,6 +64,7 @@ async function panel(html, view = "incidents", more = {}) {
     get focus() { return document.activeElement; },
     async press(key, shift) { document.press(key, shift); await settle(); await settle(); },
     async click(el) { document.click(el); await settle(); await settle(); },
+    resize() { events.resize(); },
     async poll() { events.poll(); await settle(); await settle(); },
     button: (box, action, id) => p.$(box).querySelectorAll("button")
       .find(b => b.dataset.action === action && (!id || b.dataset.id === id)),
@@ -93,9 +95,21 @@ async function openByKey(p, id = "inc-1", box = "incRows") {
 }
 
 // What the page says when it drops a decision, and when it does so because
-// another one of the round is on its way.
-const notSent = "The panel did not send your decision for inc-1. Review the incident again before deciding.";
-const onItsWay = "The panel did not send your decision for inc-1: an earlier decision for it is already on its way.";
+// another one of the round is on its way or an earlier press still waits.
+const notSent = verb => `The panel did not send your ${verb} decision for inc-1. Review the incident again before deciding.`;
+const onItsWay = verb => `The panel did not send your ${verb} decision for inc-1: an earlier decision for it is already on its way.`;
+const stillWorking = verb => `The panel did not send your ${verb} decision for inc-1: it is still working on your earlier press for it.`;
+
+// A decision the controller refused with a reason the drawer explains, and
+// one that failed in any other way.
+const refused = (verb, id = "inc-1", why = "refused inc-1") => `The controller refused this ${verb} request for ${id} (${why}). Check the incident before trying again.`;
+const unconfirmed = (verb, id = "inc-1", why = "refused inc-1") => `The panel could not confirm your ${verb} decision for ${id} (${why}). Check the incident before trying again.`;
+
+// The lines with the results of decisions, by the box a button was pressed
+// in: the newest press, and the earlier ones that were answered after it.
+const resultBox = {incRows: "inc", dActions: "d", view: "view"};
+const told = (p, from) => p.$(resultBox[from] + "NewestResult").textContent;
+const toldLate = (p, from) => p.$(resultBox[from] + "EarlierResult").textContent;
 
 const cases = {
   // Enter on the ID opens the drawer on its heading, never on a decision.
@@ -470,7 +484,8 @@ const cases = {
       finish(404);
       await settle(); await settle();
       assert.deepEqual(p.sent.map(s => s.body.park_epoch), name === "unchanged" ? [2] : [], from + ", " + name);
-      if (name !== "unchanged") assert.equal(p.$("toasts").textContent, notSent, from + ", " + name);
+      if (name !== "unchanged") assert.equal(told(p, from), notSent("approve"), from + ", " + name);
+      assert.equal(p.$("toasts").textContent, "", from + ", " + name);
       if (name === "other incident") assert(p.isOpen() && p.$("dId").textContent === shown, "the drawer turned to " + p.$("dId").textContent);
       else if (from === "incRows") assert(!p.isOpen(), name + " opened the drawer");
     }
@@ -517,13 +532,14 @@ const cases = {
       await p.click(p.button(from, "decide", "inc-1"));
       p.routes.impact = 503;
       if (change) await change(p, from);
-      const said = p.$("toasts").textContent;
       finish(404);
       await settle(); await settle();
       const drop = dropped.includes(from);
       assert.deepEqual(p.sent.map(s => s.route.split("/")[2]), drop ? others : [...others, "approve"], at);
-      const message = p.$("toasts").textContent.slice(said.length);
-      if (drop) assert.equal(message, name === "Reject on its way" ? onItsWay : notSent, at); else assert.match(message, /^approve recorded for inc-1 /, at);
+      // A Reject pressed meanwhile that has its result keeps the first line.
+      const message = toldLate(p, from).replace(/^Earlier press: /, "") || told(p, from);
+      assert.equal(!!toldLate(p, from), ["Reject went through", "Reject refused"].includes(name), at);
+      if (drop) assert.equal(message, name === "Reject on its way" ? onItsWay("approve") : notSent("approve"), at); else assert.match(message, /^approve recorded for inc-1 /, at);
     }
     // Reject and an Approve whose preview was read wait for nothing: the same
     // check holds at the press.
@@ -534,8 +550,8 @@ const cases = {
       if (known) run(p, 'decidedRounds.set("inc-1", 2)');
       await p.click(p.$(from).querySelectorAll("button").find(b => b.dataset.decision === verb));
       assert.equal(p.sent.length, known ? 0 : 1, [from, verb, known].join());
-      const message = p.$("toasts").textContent;
-      if (known) assert.equal(message, notSent); else assert(message.startsWith(verb + " recorded for inc-1"), message);
+      const message = told(p, from);
+      if (known) assert.equal(message, notSent(verb)); else assert(message.startsWith(verb + " recorded for inc-1"), message);
     }
     // A decision on its way when the session ended does not hold up the next.
     const p = await panel(html);
@@ -574,11 +590,10 @@ const cases = {
       p.routes.impact = preview("sha256:new");
       await second(p);
       if (!listed) assert.match(p.$("dImpact").textContent, /sha256:new/, at);
-      const said = p.$("toasts").textContent;
       finish(data);
       await settle(); await settle();
       assert.equal(approved(p).length, 0, at + ": Approve was sent");
-      assert.equal(p.$("toasts").textContent.slice(said.length), name.startsWith("Approve") ? notSent : "", at);
+      assert.equal(told(p, listed ? "incRows" : "dActions"), name.startsWith("Approve") ? notSent("approve") : "", at);
       if (listed) { assert.equal(cached(p), undefined, at); assert(!p.isOpen(), at); continue; }
       assert.equal(cached(p), "sha256:new", at);
       assert.match(p.$("dImpact").textContent, /sha256:new/, at);
@@ -615,10 +630,12 @@ const cases = {
       const finish = hold(p);
       await approve(from)(p);
       await approve(from)(p);
-      assert.equal(p.$("toasts").textContent, onItsWay, from);
+      assert.equal(told(p, from), stillWorking("approve"), from);
       finish(404);
       await settle(); await settle();
       assert.equal(approved(p).length, 1, from);
+      assert.match(told(p, from), /^approve recorded for inc-1 /, from);
+      assert.equal(toldLate(p, from), "", from);
     }
     // Nor does a press that ended, or one for a version that is gone, hold up
     // the next one, and what the latter reads late is not kept.
@@ -689,29 +706,29 @@ const cases = {
     const marked = {"KubeNeuron-Error": "v1", "Content-Type": "text/plain"};
     const start = async (more = {}) => {
       const p = await panel(html, "incidents", {marked, incidents: [waiting("inc-1"), waiting("inc-2"), waiting(long)], impact: 404, ...more});
-      p.lines = () => ["incDecisionResult", "dDecisionResult"].map(id => p.$(id).textContent);
+      p.lines = () => {
+        assert.equal(p.$("toasts").textContent, "", "a message covers the page");
+        return ["incRows", "dActions"].map(from => told(p, from));
+      };
       p.decide = (from, verb, id = "inc-1") => p.click(p.$(from).querySelectorAll("button").find(b => b.dataset.decision === verb && b.dataset.id === id));
       p.hold = (id, verb) => { let finish; p.routes[`incidents/${id}/${verb}`] = new Promise(resolve => { finish = resolve; });
         return async data => { finish(data); await settle(); await settle(); }; };
       return p;
     };
     let p = await start();
-    for (const id of ["incDecisionResult", "dDecisionResult"]) {
+    for (const id of ["inc", "d", "view"].flatMap(box => [box + "NewestResult", box + "EarlierResult"])) {
       assert.equal(p.$(id).getAttribute("role"), "status");
       assert.equal(p.$(id).getAttribute("aria-atomic"), "true");
     }
-    // In the list: it stays when the message goes, through a refresh, and
-    // when the last row that waits is gone.
+    // In the list: it stays through a refresh, and when the last row that waits is gone.
     await p.decide("incRows", "reject", long);
     const recorded = "reject recorded for " + long;
     assert.deepEqual(p.lines(), [recorded, ""]);
-    assert.equal(p.$("incDecisionResult").className, "decisionResult bad");
-    p.$("toasts").innerHTML = "";
+    assert.equal(p.$("incNewestResult").className, "decisionResult bad");
     p.routes.incidents = [incident("inc-3")];
     await p.poll();
     assert.deepEqual(p.lines(), [recorded, ""]);
     assert(p.$("incHelp").classList.contains("hide"));
-    assert.equal(p.$("toasts").textContent, "", "the refresh told the result again");
     // In the drawer: the same, and the result takes no focus.
     p = await start();
     await openByKey(p);
@@ -729,14 +746,17 @@ const cases = {
     p = await start();
     vm.runInContext('decidedRounds.set("inc-1", 2)', p.context);
     await p.decide("incRows", "approve");
-    assert.deepEqual(p.lines(), [notSent, ""]);
+    assert.deepEqual(p.lines(), [notSent("approve"), ""]);
     p.routes["incidents/inc-2/reject"] = 403;
     await p.decide("incRows", "reject", "inc-2");
-    assert.deepEqual(p.lines(), ["refused inc-1", ""]);
+    assert.deepEqual(p.lines(), [unconfirmed("reject", "inc-2"), ""]);
+    p.routes.marked = {};
+    await p.decide("incRows", "reject", "inc-2");
+    assert.deepEqual(p.lines(), [unconfirmed("reject", "inc-2", "HTTP 403"), ""]);
     // "Already on its way" goes with the result of the earlier decision, also
     // when the presses were made in different places.
     for (const [first, second] of [["incRows", "dActions"], ["dActions", "incRows"], ["incRows", "incRows"], ["dActions", "dActions"]]) {
-      for (const [answer, says] of [[{}, "reject recorded for inc-1"], [500, "refused inc-1"]]) {
+      for (const [answer, says] of [[{}, "reject recorded for inc-1"], [500, unconfirmed("reject")]]) {
         const at = [first, second, answer].join();
         p = await start();
         if (first === "dActions") await openByKey(p);
@@ -745,12 +765,13 @@ const cases = {
         if (first !== second) { if (p.isOpen()) await p.press("Escape"); else await openByKey(p); }
         await p.decide(second, "approve");
         const own = second === "dActions" ? 1 : 0, other = first === "dActions" ? 1 : 0;
-        assert.deepEqual(p.lines(), [0, 1].map(i => i === own ? onItsWay : ""), at);
+        assert.deepEqual(p.lines(), [0, 1].map(i => i === own ? onItsWay("approve") : ""), at);
         await end(answer);
         assert.deepEqual(p.lines(), [0, 1].map(i => i === own || i === other ? says : ""), at);
       }
     }
-    // The result of an earlier press leaves that of a later one alone.
+    // The result of an earlier press goes below that of a later one, until a
+    // press made after both has a result.
     p = await start();
     const older = p.hold("inc-1", "reject");
     await p.decide("incRows", "reject");
@@ -759,7 +780,10 @@ const cases = {
     assert.deepEqual(p.lines(), ["reject recorded for inc-2", ""]);
     await older({});
     assert.deepEqual(p.lines(), ["reject recorded for inc-2", ""]);
-    assert(p.$("toasts").textContent.endsWith("reject recorded for inc-1"));
+    assert.equal(toldLate(p, "incRows"), "Earlier press: reject recorded for inc-1");
+    await p.decide("incRows", "reject", long);
+    assert.deepEqual(p.lines(), [recorded, ""]);
+    assert.equal(toldLate(p, "incRows"), "");
     // Nor does it replace what an earlier decision for another one says.
     p = await start();
     const other = p.hold("inc-1", "reject");
@@ -767,7 +791,8 @@ const cases = {
     await p.decide("incRows", "reject");
     for (const _ of [1, 2]) await p.decide("incRows", "reject", "inc-2");
     await other({});
-    assert.deepEqual(p.lines(), [onItsWay.replace("inc-1", "inc-2"), ""]);
+    assert.deepEqual(p.lines(), [onItsWay("reject").replace("inc-1", "inc-2"), ""]);
+    assert.equal(toldLate(p, "incRows"), "Earlier press: reject recorded for inc-1");
     // A request that changed, answered after the reader left the drawer.
     p = await start();
     await openByKey(p);
@@ -777,7 +802,7 @@ const cases = {
     p.routes.marked = {...marked, "X-Approval-Conflict": "request-changed"};
     await late(409);
     assert(!p.isOpen());
-    assert.deepEqual(p.lines(), ["refused inc-1", "refused inc-1"]);
+    assert.deepEqual(p.lines(), [refused("approve"), refused("approve")]);
     // A press whose place left the screen is told on the screen too.
     for (const from of ["incRows", "dActions"]) {
       p = await start({impact: 503});
@@ -789,23 +814,37 @@ const cases = {
       if (from === "dActions") await p.press("Escape"); else await openByKey(p, "inc-2");
       answer(404);
       await settle(); await settle();
-      assert.deepEqual(p.lines(), [notSent, notSent], from);
+      assert.deepEqual(p.lines(), [notSent("approve"), notSent("approve")], from);
     }
-    // A preview to be read first, or a request that changed, is told by the
-    // notice in the drawer; the line does not keep the result before it.
-    for (const refuse of [false, true]) {
+    // A preview to be read first and a request that changed or was decided
+    // are explained by a notice in the drawer. The lines tell the result
+    // also while its details are awaited, and when they do not come.
+    for (const refuse of [false, "request-changed", "already-decided"]) for (const details of ["shown", "awaited", 404, 403, 503]) {
+      const at = [refuse, details].join();
       p = await start();
       vm.runInContext('decidedRounds.set("inc-2", 2)', p.context);
       await openByKey(p);
       await p.press("Escape");
       await p.decide("incRows", "approve", "inc-2");
-      assert.deepEqual(p.lines(), [notSent.replace("inc-1", "inc-2"), ""]);
-      if (refuse) { p.routes.marked = {...marked, "X-Approval-Conflict": "request-changed"}; p.routes["incidents/inc-1/approve"] = 409; }
+      assert.deepEqual(p.lines(), [notSent("approve").replace("inc-1", "inc-2"), ""]);
+      const text = refuse ? refused("approve") : notSent("approve");
+      if (refuse) { p.routes.marked = {...marked, "X-Approval-Conflict": refuse}; p.routes["incidents/inc-1/approve"] = 409; }
       else { p.routes.impact = 503; vm.runInContext('delete impactSeen["inc-1#2"]', p.context); }
+      if (details === "awaited") p.routes["incidents/inc-1"] = new Promise(() => {});
+      if (typeof details === "number") p.routes["incidents/inc-1"] = details;
       await p.decide("incRows", "approve");
-      assert.equal(p.lines()[0], "", "refused " + refuse);
-      assert.match(p.$("dImpactNotice").textContent, refuse ? /^approve not recorded/ : /^approve not sent/);
+      assert(p.isOpen(), at);
+      p.at(p.$("dId"), at);
+      assert.deepEqual(p.lines(), [text, text], at);
+      if (details === "shown" && refuse !== "already-decided") assert.match(p.$("dImpactNotice").textContent, refuse ? /^approve not recorded/ : /^approve not sent/);
     }
+    // A refresh that breaks after the decision was recorded does not turn it
+    // into one that was not confirmed.
+    p = await start();
+    vm.runInContext('tick = async () => { throw new Error("broken"); }', p.context);
+    const recordedOnly = vm.runInContext('decide("inc-1", "reject", 2, $("incRows").querySelectorAll("button").find(b => b.dataset.decision === "reject"))', p.context);
+    await assert.rejects(recordedOnly, /broken/);
+    assert.deepEqual(p.lines(), ["reject recorded for inc-1", ""]);
     // The next session starts with empty lines.
     p = await start();
     await openByKey(p);
@@ -813,9 +852,11 @@ const cases = {
     await p.press("Escape");
     await p.decide("incRows", "reject", "inc-2");
     assert.deepEqual(p.lines(), ["reject recorded for inc-2", "reject recorded for inc-1"]);
+    for (const box of ["inc", "d", "view"]) p.$(box + "EarlierResult").textContent = "alice";
     p.routes.incidents = 401;
     await p.poll();
     assert.deepEqual(p.lines(), ["", ""]);
+    for (const box of ["inc", "d", "view"]) assert.equal(p.$(box + "EarlierResult").textContent, "");
   },
   // Retry reads the preview again; the reader may leave the drawer meanwhile.
   async "retry from a drawer that was left"(html) {
@@ -853,8 +894,148 @@ const cases = {
       const at = conflict + ", left by " + left;
       assert.equal(p.isOpen(), left !== "Escape", at);
       if (p.isOpen()) assert.equal(p.$("dId").textContent, left || "inc-1", at);
-      assert.equal(p.$("toasts").textContent, left ? "refused inc-1" : "", at);
+      assert.equal(told(p, "dActions"), refused("approve"), at);
+      assert.equal(told(p, "incRows"), left === "Escape" ? refused("approve") : "", at);
     }
+  },
+  // An answer that comes after the person did something else is told in its
+  // line only: it opens no drawer, moves no focus and leaves the result of a
+  // later press where it is.
+  async "a late answer stays in its line"(html) {
+    const marked = {"KubeNeuron-Error": "v1", "Content-Type": "text/plain"};
+    const pick = (p, id, verb, from = "incRows") => p.$(from).querySelectorAll("button").find(b => b.dataset.id === id && b.dataset.decision === verb);
+    const answers = {request: 409, decided: 409, failed: 503, recorded: {}, unread: 503};
+    const text = {request: refused("reject"), decided: refused("reject"), failed: unconfirmed("reject"), recorded: "reject recorded for inc-1", unread: notSent("approve")};
+    // What is done while the answer is awaited, and whether it may still open
+    // the drawer: only when nothing else was done.
+    const meanwhile = {
+      nothing: [true, () => {}],
+      "a refresh": [true, p => p.poll()],
+      "a press for the same incident": [true, p => p.click(pick(p, "inc-1", "reject"))],
+      "a newer decision": [false, p => p.click(pick(p, "inc-2", "reject"))],
+      "a filter": [false, p => p.click(p.$("chips").querySelectorAll("button").find(b => b.dataset.filter === "active"))],
+      "another view and back": [false, async p => { for (const view of ["audit", "incidents"]) { p.context.location.hash = "#/" + view; await settle(); await settle(); } }],
+      // The keys move the focus of the stand-in page by hand, as a browser does.
+      "Tab to another control": [false, async p => { await p.press("Tab"); pick(p, "inc-2", "approve").focus(); }],
+      "Shift+Tab to another control": [false, async p => { await p.press("Tab", true); p.button("incRows", "open-incident", "inc-1").focus(); }],
+      "a drawer opened and closed": [false, async p => { await openByKey(p, "inc-2"); await p.press("Escape"); }],
+    };
+    for (const [answer, data] of Object.entries(answers)) for (const [name, [opens, act]] of Object.entries(meanwhile)) {
+      const at = answer + ", " + name, unread = answer === "unread";
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404,
+        marked: {...marked, ...(data === 409 && {"X-Approval-Conflict": answer === "request" ? "request-changed" : "already-decided"})}});
+      let finish;
+      p.routes[unread ? "impact" : "incidents/inc-1/reject"] = new Promise(resolve => { finish = resolve; });
+      await p.click(pick(p, "inc-1", unread ? "approve" : "reject"));
+      await act(p);
+      const focus = p.focus, opened = p.isOpen();
+      finish(data);
+      await settle(); await settle();
+      const drawer = opens && (unread ? name !== "a press for the same incident" : data === 409);
+      if (unread && name === "a press for the same incident") continue; // the Reject went through
+      assert.equal(p.isOpen(), drawer, at);
+      assert(!opened, at);
+      if (drawer) p.at(p.$("dId"), at);
+      else if (focus.isConnected) p.at(focus, at);
+      const newer = name === "a newer decision";
+      assert.equal(told(p, "incRows"), newer ? "reject recorded for inc-2" : text[answer], at);
+      assert.equal(toldLate(p, "incRows"), newer ? "Earlier press: " + text[answer] : "", at);
+      assert.equal(p.$("toasts").textContent, "", at);
+    }
+    // The notice in the open drawer stays that of the newer press too.
+    const p = await panel(html, "incidents", {impact: 404, marked: {...marked, "X-Approval-Conflict": "request-changed"}});
+    await openByKey(p);
+    vm.runInContext('delete impactSeen["inc-1#2"]', p.context);
+    let finish;
+    p.routes.impact = new Promise(resolve => { finish = resolve; });
+    await p.click(pick(p, "inc-1", "approve", "dActions"));
+    p.routes["incidents/inc-1/reject"] = 409;
+    await p.click(pick(p, "inc-1", "reject", "dActions"));
+    assert.match(p.$("dImpactNotice").textContent, /^reject not recorded/);
+    finish(503);
+    await settle(); await settle();
+    assert.match(p.$("dImpactNotice").textContent, /^reject not recorded/);
+    assert.equal(told(p, "dActions"), refused("reject"));
+    assert.equal(toldLate(p, "dActions"), "Earlier press: " + notSent("approve"));
+  },
+  // A view without the lines of the list shows the result at its top. It goes
+  // when the person leaves the view, and the list keeps its own.
+  async "a result in another view"(html) {
+    for (const view of ["overview", "fleet", "audit"]) {
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404});
+      let finish;
+      p.routes["incidents/inc-1/reject"] = new Promise(resolve => { finish = resolve; });
+      await p.click(p.$("incRows").querySelectorAll("button").find(b => b.dataset.decision === "reject"));
+      p.context.location.hash = "#/" + view;
+      await settle(); await settle();
+      finish({});
+      await settle(); await settle();
+      const line = () => p.$("viewNewestResult").textContent;
+      assert.equal(line(), "reject recorded for inc-1", view);
+      assert(p.$("viewDecisionResult").rendered && !p.$("incDecisionResult").rendered, view);
+      assert.equal(p.$("toasts").textContent, "", view);
+      p.context.location.hash = "#/incidents";
+      await settle(); await settle();
+      assert.equal(line(), "", view);
+      assert.equal(told(p, "incRows"), "reject recorded for inc-1", view);
+      // In the list itself there is one line, not two.
+      await p.click(p.button("incRows", "decide", "inc-2"));
+      assert.match(told(p, "incRows"), /^approve recorded for inc-2 /, view);
+      assert.equal(line(), "", view);
+    }
+  },
+  // Results that do not fit their box can be reached with the Tab key, and
+  // only those. A new result is shown from its start.
+  async "long results can be scrolled"(html) {
+    for (const [box, from, view] of [["inc", "incRows"], ["d", "dActions"], ["view", "incRows", "audit"]]) {
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404});
+      const group = p.$(box + "DecisionResult"), reached = () => group.getAttribute("tabindex");
+      assert.equal(group.getAttribute("role"), "group");
+      assert.equal(group.getAttribute("aria-label"), "Results of your decisions");
+      const fits = yes => { group.clientHeight = 200; group.scrollHeight = yes ? 200 : 300; };
+      const reject = id => p.click(p.$(from).querySelectorAll("button").find(b => b.dataset.decision === "reject" && b.dataset.id === id));
+      if (box === "d") await openByKey(p);
+      let finish;
+      p.routes["incidents/inc-1/reject"] = new Promise(resolve => { finish = resolve; });
+      await reject("inc-1");
+      if (view) { p.context.location.hash = "#/" + view; await settle(); await settle(); }
+      assert.equal(reached(), null, box);
+      fits(false);
+      group.scrollTop = 40;
+      finish({});
+      await settle(); await settle();
+      assert.equal(told(p, view ? "view" : from), "reject recorded for inc-1", box);
+      assert.equal(reached(), "0", box);
+      assert.equal(group.scrollTop, 0, box);
+      // It keeps the focus while it has it, though the results fit again.
+      group.focus();
+      fits(true);
+      p.resize();
+      assert.equal(reached(), "0", box);
+      p.at(group, box);
+      (box === "d" ? p.$("dId") : p.button("shell", "logout")).focus();
+      p.resize();
+      assert.equal(reached(), null, box);
+      fits(false);
+      p.resize();
+      assert.equal(reached(), "0", box);
+    }
+  },
+  // A second press on the focused button leaves the focus where it was, also
+  // when the refresh replaces the button.
+  async "a repeated press keeps the focus"(html) {
+    const p = await panel(html);
+    p.routes["incidents/inc-1/reject"] = new Promise(() => {});
+    const button = () => p.$("incRows").querySelectorAll("button").find(b => b.dataset.decision === "reject");
+    const old = button();
+    await p.click(old);
+    await p.click(old);
+    await p.poll();
+    assert(!old.isConnected, "the refresh did not replace the button");
+    p.at(button(), "after the second press");
+    p.document.click(p.$("incHelp"));
+    await p.poll();
+    p.at(p.document.body, "after a press on the page");
   },
   // The end of a session leaves the page as it was loaded: whatever alice saw,
   // typed or chose in any view is gone before anybody signs in.
@@ -876,7 +1057,7 @@ const cases = {
     const held = p => vm.runInContext(`JSON.stringify({cache, filter, panelReads: [...panelReads.keys()],
       latestIncidents: [...latestIncidents.keys()], decidedRounds: [...decidedRounds], pendingRows: [...pendingRows.keys()],
       topoSeen, impactSeen, impactShowAll, impactNotice, openIncident, drawerIncident, readinessLoading, readinessAgain,
-      reportPeriod, reportFetchedAt, gpuVisibilityAt: gpuVisibility.at, focusWhenShown, focusMark: !!focusMark})`, p.context);
+      reportPeriod, reportFetchedAt, decisionResults: [...decisionResults], gpuVisibilityAt: gpuVisibility.at, focusWhenShown, focusMark: !!focusMark})`, p.context);
     // What bob is shown in each view while the first answers are on their way.
     const hang = {...more, session: bob, list: new Promise(() => {}), nodes: new Promise(() => {})};
     for (const name of ["runtime-config", "autonomy/plans", "candidates", "provider-holds", "inventory-summary"]) hang[name] = hang.list;
@@ -903,7 +1084,7 @@ const cases = {
     p.context.prompt = () => "";
     await openByKey(p);
     await p.click(p.button("dActions", "acknowledge"));
-    vm.runInContext('impactNotice = {id: "inc-2", verb: "approve", text: "alice"}; impactShowAll["inc-1#2"] = true; decidedRounds.set("inc-1", 2); focusWhenShown = "healthNode"', p.context);
+    vm.runInContext('impactNotice = {id: "inc-2", verb: "approve", text: "alice"}; impactShowAll["inc-1#2"] = true; decidedRounds.set("inc-1", 2); decisionResults.set("inc", [{text: "alice"}]); focusWhenShown = "healthNode"', p.context);
     let typed = 0;
     for (const el of all(p)) {
       if (["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName)) { el.value = "alice"; el.checked = true; typed++; }
@@ -915,7 +1096,7 @@ const cases = {
     const unused = JSON.parse(held(await panel(html, "overview", {session: {authenticated: false, basic: true}})));
     const used = JSON.parse(held(p));
     for (const name of ["cache", "filter", "panelReads", "latestIncidents", "decidedRounds", "pendingRows", "topoSeen", "impactSeen",
-      "impactShowAll", "impactNotice", "openIncident", "drawerIncident", "reportPeriod", "reportFetchedAt", "gpuVisibilityAt", "focusWhenShown"]) {
+      "impactShowAll", "impactNotice", "decisionResults", "openIncident", "drawerIncident", "reportPeriod", "reportFetchedAt", "gpuVisibilityAt", "focusWhenShown"]) {
       assert.notDeepEqual(used[name], unused[name], name + " was not in use");
     }
     p.routes.incidents = 401;
@@ -962,7 +1143,8 @@ const cases = {
       for (const action of ["acknowledge", "resolve", "decide"]) {
         await openByKey(p, id);
         await p.click(p.button("dActions", action));
-        assert(p.$("toasts").textContent.includes(id), `after ${action} the message does not name ${id}: ${p.$("toasts").textContent}`);
+        const message = p.$(action === "decide" ? "dNewestResult" : "toasts").textContent;
+        assert(message.includes(id), `after ${action} the message does not name ${id}: ${message}`);
         p.$("toasts").innerHTML = "";
         await p.press("Escape");
       }

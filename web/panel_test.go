@@ -2206,6 +2206,7 @@ func TestPanelRemembersVoteBeforeRefresh(t *testing.T) {
 const openIncident = "fixture", drawerIncident = null, actor = () => "tester", toast = () => {}, showDecision = () => {};
 let decisionPresses = 0;
 const cache = {incidents:[]}, decidedRounds = new Map(), pendingRows = new Map(), decisionsOnTheWay = new Set();
+let attention = {};
 const impactSeen = {"fixture#2": {digest:"read",shown:true}};
 const actions = {querySelector:() => ({dataset:{round:"2"}})};
 const els = {dActions: actions}, $ = id => els[id] ??= {style:{}};

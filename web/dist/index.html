@@ -215,10 +215,16 @@ tr.selected td{background:#5b8cff14}
 .dhead h2{font-size:.78rem;font-weight:400;color:var(--dim);word-break:break-all}
 .dbody:focus-visible{outline-offset:-2px}
 .dbody{overflow-y:auto;overflow-wrap:anywhere;padding:1rem 1.2rem 2rem;flex:1;min-height:25%}
-/* The last result of a decision, in the list and in the drawer. */
-.decisionResult{flex:none;font-size:.83rem;overflow-wrap:anywhere}
-.decisionResult:not(:empty){margin:0 0 .8rem;padding:.3rem .7rem;border-left:3px solid var(--accent)}
-#dDecisionResult:not(:empty){margin:.7rem 1.2rem}
+/* The last results of decisions, in the views and in the drawer. A long page
+   scrolls below them, and a control that gets the focus stops short of them.
+   Results that need more than a third of the window scroll in their box. */
+.decisionResults{flex:none;position:sticky;top:0;z-index:5;background:var(--bg);max-height:min(33vh,13rem);overflow-y:auto}
+.decisionResults:focus-visible{outline-offset:-2px}
+html:has(main .decisionResult:not(:empty)){scroll-padding-top:min(14rem,36vh)}
+.decisionResult{font-size:.83rem;overflow-wrap:anywhere;white-space:pre-line}
+.decisionResult:not(:empty){margin:0 0 .4rem;padding:.3rem .7rem;border-left:3px solid var(--accent)}
+#dDecisionResult{margin:0 1.2rem;background:none}
+#dNewestResult:not(:empty){margin-top:.7rem}
 .decisionResult.bad{border-left-color:var(--bad)}
 .decisionResult.good{border-left-color:var(--ok)}
 .dactions{display:flex;gap:.5rem;margin:.8rem 0 .2rem;flex-wrap:wrap}
@@ -416,6 +422,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
   </aside>
 
   <main>
+    <div id="viewDecisionResult" class="decisionResults" role="group" aria-label="Results of your decisions"><div id="viewNewestResult" class="decisionResult" role="status" aria-atomic="true"></div><div id="viewEarlierResult" class="decisionResult" role="status" aria-atomic="true"></div></div>
     <!-- overview -->
     <section id="view-overview" class="hide">
       <div class="viewhead"><h1 tabindex="-1">Overview</h1><span class="sub" id="ovSub"></span><span class="readStatus" id="overviewStatus" role="status">Loading…</span></div>
@@ -445,7 +452,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
       <div class="readWarning hide" id="incidentsWarning" role="status"></div>
       <div class="chips" id="chips"></div>
       <p id="incHelp" class="small dim hide">Approve or Reject can send your decision immediately. Check the result before trying again. Reject stops this repair; the incident then waits for the operator.</p>
-      <div id="incDecisionResult" class="decisionResult" role="status" aria-atomic="true"></div>
+      <div id="incDecisionResult" class="decisionResults" role="group" aria-label="Results of your decisions"><div id="incNewestResult" class="decisionResult" role="status" aria-atomic="true"></div><div id="incEarlierResult" class="decisionResult" role="status" aria-atomic="true"></div></div>
       <table class="card acts"><thead><tr>
         <th>Incident</th><th>State</th><th>Class</th><th>Node</th><th>Playbook</th><th>Signals</th><th class="ta-r">Actions</th>
       </tr></thead><tbody id="incRows"></tbody></table>
@@ -530,7 +537,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     <div class="c-warn" id="dLoadError" role="status"></div>
     <div class="dactions" id="dActions"></div>
   </div>
-  <div id="dDecisionResult" class="decisionResult" role="status" aria-atomic="true"></div>
+  <div id="dDecisionResult" class="decisionResults" role="group" aria-label="Results of your decisions"><div id="dNewestResult" class="decisionResult" role="status" aria-atomic="true"></div><div id="dEarlierResult" class="decisionResult" role="status" aria-atomic="true"></div></div>
   <div class="dbody" role="region" aria-label="Incident details" tabindex="0">
     <div class="kv" id="dMeta"></div>
     <div class="mt-4 sectiontitle">Impact <span class="dimmer small">— what the pending step would touch</span></div>
@@ -874,7 +881,7 @@ function resetPage(){
   for(const id of ["lu","lp","token"]) $(id).value = "";
   cache = emptyCache();
   filter = keptFilter();
-  for(const seen of [panelReads, latestIncidents, decidedRounds, decisionsOnTheWay, impactReads]) seen.clear();
+  for(const seen of [panelReads, latestIncidents, decidedRounds, decisionsOnTheWay, impactReads, decisionResults]) seen.clear();
   for(const seen of [topoSeen, impactSeen, impactShowAll]) for(const key of Object.keys(seen)) delete seen[key];
   pendingRows = new Map();
   drawerRequest++;
@@ -936,10 +943,17 @@ function route(initial){
     $("view-"+v).style.display = v === view ? "block" : "none";
     document.querySelector(`.nav a[data-view="${v}"]`).classList.toggle("on", v === view);
   }
+  reachResults();
   if(focusWhenShown){ $(focusWhenShown).focus(); focusWhenShown = ""; }
   if(initial !== true && me.authenticated) loadView(view);
 }
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => {
+  // The Incidents view keeps the results of decisions, the others do not.
+  attention = {};
+  decisionResults.delete("view");
+  $("viewNewestResult").textContent = $("viewEarlierResult").textContent = "";
+  route();
+});
 // focusWhenShown is the control to focus in the view that comes next, for a
 // button that leads from the drawer to a form.
 let focusWhenShown = "";
@@ -990,25 +1004,47 @@ function dropImpactSeen(id){
 }
 const decisionsOnTheWay = new Set(); // incident#round of each approve or reject not answered yet
 let decisionPresses = 0; // presses of Approve and Reject, in their order
-/* showDecision says how a press ended, in a message that goes away and in the
-   line of the list or the drawer: where the button was pressed, and in the
-   open drawer or else the list. The line stays until a later press has a
-   result. waits marks the notice that an earlier decision of the round, key,
-   is on its way: the result of that one replaces it wherever it is shown. No
-   text empties the line, when a notice in the drawer tells the result. */
+const decisionResults = new Map(); // the results each pair of lines shows, the one of the newest press first
+// attention changes with whatever a person does in the panel, except another
+// press for the same incident. An answer that comes after such a change
+// opens no drawer and moves no focus.
+let attention = {};
+/* showDecision says how a press ended, in the lines of the list or the
+   drawer: where the button was pressed, and in the open drawer or else the
+   list, with a copy in any other view that is open. A result stays until a
+   press made after it has one. The answer to an earlier press goes below that
+   of a later one. waits marks the notice that an earlier press for the round,
+   key, has no result yet: that result replaces it wherever it is shown. */
 function showDecision(text, cls, place, press, key, waits){
-  const pressed = place && place.id === "dActions" ? "dDecisionResult" : "incDecisionResult";
-  const onScreen = openIncident ? "dDecisionResult" : "incDecisionResult";
-  for(const id of ["incDecisionResult", "dDecisionResult"]){
-    const line = $(id), last = Number(line.dataset.press) || 0;
-    if(line.dataset.waits !== key && !((id === pressed || id === onScreen) && press > last)) continue;
-    line.textContent = text;
-    line.className = "decisionResult " + cls;
-    line.dataset.press = Math.max(press, last);
-    line.dataset.waits = waits ? key : "";
+  const at = [place && place.id === "dActions" ? "d" : "inc", openIncident ? "d" : "inc"];
+  if(!openIncident && currentView() !== "incidents") at.push("view");
+  for(const box of ["inc", "d", "view"]){
+    const had = decisionResults.get(box) || [];
+    if(!at.includes(box) && !had.some(r => r.waits === key)) continue;
+    const shown = had.filter(r => r.waits !== key && r.presses >= press);
+    shown.push({text, cls, press, presses: decisionPresses, waits: waits ? key : ""});
+    shown.sort((a, b) => b.press - a.press);
+    decisionResults.set(box, shown);
+    const [newest, ...earlier] = shown;
+    if(newest !== had[0]){
+      $(box + "NewestResult").textContent = newest.text;
+      $(box + "NewestResult").className = "decisionResult " + newest.cls;
+    }
+    $(box + "EarlierResult").textContent = earlier.map(r => "Earlier press: " + r.text).join("\n");
+    if(newest !== had[0]) $(box + "DecisionResult").scrollTop = 0;
   }
-  if(text) toast(text, cls);
+  reachResults();
 }
+// reachResults puts results that do not fit their box on the way of the Tab
+// key, so that the arrow keys can scroll them.
+function reachResults(){
+  for(const id of ["incDecisionResult", "dDecisionResult", "viewDecisionResult"]){
+    const box = $(id);
+    if(box.scrollHeight > box.clientHeight) box.setAttribute("tabindex", "0");
+    else if(document.activeElement !== box) box.removeAttribute("tabindex");
+  }
+}
+window.addEventListener("resize", reachResults);
 /* An approve binds to the preview the human read. One that was not read yet
    (the list row) opens the drawer to show it, and one that could not be read
    is not sent. It goes out unbound only when the round has no preview, and
@@ -1017,6 +1053,8 @@ async function decide(id, verb, round, pressed){
   if(!(round > 0)) return;
   const turn = drawerTurn, asked = latestIncidents.get(id), key = id + "#" + round;
   const place = pressed.closest("#incRows,#dActions"), press = ++decisionPresses;
+  if(attention.id !== id) attention = {id};
+  const pressedAt = attention;
   const result = (text, cls, waits) => showDecision(text, cls, place, press, key, waits);
   // The one check before a decision is sent. The read of the preview takes
   // time, so what held when the button was pressed is looked at again.
@@ -1030,19 +1068,24 @@ async function decide(id, verb, round, pressed){
     !b.disabled && b.getClientRects().length > 0);
   const unchanged = () => asks() && offered();
   unchanged.approves = verb === "approve";
-  const notSent = earlier => {
-    const waits = earlier || decisionsOnTheWay.has(key);
-    result(`The panel did not send your decision for ${id}` + (waits
-      ? ": an earlier decision for it is already on its way." : ". Review the incident again before deciding."), "bad", waits);
+  const notSent = reading => {
+    const sent = decisionsOnTheWay.has(key);
+    result(`The panel did not send your ${verb} decision for ${id}` + (sent ? ": an earlier decision for it is already on its way."
+      : reading ? ": it is still working on your earlier press for it."
+      : ". Review the incident again before deciding."), "bad", sent || reading);
   };
-  // A refusal is shown in the drawer, unless the reader left it or went to
-  // another incident meanwhile.
-  const showRefusal = async (e, notice) => {
-    if(openIncident !== id && turn !== drawerTurn){ result(e.message, "bad"); return; }
-    result("", "");
-    impactNotice = notice;
-    if(openIncident === id) await renderDrawer(); else await openDrawer(id);
+  // The drawer explains why, once it has the details of the incident. They
+  // may not come, so the result is told without waiting for them. It opens
+  // only for a person who did nothing else since the press.
+  const explain = async (notice, tell) => {
+    if(openIncident !== id && attention !== pressedAt){ tell(); return; }
+    if(!(impactNotice && impactNotice.id === id && impactNotice.press > press)) impactNotice = {...notice, press};
+    const drawn = openIncident === id ? renderDrawer() : openDrawer(id);
+    tell();
+    await drawn;
   };
+  const showRefusal = (e, notice) => explain(notice, () =>
+    result(`The controller refused this ${verb} request for ${id} (${e.message}). Check the incident before trying again.`, "bad"));
   // The POST can establish the decision even if every refresh fails.
   const decided = () => {
     rememberDecision(id, round);
@@ -1055,6 +1098,7 @@ async function decide(id, verb, round, pressed){
       }
     }
   };
+  let recorded = false;
   try {
     if(!unchanged()){ notSent(); return; }
     const body = {actor: actor(), park_epoch: round}; // pin to the round the row displayed
@@ -1068,9 +1112,7 @@ async function decide(id, verb, round, pressed){
       }
       if(!seen || !unchanged()){ notSent(); return; }
       if(seen.failed || (seen.digest && !seen.shown)){
-        impactNotice = {id, verb, round, unread: seen.failed ? "failed" : "unshown"};
-        result("", "");
-        if(openIncident === id) await renderDrawer(); else await openDrawer(id);
+        await explain({id, verb, round, unread: seen.failed ? "failed" : "unshown"}, () => notSent());
         return;
       }
       if(seen.digest) body.impact_digest = seen.digest; // and to the preview the human read
@@ -1080,11 +1122,13 @@ async function decide(id, verb, round, pressed){
     decisionsOnTheWay.add(key);
     try { await api(`/api/v1/incidents/${encodeURIComponent(id)}/${verb}`, "POST", body); }
     finally { decisionsOnTheWay.delete(key); }
+    recorded = true;
     decided();
     result(unbound ? `approve recorded for ${id} without an impact digest: ${unbound}`
       : `${verb} recorded for ${id}`, verb === "reject" ? "bad" : "good");
     await tick("incidents");
   } catch(e){
+    if(recorded) throw e; // the refresh failed, not the decision
     if(e.status === 409 && e.approvalConflict === "already-decided"){
       decided();
       await showRefusal(e, {id, verb, decided: e.decided});
@@ -1095,7 +1139,8 @@ async function decide(id, verb, round, pressed){
       await showRefusal(e, {id, verb, text: e.message});
       return;
     }
-    result(e.message, "bad");
+    // The request may have arrived although no answer did.
+    result(`The panel could not confirm your ${verb} decision for ${id} (${e.message}). Check the incident before trying again.`, "bad");
   }
 }
 async function refreshDecidedIncident(){
@@ -1977,6 +2022,7 @@ async function openDrawer(id){
   renderIncidents();
   $("scrim").classList.add("open"); $("drawer").classList.add("open");
   $("drawer").inert = false; $("shell").inert = true;
+  reachResults();
   if(opening) $("dId").focus();
   await renderDrawer();
 }
@@ -1993,6 +2039,7 @@ function hideDrawer(){
 // reader came from, or to the view's heading when the list has it no more.
 function closeDrawer(){
   const id = openIncident;
+  attention = {};
   hideDrawer();
   renderIncidents();
   if(id) (incidentLink(viewBox(), id) || viewHeading()).focus();
@@ -2619,6 +2666,7 @@ function runAction(el){
   // A control of the drawer acts only while the drawer is open, on the
   // incident it shows.
   if(el.closest("#drawer") && (!openIncident || (el.dataset.id && el.dataset.id !== openIncident))) return;
+  if(el.dataset.action !== "decide") attention = {};
   if(Object.hasOwn(ACTIONS, el.dataset.action)) ACTIONS[el.dataset.action](el.dataset, el);
 }
 document.addEventListener("click", e => {
@@ -2626,13 +2674,15 @@ document.addEventListener("click", e => {
   if(el) runAction(el);
 });
 document.addEventListener("keydown", e => {
+  if(e.key === "Tab") attention = {}; // moves on to another control
   if(!openIncident) return;
   if(e.key === "Escape") closeDrawer();
   else if(e.key === "Tab") keepTabInside(e);
 });
 document.addEventListener("focusin", e => markFocus(e.target));
-// A press on the page takes the focus away on purpose: nothing to restore.
-document.addEventListener("pointerdown", () => { focusMark = null; });
+// A press elsewhere on the page takes the focus away on purpose: nothing to
+// restore. One on the focused control itself leaves the focus there.
+document.addEventListener("pointerdown", e => { if(focusMark && !focusMark.el.contains(e.target)) focusMark = null; });
 new MutationObserver(restoreFocus).observe(document.body, {childList: true, subtree: true});
 // The page has no inline handler at all: its Content-Security-Policy runs
 // only this script.
