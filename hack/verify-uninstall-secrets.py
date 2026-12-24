@@ -17,10 +17,17 @@ KEPT = "kept secret/{}: no install.sh label"
 
 
 def script_secrets(text):
-    match = re.search(r'secrets=\$\(kubectl -n "\$NS" get secret(.*?)--ignore-not-found', text, re.S)
+    match = re.search(r'^[ \t]*uninstall_secrets=\(([^)]*)\)', text, re.M)
     if not match:
         raise ValueError("install.sh: the uninstall Secret list not found")
-    names = set(re.findall(r'"\$NAME-([a-z0-9-]+)"', match.group(1)))
+    if not re.search(r'^[ \t]*for secret in "\$\{uninstall_secrets\[@\]\}"; do$', text[match.end():], re.M):
+        raise ValueError("install.sh: the loop over the uninstall Secret list not found")
+    names = set()
+    for word in match.group(1).split():
+        name = re.fullmatch(r'"\$NAME-([a-z0-9-]+)"', word)
+        if not name:
+            raise ValueError("install.sh: unreadable name in the uninstall Secret list")
+        names.add(name.group(1))
     kept = KEPT.format("$secret")
     if kept not in text:
         raise ValueError(f"install.sh: message {kept!r} not found")

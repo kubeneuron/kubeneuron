@@ -5,8 +5,8 @@
 # uninstall asks the controller for open incidents: as a request header on
 # curl's standard input, never in a file and never in the arguments of a
 # command it starts, not in the trace under bash -x, and in no file left
-# behind when the check is killed while curl runs. check_open_incidents is
-# taken from install.sh unchanged;
+# behind when the check is killed while curl runs. check_open_incidents and
+# cluster_read are taken from install.sh unchanged.
 # kubectl, curl, mktemp and the printf program are stubs that record their
 # arguments; jq and openssl are real.
 #
@@ -23,11 +23,12 @@ fail() {
 	exit 1
 }
 
-sed -n '/^check_open_incidents() ($/,/^)$/p' deploy/install.sh >"$tmp/check.sh"
-[[ $(grep -c . "$tmp/check.sh") -ge 20 ]] || fail "could not extract check_open_incidents"
+sed -n '/^cluster_read() ($/,/^)$/p; /^check_open_incidents() ($/,/^)$/p' deploy/install.sh >"$tmp/check.sh"
+grep -qx 'cluster_read() (' "$tmp/check.sh" || fail "could not extract cluster_read"
+grep -qx 'check_open_incidents() (' "$tmp/check.sh" || fail "could not extract check_open_incidents"
 cat >"$tmp/run.sh" <<'RUN'
 set -euo pipefail
-NAME=kubeneuron NS=kube-neuron
+NAME=kubeneuron NS=kube-neuron root_uid=root-1
 source "${BASH_SOURCE%/*}/check.sh"
 [[ -z ${ST_XTRACE:-} ]] || set -x
 check_open_incidents
@@ -47,14 +48,19 @@ case " $* " in
 	echo "Forwarding from 127.0.0.1:40000 -> 8080"
 	exec sleep 30 ;;
 *" get kubeneuron kubeneuron -o json "*)
-	if [[ ${ST_TLS:-} == 1 ]]; then
-		echo '{"spec":{"notifications":{"operatorAPIToken":{"name":"api-token"}},"tls":{"publicServerSecretRef":{"name":"api-tls"}}}}'
-	else
-		echo '{"spec":{"notifications":{"operatorAPIToken":{"name":"api-token"}}}}'
-	fi ;;
+	tls=''
+	if [[ ${ST_TLS:-} == 1 ]]; then tls=',"tls":{"publicServerSecretRef":{"name":"api-tls"}}'; fi
+	printf '{"metadata":{"name":"kubeneuron","uid":"%s","resourceVersion":"1"},
+		"spec":{"namespace":"kube-neuron","notifications":{"operatorAPIToken":{"name":"api-token"}}%s}}\n' \
+		"${ST_ROOT_UID:-root-1}" "$tls" ;;
 *" get secret api-token -o json "*)
-	printf '{"data":{"token":"%s"}}\n' "$(printf '%s' "$ST_TOKEN" | openssl base64 -A)" ;;
-*" get secret api-tls "*) printf '%s' 'stand-in CA' | openssl base64 -A ;;
+	printf '{"metadata":{"name":"api-token","namespace":"kube-neuron","uid":"token-1","resourceVersion":"2"},
+		"data":{"token":"%s"}}\n' "$(printf '%s' "$ST_TOKEN" | openssl base64 -A)"
+	exit "${ST_TOKEN_EXIT:-0}" ;;
+*" get secret api-tls -o json "*)
+	printf '{"metadata":{"name":"api-tls","namespace":"kube-neuron","uid":"tls-1","resourceVersion":"3"},
+		"data":{"ca.crt":"%s"}}\n' "$(printf '%s' 'stand-in CA' | openssl base64 -A)"
+	exit "${ST_TLS_EXIT:-0}" ;;
 *) echo "stub kubectl: unexpected call: $*" >&2; exit 99 ;;
 esac
 MOCK
@@ -71,8 +77,8 @@ if [[ -n ${ST_CURL_HANG:-} ]]; then
 	: >"$ST_STATE/curl-waits"
 	exec sleep 30
 fi
-[[ -z ${ST_CURL_EXIT:-} ]] || exit "$ST_CURL_EXIT"
-echo '[]'
+printf '%s' "${ST_CURL_BODY-[]}"
+exit "${ST_CURL_EXIT:-0}"
 MOCK
 # mktemp on macOS does not read TMPDIR: name the directory for it.
 cat >"$tmp/bin/mktemp" <<'MOCK'
@@ -136,10 +142,28 @@ grep -qx -- '--cacert' "$tmp/state/curl.args" || fail "tls: curl was not given t
 grep -qx 'https://kubeneuron-controller.kube-neuron.svc:40000/api/v1/incidents' "$tmp/state/curl.args" ||
 	fail "tls: curl did not ask the controller's TLS name"
 
-# A controller that refuses the request: the check fails as before.
-run refused ST_CURL_EXIT=22
-[[ $status == 1 ]] || fail "refused: exit status $status, want 1"
-expect_token_handling refused
+# A replacement root or a failed read that still printed the whole Secret
+# must stop the check before the token is sent.
+run replaced ST_ROOT_UID=root-2
+[[ $status == 1 && ! -e $tmp/state/curl.args ]] || fail "replaced: accepted a different installation"
+run token-read ST_TOKEN_EXIT=1
+[[ $status == 21 && ! -e $tmp/state/curl.args ]] || fail "token-read: accepted a failed Secret read"
+run tls-read ST_TLS=1 ST_TLS_EXIT=1
+[[ $status == 1 && ! -e $tmp/state/curl.args ]] || fail "tls-read: accepted a failed CA read"
+
+# Require one incident array from a successful request. Even a complete
+# array cannot establish that there are no open incidents if curl failed.
+expect_list_failure() {
+	run "$@"
+	[[ $status == 1 ]] || fail "$1: exit status $status, want 1"
+	expect_token_handling "$1"
+}
+expect_list_failure refused ST_CURL_BODY= ST_CURL_EXIT=22
+expect_list_failure two-arrays ST_CURL_BODY=$'[]\n[]'
+expect_list_failure zero-bytes ST_CURL_BODY=
+expect_list_failure null ST_CURL_BODY=null
+expect_list_failure null-item ST_CURL_BODY='[null]'
+expect_list_failure failed-transfer ST_CURL_BODY='[]' ST_CURL_EXIT=18
 
 # Under bash -x the trace shows the call, and not the token.
 run xtrace ST_XTRACE=1

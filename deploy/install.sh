@@ -234,6 +234,90 @@ fetch_manifest() { # $1=version $2=dest
 	[[ -s $2 ]] || die "$gh_failed"
 }
 
+# cluster_read RESOURCE NAME NAMESPACE [get options]. An empty NAME requests
+# a list. Success prints a single object or list. Only the API's NotFound for
+# this object (or the unserved advisory policy kind) succeeds without output.
+# All other failures return nonzero without output. Do not use
+# --ignore-not-found because it also hides empty replies.
+cluster_read() (
+	{ set +x; } 2>/dev/null
+	local resource=$1 name=$2 namespace=$3 plural dir reply status=0
+	shift 3
+	local -a args=()
+	[[ -z $namespace ]] || args+=(-n "$namespace")
+	args+=(get "$resource")
+	[[ -z $name ]] || args+=("$name")
+	umask 077
+	dir=$(mktemp -d) || return 1
+	trap 'rm -rf "$dir"' EXIT
+	reply=$(kubectl "${args[@]}" "$@" -o json 2>"$dir/error") || status=$?
+	if ((status != 0)); then
+		[[ $status == 1 && -n $name && -z $reply ]] || return "$status"
+		case "$resource" in
+		kubeneuron) plural=kubeneurons.kubeneuron.io ;;
+		pvc) plural=persistentvolumeclaims ;;
+		deployment) plural=deployments.apps ;;
+		secret|node|pod) plural=${resource}s ;;
+		gpuplaybooks|gpuremediationpolicies) plural=$resource.kubeneuron.io ;;
+		validatingadmissionpolicy)
+			# Older servers do not serve this optional kind.
+			if [[ $(<"$dir/error") == "error: the server doesn't have a resource type \"validatingadmissionpolicy\"" ]]; then
+				return 0
+			fi
+			plural=validatingadmissionpolicies.admissionregistration.k8s.io ;;
+		*) return 1 ;;
+		esac
+		[[ $(<"$dir/error") == "Error from server (NotFound): $plural \"$name\" not found" ]] || return 1
+		return 0
+	fi
+
+	# Validate before projecting any fields. In particular, an empty UID
+	# must never look like a missing object or an empty set of owners.
+	printf '%s' "$reply" | jq -ces --arg resource "$resource" --arg name "$name" --arg ns "$namespace" '
+		def id: type == "string" and test("^[A-Za-z0-9_.:-]+$");
+		def fields: . == null or (type == "object" and all(.[]; type == "string"));
+
+		def object:
+			type == "object" and (.metadata |
+				(.name | id) and (.uid | id) and (.resourceVersion | id) and
+				($name == "" or .name == $name) and ($ns == "" or .namespace == $ns) and
+				(.deletionTimestamp == null or (.deletionTimestamp | type == "string" and length > 0)) and
+				(.labels | fields) and (.annotations | fields) and
+				(.ownerReferences == null or (.ownerReferences | type == "array" and all(.[]; .uid | id)))) and
+			(if $resource == "pods" or $resource == "pod" then
+				(.spec | type == "object") and (.spec.nodeName == null or (.spec.nodeName | id)) and
+				(.spec.volumes == null or (.spec.volumes | type == "array" and all(.[];
+					type == "object" and (.hostPath == null or (.hostPath.path | type == "string" and length > 0)) and
+					(.persistentVolumeClaim == null or (.persistentVolumeClaim.claimName | id)))))
+			elif $resource == "kubeneuron" and $name != "" then (.spec.namespace | id)
+			elif $resource == "gpuplaybooks" or $resource == "gpuremediationpolicies" then
+				(.spec | type == "object")
+			else true end);
+		if length == 1 and (.[0] | if $name == "" then
+			(.items | type == "array" and all(.[]; object))
+			else .items == null and object end)
+		then .[0] else error("invalid cluster reply") end' 2>/dev/null
+)
+
+uninstall_read_failed() {
+	local change="This run changed nothing." retry="Check that kubectl can read it, then run the same uninstall again."
+	if ((uninstall_started)); then
+		change="This run does not undo the steps it had already done, and it did not run this step or the steps after it."
+	fi
+	if ((past_root)); then
+		retry="Check that kubectl can read it. Once the installation and any PVC that is being deleted are gone, run the same uninstall again."
+	fi
+	printf '\033[1;31mERROR:\033[0m Uninstall stopped: could not read %s. %s %s\n' "$1" "$change" "$retry" >&2
+	exit "${2:-1}"
+}
+
+installation_names() {
+	cluster_read kubeneuron "" "" "$@" | jq -r '.items[].metadata.name'
+}
+
+pod_names() {
+	cluster_read pods "" "$NS" "$@" | jq -r '.items[].metadata.name'
+}
 # check_open_incidents reads the incident list through the controller API and
 # prints, as JSON, "unfinished": the incidents whose cloud replacement is in
 # progress or waits for the operator, with the kind and pool of each record;
@@ -249,11 +333,12 @@ check_open_incidents() (
 	local -a transport=()
 	dir=$(mktemp -d) || return 1
 	trap 'if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; fi; rm -rf "$dir"' EXIT
-	root=$(kubectl get kubeneuron "$NAME" -o json) || return 1
+	root=$(cluster_read kubeneuron "$NAME" "") && [[ -n $root ]] || return 1
+	jq -e --arg uid "$root_uid" '.metadata.uid == $uid' <<<"$root" >/dev/null || return 1
 	auth=$(jq -r '.spec.notifications.operatorAPIToken.name // empty' <<<"$root") || return 1
 	[[ -n $auth ]] || return 20
 	key=$(jq -r '.spec.notifications.operatorAPIToken.key // "token"' <<<"$root") || return 1
-	bearer=$(kubectl -n "$NS" get secret "$auth" -o json | jq -er --arg k "$key" '.data[$k] | @base64d') || { printf '%s' "$auth"; return 21; }
+	bearer=$(cluster_read secret "$auth" "$NS" | jq -er --arg k "$key" '.data[$k] | strings | @base64d' 2>/dev/null) || { printf '%s' "$auth"; return 21; }
 	[[ -n $bearer && $bearer != *[[:cntrl:]]* ]] || { printf '%s' "$auth"; return 21; }
 	tls=$(jq -r '.spec.tls.publicServerSecretRef.name // empty' <<<"$root") || return 1
 	kubectl -n "$NS" port-forward --address=127.0.0.1 "service/$NAME-controller" :8080 >"$dir/forward" 2>&1 &
@@ -269,7 +354,7 @@ check_open_incidents() (
 	host="http://127.0.0.1:$port"
 	if [[ -n $tls ]]; then
 		host="https://$NAME-controller.$NS.svc:$port"
-		kubectl -n "$NS" get secret "$tls" -o jsonpath='{.data.ca\.crt}' | openssl base64 -d -A >"$dir/ca" || return 1
+		cluster_read secret "$tls" "$NS" | jq -ers 'if length == 1 then .[0].data["ca.crt"] // "" else error("missing Secret") end' 2>/dev/null | openssl base64 -d -A >"$dir/ca" || return 1
 		transport+=(--resolve "$NAME-controller.$NS.svc:$port:127.0.0.1")
 		[[ ! -s $dir/ca ]] || transport+=(--cacert "$dir/ca")
 	fi
@@ -279,8 +364,8 @@ check_open_incidents() (
 	# The header reaches curl on its standard input from the builtin printf,
 	# so the token is in no file and on no command line.
 	printf 'Authorization: Bearer %s\n' "$bearer" |
-		curl --disable --noproxy '*' -fsS --max-time 30 ${transport[@]+"${transport[@]}"} -H @- "$host/api/v1/incidents" |
-		jq -ce 'def plain: type == "string" and test("^[a-zA-Z0-9._-]+$");
+		curl --disable --noproxy '*' -fs --max-time 30 ${transport[@]+"${transport[@]}"} -H @- "$host/api/v1/incidents" |
+		jq -ces 'def plain: type == "string" and test("^[a-zA-Z0-9._-]+$");
 			def unfinished: . != null and ((.outcome // "") == "" or .outcome == "needs-operator");
 			def record(kind): {kind: kind, pool: (.pool | if plain then . else null end)};
 			def removed_machine: .remove_first as $r |
@@ -290,13 +375,14 @@ check_open_incidents() (
 				elif ($r.version // 0) == 0 and ($r.outcome == "restored" or (($r.outcome // "") == "" and ($r.phase == "resizing" or $r.phase == "done"))) and
 					.cloud_identity.instance_id == $r.instance then .cloud_identity
 				else null end;
-			if type != "array" then error("invalid incident list") else . end |
+			if length == 1 and (.[0] | type == "array" and all(.[]; type == "object"))
+			then .[0] else error("invalid incident list") end |
 			{unfinished: [.[] | select(any(.successor, .remove_first; unfinished)) |
 				if .id | plain then . else error("invalid incident ID") end |
 				{id, records: [(.successor | select(unfinished) | record("add-first")), (.remove_first | select(unfinished) | record("remove-first"))]}],
 			 replaced: [.[] | select(.id | plain) | .id as $id | removed_machine |
 				select(.node | plain) | select(all(.node_uid, .provider_id, .boot_id; type == "string" and . != "")) |
-				{incident: $id, node, node_uid, provider_id, boot_id}]}' || return 1
+				{incident: $id, node, node_uid, provider_id, boot_id}]}' 2>/dev/null || return 1
 )
 
 restore_gpu_labels() {
@@ -323,7 +409,7 @@ restore_gpu_labels() {
 			return 0
 		fi
 		if ((attempt == 1)); then
-			snapshot=$(kubectl get node "$node" -o json) || break
+			snapshot=$(cluster_read node "$node" "") && [[ -n $snapshot ]] || break
 		fi
 	done
 	[[ -n $labels ]] || return 0
@@ -352,7 +438,7 @@ restore_karpenter_pin() {
 			return 0
 		fi
 		if ((attempt == 1)); then
-			snapshot=$(kubectl get node "$node" -o json) || break
+			snapshot=$(cluster_read node "$node" "") && [[ -n $snapshot ]] || break
 		fi
 	done
 	say "Check who owns the Karpenter annotation on $node. If it is safe to remove, run: kubectl annotate node $node karpenter.sh/do-not-disrupt-"
@@ -369,18 +455,33 @@ create_cleanup_pod() {
 				securityContext:{allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]}},
 				volumeMounts:[{name:"state",mountPath:"/cleanup-agent-data"}]}],
 			volumes:[{name:"state",hostPath:{path:"/var/lib/kube-neuron",type:"Directory"}}]}}' |
-		kubectl -n "$NS" create -f - -o name) || return 1
-	[[ $pod == pod/kubeneuron-agent-cleanup-* ]] || return 1
+		kubectl -n "$NS" create -f - -o json |
+		jq -ser --arg node "$node" --arg ns "$NS" '
+			select(length == 1) | .[0] |
+			select(.metadata.namespace == $ns and .spec.nodeName == $node and
+				(.metadata.name | test("^kubeneuron-agent-cleanup-[a-z0-9-]+$")) and
+				(.metadata.uid | test("^[A-Za-z0-9-]+$"))) |
+			[.metadata.name, .metadata.uid, $node] | @tsv' 2>/dev/null) || return 1
+	[[ -n $pod ]] || return 1
 	printf '%s\n' "$pod"
+}
+
+cleanup_phase() {
+	local phase
+	phase=$(cluster_read pod "$1" "$NS" --request-timeout=5s |
+		jq -er --arg uid "$2" --arg node "$3" '
+			select(.metadata.uid == $uid and .spec.nodeName == $node) | .status.phase | strings') || return 1
+	[[ -n $phase ]] || return 1
+	printf '%s\n' "$phase"
 }
 
 agent_nodes_before_uninstall() {
 	local owners
-	owners=$(kubectl -n "$NS" get daemonsets -l "$agent_selector" -o json |
+	owners=$(cluster_read daemonsets "" "$NS" -l "$agent_selector" |
 		jq -ce --arg uid "$root_uid" '[.items[] |
 			select(any(.metadata.ownerReferences[]?; .controller == true and .uid == $uid)) |
 			.metadata.uid | strings]') || return 1
-	kubectl -n "$NS" get pods -l "$agent_selector" -o json |
+	cluster_read pods "" "$NS" -l "$agent_selector" |
 		jq -r --argjson owners "$owners" '[.items[] |
 			select(any(.metadata.ownerReferences[]?; .controller == true and .kind == "DaemonSet" and
 				(.uid as $id | $owners | index($id) != null))) |
@@ -422,7 +523,8 @@ unknown_agent_nodes() {
 }
 
 operator_namespaces() {
-	kubectl get deployments --all-namespaces -l 'app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator' --field-selector metadata.name=kubeneuron-operator -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}'
+	cluster_read deployments "" "" --all-namespaces -l 'app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator' --field-selector metadata.name=kubeneuron-operator |
+		jq -r '.items[] | .metadata.namespace // error("missing namespace")'
 }
 
 # kubeneurons_on_gpu_nodes prints a line for each KubeNeuron: its name, the
@@ -430,7 +532,11 @@ operator_namespaces() {
 # tab-separated. It fails if it cannot list them.
 kubeneurons_on_gpu_nodes() {
 	local list
-	list=$(kubectl get kubeneurons -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.namespace}{"\t"}{.spec.controller.allowGPUNodes}{"\n"}{end}') || return 1
+	if ((UNINSTALL)); then
+		list=$(cluster_read kubeneurons "" "" | jq -r '.items[] | [.metadata.name, .spec.namespace, .spec.controller.allowGPUNodes] | @tsv') || return 1
+	else
+		list=$(kubectl get kubeneurons -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.namespace}{"\t"}{.spec.controller.allowGPUNodes}{"\n"}{end}') || return 1
+	fi
 	awk -F '\t' '$1 != "" { print $1 "\t" $1 ($2 == "" ? "" : " (namespace " $2 ")") "\t" $3 }' <<<"$list"
 }
 # only_allowing keeps the lines of kubeneurons_on_gpu_nodes with the value true.
@@ -439,8 +545,13 @@ only_allowing() { awk -F '\t' '$3 == "true"' <<<"$1"; }
 # namespace kube-neuron and has no affinity. It fails if it cannot read it.
 operator_without_affinity() {
 	local operator
-	operator=$(kubectl -n kube-neuron get deployment kubeneuron-operator --ignore-not-found \
-		-o 'jsonpath={.metadata.name}{"\t"}{.spec.template.spec.affinity}') || return 1
+	if ((UNINSTALL)); then
+		operator=$(cluster_read deployment kubeneuron-operator kube-neuron |
+			jq -r '[.metadata.name, (.spec.template.spec.affinity | if . == null then "" else "affinity" end)] | @tsv') || return 1
+	else
+		operator=$(kubectl -n kube-neuron get deployment kubeneuron-operator --ignore-not-found \
+			-o 'jsonpath={.metadata.name}{"\t"}{.spec.template.spec.affinity}') || return 1
+	fi
 	[[ $operator != kubeneuron-operator$'\t' ]] || echo kubeneuron-operator
 }
 
@@ -466,7 +577,7 @@ checkpoint_before_removal="A Pod can carry a request and a notice of two inciden
 # installation wrote there before is then not taken for a leftover.
 another_installation() {
 	[[ -n $remaining_installations ]] ||
-		remaining_installations=$(kubectl get kubeneuron -o name) ||
+		remaining_installations=$(installation_names) ||
 		remaining_installations="unknown"
 	[[ -n $remaining_installations ]]
 }
@@ -475,12 +586,13 @@ another_installation() {
 # Node read and use that version so a label written later survives the patch.
 remove_journal_labels() {
 	local labelled_nodes node snapshot patch attempt prior=""
-	labelled_nodes=$(kubectl get nodes -l kubeneuron.io/journal-dir -o name)
+	labelled_nodes=$(cluster_read nodes "" "" -l kubeneuron.io/journal-dir | jq -r '.items[].metadata.name') ||
+		uninstall_read_failed "the nodes with the journal label"
 	while IFS= read -r node; do
 		[[ -n $node ]] || continue
 		node=${node#node/}
 		for attempt in 1 2; do
-			snapshot=$(kubectl get node "$node" --ignore-not-found -o json)
+			snapshot=$(cluster_read node "$node" "") || uninstall_read_failed "node/$node"
 			[[ -n $snapshot ]] || break
 			patch=$(jq -cer '
 				.metadata | select(.resourceVersion | type == "string" and length > 0) |
@@ -518,7 +630,9 @@ remove_journal_labels() {
 # one or a key changed since it was read.
 remove_checkpoint_stamps() {
 	local others=$1 uid=$2 pods namespace pod snapshot stamp incident rest patch attempt removed=0 left="" failed="" command
-	if ! pods=$(kubectl get pods -A -o jsonpath="$checkpoint_pods"); then
+	if ! pods=$(cluster_read pods "" "" -A | jq -r '[.items[].metadata |
+		select(.annotations["kubeneuron.io/checkpoint-incident"] or .annotations["kubeneuron.io/checkpoint-advisory-incident"]) |
+		[(.namespace // error("missing namespace")), .name] | join(" ")] | unique[]'); then
 		say "Could not list the Pods in all namespaces, so a checkpoint request or notice can be left on some of them. The first command lists these Pods, the second removes both from one:"
 		printf '  %s\n' "kubectl get pods -A -o jsonpath='$checkpoint_pods'" \
 			"kubectl annotate pod -n <namespace> <pod> ${checkpoint_keys[*]/%/-}"
@@ -530,7 +644,7 @@ remove_checkpoint_stamps() {
 		incident="unknown"
 		command="  kubectl annotate pod -n $namespace $pod ${checkpoint_keys[*]/%/-}"$'\n'
 		for attempt in 1 2; do
-			snapshot=$(kubectl -n "$namespace" get pod "$pod" --ignore-not-found -o json) || break
+			snapshot=$(cluster_read pod "$pod" "$namespace") || break
 			if [[ -z $others ]] && another_installation; then others=yes; fi
 			# Three lines: the incident, or the two if they differ, each if it
 			# is plain; the same of what is not to be removed; and the patch
@@ -563,7 +677,7 @@ remove_checkpoint_stamps() {
 			continue 2
 		done
 		failed+="  Pod $namespace/$pod, incident $incident:"$'\n'"$command"
-	done < <(sort -u <<<"$pods")
+	done <<<"$pods"
 	case $removed in
 	0) ;;
 	1) say "Removed the checkpoint request or notice from 1 Pod." ;;
@@ -594,8 +708,8 @@ report_interrupted_cleanup() {
 # An object is deleted only while it is the one that was read: the API server
 # refuses the DELETE when the object has another uid, or another
 # resourceVersion if one is given. Returns 0 when deleted, 1 when refused,
-# 2 when the object is gone; any other failure stops the uninstall with
-# kubectl's error and the object's name. The response carries the object
+# 2 when the object is gone. Other failures stop the uninstall except
+# when removing a cleanup Pod. The response carries the object
 # itself, the data of a Secret too, so it is written nowhere and kept in no
 # variable that bash -x prints.
 delete_if_unchanged() { # $1 = API path, $2 = uid, $3 = resourceVersion or "", $4 = kind/name for messages
@@ -604,6 +718,13 @@ delete_if_unchanged() { # $1 = API path, $2 = uid, $3 = resourceVersion or "", $
 	if err=$(printf '{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{%s}}' "$preconditions" |
 		kubectl delete --raw "$1" -f - 2>&1 >/dev/null); then
 		return 0
+	fi
+	# Cleanup Pods are best effort, as with --ignore-not-found. Keep
+	# kubectl's write error and let the caller give the cleanup advice.
+	if [[ $4 == pod/* ]]; then
+		[[ $err == *"(NotFound)"* ]] && return 0
+		printf '%s\n' "$err" >&2
+		return 1
 	fi
 	case $err in
 	*"(Conflict)"*) return 1 ;;
@@ -628,13 +749,19 @@ delete_as_read() { # $1 = kind/name for messages, $2 = API path, $3 = uid, $4 = 
 
 # Like kubectl delete --wait, waits for at most 120 seconds until the object
 # with this uid is gone. A failed read counts as not gone yet.
-wait_gone() { # $1 = uid, $2 = message if it is not, the rest = kubectl get arguments
+wait_gone() { # $1 = uid, $2 = message if it is not, the rest = cluster_read arguments
 	local uid=$1 message=$2 deadline=$((SECONDS + 120)) current
 	shift 2
 	while :; do
-		current=$(kubectl get "$@" --ignore-not-found -o jsonpath='{.metadata.uid}') || current=$uid
-		[[ $current == "$uid" ]] || return 0
-		((SECONDS < deadline)) || die "$message"
+		if current=$(cluster_read "$@" | jq -r '.metadata.uid'); then
+			[[ $current == "$uid" ]] || return 0
+			((SECONDS < deadline)) || die "$message"
+		elif ((SECONDS >= deadline)); then
+			if [[ $1 == kubeneuron ]]; then
+				die "Could not confirm that installation $NAME is gone: the last read of kubeneuron/$NAME failed, 120 seconds after this run requested its delete. The uninstall stopped here and did not run the steps after it. Check with: kubectl get kubeneuron $NAME. Run the same uninstall again once it is gone; while it is still being deleted, a new run stops and changes nothing."
+			fi
+			die "Could not confirm that PVC $NS/$2 is gone: the last read of it failed, 120 seconds after this run requested its delete. The uninstall stopped here and did not run the steps after it. Check with: kubectl -n $NS get pvc $2. A PVC stays while a Pod uses it. Run the same uninstall again once it is gone."
+		fi
 		sleep 2
 	done
 }
@@ -642,10 +769,40 @@ wait_gone() { # $1 = uid, $2 = message if it is not, the rest = kubectl get argu
 # A claim stays while a Pod uses it.
 delete_claim() { # $1 = name, $2 = uid, $3 = resourceVersion or ""; returns as delete_as_read
 	delete_as_read "pvc/$1" "/api/v1/namespaces/$NS/persistentvolumeclaims/$1" "$2" "$3" || return
-	wait_gone "$2" "PVC $NS/$1 is still there 120 seconds after it was deleted. Check which Pod still uses it, then run the uninstall again." -n "$NS" pvc "$1"
+	wait_gone "$2" "PVC $NS/$1 is still there 120 seconds after it was deleted. Check which Pod still uses it, then run the uninstall again." pvc "$1" "$NS"
+}
+
+metrics_claim_labels() {
+	cluster_read pvc "$metrics_claim" "$NS" | jq -r '.metadata |
+		[.uid, .resourceVersion, .labels["app.kubernetes.io/instance"], .labels["app.kubernetes.io/component"],
+		.labels["app.kubernetes.io/managed-by"]] | join("/")'
+}
+
+# Only metadata leaves the pipeline, including when the installer runs with -x.
+secret_identity() {
+	cluster_read secret "$1" "$NS" | jq -r '.metadata |
+		[.name, .uid, .resourceVersion,
+		([.labels["kubeneuron.io/installed-by"], .labels["kubeneuron.io/installation"]] | join("/")),
+		([.labels["kubeneuron.io/managed-pki"], (.ownerReferences[]? | select(.controller == true) | .kind, .name)] | join("/"))] | @tsv'
+}
+
+installer_objects() {
+	cluster_read "$1" "$2" "" "${@:3}" | jq -r --arg name "$NAME" '
+		(if .items then .items[] else . end) |
+		select(.spec.kubeNeuronRef == $name and
+			.metadata.labels["kubeneuron.io/installed-by"] == "install-sh" and
+			(.metadata.labels["kubeneuron.io/installation"] // $name) == $name) |
+		[.metadata.name, .metadata.uid, .metadata.resourceVersion] | @tsv'
+}
+
+other_objects() {
+	cluster_read "$1" "" "" -l "$2" | jq -r --arg name "$NAME" '
+		.items[] | select(.spec.kubeNeuronRef == $name) | .metadata.name'
 }
 
 if ((UNINSTALL)); then
+	uninstall_started=0
+	past_root=0
 	command -v curl >/dev/null || die "curl is required for uninstall"
 	command -v jq >/dev/null || die "jq is required for uninstall"
 	claim="$NAME-controller-state"
@@ -654,16 +811,17 @@ if ((UNINSTALL)); then
 	# installation's store is ever touched; an External store is not ours.
 	metrics_claim="$NAME-metrics-store"
 	metrics_uid=""
-	metrics_fields='{.metadata.uid}{"/"}{.metadata.resourceVersion}{"/"}{.metadata.labels.app\.kubernetes\.io/instance}{"/"}{.metadata.labels.app\.kubernetes\.io/component}{"/"}{.metadata.labels.app\.kubernetes\.io/managed-by}'
-	metrics_labels=$(kubectl -n "$NS" get pvc "$metrics_claim" --ignore-not-found -o jsonpath="$metrics_fields")
+	metrics_labels=$(metrics_claim_labels) || uninstall_read_failed "pvc/$NS/$metrics_claim"
 	if [[ $metrics_labels == */"$NAME"/metrics-store/kubeneuron-operator ]]; then
 		metrics_uid=${metrics_labels%%/*}
 	fi
-	root_uid=$(kubectl get kubeneuron "$NAME" --ignore-not-found -o jsonpath='{.metadata.uid}')
+	root=$(cluster_read kubeneuron "$NAME" "") || uninstall_read_failed "kubeneuron/$NAME"
+	root_uid=$(jq -r '.metadata.uid' <<<"$root") || uninstall_read_failed "kubeneuron/$NAME"
 	if [[ -n $root_uid ]]; then
-		actual_ns=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.namespace}')
+		actual_ns=$(jq -r '.spec.namespace' <<<"$root") || uninstall_read_failed "kubeneuron/$NAME"
 		[[ $actual_ns == "$NS" ]] || die "installation is in namespace $actual_ns; pass --namespace $actual_ns"
-		if [[ -n $(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.deletionTimestamp}') ]]; then
+		deleting=$(jq -r '.metadata.deletionTimestamp // empty' <<<"$root") || uninstall_read_failed "kubeneuron/$NAME"
+		if [[ -n $deleting ]]; then
 			((DELETE_DATA)) && die "installation $NAME is already being deleted, so this run changed nothing. To see its finalizers: kubectl get kubeneuron $NAME -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone."
 			die "installation $NAME is already being deleted, so this run changed nothing and cannot make sure its data is kept. To see its finalizers: kubectl get kubeneuron $NAME -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone."
 		fi
@@ -711,18 +869,20 @@ if ((UNINSTALL)); then
 				" Check each of these pools with your cloud provider, as described in step 1 of \"Remove an installation and keep its data\" in docs/uninstall.md."' <<<"$incident_check")"
 		fi
 	fi
-	claim_uid=$(kubectl -n "$NS" get pvc "$claim" --ignore-not-found -o jsonpath='{.metadata.uid}')
+	claim_record=$(cluster_read pvc "$claim" "$NS") || uninstall_read_failed "pvc/$NS/$claim"
+	claim_uid=$(jq -r '.metadata.uid' <<<"$claim_record") || uninstall_read_failed "pvc/$NS/$claim"
 	if [[ -n $claim_uid ]]; then
 		# A run that deletes the data has nothing to keep: while the
 		# installation is there, it deletes the claim after the controller
 		# that uses it is gone, as for any other. With the installation
 		# gone, such a run stops here too.
-		if ! { ((DELETE_DATA)) && [[ -n $root_uid ]]; } && [[ -n $(kubectl -n "$NS" get pvc "$claim" -o jsonpath='{.metadata.deletionTimestamp}') ]]; then
+		deleting=$(jq -r '.metadata.deletionTimestamp // empty' <<<"$claim_record") || uninstall_read_failed "pvc/$NS/$claim"
+		if ! { ((DELETE_DATA)) && [[ -n $root_uid ]]; } && [[ -n $deleting ]]; then
 			((DELETE_DATA == 0)) || die "PVC $NS/$claim is already being deleted and there is no installation $NAME, so this run changed nothing. The PVC stays while a Pod uses it, and while it is there with no installation, every run stops here. Once the PVC is gone, run the uninstall again."
 			die "PVC $NS/$claim is already being deleted, so this run changed nothing and cannot keep its data. The PVC stays while a Pod uses it, and a run that keeps the data stops here every time while the PVC is there. Once the PVC is gone, a new run goes on with nothing to retain."
 		fi
-		owners=$(kubectl -n "$NS" get pvc "$claim" -o jsonpath='{.metadata.ownerReferences[*].uid}')
-		retained_name=$(kubectl -n "$NS" get pvc "$claim" -o go-template='{{index .metadata.annotations "kubeneuron.io/retain-state-for"}}')
+		owners=$(jq -r '[.metadata.ownerReferences[]?.uid] | join(" ")' <<<"$claim_record") || uninstall_read_failed "pvc/$NS/$claim"
+		retained_name=$(jq -r '.metadata.annotations["kubeneuron.io/retain-state-for"] // empty' <<<"$claim_record") || uninstall_read_failed "pvc/$NS/$claim"
 		[[ ( -n $root_uid && $owners == "$root_uid" ) || ( -z $owners && $retained_name == "$NAME" ) ]] || die "PVC $NS/$claim is not owned by or retained for installation $NAME; this run changed nothing. To see its owners and annotations: kubectl -n $NS get pvc $claim -o jsonpath='{.metadata.ownerReferences}{\"\\n\"}{.metadata.annotations}'"
 	fi
 	# A PVC stays while a Pod that mounts it exists, even one that has
@@ -736,7 +896,7 @@ if ((UNINSTALL)); then
 		[[ -z $metrics_uid ]] || used_metrics=$metrics_claim
 	fi
 	if [[ -n $used_state$used_metrics ]]; then
-		claim_users=$(kubectl -n "$NS" get pods -o json | jq -r --arg ns "$NS" --arg name "$NAME" --arg own "${root_uid:+1}" \
+		claim_users=$(cluster_read pods "" "$NS" | jq -r --arg ns "$NS" --arg name "$NAME" --arg own "${root_uid:+1}" \
 			--arg state "$used_state" --arg metrics "$used_metrics" '
 			.items[] | (.metadata.labels // {}) as $l |
 			select($own == "" or (($l["app.kubernetes.io/instance"] == $name and
@@ -761,14 +921,27 @@ if ((UNINSTALL)); then
 	elif [[ -n $root_uid && -n $claim_uid ]]; then
 		# The operator observes this UID-bound request, removes its owner, and
 		# keeps the marker. A stale reconcile therefore cannot reattach the PVC.
-		kubectl -n "$NS" annotate pvc "$claim" \
-			"kubeneuron.io/retain-state-for=$NAME" "kubeneuron.io/retain-state-uid=$root_uid" --overwrite >/dev/null
+		claim_version=$(jq -r '.metadata.resourceVersion' <<<"$claim_record") || uninstall_read_failed "pvc/$NS/$claim"
+		uninstall_started=1
+		kubectl -n "$NS" annotate pvc "$claim" --resource-version="$claim_version" \
+			"kubeneuron.io/retain-state-for=$NAME" "kubeneuron.io/retain-state-uid=$root_uid" --overwrite >/dev/null ||
+			die "Uninstall stopped: could not confirm that PVC $NS/$claim was marked to be kept for installation $NAME. Installation $NAME was not removed and nothing was deleted. The mark can be on the PVC all the same. Check that your kubectl account can annotate PVCs in $NS, then run the same uninstall again: it reads the PVC again."
 		deadline=$((SECONDS + 120))
+		owners=pending
 		while ((SECONDS < deadline)); do
-			owners=$(kubectl -n "$NS" get pvc "$claim" -o jsonpath='{.metadata.ownerReferences[*].uid}')
-			[[ -z $owners ]] && break
+			if ! observed=$(cluster_read pvc "$claim" "$NS"); then
+				owners=unknown
+			elif [[ -n $observed ]] && jq -e --arg uid "$claim_uid" --arg root "$root_uid" --arg name "$NAME" '
+				.metadata | .uid == $uid and .deletionTimestamp == null and (.ownerReferences | length == 0) and
+				.annotations["kubeneuron.io/retain-state-for"] == $name and .annotations["kubeneuron.io/retain-state-uid"] == $root' <<<"$observed" >/dev/null; then
+				owners=""
+				break
+			else
+				owners=pending
+			fi
 			sleep 2
 		done
+		[[ $owners != unknown ]] || uninstall_read_failed "pvc/$NS/$claim"
 		[[ -z $owners ]] || die "the operator did not release PVC $NS/$claim for retention within 120 seconds; installation $NAME was NOT removed and nothing was deleted. Check the installation's conditions: kubectl get kubeneuron $NAME -o jsonpath='{.status.conditions}', and the operator log: kubectl -n <namespace> logs deploy/kubeneuron-operator (operator namespace: ${operator_names//$'\n'/, }). Then run the uninstall again."
 	fi
 	cleanup_image=""
@@ -784,18 +957,17 @@ if ((UNINSTALL)); then
 	agent_selector="app.kubernetes.io/instance=$NAME,app.kubernetes.io/component in (agent,agent-detect,agent-detect-journal-var,agent-detect-journal-run)"
 	if ((DELETE_DATA)) && [[ -n $root_uid ]]; then
 		agent_nodes=$(agent_nodes_before_uninstall) || die "Uninstall stopped: could not list the nodes where this installation's agent runs. Nothing was removed. Check that your kubectl account can read DaemonSets and Pods in $NS and retry."
-		other_roots=$(kubectl get kubeneuron -o name --field-selector "metadata.name!=$NAME") || die "Uninstall stopped: could not check for other KubeNeuron installations. Nothing was removed. Check that your kubectl account can list KubeNeuron objects and retry."
-		if root_agent=$(kubectl get kubeneuron "$NAME" -o json |
-			jq -ce --arg uid "$root_uid" 'select(.metadata.uid == $uid) | .spec.agent // {}'); then
-			cleanup_image=$(jq -r '.image | strings' <<<"$root_agent")
-			agent_node_selector=$(jq -c '.nodeSelector // {}' <<<"$root_agent")
-			agent_tolerations=$(jq -c '.tolerations // []' <<<"$root_agent")
-		fi
+		other_roots=$(installation_names --field-selector "metadata.name!=$NAME") || die "Uninstall stopped: could not check for other KubeNeuron installations. Nothing was removed. Check that your kubectl account can list KubeNeuron objects and retry."
+		root_agent=$(jq -ce '.spec.agent // {}' <<<"$root") || uninstall_read_failed "kubeneuron/$NAME"
+		cleanup_image=$(jq -r '.image | strings' <<<"$root_agent") || uninstall_read_failed "kubeneuron/$NAME"
+		agent_node_selector=$(jq -c '.nodeSelector // {}' <<<"$root_agent") || uninstall_read_failed "kubeneuron/$NAME"
+		agent_tolerations=$(jq -c '.tolerations // []' <<<"$root_agent") || uninstall_read_failed "kubeneuron/$NAME"
 		if [[ -z $other_roots ]]; then
 			# A node whose agent Pod is gone still carries the mark.
-			nodes_before=$(kubectl get nodes -o json) || die "Uninstall stopped: could not read the node list to find the nodes where this installation's agent ran. Nothing was removed. Check that your kubectl account can list Nodes and retry."
-			agent_nodes=$(printf '%s\n%s\n' "$agent_nodes" "$(agent_data_marks <<<"$nodes_before" | cut -f1)" | sed '/^$/d' | LC_ALL=C sort -u)
-			[[ -z $agent_node_selector ]] || unknown_nodes=$(unknown_agent_nodes "$agent_node_selector" "$agent_tolerations" "$agent_nodes" <<<"$nodes_before")
+			nodes_before=$(cluster_read nodes "" "") || die "Uninstall stopped: could not read the node list to find the nodes where this installation's agent ran. Nothing was removed. Check that your kubectl account can list Nodes and retry."
+			marked_nodes=$(agent_data_marks <<<"$nodes_before" | cut -f1) || uninstall_read_failed "the node list"
+			agent_nodes=$(printf '%s\n%s\n' "$agent_nodes" "$marked_nodes" | sed '/^$/d' | LC_ALL=C sort -u) || uninstall_read_failed "the node list"
+			[[ -z $agent_node_selector ]] || unknown_nodes=$(unknown_agent_nodes "$agent_node_selector" "$agent_tolerations" "$agent_nodes" <<<"$nodes_before") || uninstall_read_failed "the node list"
 			[[ -z $agent_nodes ]] || say "Agent data in /var/lib/kube-neuron will be emptied on these nodes: ${agent_nodes//$'\n'/, }. Keep this list: if the uninstall is interrupted, it is needed to finish the cleanup by hand."
 			pending_nodes=$agent_nodes
 			cleanup_step="preparing to remove the installation"
@@ -811,26 +983,40 @@ if ((UNINSTALL)); then
 	# uninstall before anything else is deleted.
 	if [[ -n $root_uid ]]; then
 		root_status=0
-		delete_if_unchanged "/apis/kubeneuron.io/v1alpha1/kubeneurons/$NAME" "$root_uid" "" "kubeneuron/$NAME" || root_status=$?
+		if ! current=$(cluster_read kubeneuron "$NAME" ""); then
+			uninstall_read_failed "kubeneuron/$NAME"
+		elif [[ -z $current ]]; then
+			root_status=2
+		elif ! jq -e --arg uid "$root_uid" --arg ns "$NS" '
+			.metadata.uid == $uid and .metadata.deletionTimestamp == null and .spec.namespace == $ns' <<<"$current" >/dev/null; then
+			root_status=1
+		else
+			uninstall_started=1
+			delete_if_unchanged "/apis/kubeneuron.io/v1alpha1/kubeneurons/$NAME" "$root_uid" "" "kubeneuron/$NAME" || root_status=$?
+		fi
 		if ((root_status == 1)); then
 			# Nothing was done on the nodes either: no cleanup is left to report.
 			pending_nodes=""
 			die "Installation $NAME changed since this uninstall read it. Nothing was deleted. Check that it is the installation you mean, then run the uninstall again."
 		fi
 		if ((root_status == 0)); then
-			wait_gone "$root_uid" "Installation $NAME is still there 120 seconds after it was deleted. To see its finalizers: kubectl get kubeneuron $NAME -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone; until then a new run stops and changes nothing." kubeneuron "$NAME"
+			wait_gone "$root_uid" "Installation $NAME is still there 120 seconds after it was deleted. To see its finalizers: kubectl get kubeneuron $NAME -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone; until then a new run stops and changes nothing." kubeneuron "$NAME" ""
 			say "deleted kubeneuron/$NAME"
 		fi
 	fi
 	# Stop every controller replica before restoring node labels. Deleting
 	# the root returns before Kubernetes finishes deleting its dependants.
+	past_root=1
 	cleanup_step="waiting for the controller to stop"
 	controller_selector="app.kubernetes.io/instance=$NAME,app.kubernetes.io/component=controller,app.kubernetes.io/managed-by=kubeneuron-operator"
 	deadline=$((SECONDS + 120))
 	while :; do
-		controller_deployment=$(kubectl -n "$NS" get deployment "$NAME-controller" --ignore-not-found -o name)
-		controller_pods=$(kubectl -n "$NS" get pods -l "$controller_selector" -o name)
-		[[ -z $controller_deployment && -z $controller_pods ]] && break
+		if controller_deployment=$(cluster_read deployment "$NAME-controller" "$NS") &&
+			controller_pods=$(pod_names -l "$controller_selector"); then
+			[[ -z $controller_deployment && -z $controller_pods ]] && break
+		elif ((SECONDS >= deadline)); then
+			uninstall_read_failed "the controller Deployment and Pods in namespace $NS"
+		fi
 		if ((SECONDS >= deadline)); then
 			if ((DELETE_DATA)); then
 				remaining="the checkpoint requests and notices on Pods; on the nodes, the journal directory label, the agent data, the NVIDIA GPU Operator components, the Karpenter do-not-disrupt annotation and the list of uncordon and taint commands; then the installation's playbooks, policies and Secrets, and the PVCs"
@@ -846,15 +1032,20 @@ if ((UNINSTALL)); then
 	# After the deadline each remaining mount is checked before cleanup.
 	if ((DELETE_DATA)) && [[ -n $agent_nodes ]]; then
 		deadline=$((SECONDS + 120))
-		while ((SECONDS < deadline)); do
-			agent_pods=$(kubectl --request-timeout=5s -n "$NS" get pods -l "$agent_selector" -o name) || break
-			[[ -n $agent_pods ]] || break
+		while :; do
+			if agent_pods=$(pod_names -l "$agent_selector" --request-timeout=5s); then
+				if [[ -z $agent_pods ]] || ((SECONDS >= deadline)); then break; fi
+			elif ((SECONDS >= deadline)); then
+				uninstall_read_failed "the agent Pods in namespace $NS"
+			fi
 			sleep 2
 		done
 	fi
 	# Another installation keeps using the shared journal label.
 	cleanup_step="checking for other installations"
-	remaining_installations=$(kubectl get kubeneuron -o name)
+	remaining_installations=$(installation_names) || uninstall_read_failed "the KubeNeuron installations"
+	# Cleanup from here on can write even if the root was already absent.
+	uninstall_started=1
 	if [[ -z $remaining_installations ]]; then
 		cleanup_step="removing the journal directory label"
 		remove_journal_labels
@@ -876,7 +1067,7 @@ if ((UNINSTALL)); then
 	cleanup_step="removing the checkpoint requests and notices from Pods"
 	remove_checkpoint_stamps "$remaining_installations" "$root_uid"
 	cleanup_step="reading the node list"
-	nodes=$(kubectl get nodes -o json)
+	nodes=$(cluster_read nodes "" "") || uninstall_read_failed "the node list" "$?"
 	if ((DELETE_DATA)) && another_installation; then
 		pending_nodes=""
 		say "Agent data in /var/lib/kube-neuron was retained because another KubeNeuron installation may use the same directory."
@@ -909,7 +1100,7 @@ if ((UNINSTALL)); then
 		else
 			while IFS= read -r node; do
 				[[ -n $node ]] || continue
-				if active_mounts=$(kubectl get pods -A --field-selector "spec.nodeName=$node" -o json |
+				if active_mounts=$(cluster_read pods "" "" -A --field-selector "spec.nodeName=$node" |
 					jq -er '[.items[] | select(.status.phase != "Succeeded" and .status.phase != "Failed")
 						| .spec.volumes[]? | select(.hostPath.path == "/var/lib/kube-neuron")] | length') &&
 					[[ $active_mounts == 0 ]] && ! another_installation && pod=$(create_cleanup_pod "$node" "$cleanup_image"); then
@@ -920,25 +1111,27 @@ if ((UNINSTALL)); then
 			done <<<"$agent_nodes"
 			if ((${#cleanup_pods[@]})); then
 				deadline=$((SECONDS + 50))
-				while :; do
-					if statuses=$(kubectl --request-timeout=5s -n "$NS" get "${cleanup_pods[@]}" -o json); then
-						# kubectl returns a Pod for a single name and a List for several.
-						phases=$(jq -ce '[.items // [.] | .[] | {node:.spec.nodeName, phase:.status.phase}]' <<<"$statuses") || phases='[]'
-					fi
-					if jq -e --argjson count "${#cleanup_pods[@]}" 'length == $count and all(.phase == "Succeeded" or .phase == "Failed")' <<<"${phases:-[]}" >/dev/null ||
-						((SECONDS >= deadline)); then break; fi
-					sleep 1
-				done
-				for node in ${agent_nodes}; do
-					case ", $unconfirmed, " in *", $node, "*) continue ;; esac
-					if jq -e --arg node "$node" 'any(.node == $node and .phase == "Succeeded")' <<<"${phases:-[]}" >/dev/null; then
+				for pod in "${cleanup_pods[@]}"; do
+					IFS=$'\t' read -r pod_name pod_uid node <<<"$pod"
+					while :; do
+						phase=$(cleanup_phase "$pod_name" "$pod_uid" "$node") || phase=""
+						[[ $phase != Succeeded && $phase != Failed ]] || break
+						((SECONDS < deadline)) || break
+						sleep 1
+					done
+					if [[ $phase == Succeeded ]]; then
 						emptied=$((emptied + 1))
 						confirmed_nodes+="$node "
 					else
 						unconfirmed="${unconfirmed:+$unconfirmed, }$node"
 					fi
+					if cleanup_phase "$pod_name" "$pod_uid" "$node" >/dev/null; then
+						delete_if_unchanged "/api/v1/namespaces/$NS/pods/$pod_name" "$pod_uid" "" "pod/$pod_name" ||
+							say "Check for remaining cleanup Pods in $NS."
+					else
+						say "Check for remaining cleanup Pods in $NS."
+					fi
 				done
-				kubectl -n "$NS" delete "${cleanup_pods[@]}" --ignore-not-found --wait=false >/dev/null || say "Check for remaining cleanup Pods in $NS."
 			fi
 			if [[ $emptied == 1 ]]; then
 				say "Emptied /var/lib/kube-neuron on 1 node."
@@ -979,16 +1172,18 @@ if ((UNINSTALL)); then
 		fi
 	fi
 	pending_nodes=""
+	snapshots=$(jq -c '.items[] | select(.metadata.annotations["kubeneuron.io/quiesced-accelerator-stack"] != null)' <<<"$nodes") || uninstall_read_failed "the node list"
 	while IFS= read -r node_snapshot; do
 		[[ -n $node_snapshot ]] || continue
 		restore_gpu_labels "$node_snapshot"
-	done < <(jq -c '.items[] | select(.metadata.annotations["kubeneuron.io/quiesced-accelerator-stack"] != null)' <<<"$nodes")
+	done <<<"$snapshots"
 	if ! another_installation; then
+		snapshots=$(jq -c '.items[] | select(.metadata.annotations["karpenter.sh/do-not-disrupt"] == "true" and
+			(.metadata.annotations | has("kubeneuron.io/cordon-restore") or has("kubeneuron.io/cordon-owners") or has("kubeneuron.io/cordon-reason")))' <<<"$nodes") || uninstall_read_failed "the node list"
 		while IFS= read -r node_snapshot; do
 			[[ -n $node_snapshot ]] || continue
 			restore_karpenter_pin "$node_snapshot"
-		done < <(jq -c '.items[] | select(.metadata.annotations["karpenter.sh/do-not-disrupt"] == "true" and
-			(.metadata.annotations | has("kubeneuron.io/cordon-restore") or has("kubeneuron.io/cordon-owners") or has("kubeneuron.io/cordon-reason")))' <<<"$nodes")
+		done <<<"$snapshots"
 	fi
 	# A Node with the whole identity of a machine an incident's replacement
 	# deleted is still that machine's: it goes with the machine and gets no
@@ -1020,26 +1215,29 @@ if ((UNINSTALL)); then
 		esac
 		objects=$(
 			for selector in "kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation=$NAME" "kubeneuron.io/installed-by=install-sh,!kubeneuron.io/installation"; do
-				kubectl get "$resource" -l "$selector" \
-					-o go-template='{{range .items}}{{.metadata.name}}{{"\t"}}{{.metadata.uid}}{{"\t"}}{{.metadata.resourceVersion}}{{"\t"}}{{.spec.kubeNeuronRef}}{{"\n"}}{{end}}'
+				installer_objects "$resource" "" -l "$selector" || exit 1
 			done
-		)
-		while IFS=$'\t' read -r object object_uid object_version reference; do
-			[[ -n $object && $reference == "$NAME" ]] || continue
+		) || uninstall_read_failed "the $resource for installation $NAME"
+		while IFS=$'\t' read -r object object_uid object_version; do
+			[[ -n $object ]] || continue
+			current=$(installer_objects "$resource" "$object") || uninstall_read_failed "$kind/$object"
+			if [[ $current != "$object"$'\t'"$object_uid"$'\t'"$object_version" ]]; then
+				say "kept $kind/$object: changed since it was read"
+				changed_since_read=1
+				continue
+			fi
 			if delete_as_read "$kind/$object" "/apis/kubeneuron.io/v1alpha1/$resource/$object" "$object_uid" "$object_version"; then
 				say "deleted $kind/$object"
 			fi
 		done <<<"$objects"
 		# Every other one that names this installation is kept: one of the
 		# user's own, and one labeled for another installation. Name each.
-		objects=$(kubectl get "$resource" -l 'kubeneuron.io/installed-by!=install-sh' \
-			-o go-template='{{range .items}}{{if eq .spec.kubeNeuronRef "'"$NAME"'"}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}') ||
+		objects=$(other_objects "$resource" 'kubeneuron.io/installed-by!=install-sh') ||
 			say "could not check for $resource of installation $NAME that do not have the labels of install.sh; to see all of them: kubectl get $resource"
 		while read -r object; do
 			[[ -z $object ]] || say "kept $kind/$object: it does not have the labels of install.sh. If you do not need it, delete it with: kubectl delete $kind $object"
 		done <<<"$objects"
-		objects=$(kubectl get "$resource" -l "kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation,kubeneuron.io/installation!=$NAME" \
-			-o go-template='{{range .items}}{{if eq .spec.kubeNeuronRef "'"$NAME"'"}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}') ||
+		objects=$(other_objects "$resource" "kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation,kubeneuron.io/installation!=$NAME") ||
 			say "could not check for $resource that name installation $NAME and have the labels of another one; to see all of them: kubectl get $resource --show-labels"
 		while read -r object; do
 			[[ -z $object ]] || say "kept $kind/$object: it names installation $NAME, but its labels say that install.sh created it for another one. If you do not need it, delete it with: kubectl delete $kind $object"
@@ -1051,16 +1249,25 @@ if ((UNINSTALL)); then
 	# as owner. Any other Secret under these names is kept: one somebody else
 	# put there, one an install.sh from v1.0.0-rc.2 or earlier created without
 	# labels, and one replaced without them. Nothing tells these apart.
-	secrets=$(kubectl -n "$NS" get secret \
-		"$NAME-operator-api-token" "$NAME-webhook-token" "$NAME-panel-users" "$NAME-panel-admin" \
-		"$NAME-controller-tls" "$NAME-controller-server-ca" \
-		"$NAME-agent-tls" "$NAME-agent-client-ca" --ignore-not-found \
-		-o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}{.metadata.resourceVersion}{"\t"}{.metadata.labels.kubeneuron\.io/installed-by}/{.metadata.labels.kubeneuron\.io/installation}{"\t"}{.metadata.labels.kubeneuron\.io/managed-pki}{range .metadata.ownerReferences[?(@.controller==true)]}/{.kind}/{.name}{end}{"\n"}{end}') ||
+	uninstall_secrets=("$NAME-operator-api-token" "$NAME-webhook-token" "$NAME-panel-users" "$NAME-panel-admin"
+		"$NAME-controller-tls" "$NAME-controller-server-ca" "$NAME-agent-tls" "$NAME-agent-client-ca")
+	secrets=$(
+		for secret in "${uninstall_secrets[@]}"; do
+			secret_identity "$secret" || exit 1
+		done
+	) ||
 		die "Uninstall stopped: could not read the Secrets of installation '$NAME' in $NS, so none of them was deleted. Check that your kubectl account can read Secrets in $NS and run the uninstall again."
 	kept_secrets=0
 	while IFS=$'\t' read -r secret secret_uid secret_version installer issuer; do
 		[[ -n $secret ]] || continue
 		if [[ $installer == "install-sh/$NAME" || $issuer == "true/KubeNeuron/$NAME" ]]; then
+			current=$(secret_identity "$secret") || uninstall_read_failed "secret/$NS/$secret"
+			[[ -n $current ]] || continue
+			if [[ $current != "$secret"$'\t'"$secret_uid"$'\t'"$secret_version"$'\t'"$installer"$'\t'"$issuer" ]]; then
+				say "kept secret/$secret: changed since it was read"
+				changed_since_read=1
+				continue
+			fi
 			if delete_as_read "secret/$secret" "/api/v1/namespaces/$NS/secrets/$secret" "$secret_uid" "$secret_version"; then
 				say "deleted secret/$secret"
 			fi
@@ -1076,12 +1283,21 @@ if ((UNINSTALL)); then
 		# resourceVersion, so only its uid is compared; one that is gone was
 		# deleted that way.
 		claim_status=0
-		[[ -z $claim_uid ]] || delete_claim "$claim" "$claim_uid" "" || claim_status=$?
+		if [[ -n $claim_uid ]]; then
+			current=$(cluster_read pvc "$claim" "$NS" | jq -r '.metadata.uid') || uninstall_read_failed "pvc/$NS/$claim"
+			if [[ $current == "$claim_uid" ]]; then
+				delete_claim "$claim" "$claim_uid" "" || claim_status=$?
+			elif [[ -n $current ]]; then
+				say "kept pvc/$claim: changed since it was read"
+				changed_since_read=1
+				claim_status=1
+			fi
+		fi
 		((claim_status == 1)) || say "deleted SQLite PVC $NS/$claim; physical volume disposal follows its reclaim policy"
 		if [[ -n $metrics_uid ]]; then
 			# Only the claim checked above, while it still has the labels of
 			# this installation's store: one replaced or relabelled since is kept.
-			metrics_labels=$(kubectl -n "$NS" get pvc "$metrics_claim" --ignore-not-found -o jsonpath="$metrics_fields")
+			metrics_labels=$(metrics_claim_labels) || uninstall_read_failed "pvc/$NS/$metrics_claim"
 			if [[ $metrics_labels == "$metrics_uid"/*/"$NAME"/metrics-store/kubeneuron-operator ]]; then
 				metrics_version=${metrics_labels#*/}
 				if delete_claim "$metrics_claim" "$metrics_uid" "${metrics_version%%/*}"; then
@@ -1121,22 +1337,22 @@ kubectl delete clusterrole/kubeneuron-operator clusterrole/kubeneuron-operator-n
 COMMANDS
 	# Kubernetes 1.29 does not serve the kind, and the manifest alone does not
 	# make the policy. A read that failed for another reason prints the command.
-	policy=$(kubectl get validatingadmissionpolicy kubeneuron-operator-grants --ignore-not-found -o name 2>&1) || :
+	policy=$(cluster_read validatingadmissionpolicy kubeneuron-operator-grants "") || policy=unknown
 	case $policy in
-	''|*"doesn't have a resource type"*) ;;
+	'') ;;
 	*) echo "kubectl delete validatingadmissionpolicybinding/kubeneuron-operator-grants validatingadmissionpolicy/kubeneuron-operator-grants --ignore-not-found" ;;
 	esac
 	# The bindings install.sh made in the other installation namespaces and
 	# where dcgm-exporter runs.
-	kubectl get rolebindings --all-namespaces -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator \
-		-o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' 2>/dev/null |
-		while read -r namespace binding; do
-			case "$namespace/$binding" in
-			"$operator_ns/kubeneuron-operator-namespace") ;;
-			*/kubeneuron-operator-namespace|*/kubeneuron-operator-dcgm-exporter)
-				echo "kubectl -n $namespace delete rolebinding/$binding --ignore-not-found" ;;
-			esac
-		done || true
+	bindings=$(cluster_read rolebindings "" "" --all-namespaces -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator |
+		jq -r '.items[] | [.metadata.namespace, .metadata.name] | @tsv') || bindings=""
+	while read -r namespace binding; do
+		case "$namespace/$binding" in
+		"$operator_ns/kubeneuron-operator-namespace") ;;
+		*/kubeneuron-operator-namespace|*/kubeneuron-operator-dcgm-exporter)
+			echo "kubectl -n $namespace delete rolebinding/$binding --ignore-not-found" ;;
+		esac
+	done <<<"$bindings"
 	exit "$data_status"
 fi
 

@@ -59,80 +59,100 @@ mkdir "$tmp/bin"
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
 s=$STATE
+not_found() {
+	printf 'Error from server (NotFound): %s "%s" not found\n' "$1" "$2" >&2
+	exit 1
+}
+# Reads can suppress kubectl's stderr. Check this file after each run too.
+unexpected() {
+	echo "unexpected: kubectl $*" >>"$s/unexpected"
+	exit 9
+}
 case " $* " in
 " version ") ;;
-*" get kubeneuron kubeneuron --ignore-not-found -o jsonpath={.metadata.uid} "*)
-	[[ -z $ROOT || ( -e $s/root-deleted && -z ${ROOT_STAYS:-} ) ]] || echo uid-1 ;;
-*" get kubeneuron kubeneuron -o jsonpath={.spec.namespace} "*) echo kube-neuron ;;
-*" get kubeneuron kubeneuron -o jsonpath={.metadata.deletionTimestamp} "*)
-	[[ $ROOT != deleting ]] || echo 2026-01-01T00:00:00Z ;;
-*" get kubeneuron kubeneuron -o json "*) echo '{"metadata":{"uid":"uid-1"},"spec":{"agent":{"image":"example/agent:test"}}}' ;;
-*" get kubeneuron -o name "*)
-	echo read >>"$s/installation-reads"
-	if [[ -e $s/joined ]] || [[ ${JOINS_AT:-} == pod && -e $s/pod-read ]] ||
-		[[ ${JOINS_AT:-} == [0-9]* && $(grep -c . "$s/installation-reads") -ge ${JOINS_AT:-} ]]; then
-		[[ -z ${JOINS_UNREAD:-} ]] || { echo "Error from server (Forbidden): kubeneurons is forbidden" >&2; exit 1; }
-		echo kubeneuron.kubeneuron.io/second
+*" get kubeneuron kubeneuron -o json "*)
+	[[ -n $ROOT && ( ! -e $s/root-deleted || -n ${ROOT_STAYS:-} ) ]] || not_found kubeneurons.kubeneuron.io kubeneuron
+	jq -n --arg root "$ROOT" '{metadata:({name:"kubeneuron",uid:"uid-1",resourceVersion:"1"}
+		+ (if $root == "deleting" then {deletionTimestamp:"2026-01-01T00:00:00Z"} else {} end)),
+		spec:{namespace:"kube-neuron",agent:{image:"example/agent:test"}}}' ;;
+*" get kubeneuron -"*|*" get kubeneurons -o json "*)
+	joined=""
+	if [[ $2 == kubeneurons ]]; then
+		[[ ${LIST_RC:-0} == 0 ]] || exit "$LIST_RC"
+	else
+		echo read >>"$s/installation-reads"
+		if [[ -e $s/joined ]] || [[ ${JOINS_AT:-} == pod && -e $s/pod-read ]] ||
+			[[ ${JOINS_AT:-} == [0-9]* && $(grep -c . "$s/installation-reads") -ge ${JOINS_AT:-} ]]; then
+			[[ -z ${JOINS_UNREAD:-} ]] || { echo "Error from server (Forbidden): kubeneurons is forbidden" >&2; exit 1; }
+			joined=second
+		fi
 	fi
-	[[ -z ${REMAINING:-} ]] || cut -f1 <<<"$REMAINING" | sed 's|^|kubeneuron.kubeneuron.io/|' ;;
-*" get kubeneurons -o jsonpath={range .items[*]}{.metadata.name}{\"\\t\"}{.spec.namespace}{\"\\t\"}{.spec.controller.allowGPUNodes}"*)
-	[[ ${LIST_RC:-0} == 0 ]] || exit "$LIST_RC"
-	printf '%s\n' "${REMAINING:-}" ;;
-*" -n kube-neuron get deployment kubeneuron-operator --ignore-not-found -o jsonpath={.metadata.name}"*)
+	if [[ -z $joined && -z ${REMAINING:-} ]]; then echo '{"items":[]}'; exit 0; fi
+	jq -n --arg rows "$joined"$'\n'"${REMAINING:-}" '{items:[$rows | splits("\n") | select(length > 0) | split("\t") |
+		{metadata:{name:.[0],uid:("uid-" + .[0]),resourceVersion:"1"},
+		spec:((if (.[1] // "") == "" then {} else {namespace:.[1]} end) +
+			(if (.[2] // "") == "" then {} else {controller:{allowGPUNodes:(.[2] == "true")}} end))}]}' ;;
+*" -n kube-neuron get deployment kubeneuron-operator -o json "*)
 	[[ ${OPERATOR_READ_RC:-0} == 0 ]] || exit "$OPERATOR_READ_RC"
-	printf 'kubeneuron-operator\t%s' "${AFFINITY-nodeAffinity}" ;;
-*" get deployments --all-namespaces "*) printf '%s\n' ${OPERATOR_NS-kube-neuron} ;;
-*" pvc kubeneuron-metrics-store --ignore-not-found -o jsonpath={.metadata.uid} "*)
-	[[ -z ${METRICS:-} || -e $s/metrics-deleted ]] || echo uid-m ;;
-*" get pvc kubeneuron-metrics-store "*)
-	[[ -z ${METRICS:-} || -e $s/metrics-deleted ]] || echo uid-m/1/kubeneuron/metrics-store/kubeneuron-operator ;;
-*" pvc kubeneuron-controller-state --ignore-not-found -o jsonpath={.metadata.uid} "*)
-	[[ -z $PVC || -e $s/pvc-deleted ]] || echo uid-pvc ;;
-*" get pvc kubeneuron-controller-state -o jsonpath={.metadata.deletionTimestamp} "*)
-	[[ $PVC != deleting && $PVC != retained-deleting ]] || echo 2026-01-01T00:00:00Z ;;
-*" get pvc kubeneuron-controller-state -o jsonpath={.metadata.ownerReferences[*].uid} "*)
-	case $PVC in
-	foreign) echo uid-other ;;
-	retained*) ;;
-	*) [[ -e $s/annotated && -z ${OWNERS_STAY:-} ]] || echo uid-1 ;;
-	esac ;;
-*" get pvc kubeneuron-controller-state -o go-template="*) [[ $PVC != retained* ]] || echo kubeneuron ;;
+	jq -n --arg affinity "${AFFINITY-nodeAffinity}" '
+		{metadata:{name:"kubeneuron-operator",namespace:"kube-neuron",uid:"op-kube-neuron",resourceVersion:"1"},
+		spec:{template:{spec:(if $affinity == "" then {} else {affinity:{nodeAffinity:{}}} end)}}}' ;;
+*" get deployments --all-namespaces "*)
+	jq -n --arg ns "${OPERATOR_NS-kube-neuron}" '{items:[$ns | splits(" ") | select(length > 0) |
+		{metadata:{name:"kubeneuron-operator",namespace:.,uid:("op-" + .),resourceVersion:"1"}}]}' ;;
+*" pvc kubeneuron-metrics-store -o json "*)
+	[[ -n ${METRICS:-} && ! -e $s/metrics-deleted ]] || not_found persistentvolumeclaims kubeneuron-metrics-store
+	echo '{"metadata":{"name":"kubeneuron-metrics-store","namespace":"kube-neuron","uid":"uid-m","resourceVersion":"1","labels":{"app.kubernetes.io/instance":"kubeneuron","app.kubernetes.io/component":"metrics-store","app.kubernetes.io/managed-by":"kubeneuron-operator"}}}' ;;
+*" pvc kubeneuron-controller-state -o json "*)
+	[[ -n $PVC && ! -e $s/pvc-deleted ]] || not_found persistentvolumeclaims kubeneuron-controller-state
+	owner=uid-1
+	retained=""
+	[[ $PVC != foreign ]] || owner=uid-other
+	if [[ $PVC == retained* || -e $s/annotated ]]; then
+		retained=kubeneuron
+		[[ -n ${OWNERS_STAY:-} ]] || owner=""
+	fi
+	jq -n --arg pvc "$PVC" --arg owner "$owner" --arg retained "$retained" '
+		{metadata:({name:"kubeneuron-controller-state",namespace:"kube-neuron",uid:"uid-pvc",resourceVersion:"1"}
+		+ (if $pvc | endswith("deleting") then {deletionTimestamp:"2026-01-01T00:00:00Z"} else {} end)
+		+ (if $owner == "" then {} else {ownerReferences:[{uid:$owner}]} end)
+		+ (if $retained == "" then {} else {annotations:{"kubeneuron.io/retain-state-for":$retained,"kubeneuron.io/retain-state-uid":"uid-1"}} end))}' ;;
 *" annotate pvc "*) echo "annotate pvc" >>"$s/mutations"; touch "$s/annotated" ;;
-*" get daemonsets -l "*) echo '{"items":[{"metadata":{"uid":"agent-ds","ownerReferences":[{"controller":true,"uid":"uid-1"}]}}]}' ;;
+*" get daemonsets -l "*) echo '{"items":[{"metadata":{"name":"kubeneuron-agent","namespace":"kube-neuron","uid":"agent-ds","resourceVersion":"1","ownerReferences":[{"controller":true,"uid":"uid-1"}]}}]}' ;;
 *" get pods -l "*"component in "*" -o json "*)
+	[[ ! -e $s/root-deleted ]] || { echo '{"items":[]}'; exit 0; }
 	jq -n --arg nodes "${AGENT_NODES:-}" '{items:[$nodes | splits(" ") | select(length > 0) |
-		{metadata:{ownerReferences:[{controller:true,kind:"DaemonSet",uid:"agent-ds"}]}, spec:{nodeName:.}}]}' ;;
-*" get pods -l "*"component in "*" -o name "*) ;;
-*" get pods -A -o jsonpath={range .items[?(@.metadata.annotations.kubeneuron\\.io/checkpoint-incident)]}{.metadata.namespace} {.metadata.name}{\"\\n\"}{end}{range .items[?(@.metadata.annotations.kubeneuron\\.io/checkpoint-advisory-incident)]}{.metadata.namespace} {.metadata.name}{\"\\n\"}{end} "*)
+		{metadata:{name:("agent-" + .),uid:("uid-" + .),resourceVersion:"1",namespace:"kube-neuron",
+			ownerReferences:[{controller:true,kind:"DaemonSet",uid:"agent-ds"}]}, spec:{nodeName:.}}]}' ;;
+*" get pods -A -o json "*)
 	[[ ${REQUESTS:-} != fail ]] || { echo "Error from server (Forbidden): pods is forbidden" >&2; exit 1; }
-	for request in ${REQUESTS:-}; do
-		IFS=: read -r pod incident _ <<<"$request"
-		[[ $incident == /* ]] || echo "${pod%/*} ${pod#*/}"
-	done
-	for request in ${REQUESTS:-}; do
-		IFS=: read -r pod incident _ <<<"$request"
-		[[ $incident != */* ]] || echo "${pod%/*} ${pod#*/}"
-	done ;;
-*" get pod "*" --ignore-not-found -o json "*|*" patch pod "*" --type=json -p "*)
+	[[ -n ${REQUESTS:-} ]] || { echo '{"items":[]}'; exit 0; }
+	jq -n --arg requests "$REQUESTS" '{items:[$requests | splits(" ") | split(":") |
+		(.[0] | split("/")) as $pod | (.[1] | split("/")) as $ids |
+		{metadata:{name:$pod[1], namespace:$pod[0], uid:"uid-pod",resourceVersion:"1",
+			annotations:((if $ids[0] == "" then {} else {"kubeneuron.io/checkpoint-incident":$ids[0]} end)
+				+ (if $ids[1] == "-" then {"kubeneuron.io/checkpoint-advisory-withdrawn-at":"a time"}
+					elif $ids[1] then {"kubeneuron.io/checkpoint-advisory-incident":$ids[1]} else {} end))},spec:{}}]}' ;;
+*" get pod "*" -o json "*|*" patch pod "*" --type=json -p "*)
 	for request in ${REQUESTS:-}; do
 		IFS=: read -r pod incident state <<<"$request"
 		[[ $pod != "$2/$5" ]] || break
 	done
-	[[ $pod == "$2/$5" ]] || { echo "unexpected: kubectl $*" >&2; exit 9; }
+	[[ $pod == "$2/$5" ]] || unexpected "$@"
 	[[ $state != taken || ! -e $s/patched-$5 ]] || incident=inc-8@uid-2~inc-8
 	if [[ $3 == get ]]; then
 		touch "$s/pod-read"
 		case $state in
-		gone) exit 0 ;;
+		gone) not_found pods "$5" ;;
 		unreadable) echo "Error from server (InternalError): read failed" >&2; exit 1 ;;
-		cleared) echo '{"metadata":{"uid":"uid-pod","annotations":{"team":"ml"}}}' ;;
-		*) jq -n --arg incident "$incident" --arg reads "$(cat "$s/patched-$5" 2>/dev/null)" '{metadata:{uid:"uid-pod", annotations:{team:"ml",
+		cleared) jq -n --arg ns "$2" --arg name "$5" '{metadata:{name:$name,namespace:$ns,uid:"uid-pod",resourceVersion:"2",annotations:{team:"ml"}},spec:{}}' ;;
+		*) jq -n --arg ns "$2" --arg name "$5" --arg incident "$incident" --arg reads "$(cat "$s/patched-$5" 2>/dev/null)" '{spec:{}, metadata:{name:$name,namespace:$ns,uid:"uid-pod",resourceVersion:"1",annotations:({team:"ml",
 			"kubeneuron.io/checkpoint":"true", "kubeneuron.io/checkpoint-state":"started:x"}
 			+ ($incident | gsub("[+]"; " ") | split("/") | map(split("@")) |
 				(if .[0] == [] then {} else {"kubeneuron.io/checkpoint-incident":(.[0][0] | sub("%"; "\n")), "kubeneuron.io/checkpoint-reason":("a \"quoted\" reason" + $reads)}
 					+ (if .[0][1] then {"kubeneuron.io/checkpoint-installation":(.[0][1] | sub("~"; "/"))} else {} end) end)
 				+ (if .[1] == ["-"] then {"kubeneuron.io/checkpoint-advisory-withdrawn-at":"a time"} elif .[1] then {"kubeneuron.io/checkpoint-advisory-incident":.[1][0], "kubeneuron.io/checkpoint-advisory-withdrawn-at":"a time"}
-					+ (if .[1][1] then {"kubeneuron.io/checkpoint-advisory-installation":(.[1][1] | sub("~"; "/"))} else {} end) else {} end))}}' ;;
+					+ (if .[1][1] then {"kubeneuron.io/checkpoint-advisory-installation":(.[1][1] | sub("~"; "/"))} else {} end) else {} end)))}}' ;;
 		esac
 	elif [[ $state == forbidden || ( ( $state == moved || $state == taken ) && ! -e $s/patched-$5 ) ]]; then
 		printf ' of a later read' >"$s/patched-$5"
@@ -145,53 +165,77 @@ case " $* " in
 *" get pods -o json "*)
 	[[ ${POD_USERS:-} != fail ]] || { echo "Error from server (Forbidden): pods is forbidden" >&2; exit 1; }
 	jq -n --arg users "${POD_USERS:-}" '{items:[$users | splits(" ") | select(length > 0) | split(":") |
-		{metadata:{name:.[0], labels:(if (.[2] // "") != "" then {"app.kubernetes.io/instance":((.[4] // "") | if . == "" then "kubeneuron" else . end),
+		{metadata:{name:.[0],namespace:"kube-neuron",uid:("uid-" + .[0]),resourceVersion:"1",labels:(if (.[2] // "") != "" then {"app.kubernetes.io/instance":((.[4] // "") | if . == "" then "kubeneuron" else . end),
 			"app.kubernetes.io/component":.[2]} + (if .[5] == "-" then {} else {"app.kubernetes.io/managed-by":"kubeneuron-operator"} end)
 			else {"app.kubernetes.io/component":"restore-helper"} end)},
 		spec:{volumes:[.[1] | splits("[+]") | {name:"data", persistentVolumeClaim:{claimName:.}}]},
 		status:{phase:((.[3] // "") | if . == "" then "Running" else . end)}}]}' ;;
-*" get deployment kubeneuron-controller --ignore-not-found -o name "*)
-	[[ -z ${CONTROLLER_STAYS:-} ]] || echo deployment.apps/kubeneuron-controller ;;
-*" get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,"*) ;;
-*" get gpuplaybooks -l kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation=kubeneuron "*)
-	[[ -z ${OBJECTS:-} ]] || printf 'kubeneuron-observe\tuid-p\t1\tkubeneuron\n' ;;
-*" get gpuremediationpolicies -l kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation=kubeneuron "*)
-	[[ -z ${OBJECTS:-} ]] || printf 'kubeneuron-xid\tuid-r\t1\tkubeneuron\n' ;;
-*" get gpuplaybooks -l kubeneuron.io/installed-by!=install-sh "*|*" get gpuremediationpolicies -l kubeneuron.io/installed-by!=install-sh "*)
-	[[ ${OWN:-} != fail ]] || { echo "Error from server (Forbidden): the list is forbidden" >&2; exit 1; }
-	[[ -z ${OWN:-} ]] || echo "my-$2" ;;
-*" get gpuplaybooks -l kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation,kubeneuron.io/installation!=kubeneuron "*|\
-	*" get gpuremediationpolicies -l kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation,kubeneuron.io/installation!=kubeneuron "*)
-	[[ ${OWN:-} != fail ]] || { echo "Error from server (Forbidden): the list is forbidden" >&2; exit 1; }
-	[[ -z ${OWN:-} ]] || echo "other-$2" ;;
-*" get gpuplaybooks -l "*|*" get gpuremediationpolicies -l "*) ;;
-*" get secret "*) [[ -z ${OBJECTS:-} ]] || printf 'kubeneuron-operator-api-token\tuid-s\t1\tinstall-sh/kubeneuron\t\n' ;;
-*" get nodes -l kubeneuron.io/journal-dir -o name "*)
-	[[ -n ${JOURNAL:-} ]] || exit 0
-	echo node/gpu-a
+*" get deployment kubeneuron-controller -o json "*)
+	[[ -n ${CONTROLLER_STAYS:-} ]] || not_found deployments.apps kubeneuron-controller
+	echo '{"metadata":{"name":"kubeneuron-controller","namespace":"kube-neuron","uid":"ctl","resourceVersion":"1"},"spec":{"template":{"spec":{}}}}' ;;
+*" get pods -l app.kubernetes.io/instance=kubeneuron,app.kubernetes.io/component=controller,"*) echo '{"items":[]}' ;;
+*" get gpuplaybooks "*|*" get gpuremediationpolicies "*)
+	case "$2" in
+	gpuplaybooks) name=kubeneuron-observe; uid=uid-p ;;
+	gpuremediationpolicies) name=kubeneuron-xid; uid=uid-r ;;
+	esac
+	installation=kubeneuron
+	if [[ $3 == -l ]]; then
+		case "$4" in
+		kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation=kubeneuron)
+			[[ -n ${OBJECTS:-} ]] || { echo '{"items":[]}'; exit 0; } ;;
+		kubeneuron.io/installed-by=install-sh,!kubeneuron.io/installation)
+			echo '{"items":[]}'; exit 0 ;;
+		kubeneuron.io/installed-by!=install-sh|kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation,kubeneuron.io/installation!=kubeneuron)
+			[[ ${OWN:-} != fail ]] || { echo "Error from server (Forbidden): the list is forbidden" >&2; exit 1; }
+			[[ -n ${OWN:-} ]] || { echo '{"items":[]}'; exit 0; }
+			if [[ $4 == kubeneuron.io/installed-by!=install-sh ]]; then
+				name="my-$2"; installation=""
+			else
+				name="other-$2"; installation=other
+			fi
+			uid="uid-$name" ;;
+		*) unexpected "$@" ;;
+		esac
+	else
+		[[ -n ${OBJECTS:-} && $3 == "$name" ]] || unexpected "$@"
+	fi
+	jq -n --arg name "$name" --arg uid "$uid" --arg inst "$installation" --arg mode "$3" '
+		{metadata:{name:$name,uid:$uid,resourceVersion:"1",
+			labels:(if $inst == "" then {} else {"kubeneuron.io/installed-by":"install-sh","kubeneuron.io/installation":$inst} end)},
+		spec:{kubeNeuronRef:"kubeneuron"}} | if $mode == "-l" then {items:[.]} else . end' ;;
+*" -n kube-neuron get secret "*" -o json "*)
+	[[ $# == 7 ]] || unexpected "$@"
+	[[ -n ${OBJECTS:-} && $5 == kubeneuron-operator-api-token ]] || not_found secrets "$5"
+	echo '{"metadata":{"name":"kubeneuron-operator-api-token","namespace":"kube-neuron","uid":"uid-s","resourceVersion":"1","labels":{"kubeneuron.io/installed-by":"install-sh","kubeneuron.io/installation":"kubeneuron"}}}' ;;
+*" get nodes -l kubeneuron.io/journal-dir -o json "*)
+	[[ -n ${JOURNAL:-} ]] || { echo '{"items":[]}'; exit 0; }
 	[[ $JOURNAL != list ]] || touch "$s/joined"
-	[[ $JOURNAL != second && $JOURNAL != denied-second ]] || echo node/gpu-b ;;
+	nodes=gpu-a
+	[[ $JOURNAL != second && $JOURNAL != denied-second ]] || nodes="gpu-a gpu-b"
+	jq -n --arg nodes "$nodes" '{items:[$nodes | splits(" ") |
+		{metadata:{name:.,uid:("uid-" + .),resourceVersion:"31",labels:{"kubeneuron.io/journal-dir":"var"}},spec:{}}]}' ;;
 *" get node gpu-"*" -o json "*)
 	[[ $3 != gpu-b || $JOURNAL != second ]] || touch "$s/joined"
-	[[ $JOURNAL != gone ]] || exit 0
+	[[ $JOURNAL != gone ]] || not_found nodes "$3"
 	rv=31
+	label=var
 	[[ $JOURNAL != unversioned ]] || rv=""
 	if [[ -e $s/conflict ]]; then
-		[[ $JOURNAL != cleared ]] || { echo '{"metadata":{"resourceVersion":"32"}}'; exit 0; }
 		rv=32
 		[[ $JOURNAL != retry ]] || touch "$s/joined"
-		if [[ $JOURNAL == late ]]; then
-			echo '{"metadata":{"resourceVersion":"32","labels":{"kubeneuron.io/journal-dir":"run"}}}'
-			exit 0
-		fi
+		[[ $JOURNAL != late ]] || label=run
+		[[ $JOURNAL != cleared ]] || label=""
 	fi
-	jq -n --arg name "$3" --arg rv "$rv" '{metadata:{name:$name,resourceVersion:$rv,labels:{"kubeneuron.io/journal-dir":"var","other":"keep"}}}' ;;
+	jq -n --arg name "$3" --arg rv "$rv" --arg label "$label" '
+		{metadata:{name:$name,uid:("uid-" + $name),resourceVersion:$rv,
+		labels:({other:"keep"} + (if $label == "" then {} else {"kubeneuron.io/journal-dir":$label} end))},spec:{}}' ;;
 *" patch node gpu-"*" --type=merge -p "*)
 	echo "attempt $3" >>"$s/mutations"
 	rv=31
 	[[ ! -e $s/conflict ]] || rv=32
 	jq -e --arg rv "$rv" '. == {metadata:{resourceVersion:$rv,labels:{"kubeneuron.io/journal-dir":null}}}' <<<"$6" >/dev/null ||
-		{ echo "unexpected: kubectl patch $6" >&2; exit 9; }
+		unexpected "$@"
 	# A new installation changes the label after the last check. The
 	# request above names version 31, but the Node is now at version 32.
 	if [[ $JOURNAL == late && $rv == 31 ]]; then
@@ -208,7 +252,10 @@ case " $* " in
 *" get nodes -o json "*)
 	[[ -z ${NODES_UNREADABLE:-} ]] || { echo "Error from server (Forbidden): nodes is forbidden" >&2; exit 1; }
 	jq -n --arg nodes "${MARKED_NODES:-}" '{items:[$nodes | splits(" ") | select(length > 0) |
-		{metadata:{name:., annotations:{"kubeneuron.io/agent-data-uid-1":"true"}}}]}' ;;
+		{metadata:{name:.,uid:("uid-" + .),resourceVersion:"1",annotations:{"kubeneuron.io/agent-data-uid-1":"true"}},spec:{}}]}' ;;
+*" get validatingadmissionpolicy kubeneuron-operator-grants -o json "*)
+	not_found validatingadmissionpolicies.admissionregistration.k8s.io kubeneuron-operator-grants ;;
+*" get rolebindings --all-namespaces "*) echo '{"items":[]}' ;;
 *" delete --raw "*)
 	cat >/dev/null
 	if [[ -n ${FAIL_DELETE:-} && $3 == *"$FAIL_DELETE"* ]]; then
@@ -221,7 +268,7 @@ case " $* " in
 	*/kubeneuron-controller-state) touch "$s/pvc-deleted" ;;
 	*/kubeneuron-metrics-store) touch "$s/metrics-deleted" ;;
 	esac ;;
-*) echo "unexpected: kubectl $*" >&2; exit 9 ;;
+*) unexpected "$@" ;;
 esac
 MOCK
 chmod +x "$tmp/bin/kubectl"
@@ -243,7 +290,7 @@ run() {
 	status=0
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall "$@" >"$tmp/$name.out" 2>"$tmp/$name.raw" || status=$?
 	sed $'s/\033\\[[0-9;]*m//g' "$tmp/$name.raw" >"$tmp/$name.err"
-	if grep -F 'unexpected: kubectl' "$tmp/$name.err" >&2; then fail "$name: the stub was asked something it does not know"; fi
+	if [[ -s $STATE/unexpected ]]; then cat "$STATE/unexpected" >&2; fail "$name: the stub was asked something it does not know"; fi
 	# With no labelled Node and no other installation there is no label message.
 	if [[ -z ${JOURNAL:-} && -z ${REMAINING:-} ]] && grep -F 'journal-dir' "$tmp/$name.out" "$tmp/$name.err" >&2; then fail "$name: printed a journal label line"; fi
 }

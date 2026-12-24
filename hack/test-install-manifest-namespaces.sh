@@ -52,15 +52,32 @@ echo "docs patches of the operator flags: OK"
 mkdir "$tmp/bin"
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/bin/sh
+not_found() {
+	printf 'Error from server (NotFound): %s "%s" not found\n' "$1" "$2" >&2
+	exit 1
+}
 case " $* " in
-*" get deployments --all-namespaces "*) echo "${OPERATOR_NS-kube-neuron}" ;;
+*" get deployments --all-namespaces "*)
+	jq -n --arg ns "${OPERATOR_NS-kube-neuron}" '{items:[$ns | select(length > 0) |
+		{metadata:{name:"kubeneuron-operator",namespace:.,uid:"uid-operator",resourceVersion:"1"}}]}' ;;
 " get validatingadmissionpolicy kubeneuron-operator-grants "*)
 	case $GRANTS_POLICY in
-	present) echo validatingadmissionpolicy.admissionregistration.k8s.io/kubeneuron-operator-grants ;;
+	present) echo '{"metadata":{"name":"kubeneuron-operator-grants","uid":"policy-1","resourceVersion":"1"}}' ;;
 	unserved) echo "error: the server doesn't have a resource type \"validatingadmissionpolicy\"" >&2; exit 1 ;;
 	refused) echo "Error from server (Forbidden): validatingadmissionpolicies" >&2; exit 1 ;;
+	*) not_found validatingadmissionpolicies.admissionregistration.k8s.io kubeneuron-operator-grants ;;
 	esac ;;
-*" get pvc kubeneuron-metrics-store "*) [ -z "$METRICS_STORE" ] || echo "uid-1/1/kubeneuron/metrics-store/kubeneuron-operator" ;;
+*" get rolebindings --all-namespaces "*) echo '{"items":[]}' ;;
+*" get kubeneuron kubeneuron "*) not_found kubeneurons.kubeneuron.io kubeneuron ;;
+*" get pvc kubeneuron-metrics-store "*)
+	[ -n "$METRICS_STORE" ] || not_found persistentvolumeclaims kubeneuron-metrics-store
+	echo '{"metadata":{"name":"kubeneuron-metrics-store","namespace":"kube-neuron","uid":"uid-1","resourceVersion":"1","labels":{"app.kubernetes.io/instance":"kubeneuron","app.kubernetes.io/component":"metrics-store","app.kubernetes.io/managed-by":"kubeneuron-operator"}}}' ;;
+*" get pvc kubeneuron-controller-state "*) not_found persistentvolumeclaims kubeneuron-controller-state ;;
+*" get deployment kubeneuron-controller "*) not_found deployments.apps kubeneuron-controller ;;
+*" -n kube-neuron get deployment kubeneuron-operator -o json "*)
+	echo '{"metadata":{"name":"kubeneuron-operator","namespace":"kube-neuron","uid":"uid-operator","resourceVersion":"1"},"spec":{"template":{"spec":{"affinity":{"nodeAffinity":{}}}}}}' ;;
+*" get secret "*) not_found secrets "$5" ;;
+*" get kubeneuron -"*|*" get nodes "*|*" get pods "*|*" get gpuplaybooks -l "*|*" get gpuremediationpolicies -l "*) echo '{"items":[]}' ;;
 esac
 MOCK
 chmod +x "$tmp/bin/kubectl"
@@ -111,83 +128,108 @@ OPERATOR_NS='' PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete
 if grep -Eq 'left in place: the operator|delete deployment/kubeneuron-operator' "$tmp/absent"; then exit 1; fi
 
 # Run the preflight through the installer with a synthetic Service and Secret.
+# Use the first stub for the resources that are still absent.
+mv "$tmp/bin/kubectl" "$tmp/bin/kubectl-empty"
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+nodes() {
+	if [[ -z ${NODE_LIST:-} ]]; then echo '{"items":[]}'; return; fi
+	jq '.items[] |= (.metadata.uid //= ("uid-" + .metadata.name) | .metadata.resourceVersion //= "1" | .spec //= {})' "$NODE_LIST"
+}
+cleanup_pod() {
+	local node=${1#kubeneuron-agent-cleanup-}
+	[[ -e $CLEANUP_DIR/$node.json ]] || exit 1
+	jq --arg node "$node" '.metadata += {name:("kubeneuron-agent-cleanup-" + $node),namespace:"kube-neuron",uid:("cleanup-" + $node),resourceVersion:"1"}
+		| .status.phase = (if $node == "timeout" then "Failed" else "Succeeded" end)' "$CLEANUP_DIR/$node.json"
+}
 case " $* " in
 *" get daemonsets -l "*)
-	echo '{"items":[{"metadata":{"uid":"agent-ds","ownerReferences":[{"controller":true,"uid":"uid-1"}]}}]}' ;;
-*" get pods -l "*"component in "*" -o name "*)
-	if [[ ! -e $CLEANUP_DIR/terminating ]]; then
-		touch "$CLEANUP_DIR/terminating"
-		echo pod/terminating-agent
-	else
-		touch "$CLEANUP_DIR/agents-gone"
-	fi ;;
+	echo '{"items":[{"metadata":{"name":"kubeneuron-agent","namespace":"kube-neuron","uid":"agent-ds","resourceVersion":"1","ownerReferences":[{"controller":true,"uid":"uid-1"}]}}]}' ;;
 *" get pods -l "*"component in "*" -o json "*)
-	jq -n '{items:(["ready","busy","timeout","foreign"] | map(. as $node | {metadata:{ownerReferences:[
+	if [[ $* == *--request-timeout=* ]]; then
+		if [[ ! -e $CLEANUP_DIR/terminating ]]; then
+			touch "$CLEANUP_DIR/terminating"
+			echo '{"items":[{"metadata":{"name":"terminating-agent","namespace":"kube-neuron","uid":"agent-1","resourceVersion":"1","deletionTimestamp":"2026-01-01T00:00:00Z"},"spec":{"nodeName":"ready"}}]}'
+		else
+			touch "$CLEANUP_DIR/agents-gone"
+			echo '{"items":[]}'
+		fi
+		exit 0
+	fi
+	jq -n '{items:(["ready","busy","timeout","foreign"] | map(. as $node | {metadata:{name:("agent-" + $node),
+		namespace:"kube-neuron",uid:("uid-agent-" + $node),resourceVersion:"1",ownerReferences:[
 		{controller:true,kind:"DaemonSet",uid:(if $node == "foreign" then "another-ds" else "agent-ds" end)}]},
 		spec:{nodeName:$node}}))}' ;;
-*" get pods -A --field-selector spec.nodeName=busy "*) echo '{"items":[{"spec":{"volumes":[{"hostPath":{"path":"/var/lib/kube-neuron"}}]}}]}' ;;
+*" get pods -A --field-selector spec.nodeName=busy "*) echo '{"items":[{"metadata":{"name":"in-use","namespace":"default","uid":"using","resourceVersion":"1"},"spec":{"nodeName":"busy","volumes":[{"hostPath":{"path":"/var/lib/kube-neuron"}}]}}]}' ;;
 *" get pods -A --field-selector "*) echo '{"items":[]}' ;;
-*" create -f - -o name "*)
+*" create -f - -o json "*)
 	[[ -e $CLEANUP_DIR/agents-gone ]] || exit 1
 	manifest=$(cat)
 	node=$(jq -er '.spec.nodeName' <<<"$manifest") || exit 1
 	printf '%s\n' "$manifest" >"$CLEANUP_DIR/$node.json"
-	echo "pod/kubeneuron-agent-cleanup-$node" ;;
-*" get pod/kubeneuron-agent-cleanup-"*" -o json "*)
-	# The cleanup Pod on timeout fails, every other one succeeds.
-	for pod in "$@"; do
-		[[ $pod == pod/kubeneuron-agent-cleanup-* ]] || continue
-		node=${pod#pod/kubeneuron-agent-cleanup-}
-		[[ -e $CLEANUP_DIR/$node.json ]] || exit 1
-		jq -n --arg node "$node" '{spec:{nodeName:$node}, status:{phase:(if $node == "timeout" then "Failed" else "Succeeded" end)}}'
-	done | jq -s '{items:.}' ;;
+	cleanup_pod "$node" ;;
+*" get pod kubeneuron-agent-cleanup-"*" -o json "*)
+	cleanup_pod "$5" ;;
+*" delete --raw /api/v1/namespaces/kube-neuron/pods/kubeneuron-agent-cleanup-"*)
+	jq -e --arg uid "cleanup-${3##*cleanup-}" '.preconditions.uid == $uid' >/dev/null || exit 1
+	echo delete >>"$UNINSTALL_MUTATIONS" ;;
 *" annotate node "*) printf '%s\n' "$*" >>"$UNINSTALL_MUTATIONS" ;;
 *" patch node "*)
 	printf '%s\n' "$*" >>"$UNINSTALL_MUTATIONS"
 	[[ $2 != node || $3 != changed ]] || exit 1 ;;
-*" get node changed -o json "*)
-	jq --arg restore "${CHANGED_RESTORE-do-not-disrupt}" '.items[] | select(.metadata.name == "changed") | .metadata.resourceVersion = "2" |
-		.metadata.annotations["kubeneuron.io/cordon-restore"] = $restore' "$NODE_LIST" ;;
+*" get node "*" -o json "*)
+	nodes | jq -e --arg node "$3" --arg restore "${CHANGED_RESTORE-do-not-disrupt}" '
+		.items[] | select(.metadata.name == $node) |
+		if $node == "changed" then .metadata.resourceVersion = "2" |
+			.metadata.annotations["kubeneuron.io/cordon-restore"] = $restore
+		else . end' ;;
 # JOINS_AT is the read, by its number, from which on another installation is
 # there; with JOINS_UNREAD that read fails.
-*" get kubeneuron -o name "*)
-	echo read >>"$UNINSTALL_MUTATIONS.installations"
+*" get kubeneurons -o json "*|*" get kubeneuron -"*)
+	[[ $2 == kubeneurons ]] || echo read >>"$UNINSTALL_MUTATIONS.installations"
+	joined=""
 	if [[ -n ${JOINS_AT:-} && $(grep -c . "$UNINSTALL_MUTATIONS.installations") -ge $JOINS_AT ]]; then
 		[[ -z ${JOINS_UNREAD:-} ]] || exit 1
-		echo kubeneuron/joined
+		joined=joined
 	fi
-	echo "${REMAINING_ROOTS:-}" ;;
-*" get kubeneuron kubeneuron --ignore-not-found "*)
+	jq -n --arg joined "$joined" --arg remaining "${REMAINING_ROOTS:-}" '{items:[$joined,($remaining | split("/") | last) |
+		select(length > 0) | {metadata:{name:.,uid:("uid-" + .),resourceVersion:"1"}}]}' ;;
+*" get kubeneuron kubeneuron -o json "*)
 	# The first read after the DELETE finds the root gone.
-	if [[ -e $UNINSTALL_MUTATIONS.root-deleted ]]; then rm "$UNINSTALL_MUTATIONS.root-deleted"; exit 0; fi
-	[[ -n ${ROOT_GONE:-} ]] || echo uid-1 ;;
-*" get kubeneuron kubeneuron -o jsonpath={.spec.namespace} "*) echo kube-neuron ;;
+	if [[ -e $UNINSTALL_MUTATIONS.root-deleted || -n ${ROOT_GONE:-} ]]; then
+		rm -f "$UNINSTALL_MUTATIONS.root-deleted"
+		exec "$(dirname "$0")/kubectl-empty" "$@"
+	fi
+	jq -n --argjson selector "${AGENT_SELECTOR:-null}" --argjson tolerations "${AGENT_TOLERATIONS:-null}" --arg fail "${FAIL_AT:-}" '
+		{metadata:{name:"kubeneuron",uid:"uid-1",resourceVersion:"1"},
+			spec:{namespace:"kube-neuron",agent:{image:"example/agent:test",nodeSelector:$selector,tolerations:$tolerations}}}
+		| if $fail == "token" then . else .spec.notifications.operatorAPIToken.name = "operator-test" end' ;;
 *" get deployments --all-namespaces "*)
 	case ${FAIL_AT:-} in
-	operator-absent) exit 0 ;;
+	operator-absent) echo '{"items":[]}' ;;
 	operator-forbidden) exit 1 ;;
-	*) echo kube-neuron ;;
+	*) exec "$(dirname "$0")/kubectl-empty" "$@" ;;
 	esac ;;
 *" port-forward "*) [[ ${FAIL_AT:-} != tunnel ]] || exit 1; echo 'Forwarding from 127.0.0.1:43210 -> 8080'; exec sleep 30 ;;
-*" get kubeneuron kubeneuron -o json "*) if [[ ${FAIL_AT:-} == token ]]; then echo "{}"; exit; fi; echo '{"metadata":{"uid":"uid-1"},"spec":{"agent":{"image":"example/agent:test","nodeSelector":'"${AGENT_SELECTOR:-null}"',"tolerations":'"${AGENT_TOLERATIONS:-null}"'},"notifications":{"operatorAPIToken":{"name":"operator-test"}}}}' ;;
-*" get secret operator-test -o json "*) [[ ${FAIL_AT:-} != secret ]] || exit 1; echo '{"data":{"token":"dGVzdA=="}}' ;;
+*" get secret operator-test -o json "*) [[ ${FAIL_AT:-} != secret ]] || exit 1
+	echo '{"metadata":{"name":"operator-test","namespace":"kube-neuron","uid":"secret-1","resourceVersion":"1"},"data":{"token":"dGVzdA=="}}' ;;
 *" get nodes -o json "*)
 	# node-list fails the second read, the one after the installation is gone.
 	case ${FAIL_AT:-} in
 	node-list-first) exit 17 ;;
 	node-list) if [[ -e $CLEANUP_DIR/nodes-read ]]; then rm "$CLEANUP_DIR/nodes-read"; exit 17; fi; touch "$CLEANUP_DIR/nodes-read" ;;
 	esac
-	if [[ -n ${NODE_LIST:-} ]]; then cat "$NODE_LIST"; else echo '{"items":[]}'; fi ;;
+	nodes ;;
 *" delete --raw /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron -f - "*)
 	# Only the root that was read.
 	jq -e '.preconditions.uid == "uid-1"' >/dev/null || exit 1
 	echo delete >>"$UNINSTALL_MUTATIONS"
 	: >"$UNINSTALL_MUTATIONS.root-deleted" ;;
 *" delete "*) echo delete >>"$UNINSTALL_MUTATIONS" ;;
+*) exec "$(dirname "$0")/kubectl-empty" "$@" ;;
 esac
 MOCK
+chmod +x "$tmp/bin/kubectl"
 cat >"$tmp/bin/curl" <<'MOCK'
 #!/bin/sh
 cat "$INCIDENT_LIST"
@@ -308,10 +350,10 @@ echo '[]' >"$INCIDENT_LIST"
 
 export NODE_LIST="$tmp/nodes"
 jq -n '{items: (["ours", "prior", "unknown", "changed"] | map(. as $name |
-	{metadata: {name: $name, resourceVersion: "1", annotations: {
+	{metadata: {name: $name, resourceVersion: "1", annotations: ({
 		"karpenter.sh/do-not-disrupt":"true", "kubeneuron.io/cordon-reason":"incident"
 	} + (if $name == "unknown" then {} else {"kubeneuron.io/cordon-restore":
-		(if $name == "prior" then "do-not-disrupt" else "" end)} end)}}))}' >"$NODE_LIST"
+		(if $name == "prior" then "do-not-disrupt" else "" end)} end))}}))}' >"$NODE_LIST"
 : >"$UNINSTALL_MUTATIONS"
 ROOT_GONE=1 PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall >"$tmp/pins"
 [[ $(grep -c '^patch node ' "$UNINSTALL_MUTATIONS") == 2 ]]

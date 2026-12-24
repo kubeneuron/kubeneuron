@@ -24,6 +24,73 @@ cat >"$tmp/bin/kubectl" <<'MOCK'
 # with an error on stderr. LABELLED: the nodes that carry the
 # journal-dir label at the uninstall. EXISTING: the installation exists.
 echo "kubectl $*" >>"$T/calls"
+not_found() {
+	printf 'Error from server (NotFound): %s "%s" not found\n' "$1" "$2" >&2
+	exit 1
+}
+labelled_node() {
+	jq -n --arg name "${1#node/}" '{metadata:{name:$name,uid:("uid-"+$name),resourceVersion:"7",labels:{"kubeneuron.io/journal-dir":"run"}}}'
+}
+# A live installation and its SQLite claim. The separate jsonpath reads
+# reproduce the same failures if the installer goes back to those reads.
+if [[ -n ${UNINSTALL_READ:-} ]]; then
+	case " $* " in
+	" get kubeneuron kubeneuron --ignore-not-found -o jsonpath={.metadata.uid} ")
+		grep -Fq ' delete --raw ' "$T/calls" || echo root-old
+		exit 0 ;;
+	" get kubeneuron kubeneuron -o jsonpath={.spec.namespace} "|" get deployments "*" -o jsonpath="*) echo kube-neuron; exit 0 ;;
+	" get kubeneuron kubeneuron -o jsonpath={.metadata.deletionTimestamp} ") [[ $UNINSTALL_READ != root-failed ]]; exit ;;
+	" -n kube-neuron get pvc kubeneuron-controller-state --ignore-not-found -o jsonpath={.metadata.uid} ")
+		case $UNINSTALL_READ in
+		claim-empty|claim-no-uid|claim-absent) exit 0 ;;
+		claim-other) not_found persistentvolumeclaims other ;;
+		esac
+		echo claim-1
+		[[ $UNINSTALL_READ != claim-output-failed ]]; exit ;;
+	" -n kube-neuron get pvc kubeneuron-controller-state -o jsonpath={.metadata.deletionTimestamp} ") [[ $UNINSTALL_READ != claim-failed ]]; exit ;;
+	" -n kube-neuron get pvc kubeneuron-controller-state -o jsonpath={.metadata.ownerReferences[*].uid} ")
+		grep -Fq ' annotate pvc ' "$T/calls" || echo root-old
+		exit 0 ;;
+	" get kubeneuron kubeneuron -o json ")
+		grep -Fq ' delete --raw ' "$T/calls" && not_found kubeneurons.kubeneuron.io "$3"
+		[[ $UNINSTALL_READ != root-failed ]] || exit 1
+		echo '{"metadata":{"name":"kubeneuron","uid":"root-old","resourceVersion":"7"},"spec":{"namespace":"kube-neuron"}}'
+		exit 0 ;;
+	" get deployments "*" -o json ")
+		echo '{"items":[{"metadata":{"name":"kubeneuron-operator","namespace":"kube-neuron","uid":"op","resourceVersion":"8"}}]}'
+		exit 0 ;;
+	" -n kube-neuron annotate pvc kubeneuron-controller-state "*)
+		if [[ $UNINSTALL_READ == mark-failed ]]; then echo private-write-error >&2; exit 1; fi
+		exit 0 ;;
+	" -n kube-neuron get pvc kubeneuron-controller-state -o json ")
+		if [[ $UNINSTALL_READ == retry-retained ]] || grep -Fq ' annotate pvc ' "$T/calls"; then
+			echo '{"metadata":{"name":"kubeneuron-controller-state","namespace":"kube-neuron","uid":"claim-1","resourceVersion":"10","annotations":{"kubeneuron.io/retain-state-for":"kubeneuron","kubeneuron.io/retain-state-uid":"root-old"}}}'
+			exit 0
+		fi
+		uid=claim-1
+		case $UNINSTALL_READ in
+		claim-failed) exit 1 ;;
+		claim-empty) exit 0 ;;
+		claim-no-uid) uid="" ;;
+		claim-absent) not_found persistentvolumeclaims "$5" ;;
+		claim-other) not_found persistentvolumeclaims other ;;
+		esac
+		jq -n --arg uid "$uid" '{metadata:{name:"kubeneuron-controller-state",namespace:"kube-neuron",uid:$uid,resourceVersion:"9",ownerReferences:[{uid:"root-old"}]}}'
+		[[ $UNINSTALL_READ != claim-output-failed ]]; exit ;;
+	" -n kube-neuron get pods -o json ")
+		case $UNINSTALL_READ in
+		pods-empty) ;;
+		pods-wrong-type) echo '{"items":{}}' ;;
+		pods-no-spec) echo '{"items":[{"metadata":{"name":"restore","namespace":"kube-neuron","uid":"restore","resourceVersion":"3"}}]}' ;;
+		pods-two) printf '%s\n' '{"items":[]}' '{"items":[]}' ;;
+		pods-failed) exit 1 ;;
+		*) echo '{"items":[]}' ;;
+		esac
+		exit 0 ;;
+	" -n kube-neuron get daemonsets "*" -o json "|" get kubeneuron --field-selector "*" -o json ") echo '{"items":[]}'; exit 0 ;;
+	" delete --raw "*) cat >/dev/null; exit 0 ;;
+	esac
+fi
 case " $* " in
 " get crd/"*".kubeneuron.io "*) echo True ;;
 *" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
@@ -36,9 +103,18 @@ case " $* " in
 	printf '%s' "${CLAIM_NOW:-}" ;;
 *" get kubeneuron kubeneuron -o jsonpath={.metadata.uid} "*)
 	printf '%s' "${ROOT_UID-root-new}" ;;
-*" get nodes -l kubeneuron.io/journal-dir -o name "*) [[ -z ${LABELLED:-} ]] || echo "$LABELLED" ;;
-*" get node "*" --ignore-not-found -o json "*) echo '{"metadata":{"resourceVersion":"7","labels":{"kubeneuron.io/journal-dir":"run"}}}' ;;
-*" get nodes -o json "*) echo '{"items":[]}' ;;
+# The uninstall finds only the nodes with the journal label.
+" get kubeneuron kubeneuron -o json ") not_found kubeneurons.kubeneuron.io "$3" ;;
+" -n kube-neuron get pvc "*" -o json ") not_found persistentvolumeclaims "$5" ;;
+" -n kube-neuron get deployment kubeneuron-controller -o json ") not_found deployments.apps "$5" ;;
+" -n kube-neuron get secret "*" -o json ") not_found secrets "$5" ;;
+" get nodes -l kubeneuron.io/journal-dir -o json ")
+	while IFS= read -r node; do
+		[[ -z $node ]] || labelled_node "$node"
+	done <<<"${LABELLED:-}" | jq -s '{items:.}' ;;
+" get node "*" -o json ") labelled_node "$3" ;;
+" get kubeneuron -o json "|" get nodes -o json "|*" get pods "*" -o json "|" get deployments "*" -o json "|\
+" get gpuplaybooks "*" -o json "|" get gpuremediationpolicies "*" -o json ") echo '{"items":[]}' ;;
 *" get nodes -o name "*) echo node/a ;;
 *" get nodes -l "*" -o name "*) echo node/a ;;
 *" apply -f - "*) cat >>"$T/calls" ;;
@@ -147,6 +223,41 @@ grep -Fq "updating the images of the existing installation kubeneuron" "$tmp/out
 says_nothing "existing installation"
 if grep -Fq -- "$claim_read" "$tmp/calls"; then fail "the re-run read the claim"; fi
 no_secret "re-run"
+
+# An unreadable root or claim must stop before requesting retention. A run
+# that deletes the claim must first know which Pods mount it.
+pre_delete_stop() {
+	local scenario=$1 expected=$2 status=0
+	shift 2
+	UNINSTALL_READ=$scenario install --uninstall --skip-open-incident-check "$@" || status=$?
+	if grep -Eq ' (annotate|delete|patch|create|apply) ' "$tmp/calls"; then fail "uninstall wrote after a bad read: $scenario"; fi
+	[[ $status == 1 ]] || fail "uninstall exited $status instead of 1: $scenario"
+	grep -Fxq "ERROR: $expected" <(plain) || fail "wrong uninstall stop: $scenario"
+}
+for scenario in root-failed claim-failed claim-output-failed claim-empty claim-no-uid claim-other; do
+	object=pvc/kube-neuron/kubeneuron-controller-state
+	[[ $scenario != root-failed ]] || object=kubeneuron/kubeneuron
+	pre_delete_stop "$scenario" "Uninstall stopped: could not read $object. This run changed nothing. Check that kubectl can read it, then run the same uninstall again."
+done
+for scenario in pods-failed pods-empty pods-wrong-type pods-no-spec pods-two; do
+	pre_delete_stop "$scenario" "Uninstall stopped: could not list the Pods in namespace kube-neuron to check which of them use the PVCs this run deletes. This run changed nothing. Check that your kubectl account can list Pods in kube-neuron, then run the uninstall again." --delete-data --yes
+done
+# Only the exact NotFound for this claim lets uninstall skip retention.
+UNINSTALL_READ=claim-absent install --uninstall --skip-open-incident-check || fail "uninstall stopped on the absent claim"
+if grep -Fq ' annotate pvc ' "$tmp/calls"; then fail "uninstall tried to retain an absent claim"; fi
+grep -Fq ' delete --raw /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron ' "$tmp/calls" || fail "uninstall left the installation with no claim"
+
+# A failed annotation can still have reached the API. A new run reads the
+# claim again, whether the operator has released it yet or not.
+if UNINSTALL_READ=mark-failed install --uninstall --skip-open-incident-check; then fail "unconfirmed retention succeeded"; fi
+grep -Fq 'could not confirm that PVC kube-neuron/kubeneuron-controller-state was marked to be kept' "$tmp/out" || fail "missing retention failure"
+grep -Fq private-write-error "$tmp/out" || fail "kubectl write error hidden"
+if grep -Fq ' delete ' "$tmp/calls"; then fail "retention failure deleted an object"; fi
+for scenario in retry-original retry-retained; do
+	UNINSTALL_READ=$scenario install --uninstall --skip-open-incident-check || fail "uninstall failed after an unconfirmed mark ($scenario)"
+	grep -Fq ' annotate pvc kubeneuron-controller-state --resource-version=' "$tmp/calls" || fail "missing claim version ($scenario)"
+	grep -Fq ' delete --raw /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron ' "$tmp/calls" || fail "installation kept after release ($scenario)"
+done
 
 # The uninstall says it removed the journal-dir label only where a node
 # carried it. Only those nodes get a patch.
