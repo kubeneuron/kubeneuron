@@ -386,28 +386,95 @@ else
 	done
 fi
 
+# die_unread stops a recovery whose wait ended on a failed read. The recovery is
+# recorded before the first of these waits.
+die_unread() {
+	die "the last read of $1 failed and the time limit of ${TIMEOUT_SECONDS}s is over, so the recovery is recorded but not verified; check that kubectl can read $1, then run this again with the same recovery id"
+}
+
+# read_workload prints a workload, or nothing when the read fails.
+read_workload() {
+	kubectl_run --request-timeout=10s -n "$namespace" get "$1" "$2" -o json 2>/dev/null || true
+}
+
+# rolled_out says whether the status of a workload shows a complete rollout, by
+# the rules of kubectl rollout status.
+rolled_out() {
+	$JQ_BIN -e --arg kind "$1" '
+      (.status // {}) as $status |
+      .metadata.generation == $status.observedGeneration and
+      if $kind == "daemonset" then
+        ($status.desiredNumberScheduled // 0) as $desired |
+        ($status.updatedNumberScheduled // 0) >= $desired and ($status.numberAvailable // 0) >= $desired
+      else
+        ($status.updatedReplicas // 0) as $updated |
+        $updated >= (.spec.replicas // 1) and ($status.replicas // 0) <= $updated and
+        ($status.availableReplicas // 0) >= $updated
+      end
+    ' <<<"$2" >/dev/null
+}
+
+# rollout_stuck says whether the Deployment controller gave the rollout up.
+rollout_stuck() {
+	$JQ_BIN -e '
+      .metadata.generation == .status.observedGeneration and
+      any(.status.conditions[]?; .type == "Progressing" and .reason == "ProgressDeadlineExceeded")
+    ' <<<"$1" >/dev/null
+}
+
+# wait_rolled_out waits until the rollout of a workload is complete. kubectl
+# rollout status also fails when it cannot reach the API server, so its failure
+# alone does not say that the rollout did not finish: a read of the workload does.
+wait_rolled_out() {
+	local kind=$1 name=$2 deadline=$((SECONDS + TIMEOUT_SECONDS)) left failure json
+	while :; do
+		left=$((deadline - SECONDS))
+		((left > 0)) || left=1
+		if failure=$(kubectl_run -n "$namespace" rollout status "$kind/$name" --timeout="${left}s" 2>&1 >/dev/null); then
+			return 0
+		fi
+		json=$(read_workload "$kind" "$name")
+		if [[ -n $json ]] && rolled_out "$kind" "$json"; then
+			return 0
+		fi
+		if ((SECONDS >= deadline)) || rollout_stuck "$json"; then
+			[[ -n $json ]] || die_unread "$kind/$namespace/$name"
+			[[ -z $failure ]] || printf '%s\n' "$failure" >&2
+			die "$kind/$namespace/$name did not complete emergency leaf rollout"
+		fi
+		sleep 2
+	done
+}
+
 wait_workload_secret() {
-	local kind=$1 name=$2 volume=$3 secret=$4 deadline json
+	local kind=$1 name=$2 volume=$3 secret=$4 deadline json=''
 	deadline=$((SECONDS + TIMEOUT_SECONDS))
 	while ((SECONDS < deadline)); do
-		json=$(kubectl_run -n "$namespace" get "$kind" "$name" -o json 2>/dev/null || true)
+		json=$(read_workload "$kind" "$name")
 		if [[ -n $json ]] && $JQ_BIN -e --arg volume "$volume" --arg secret "$secret" '
           any(.spec.template.spec.volumes[]?; .name == $volume and .secret.secretName == $secret)
         ' <<<"$json" >/dev/null; then
-			kubectl_run -n "$namespace" rollout status "$kind/$name" --timeout="${TIMEOUT_SECONDS}s" >/dev/null ||
-				die "$kind/$namespace/$name did not complete emergency leaf rollout"
+			wait_rolled_out "$kind" "$name"
 			return
 		fi
 		sleep 2
 	done
+	[[ -n $json ]] || die_unread "$kind/$namespace/$name"
 	die "$kind/$namespace/$name did not reconcile emergency Secret $secret"
 }
 
 wait_workload_secret deployment "${root_name}-controller" server-tls "$server_leaf_secret"
 wait_workload_secret daemonset "${root_name}-agent" client-tls "$client_leaf_secret"
-# Every other agent DaemonSet mounts the same client leaf.
-for variant in $(kubectl_run -n "$namespace" get daemonsets -l "app.kubernetes.io/instance=${root_name},kubeneuron.io/agent=true" \
-	-o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'); do
+# Every other agent DaemonSet mounts the same client leaf. A failed list is not
+# an installation without them: it is repeated until the time limit.
+deadline=$((SECONDS + TIMEOUT_SECONDS))
+until variants=$(kubectl_run --request-timeout=10s -n "$namespace" get daemonsets \
+	-l "app.kubernetes.io/instance=${root_name},kubeneuron.io/agent=true" \
+	-o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null); do
+	((SECONDS < deadline)) || die_unread "the agent DaemonSets in namespace $namespace"
+	sleep 2
+done
+for variant in $variants; do
 	[[ $variant != "${root_name}-agent" ]] || continue
 	wait_workload_secret daemonset "$variant" client-tls "$client_leaf_secret"
 done

@@ -747,6 +747,34 @@ root_matches_target() {
 		root_has_bound_plan "$json" && root_has_phase_refs "$json" "$recorded_phase"
 }
 
+# read_json prints what a kubectl read returns, and fails when kubectl fails or
+# returns nothing. A failed read says nothing about the object: a caller must
+# never take it for an absent object or an empty list. The request timeout
+# keeps one unanswered read from outlasting the time limit of the wait.
+read_json() {
+	local json
+	json=$(kubectl_run --request-timeout=10s -n "$namespace" get "$@" -o json 2>/dev/null) || return 1
+	[[ -n $json ]] || return 1
+	printf '%s\n' "$json"
+}
+
+# die_unread stops a phase whose wait ended on a failed read.
+die_unread() {
+	report_root_status
+	die "the last read of $1 failed and the time limit of ${TIMEOUT_SECONDS}s is over, so this phase is not verified; check that kubectl can read $1, then run this phase again with the same arguments"
+}
+
+# read_or_stop <what> <get arguments...> repeats a failed read until the time
+# limit of the phase, then stops.
+read_or_stop() {
+	local what=$1 deadline=$((SECONDS + TIMEOUT_SECONDS))
+	shift
+	until read_json "$@"; do
+		((SECONDS < deadline)) || die_unread "$what"
+		sleep 2
+	done
+}
+
 wait_fresh_agent_acknowledgments() {
 	local controller_json controller_started_at
 	controller_json=$(kubectl_run -n "$namespace" get pods \
@@ -763,19 +791,19 @@ wait_fresh_agent_acknowledgments() {
 	[[ -n $controller_started_at ]] || die "could not identify a ready controller Pod after rollout"
 
 	local deadline=$((SECONDS + TIMEOUT_SECONDS))
-	local daemonset_json daemonset_uid agent_owners desired pods_json pod_name pod_uid response sequence all_fresh
+	local daemonset_json daemonset_uid agent_owners='{}' desired=0 pods_json pod_name pod_uid response sequence all_fresh
+	local baseline_taken=0 no_agents=0
 	local -A baseline_uids=()
 	local -A baseline_sequences=()
 	# Take the baseline only after the replacement controller is Ready. A later
 	# increment must therefore have been acknowledged by that controller; this
 	# avoids comparing clocks on different Kubernetes nodes.
 	while ((SECONDS < deadline)); do
-		daemonset_json=$(kubectl_run -n "$namespace" get daemonsets -l "$agent_selector" -o json 2>/dev/null || true)
-		# Do not use ${var:-{}} here: bash treats the first closing brace as the
-		# end of the parameter expansion, so a non-empty value gains a trailing
-		# `}` and becomes invalid JSON. Keep the empty fallback explicit.
-		if [[ -z $daemonset_json ]]; then
-			daemonset_json='{"items":[]}'
+		no_agents=0
+		if ! daemonset_json=$(read_json daemonsets -l "$agent_selector") ||
+			! pods_json=$(read_json pods -l "$agent_selector"); then
+			sleep 2
+			continue
 		fi
 		# Every agent DaemonSet: "-agent" and the journal variants.
 		agent_owners=$($JQ_BIN -c '
@@ -784,10 +812,10 @@ wait_fresh_agent_acknowledgments() {
 		  | from_entries' <<<"$daemonset_json")
 		desired=$($JQ_BIN -r '[.[].desired] | add // 0' <<<"$agent_owners")
 		daemonset_uid=$($JQ_BIN -r --arg root "$root_name" '.[$root + "-agent"].uid // empty' <<<"$agent_owners")
-		pods_json=$(kubectl_run -n "$namespace" get pods \
-			-l "$agent_selector" -o json 2>/dev/null || true)
-		if [[ -z $pods_json ]]; then
-			pods_json='{"items":[]}'
+		# No node runs an agent, and both reads say so.
+		if [[ $desired == 0 && -n $daemonset_uid ]] && $JQ_BIN -e '
+		  all(.items[]; .metadata.deletionTimestamp != null)' <<<"$pods_json" >/dev/null; then
+			no_agents=1
 		fi
 		if [[ $desired =~ ^[1-9][0-9]*$ ]] && \
 			[[ -n $daemonset_uid ]] && \
@@ -800,6 +828,8 @@ wait_fresh_agent_acknowledgments() {
 			      $owners[.name].uid == .uid))
 			' <<<"$pods_json" >/dev/null; then
 			all_fresh=1
+			baseline_uids=()
+			baseline_sequences=()
 			while IFS=$'\t' read -r pod_name pod_uid; do
 				[[ -n $pod_name ]] || continue
 				response=$(kubectl_run --request-timeout=5s get --raw \
@@ -813,20 +843,20 @@ wait_fresh_agent_acknowledgments() {
 				baseline_sequences["$pod_name"]=$sequence
 			done < <($JQ_BIN -r '.items[] | select(.metadata.deletionTimestamp == null) | [.metadata.name, .metadata.uid] | @tsv' <<<"$pods_json")
 			if ((all_fresh)); then
+				baseline_taken=1
 				break
 			fi
 		fi
 		sleep 2
 	done
-	((${#baseline_sequences[@]} == desired)) || \
+	((baseline_taken || no_agents)) || \
 		die "could not read a current acknowledgment sequence from every managed agent"
 
 	deadline=$((SECONDS + TIMEOUT_SECONDS))
 	while ((SECONDS < deadline)); do
-		pods_json=$(kubectl_run -n "$namespace" get pods \
-			-l "$agent_selector" -o json 2>/dev/null || true)
-		if [[ -z $pods_json ]]; then
-			pods_json='{"items":[]}'
+		if ! pods_json=$(read_json pods -l "$agent_selector"); then
+			sleep 2
+			continue
 		fi
 		if $JQ_BIN -e --argjson desired "$desired" --argjson owners "$agent_owners" '
 		  [.items[] | select(.metadata.deletionTimestamp == null)] as $pods |
@@ -858,7 +888,58 @@ wait_fresh_agent_acknowledgments() {
 		fi
 		sleep 2
 	done
+	[[ -n $pods_json ]] || die_unread "the agent Pods in namespace $namespace"
 	die "agents did not advance their registration acknowledgment sequences after controller replacement"
+}
+
+# rolled_out says whether the status of a workload shows a complete rollout, by
+# the rules of kubectl rollout status.
+rolled_out() {
+	$JQ_BIN -e --arg kind "$1" '
+	  (.status // {}) as $status |
+	  .metadata.generation == $status.observedGeneration and
+	  if $kind == "daemonset" then
+	    ($status.desiredNumberScheduled // 0) as $desired |
+	    ($status.updatedNumberScheduled // 0) >= $desired and ($status.numberAvailable // 0) >= $desired
+	  else
+	    ($status.updatedReplicas // 0) as $updated |
+	    $updated >= (.spec.replicas // 1) and ($status.replicas // 0) <= $updated and
+	    ($status.availableReplicas // 0) >= $updated
+	  end
+	' <<<"$2" >/dev/null
+}
+
+# rollout_stuck says whether the Deployment controller gave the rollout up.
+rollout_stuck() {
+	$JQ_BIN -e '
+	  .metadata.generation == .status.observedGeneration and
+	  any(.status.conditions[]?; .type == "Progressing" and .reason == "ProgressDeadlineExceeded")
+	' <<<"$1" >/dev/null
+}
+
+# wait_rolled_out waits until the rollout of a workload is complete. kubectl
+# rollout status also fails when it cannot reach the API server, so its failure
+# alone does not say that the rollout did not finish: a read of the workload does.
+wait_rolled_out() {
+	local kind=$1 name=$2 deadline=$((SECONDS + TIMEOUT_SECONDS)) left failure workload_json
+	while :; do
+		left=$((deadline - SECONDS))
+		((left > 0)) || left=1
+		if failure=$(kubectl_run -n "$namespace" rollout status "$kind/$name" --timeout="${left}s" 2>&1 >/dev/null); then
+			return 0
+		fi
+		workload_json=$(read_json "$kind" "$name" || true)
+		if [[ -n $workload_json ]] && rolled_out "$kind" "$workload_json"; then
+			return 0
+		fi
+		if ((SECONDS >= deadline)) || rollout_stuck "$workload_json"; then
+			[[ -n $workload_json ]] || die_unread "$kind/$namespace/$name"
+			[[ -z $failure ]] || printf '%s\n' "$failure" >&2
+			report_root_status
+			die "$kind/$namespace/$name did not complete its rollout; run the matching rollback phase"
+		fi
+		sleep 2
+	done
 }
 
 # wait_workload_rollout waits until a workload mounts the Secret in the volume
@@ -869,23 +950,21 @@ wait_workload_rollout() {
 	local field=$3
 	local volume=$4
 	local secret=$5
-	local deadline workload_json
+	local deadline workload_json=''
 	deadline=$((SECONDS + TIMEOUT_SECONDS))
 	while ((SECONDS < deadline)); do
-		workload_json=$(kubectl_run -n "$namespace" get "$kind" "$name" -o json 2>/dev/null || true)
+		workload_json=$(read_json "$kind" "$name" || true)
 		if [[ -n $workload_json ]] && workload_uses_secret "$workload_json" "$volume" "$secret"; then
 			break
 		fi
 		sleep 2
 	done
-	if [[ -z ${workload_json:-} ]] || ! workload_uses_secret "$workload_json" "$volume" "$secret"; then
+	[[ -n $workload_json ]] || die_unread "$kind/$namespace/$name"
+	if ! workload_uses_secret "$workload_json" "$volume" "$secret"; then
 		report_root_status
 		die "$kind/$namespace/$name did not reconcile TLS field $field to Secret $secret"
 	fi
-	if ! kubectl_run -n "$namespace" rollout status "$kind/$name" --timeout="${TIMEOUT_SECONDS}s" >/dev/null; then
-		report_root_status
-		die "$kind/$namespace/$name did not complete its rollout; run the matching rollback phase"
-	fi
+	wait_rolled_out "$kind" "$name"
 }
 
 wait_rollout_and_ready() {
@@ -900,36 +979,42 @@ wait_rollout_and_ready() {
 	volume=$(volume_name_for_field "$field")
 	wait_workload_rollout "$kind" "$name" "$field" "$volume" "$secret"
 	# With a PostgreSQL store the controller mounts the server CA as well,
-	# for the standby's connection to the leader, and rolls with it.
+	# for the standby's connection to the leader, and rolls with it. Only a
+	# read that succeeds can say that it does not: the operator keeps this
+	# Deployment with either store, so "not found" is a failed read too.
 	if [[ $field == serverCASecretRef ]]; then
-		workload_json=$(kubectl_run -n "$namespace" get deployment "${root_name}-controller" -o json 2>/dev/null || true)
-		if [[ -n $workload_json ]] && $JQ_BIN -e --arg volume "$volume" '
+		workload_json=$(read_or_stop "deployment/$namespace/${root_name}-controller" deployment "${root_name}-controller")
+		if $JQ_BIN -e --arg volume "$volume" '
 		  any(.spec.template.spec.volumes[]?; .name == $volume)' <<<"$workload_json" >/dev/null; then
 			wait_workload_rollout deployment "${root_name}-controller" "$field" "$volume" "$secret"
 			workloads+=("deployment/${root_name}-controller")
 		fi
 	fi
 	if [[ $kind == daemonset && $name == "${root_name}-agent" ]]; then
-		# Every other agent DaemonSet mounts the same Secrets.
-		local variant variant_json
-		for variant in $(kubectl_run -n "$namespace" get daemonsets -l "$agent_selector" \
-			-o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null); do
-			[[ $variant != "$name" ]] || continue
-			variant_json=$(kubectl_run -n "$namespace" get daemonset "$variant" -o json 2>/dev/null || true)
-			[[ -n $variant_json ]] || continue
-			deadline=$((SECONDS + TIMEOUT_SECONDS))
-			until workload_uses_secret "$variant_json" "$volume" "$secret"; do
-				if ((SECONDS >= deadline)); then
-					report_root_status
-					die "daemonset/$namespace/$variant did not reconcile TLS field $field to Secret $secret"
-				fi
-				sleep 2
-				variant_json=$(kubectl_run -n "$namespace" get daemonset "$variant" -o json 2>/dev/null || true)
-			done
-			if ! kubectl_run -n "$namespace" rollout status "daemonset/$variant" --timeout="${TIMEOUT_SECONDS}s" >/dev/null; then
+		# Every other agent DaemonSet mounts the same Secrets. Each round lists
+		# them again, because the operator removes a journal variant that the
+		# configuration no longer runs.
+		local agents_json variant variants
+		deadline=$((SECONDS + TIMEOUT_SECONDS))
+		while :; do
+			agents_json=$(read_or_stop "the agent DaemonSets in namespace $namespace" daemonsets -l "$agent_selector")
+			variant=$($JQ_BIN -r --arg name "$name" --arg volume "$volume" --arg secret "$secret" '
+			  [.items[] | select(.metadata.deletionTimestamp == null and .metadata.name != $name) |
+			    select(any(.spec.template.spec.volumes[]?;
+			      .name == $volume and .secret.secretName == $secret) | not) |
+			    .metadata.name] | first // empty' <<<"$agents_json")
+			[[ -n $variant ]] || break
+			if ((SECONDS >= deadline)); then
 				report_root_status
-				die "daemonset/$namespace/$variant did not complete its rollout; run the matching rollback phase"
+				die "daemonset/$namespace/$variant did not reconcile TLS field $field to Secret $secret"
 			fi
+			sleep 2
+		done
+		variants=$($JQ_BIN -r --arg name "$name" '
+		  .items[] | select(.metadata.deletionTimestamp == null and .metadata.name != $name) |
+		  .metadata.name' <<<"$agents_json")
+		for variant in $variants; do
+			wait_rolled_out daemonset "$variant"
 		done
 	fi
 	deadline=$((SECONDS + TIMEOUT_SECONDS))

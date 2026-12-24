@@ -30,6 +30,10 @@
 #   - a server-CA phase waits for the controller only where it mounts the
 #     server CA (PostgreSQL), and a controller rollout completes with two
 #     ready replicas;
+#   - a failed read of a workload is repeated until the time limit and then
+#     stops the helper; it is never taken for a controller without the server
+#     CA, for an installation without other agent DaemonSets, for one without
+#     agents, or for a rollout that did not finish;
 #   - a CA reference moved to the default key loses its old key, and a resume
 #     refuses a referenced Secret replaced under the same name;
 #   - emergency recovery run again with the recorded recovery id only verifies
@@ -217,9 +221,17 @@ emergency_annotations=$($JQ_BIN -n --arg name "$root_name" '
 # State lives in $FAKE_STATE: root.json, secrets/<name>.json, and the knobs
 # conflicts_remaining (patch attempts to reject while running on_conflict.jq
 # against the root as the concurrent writer), unready_gets (root reads to
-# report Ready=False before serving the stored root) and fail_mode (one
-# non-conflict patch failure). Every patch attempt is appended to patch.log;
-# every applied one to patch.success.log. A successful patch acts as an instant
+# report Ready=False before serving the stored root), fail_mode (one
+# non-conflict patch failure), failing_reads (the reads to fail, one per line)
+# with failing_reads_remaining (how many times) and failing_reads_after (how
+# many succeed first), journal_variant (a second
+# agent DaemonSet; its content is the server CA Secret it mounts, empty for the
+# current one) with variant_lists_remaining (lists until it is gone), no_agents
+# (no node runs an agent) or no_agent_daemonsets, and rollout_open (the workload
+# whose rollout does not finish) with rollout_open_remaining (for how many
+# calls of rollout status) and rollout_stuck (its progress deadline is over).
+# Every patch attempt is appended to patch.log; every applied one to
+# patch.success.log. A successful patch acts as an instant
 # operator: resourceVersion advances, generation advances when spec changed,
 # and status is Ready at the new generation.
 fakebin="$work/bin"
@@ -240,6 +252,7 @@ decrement() {
 	value=$(counter "$1")
 	printf '%s\n' "$((value - 1))" >"$file"
 }
+printf '%s\n' "$*" >>"$state/calls.log"
 args=()
 patch=''
 output=''
@@ -261,6 +274,16 @@ while (($#)); do
 		;;
 	esac
 done
+if [[ -e $state/failing_reads ]] && (($(counter failing_reads_remaining) > 0)) &&
+	grep -qxF -- "${args[*]}" "$state/failing_reads"; then
+	if (($(counter failing_reads_after) > 0)); then
+		decrement failing_reads_after
+	else
+		decrement failing_reads_remaining
+		echo 'Unable to connect to the server: injected read failure' >&2
+		exit 1
+	fi
+fi
 case "${args[*]}" in
 "get kubeneuron integration-smoke")
 	if (($(counter unready_gets) > 0)); then
@@ -285,12 +308,25 @@ case "${args[*]}" in
 	# connection; the agents present their leaf and trust the server CA.
 	postgres=false
 	[[ ! -e $state/postgres ]] || postgres=true
-	jq --arg kind "${args[1]}" --arg name "${args[2]}" --argjson postgres "$postgres" '
+	open=false
+	if [[ $(cat "$state/rollout_open" 2>/dev/null || true) == "${args[1]}/${args[2]}" ]] &&
+		(($(counter rollout_open_remaining) > 0)); then
+		open=true
+	fi
+	stuck=false
+	[[ ! -e $state/rollout_stuck ]] || stuck=true
+	jq --arg kind "${args[1]}" --arg name "${args[2]}" --argjson postgres "$postgres" \
+		--argjson open "$open" --argjson stuck "$stuck" '
 	  {name:"server-tls", secret:{secretName:.spec.tls.serverSecretRef.name}} as $server_tls |
 	  {name:"server-ca", secret:{secretName:.spec.tls.serverCASecretRef.name}} as $server_ca |
 	  {name:"client-tls", secret:{secretName:.spec.tls.clientSecretRef.name}} as $client_tls |
 	  {name:"client-ca", secret:{secretName:.spec.tls.clientCASecretRef.name}} as $client_ca |
-	  {apiVersion:"apps/v1", kind:$kind, metadata:{name:$name, generation:1}, status:{observedGeneration:1},
+	  (if $open then 0 else 1 end) as $done |
+	  {apiVersion:"apps/v1", kind:$kind, metadata:{name:$name, generation:1},
+	   status:((if $kind == "deployment" then {replicas:1, updatedReplicas:1, availableReplicas:$done}
+	      else {desiredNumberScheduled:1, updatedNumberScheduled:$done, numberAvailable:1} end) +
+	     {observedGeneration:1, conditions:(if $stuck then
+	       [{type:"Progressing", status:"False", reason:"ProgressDeadlineExceeded"}] else [] end)}),
 	   spec:{template:{spec:{volumes:(
 	     if $kind == "deployment" then [$server_tls, $client_ca] + (if $postgres then [$server_ca] else [] end)
 	     else [$client_tls, $server_ca] end)}}}}' "$root"
@@ -304,13 +340,43 @@ case "${args[*]}" in
 	    status:{startTime:"2026-11-30T10:0\($i):00Z", conditions:[{type:"Ready", status:"True"}]}}]}'
 	;;
 "get daemonsets -l app.kubernetes.io/instance=integration-smoke,kubeneuron.io/agent=true")
-	if [[ $output == json ]]; then
-		jq -n '{items:[{metadata:{name:"integration-smoke-agent", uid:"ds-uid"}, status:{desiredNumberScheduled:1}}]}'
+	variant=false
+	if [[ -e $state/journal_variant ]]; then
+		variant=true
+		if [[ -e $state/variant_lists_remaining ]]; then
+			if (($(counter variant_lists_remaining) > 0)); then
+				decrement variant_lists_remaining
+			else
+				variant=false
+			fi
+		fi
+	fi
+	if [[ -e $state/no_agent_daemonsets ]]; then
+		[[ $output != json ]] || echo '{"items":[]}'
+	elif [[ $output == json ]]; then
+		desired=1
+		[[ ! -e $state/no_agents ]] || desired=0
+		jq --argjson variant "$variant" --argjson desired "$desired" \
+			--arg variant_ca "$(cat "$state/journal_variant" 2>/dev/null || true)" '
+		  .spec.tls as $tls |
+		  def mounts($ca): {template:{spec:{volumes:[
+		    {name:"client-tls", secret:{secretName:$tls.clientSecretRef.name}},
+		    {name:"server-ca", secret:{secretName:$ca}}]}}};
+		  {items:([{metadata:{name:"integration-smoke-agent", uid:"ds-uid"},
+		      spec:mounts($tls.serverCASecretRef.name), status:{desiredNumberScheduled:$desired}}] +
+		    (if $variant then [{metadata:{name:"integration-smoke-agent-journal", uid:"ds-journal-uid"},
+		      spec:mounts(if $variant_ca == "" then $tls.serverCASecretRef.name else $variant_ca end),
+		      status:{desiredNumberScheduled:0}}] else [] end))}' "$root"
 	else
 		printf 'integration-smoke-agent\n'
+		[[ $variant == false ]] || printf 'integration-smoke-agent-journal\n'
 	fi
 	;;
 "get pods -l app.kubernetes.io/instance=integration-smoke,kubeneuron.io/agent=true")
+	if [[ -e $state/no_agents || -e $state/no_agent_daemonsets ]]; then
+		echo '{"items":[]}'
+		exit 0
+	fi
 	jq -n '{items:[{metadata:{name:"integration-smoke-agent-0", uid:"agent-pod-uid",
 	  ownerReferences:[{controller:true, kind:"DaemonSet", name:"integration-smoke-agent", uid:"ds-uid"}]}}]}'
 	;;
@@ -320,7 +386,14 @@ case "${args[*]}" in
 	printf '%s\n' "$acks" >"$state/acks"
 	printf 'ok\nack_sequence=%s\n' "$acks"
 	;;
-"rollout status "*) exit 0 ;;
+"rollout status "*)
+	if [[ $(cat "$state/rollout_open" 2>/dev/null || true) == "${args[2]}" ]] &&
+		(($(counter rollout_open_remaining) > 0)); then
+		decrement rollout_open_remaining
+		echo 'error: timed out waiting for the condition' >&2
+		exit 1
+	fi
+	;;
 "patch kubeneuron integration-smoke")
 	[[ -n $patch ]] || { echo "fake kubectl: patch without -p" >&2; exit 2; }
 	printf '%s\n' "$patch" >>"$state/patch.log"
@@ -454,13 +527,14 @@ run_rotate() {
 	set -e
 	rotate_args=()
 }
+emergency_timeout=20
 run_emergency() {
 	set +e
 	env PATH="$fakebin:$PATH" FAKE_STATE="$state" JQ_BIN="$JQ_BIN" "$@" \
 		timeout 90 bash "$emergency_script" --root "$root_name" --recovery-id emergency-v2 \
 		--server-leaf-secret "$root_name-controller-tls-emergency-v2" \
 		--client-leaf-secret "$root_name-agent-tls-emergency-v2" \
-		--approve-emergency-leaf-recovery --timeout-seconds 20 \
+		--approve-emergency-leaf-recovery --timeout-seconds "$emergency_timeout" \
 		>"$state/stdout" 2>"$state/stderr"
 	rotate_rc=$?
 	set -e
@@ -477,6 +551,32 @@ expect_attempts() {
 expect_out() {
 	local label=$1 stream=$2 needle=$3
 	grep -qF -- "$needle" "$state/$stream" || bad "$label: $stream lacks '$needle': $(tr '\n' ' ' <"$state/$stream")"
+}
+expect_no_out() {
+	local label=$1 stream=$2 needle=$3
+	! grep -qF -- "$needle" "$state/$stream" || bad "$label: $stream has '$needle': $(tr '\n' ' ' <"$state/$stream")"
+}
+# fail_reads <times> <read>... makes these reads of the scripted kubectl fail.
+fail_reads() {
+	printf '%s\n' "$1" >"$state/failing_reads_remaining"
+	shift
+	printf '%s\n' "$@" >"$state/failing_reads"
+}
+# open_rollout <times> <workload> keeps the rollout of a workload unfinished.
+open_rollout() {
+	printf '%s\n' "$1" >"$state/rollout_open_remaining"
+	printf '%s\n' "$2" >"$state/rollout_open"
+}
+# expect_unread <label> <what>: the helper stopped on a read that kept failing.
+expect_unread() {
+	local label=$1 what=$2
+	expect_rc "$label" 1
+	expect_out "$label" stderr "the last read of $what failed and the time limit of 5s is over"
+	expect_out "$label" stderr "check that kubectl can read $what, then run this"
+	expect_no_out "$label" stderr 'injected read failure'
+	expect_no_out "$label" stderr 'did not complete'
+	expect_no_out "$label" stdout 'is rolled out and KubeNeuron'
+	(($(cat "$state/failing_reads_remaining") <= 98)) || bad "$label: the failing read was not repeated"
 }
 expect_server_trust_expanded() {
 	local label=$1
@@ -652,6 +752,176 @@ expect_out postgres-activate stdout 'deployment/kubeneuron-system/integration-sm
 [[ $(root_field '.spec.tls.serverSecretRef.name') == "$root_name-controller-tls-v2" ]] ||
 	bad "postgres-activate: root did not end on the new server leaf"
 
+# The reads of the scripted kubectl that the next scenarios fail. The limit of
+# three seconds leaves room for more than one attempt.
+controller_read="get deployment $root_name-controller"
+agents_read="get daemonsets -l app.kubernetes.io/instance=$root_name,kubeneuron.io/agent=true"
+agent_pods_read="get pods -l app.kubernetes.io/instance=$root_name,kubeneuron.io/agent=true"
+
+note "rotate: with PostgreSQL, a failed read of the controller is repeated and the controller is waited for"
+stage controller-read-recovers root-fresh.json 0 -
+: >"$state/postgres"
+fail_reads 2 "$controller_read"
+run_rotate server expand-trust server-routine-v2
+expect_rc controller-read-recovers 0
+expect_out controller-read-recovers stdout 'every managed agent completed a durable registration heartbeat'
+expect_out controller-read-recovers stdout 'deployment/kubeneuron-system/integration-smoke-controller is rolled out'
+grep -F "get deployment $root_name-controller" "$state/calls.log" | grep -qF -- '--request-timeout=' ||
+	bad "controller-read-recovers: the read of the controller has no request timeout"
+
+note "rotate: a read of the controller that keeps failing stops the phase, and a second run completes it"
+stage controller-read-fails root-fresh.json 0 -
+: >"$state/postgres"
+fail_reads 100 "$controller_read"
+rotate_args=(--timeout-seconds 5)
+run_rotate server expand-trust server-routine-v2
+expect_unread controller-read-fails "deployment/$namespace/$root_name-controller"
+expect_attempts controller-read-fails 1 1
+expect_server_trust_expanded controller-read-fails
+rm "$state/failing_reads"
+run_rotate server expand-trust server-routine-v2
+expect_rc controller-read-fails 0
+expect_attempts controller-read-fails 1 1
+expect_out controller-read-fails stdout 'trust target is already recorded; verifying rollout and readiness'
+expect_out controller-read-fails stdout 'deployment/kubeneuron-system/integration-smoke-controller is rolled out'
+
+note "rotate: a read of the leaf's own workload that keeps failing is reported as a failed read"
+stage producer-read-fails root-client-leaf-activated.json 0 -
+fail_reads 100 "get daemonset $root_name-agent"
+rotate_args=(--timeout-seconds 5)
+run_rotate client rollback-leaf client-routine-v2
+expect_unread producer-read-fails "daemonset/$namespace/$root_name-agent"
+
+# stage_activate stages a root at TrustExpanded, ready for activate-leaf, whose
+# only waits are the controller and the acknowledgments of the agents.
+stage_activate() {
+	stage "$1" root-fresh.json 0 -
+	$JQ_BIN --argjson plan "$server_expand_annotations" --arg name "$root_name" '
+	  .metadata.annotations += $plan
+	  | .spec.tls.serverCASecretRef = {name:($name+"-controller-server-ca-overlap-v2")}' \
+		"$fixture/root-fresh.json" >"$state/root.json"
+}
+
+note "rotate: a rollout that kubectl cannot follow is read from the workload"
+stage rollout-status-lost root-client-leaf-activated.json 0 -
+fail_reads 100 "rollout status daemonset/$root_name-agent"
+run_rotate client rollback-leaf client-routine-v2
+expect_rc rollout-status-lost 0
+
+note "rotate: a rollout that can be neither followed nor read is reported as a failed read"
+stage rollout-read-fails root-client-leaf-activated.json 0 -
+fail_reads 100 "get daemonset $root_name-agent" "rollout status daemonset/$root_name-agent"
+printf '1\n' >"$state/failing_reads_after"
+rotate_args=(--timeout-seconds 5)
+run_rotate client rollback-leaf client-routine-v2
+expect_unread rollout-read-fails "daemonset/$namespace/$root_name-agent"
+
+note "rotate: a rollout that finishes within the time limit is waited for"
+stage rollout-finishes root-client-leaf-activated.json 0 -
+open_rollout 2 "daemonset/$root_name-agent"
+run_rotate client rollback-leaf client-routine-v2
+expect_rc rollout-finishes 0
+[[ $(grep -cF "rollout status daemonset/$root_name-agent" "$state/calls.log") -eq 2 ]] ||
+	bad "rollout-finishes: the rollout was not asked for again"
+
+note "rotate: a rollout that does not finish is reported with the rollback advice"
+stage rollout-open root-client-leaf-activated.json 0 -
+open_rollout 100 "daemonset/$root_name-agent"
+rotate_args=(--timeout-seconds 5)
+run_rotate client rollback-leaf client-routine-v2
+expect_rc rollout-open 1
+expect_out rollout-open stderr 'error: timed out waiting for the condition'
+expect_out rollout-open stderr "daemonset/$namespace/$root_name-agent did not complete its rollout; run the matching rollback phase"
+
+note "rotate: a controller rollout past its progress deadline is reported at once"
+stage_activate rollout-stuck
+open_rollout 100 "deployment/$root_name-controller"
+: >"$state/rollout_stuck"
+run_rotate server activate-leaf server-routine-v2
+expect_rc rollout-stuck 1
+expect_out rollout-stuck stderr "deployment/$namespace/$root_name-controller did not complete its rollout; run the matching rollback phase"
+[[ $(grep -cF "rollout status deployment/$root_name-controller" "$state/calls.log") -eq 1 ]] ||
+	bad "rollout-stuck: the rollout was asked for again"
+
+note "rotate: a second agent DaemonSet whose rollout does not finish stops the phase"
+stage variant-open root-fresh.json 0 -
+: >"$state/journal_variant"
+open_rollout 100 "daemonset/$root_name-agent-journal"
+rotate_args=(--timeout-seconds 5)
+run_rotate server expand-trust server-routine-v2
+expect_rc variant-open 1
+expect_out variant-open stderr "daemonset/$namespace/$root_name-agent-journal did not complete its rollout; run the matching rollback phase"
+
+note "rotate: a failed list of the agent DaemonSets does not hide one on the old server CA"
+stage variant-list-recovers root-fresh.json 0 -
+printf '%s\n' "$root_name-controller-server-ca" >"$state/journal_variant"
+fail_reads 1 "$agents_read"
+rotate_args=(--timeout-seconds 5)
+run_rotate server expand-trust server-routine-v2
+expect_rc variant-list-recovers 1
+expect_out variant-list-recovers stderr "daemonset/$namespace/$root_name-agent-journal did not reconcile TLS field serverCASecretRef"
+
+note "rotate: a list of the agent DaemonSets that keeps failing stops the phase"
+stage variant-list-fails root-fresh.json 0 -
+fail_reads 100 "$agents_read"
+rotate_args=(--timeout-seconds 5)
+run_rotate server expand-trust server-routine-v2
+expect_unread variant-list-fails "the agent DaemonSets in namespace $namespace"
+
+note "rotate: a second agent DaemonSet on the new server CA has its rollout waited for"
+stage variant-current root-fresh.json 0 -
+: >"$state/journal_variant"
+run_rotate server expand-trust server-routine-v2
+expect_rc variant-current 0
+grep -qF "rollout status daemonset/$root_name-agent-journal" "$state/calls.log" ||
+	bad "variant-current: the rollout of the second agent DaemonSet was not waited for"
+
+note "rotate: an agent DaemonSet that the operator removes during the wait is not waited for"
+stage variant-removed root-fresh.json 0 -
+printf '%s\n' "$root_name-controller-server-ca" >"$state/journal_variant"
+printf '1\n' >"$state/variant_lists_remaining"
+run_rotate server expand-trust server-routine-v2
+expect_rc variant-removed 0
+
+note "rotate: failed reads of the agents are not an installation without agents"
+stage_activate agents-unread
+fail_reads 100 "$agents_read" "$agent_pods_read"
+rotate_args=(--timeout-seconds 5)
+run_rotate server activate-leaf server-routine-v2
+expect_rc agents-unread 1
+expect_out agents-unread stderr 'could not read a current acknowledgment sequence from every managed agent'
+expect_no_out agents-unread stdout 'every managed agent completed'
+
+note "rotate: reads of the agent Pods that fail after the first acknowledgments stop the phase"
+stage_activate agent-pods-unread
+fail_reads 100 "$agent_pods_read"
+printf '1\n' >"$state/failing_reads_after"
+rotate_args=(--timeout-seconds 5)
+run_rotate server activate-leaf server-routine-v2
+expect_unread agent-pods-unread "the agent Pods in namespace $namespace"
+
+note "rotate: failed reads of the agents that recover end in fresh acknowledgments"
+stage_activate agents-read-recovers
+fail_reads 3 "$agents_read" "$agent_pods_read"
+run_rotate server activate-leaf server-routine-v2
+expect_rc agents-read-recovers 0
+expect_out agents-read-recovers stdout 'every managed agent completed a durable registration heartbeat'
+
+note "rotate: an installation without agents completes activate-leaf"
+stage_activate no-agents
+: >"$state/no_agents"
+rotate_args=(--timeout-seconds 5)
+run_rotate server activate-leaf server-routine-v2
+expect_rc no-agents 0
+
+note "rotate: an installation whose agent DaemonSet is missing does not complete activate-leaf"
+stage_activate no-agent-daemonsets
+: >"$state/no_agent_daemonsets"
+rotate_args=(--timeout-seconds 5)
+run_rotate server activate-leaf server-routine-v2
+expect_rc no-agent-daemonsets 1
+expect_out no-agent-daemonsets stderr 'could not read a current acknowledgment sequence from every managed agent'
+
 note "rotate: moving a CA reference from another key to ca.crt removes the old key"
 stage ca-key-move root-fresh.json 0 -
 $JQ_BIN '.data = {"bundle.pem": .data["ca.crt"]}' "$fixture/secrets/$root_name-controller-server-ca.json" \
@@ -807,6 +1077,79 @@ expect_attempts emergency-baseline 1 1
 	bad "emergency-baseline: server leaf was not replaced"
 [[ $(root_field '.metadata.annotations["kubeneuron.io/tls-emergency-recovery-previous-client-leaf"]') == "$root_name-agent-tls" ]] ||
 	bad "emergency-baseline: previous client leaf was not recorded"
+
+note "emergency: a failed list of the agent DaemonSets that keeps failing stops the recovery"
+stage emergency-list-fails root-unready.json 0 -
+fail_reads 100 "$agents_read"
+emergency_timeout=5
+run_emergency
+emergency_timeout=20
+expect_unread emergency-list-fails "the agent DaemonSets in namespace $namespace"
+expect_attempts emergency-list-fails 1 1
+rm "$state/failing_reads"
+run_emergency
+expect_rc emergency-list-fails 0
+expect_attempts emergency-list-fails 1 1
+
+note "emergency: a workload that cannot be read is reported as a failed read"
+stage emergency-read-fails root-unready.json 0 -
+fail_reads 100 "$controller_read"
+emergency_timeout=5
+run_emergency
+emergency_timeout=20
+expect_unread emergency-read-fails "deployment/$namespace/$root_name-controller"
+
+note "emergency: a rollout that can be neither followed nor read is reported as a failed read"
+stage emergency-rollout-read-fails root-unready.json 0 -
+fail_reads 100 "get daemonset $root_name-agent" "rollout status daemonset/$root_name-agent"
+printf '1\n' >"$state/failing_reads_after"
+emergency_timeout=5
+run_emergency
+emergency_timeout=20
+expect_unread emergency-rollout-read-fails "daemonset/$namespace/$root_name-agent"
+
+note "emergency: a rollout that kubectl cannot follow is read from the workload"
+stage emergency-rollout-lost root-unready.json 0 -
+fail_reads 100 "rollout status deployment/$root_name-controller"
+run_emergency
+expect_rc emergency-rollout-lost 0
+
+note "emergency: a rollout that finishes within the time limit is waited for"
+stage emergency-rollout-finishes root-unready.json 0 -
+open_rollout 2 "deployment/$root_name-controller"
+run_emergency
+expect_rc emergency-rollout-finishes 0
+[[ $(grep -cF "rollout status deployment/$root_name-controller" "$state/calls.log") -eq 2 ]] ||
+	bad "emergency-rollout-finishes: the rollout was not asked for again"
+
+note "emergency: a controller rollout past its progress deadline is reported at once"
+stage emergency-rollout-stuck root-unready.json 0 -
+open_rollout 100 "deployment/$root_name-controller"
+: >"$state/rollout_stuck"
+run_emergency
+expect_rc emergency-rollout-stuck 1
+expect_out emergency-rollout-stuck stderr "deployment/$namespace/$root_name-controller did not complete emergency leaf rollout"
+[[ $(grep -cF "rollout status deployment/$root_name-controller" "$state/calls.log") -eq 1 ]] ||
+	bad "emergency-rollout-stuck: the rollout was asked for again"
+
+note "emergency: a rollout that does not finish is reported as such"
+stage emergency-rollout-open root-unready.json 0 -
+open_rollout 100 "deployment/$root_name-controller"
+emergency_timeout=5
+run_emergency
+emergency_timeout=20
+expect_rc emergency-rollout-open 1
+expect_out emergency-rollout-open stderr 'error: timed out waiting for the condition'
+expect_out emergency-rollout-open stderr "deployment/$namespace/$root_name-controller did not complete emergency leaf rollout"
+
+note "emergency: a failed list of the agent DaemonSets that recovers is repeated"
+stage emergency-list-recovers root-unready.json 0 -
+: >"$state/journal_variant"
+fail_reads 1 "$agents_read"
+run_emergency
+expect_rc emergency-list-recovers 0
+grep -qF "rollout status daemonset/$root_name-agent-journal" "$state/calls.log" ||
+	bad "emergency-list-recovers: the rollout of the second agent DaemonSet was not waited for"
 
 note "emergency: a status-only write wins the race, the retry succeeds"
 stage emergency-status-race root-unready.json 1 '.status.conditions[0].message = "leaf expired (rechecked)"'
