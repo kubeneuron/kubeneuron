@@ -1118,6 +1118,26 @@ const cases = {
       assert.equal(told(p, "dActions"), "", next);
       assert.equal(told(p, "incRows"), "reject recorded for inc-2", next);
     }
+    // A result told in the drawer of another incident does not count as told
+    // in its own: that opens without it and without a later one from the list.
+    for (const [open, inDrawer] of [["inc-1", ""], ["inc-2", "reject recorded for inc-2"]]) {
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 503});
+      let finish;
+      p.routes["incidents/inc-2/reject"] = new Promise(resolve => { finish = resolve; });
+      await p.click(rowButton(p, "inc-2", "reject"));
+      await openByKey(p, open);
+      finish(503);
+      await settle(); await settle();
+      assert.equal(told(p, "dActions"), unconfirmed("reject", "inc-2", "HTTP 503"), open);
+      await p.press("Escape");
+      await openByKey(p, "inc-2");
+      assert.equal(told(p, "dActions"), inDrawer && unconfirmed("reject", "inc-2", "HTTP 503"), open);
+      await p.press("Escape");
+      p.routes["incidents/inc-2/reject"] = {};
+      await p.click(rowButton(p, "inc-2", "reject"));
+      await openByKey(p, "inc-2");
+      assert.equal(told(p, "dActions"), inDrawer, open);
+    }
     // A notice that was answered does not bring back what it had replaced.
     const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2"), waiting("inc-3")], impact: 503});
     let finish;
@@ -1160,6 +1180,7 @@ const cases = {
       "a key on the button": [true, p => p.press("ArrowDown")],
       "Shift on its own": [true, async p => { filterButton(p, "all").focus(); await p.press("Shift"); }],
       "a key elsewhere": [false, async p => { filterButton(p, "all").focus(); await p.press("a"); }],
+      "a key on another button of the incident": [false, async p => { p.button("incRows", "open-incident", "inc-1").focus(); await p.press("a"); }],
       "Escape": [false, p => p.press("Escape")],
       "a click without the mouse": [false, async p => { p.$("incidentsStatus").dispatch("click"); await settle(); }],
       "a blank place": [false, p => p.click(p.$("incidentsStatus"))],
@@ -1202,6 +1223,38 @@ const cases = {
     assert.match(p.$("dImpactNotice").textContent, /^reject not recorded/);
     assert.equal(told(p, "dActions"), refused("reject"));
     assert.equal(toldLate(p, "dActions"), "Earlier press: " + notSent("approve"));
+  },
+  // Two decisions for one incident are refused, each for its own round. The
+  // open drawer explains the newer one, in either order of the answers, also
+  // when the person has gone on in the drawer.
+  async "two refusals in the open drawer"(html) {
+    for (const order of [["approve", "reject"], ["reject", "approve"]]) {
+      const at = order.join();
+      const p = await panel(html, "incidents", {impact: 404, marked: {"KubeNeuron-Error": "v1", "Content-Type": "text/plain", "X-Approval-Conflict": "request-changed"}});
+      await openByKey(p);
+      const finish = {};
+      for (const verb of ["approve", "reject"]) {
+        p.routes["incidents/inc-1/" + verb] = new Promise(resolve => { finish[verb] = resolve; });
+        await p.click(p.$("dActions").querySelectorAll("button").find(b => b.dataset.decision === verb));
+        if (verb === "reject") break;
+        const [inc, ...rest] = p.routes.incidents;
+        p.routes.incidents = [{...inc, resource_version: inc.resource_version + 1, approval_epoch: 3}, ...rest];
+        await p.poll();
+      }
+      assert.deepEqual(p.sent.map(s => s.body.park_epoch), [2, 3], at);
+      await p.press("Tab");
+      const focus = p.focus;
+      finish[order[0]](409);
+      await settle(); await settle();
+      assert.match(p.$("dImpactNotice").textContent, new RegExp(`^${order[0]} not recorded`), at);
+      assert.equal(p.$("dImpactNotice").style.display, "block", at);
+      if (focus.isConnected) p.at(focus, at);
+      finish[order[1]](409);
+      await settle(); await settle();
+      assert.match(p.$("dImpactNotice").textContent, /^reject not recorded/, at);
+      assert.equal(told(p, "dActions"), refused("reject"), at);
+      assert.equal(toldLate(p, "dActions"), "Earlier press: " + refused("approve"), at);
+    }
   },
   // An Approve that waits for its preview can be overtaken by a Reject. That
   // one is no earlier decision, and its result leaves the line of the Approve.
@@ -1550,6 +1603,48 @@ const cases = {
     assert.equal(told(p, "view"), "");
     assert.equal(told(p, "dActions"), "reject recorded for inc-2");
   },
+  // Two requests of one incident, the second answered behind a drawer: the
+  // view does not go on showing the first as the newest.
+  async "a later result in another view"(html) {
+    const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404});
+    const finish = [];
+    for (const round of [2, 3]) {
+      if (round === 3) {
+        p.routes.incidents = [{...waiting("inc-1"), approval_epoch: 3, resource_version: 9}, waiting("inc-2")];
+        await p.poll();
+      }
+      p.routes["incidents/inc-1/reject"] = new Promise(resolve => { finish.push(resolve); });
+      await p.click(rowButton(p, "inc-1", "reject"));
+    }
+    assert.equal(p.sent.length, 2);
+    p.context.location.hash = "#/overview";
+    await settle(); await settle();
+    finish[0](503);
+    await settle(); await settle();
+    assert.equal(told(p, "view"), unconfirmed("reject", "inc-1", "HTTP 503"));
+    p.context.openDrawer("inc-2");
+    await settle(); await settle();
+    finish[1]({});
+    await settle(); await settle();
+    for (const box of ["view", "incRows"]) {
+      assert.equal(told(p, box), "reject recorded for inc-1", box);
+      assert.equal(toldLate(p, box), "Earlier press: " + unconfirmed("reject", "inc-1", "HTTP 503"), box);
+    }
+  },
+  // An older answer goes below the newest result, which stays as it was
+  // scrolled.
+  async "an older answer does not scroll the results"(html) {
+    const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404});
+    let finish;
+    p.routes["incidents/inc-1/reject"] = new Promise(resolve => { finish = resolve; });
+    for (const id of ["inc-1", "inc-2"]) await p.click(rowButton(p, id, "reject"));
+    assert.equal(told(p, "incRows"), "reject recorded for inc-2");
+    p.$("incDecisionResult").scrollTop = 40;
+    finish({});
+    await settle(); await settle();
+    assert.equal(toldLate(p, "incRows"), "Earlier press: reject recorded for inc-1");
+    assert.equal(p.$("incDecisionResult").scrollTop, 40);
+  },
   // Results that do not fit their box can be reached with the Tab key, and
   // only those. A new result is shown from its start.
   async "long results can be scrolled"(html) {
@@ -1585,6 +1680,22 @@ const cases = {
       fits(false);
       p.resize();
       assert.equal(reached(), "0", box);
+      // A drawer that opens or turns has other results.
+      if (box === "d") for (const id of ["inc-2", "inc-1"]) {
+        fits(id === "inc-2");
+        p.context.openDrawer(id);
+        assert.equal(reached(), id === "inc-2" ? null : "0", id);
+      }
+      // The list got its result out of sight, where nothing has a height.
+      if (view) {
+        const list = p.$("incDecisionResult"), seen = () => p.$("view-incidents").style.display !== "none";
+        for (const [name, height] of [["clientHeight", 200], ["scrollHeight", 300]])
+          Object.defineProperty(list, name, {configurable: true, get: () => seen() ? height : 0});
+        assert(!seen() && list.getAttribute("tabindex") === null);
+        p.context.location.hash = "#/incidents";
+        await settle(); await settle();
+        assert(seen() && list.getAttribute("tabindex") === "0", "the results of the list are not reached");
+      }
     }
   },
   // A second press on the focused button leaves the focus where it was, also
