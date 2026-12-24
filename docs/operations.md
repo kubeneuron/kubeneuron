@@ -1895,8 +1895,10 @@ advisory notice together with its incident. A pass in which one of these reads f
 wait has no time limit. While it lasts, the controller logs once an hour the
 warning `store retention waits and deletes nothing: since it started leading,
 the controller could not yet read every node hold, checkpoint request and
-checkpoint notice with its incident`. Two periods in the KubeNeuron resource set what it
-keeps:
+checkpoint notice with its incident`. The line carries the attribute `cause`.
+It names what the last pass that ended had not read or not yet loaded, with the
+first reason for each, or says that no pass has ended yet. Two periods in the
+KubeNeuron resource set what it keeps:
 
 ```yaml
 spec:
