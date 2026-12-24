@@ -53,7 +53,7 @@ func TestCurrentHoldEndsAtASupersedingRow(t *testing.T) {
 	}
 	listed := []string{
 		"wait-for-node-repair", "wait-for-repair-step", "agent-start-held", "provider-recovery-unavailable",
-		"recovery-unavailable", "escalate", "recycle-skipped", "recover-confirmed-delete",
+		"recovery-unavailable", "escalate", "quiesce-again", "recycle-skipped", "recover-confirmed-delete",
 		"recover-confirmed-replacement", "recover-restored-plan", "recover-confirmed-recycle", "recover-confirmed-replace",
 	}
 	if got := HoldSupersedingActions(); !slices.Equal(got, slices.Sorted(slices.Values(listed))) {

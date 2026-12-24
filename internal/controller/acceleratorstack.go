@@ -180,8 +180,7 @@ func (c *Controller) rewindIncidentsToQuiesce(ctx context.Context, node string) 
 		// the rewound step a fresh identity so it truly re-executes, while a
 		// genuine same-attempt retry after failover (StepIndex still at or before
 		// the quiesce step, handled elsewhere) keeps its ID and still dedupes.
-		inc.Attempt++
-		if err := c.store.UpdateIncident(ctx, inc); err != nil {
+		if err := c.beginAttempt(ctx, inc, quiesceAgainAction, quiesceAgainResult, nil, false); err != nil {
 			c.log.Warn("rewinding incident failed", "incident", inc.ID, "err", err)
 			complete = false
 		}

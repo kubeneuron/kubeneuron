@@ -2318,7 +2318,7 @@ function decidedRound(d){
    that say the incident now waits for something other than a hold, or has
    moved to another step: types.HoldSupersedingActions, kept in step by a
    test. */
-const HOLD_SUPERSEDING_ACTIONS = new Set(["agent-start-held", "escalate", "provider-recovery-unavailable",
+const HOLD_SUPERSEDING_ACTIONS = new Set(["agent-start-held", "escalate", "provider-recovery-unavailable", "quiesce-again",
   "recover-confirmed-delete", "recover-confirmed-recycle", "recover-confirmed-replace", "recover-confirmed-replacement",
   "recover-restored-plan", "recovery-unavailable", "recycle-skipped", "wait-for-node-repair", "wait-for-repair-step"]);
 /* currentHold is the hold recorded for the step the incident waits at: in

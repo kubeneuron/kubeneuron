@@ -1507,19 +1507,56 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 	previous := inc.Playbook
 	inc.Playbook = next.Name
 	inc.StepIndex = 0
-	inc.Attempt++
 	nctx, notice := withNotice(ctx, inc, types.StateEvaluating, notify.NotifyEvent{
 		Kind: notify.EventActionTaken, Incident: inc,
 		Message: fmt.Sprintf("escalated to playbook %s: %s", next.Name, reason.withDetails(inc.ID)),
 	})
-	if err := c.transitionWithRepairStep(nctx, inc, types.StateEvaluating, "system", "escalate",
-		fmt.Sprintf("%s; escalating %s -> %s (attempt %d)", reason.said, previous, next.Name, inc.Attempt), withDetail(nil, reason.auditDetail), "", completed); err != nil {
+	if err := c.beginAttempt(nctx, inc, escalateAction, fmt.Sprintf("%s; escalating %s -> %s", reason.said, previous, next.Name),
+		withDetail(nil, reason.auditDetail), completed); err != nil {
 		return err
 	}
 	// Counted once written: a refused write, as when the incident changed
 	// after this pass read it, escalated nothing.
 	metrics.EscalationsTotal.Inc()
 	return c.sendNotice(ctx, notice)
+}
+
+// escalateAction and quiesceAgainAction are the actions of the rows that begin
+// an attempt: the next playbook of the ladder, and the return to the quiesce
+// step.
+const (
+	escalateAction     = "escalate"
+	quiesceAgainAction = "quiesce-again"
+	quiesceAgainResult = "The node carries KubeNeuron's mark that it switched the accelerator stack off, and KubeNeuron holds no current record of the repair that did it; this incident goes back to its quiesce step so that KubeNeuron can restore the stack"
+)
+
+// beginAttempt raises the attempt number of inc and stores inc and the row that
+// begins the attempt in one transaction. Nothing else raises that number, so
+// the trail has a row between the steps of two attempts, and firstStepStart
+// stops there. An escalation goes to EVALUATING; a return to the quiesce step
+// keeps the state.
+func (c *Controller) beginAttempt(ctx context.Context, inc *types.Incident, action, result string, params map[string]string, completed bool) error {
+	inc.Attempt++
+	result = fmt.Sprintf("%s (attempt %d)", result, inc.Attempt)
+	if action == escalateAction {
+		return c.transitionWithRepairStep(ctx, inc, types.StateEvaluating, "system", action, result, params, "", completed)
+	}
+	return c.store.WithTx(ctx, func(tx store.Tx) error {
+		if err := tx.UpdateIncident(ctx, inc); err != nil {
+			return err
+		}
+		return tx.AppendAudit(ctx, &types.AuditEntry{
+			IncidentID: inc.ID, Time: inc.StateChangedAt, FromState: inc.State, ToState: inc.State,
+			Actor: "system", Action: action, Params: params, Result: result, DryRun: inc.DryRun,
+		})
+	})
+}
+
+// beginsAttempt reports whether e is a row of beginAttempt. A step may have the
+// name quiesce-again, so the text of that row counts too.
+func beginsAttempt(e *types.AuditEntry) bool {
+	return e.Action == escalateAction && e.ToState == types.StateEvaluating ||
+		e.Action == quiesceAgainAction && strings.HasPrefix(e.Result, quiesceAgainResult)
 }
 
 // ladderEnd is h, the handover where the ladder ends, unless the cloud

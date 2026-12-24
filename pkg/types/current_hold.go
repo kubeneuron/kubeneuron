@@ -42,6 +42,7 @@ var holdSupersedingActions = map[string]bool{
 	"recovery-unavailable":          true,
 	// It moved to another step or rung.
 	"escalate":                      true,
+	"quiesce-again":                 true,
 	"recycle-skipped":               true,
 	"recover-confirmed-delete":      true,
 	"recover-confirmed-replacement": true,

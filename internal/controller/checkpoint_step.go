@@ -194,8 +194,8 @@ func fullCheckpointGrant(policy checkpoint.Policy, candidates []platform.Workloa
 // firstStepStart returns the time of the first start of the step attempt id in
 // trail, and the zero time when the trail names none. A step that a release up
 // to v1.0.0-rc.2 started and this release runs again began with that release's
-// row, which namesAttempt does not recognize. An escalation in between means
-// that the row is of an earlier attempt.
+// row, which namesAttempt does not recognize. A row in between that begins an
+// attempt means that the row is of an earlier attempt.
 func firstStepStart(trail []*types.AuditEntry, id string) time.Time {
 	first := -1
 	for i, e := range trail {
@@ -218,7 +218,7 @@ func firstStepStart(trail []*types.AuditEntry, id string) time.Time {
 				return trail[first].Time
 			}
 			first = i
-		case e.Action == "escalate" && e.ToState == types.StateEvaluating:
+		case beginsAttempt(e):
 			return trail[first].Time
 		}
 	}

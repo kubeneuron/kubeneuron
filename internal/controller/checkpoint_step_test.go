@@ -298,6 +298,10 @@ func TestFirstStepStart(t *testing.T) {
 	escalated := func(after time.Duration) *types.AuditEntry {
 		return moved(base, after, types.StateEvaluating, types.StateEvaluating, "escalate", "escalating a -> b (attempt 1)", "")
 	}
+	returned := func(after time.Duration) *types.AuditEntry {
+		return moved(base, after, types.StateEvaluating, types.StateEvaluating, quiesceAgainAction, quiesceAgainResult+" (attempt 1)", "")
+	}
+	named := moved(base, 0, types.StateExecuting, types.StateExecuting, quiesceAgainAction, auditStepOutcomeResult("platform.evict_gpu_workload", false, true), "")
 	restart := func(after time.Duration) *types.AuditEntry { return exit(after, stepRecoverAction, "restarted") }
 	other := started(base, 0, "")
 	other.Action = "drain"
@@ -327,9 +331,12 @@ func TestFirstStepStart(t *testing.T) {
 		{"another action before the restart", []*types.AuditEntry{otherResult, restart(2), started(base, 3, "act-2")}, 3},
 		{"another attempt before the restart", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), escalated(3), started(base, 4, "act-2")}, 4},
 		{"another attempt of an earlier release before the restart", []*types.AuditEntry{started(base, 1, ""), restart(2), escalated(3), started(base, 4, "act-2")}, 4},
-		// The controller writes the escalation with the new attempt. Without
-		// it, the wait counts from the earlier start and gets no new window.
-		{"another attempt, and no escalation is recorded", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), started(base, 3, "act-2")}, 1},
+		{"another attempt after a return to the quiesce step", []*types.AuditEntry{started(base, 1, ""), restart(2), returned(3), started(base, 4, "act-2")}, 4},
+		{"a step named as that return", []*types.AuditEntry{started(base, 1, ""), named, restart(2), started(base, 3, "act-2")}, 1},
+		// The controller writes a row with each new attempt. Releases up to
+		// v1.0.0-rc.2 wrote none for the return to the quiesce step. Without
+		// a row, the wait counts from the earlier start and gets no new window.
+		{"another attempt, and no row begins it", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), started(base, 3, "act-2")}, 1},
 		{"another attempt after a return to an earlier step", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), other, started(base, 4, "act-2")}, 4},
 		{"an earlier release started it with an action_id of the playbook", []*types.AuditEntry{started(base, 1, "order-17"), restart(2), started(base, 3, "act-2")}, 1},
 		{"an earlier release started it so twice", []*types.AuditEntry{started(base, 1, "order-17"), restart(2), started(base, 3, "order-17"), restart(4), started(base, 5, "act-2")}, 1},
@@ -387,8 +394,8 @@ func TestTheEscalationIsRecordedBeforeTheNextAttemptStarts(t *testing.T) {
 	}
 }
 
-// The return to the quiesce step makes another attempt too, and records no
-// escalation. The quiesce step runs first then, and its rows stop firstStepStart.
+// The return to the quiesce step makes another attempt too. Its row and those of
+// the quiesce step, which runs first then, stop firstStepStart.
 func TestTheReturnToTheQuiesceStepStartsAnotherStepFirst(t *testing.T) {
 	c, st := stackTestControllerWithActuator(t, &stackPlatform{quiescedNodes: []string{"node-a"}}, &hostActuator{output: "restored"})
 	book := &playbook.Playbook{Name: "reset", Target: "gpu", Steps: []playbook.Step{
