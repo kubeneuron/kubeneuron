@@ -73,6 +73,7 @@ version) ;;
 	fi
 	jq -e '.spec.nodeName == "node-a"' >/dev/null
 	if [[ $test_case == create-error ]]; then echo private-write-error >&2; exit 1; fi
+	if [[ $test_case == create-other-node ]]; then pod pod-1 node-b Pending; exit 0; fi
 	if [[ $test_case == create-two ]]; then pod pod-1 node-a Pending; fi
 	pod pod-1 node-a Pending ;;
 '-n kube-neuron get pod kubeneuron-agent-cleanup-a '*)
@@ -106,7 +107,7 @@ sleep() { echo wait >>"$run/waits"; SECONDS=$((SECONDS + 30)); }
 CLOCK
 
 export test_case run
-for test_case in root-wait controller-wait agent-wait journal nodes objects pvc-wait ok recover create-two create-error create-many no-image delete-error mount-object mount-error mount-blank mount-null mount-truncated conflict other-pod other-node; do
+for test_case in root-wait controller-wait agent-wait journal nodes objects pvc-wait ok recover create-two create-other-node create-error create-many no-image delete-error mount-object mount-error mount-blank mount-null mount-truncated conflict other-pod other-node; do
 	run=$tmp/$test_case
 	mkdir "$run"
 	status=0
@@ -141,7 +142,9 @@ for test_case in root-wait controller-wait agent-wait journal nodes objects pvc-
 	fi
 	grep -Fq 'get pods -A --field-selector spec.nodeName=node-a' "$run/calls" || fail
 	case $test_case in
-	create-error|create-two|create-many)
+	create-error|create-two|create-other-node|create-many)
+		grep -Fq ' create -f - -o json' "$run/calls" || fail
+		grep -Fq 'Emptied /var/lib/kube-neuron on 0 nodes.' "$run/out" || fail
 		if [[ $test_case == create-many ]]; then
 			[[ $(sort "$run/attempts") == $'node-a\nnode-b' ]] || fail
 			grep -Fq 'was not confirmed on: node-a, node-b' "$run/out" || fail

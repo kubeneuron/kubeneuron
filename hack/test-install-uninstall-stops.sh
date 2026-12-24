@@ -18,16 +18,25 @@ mkdir "$tmp/bin"
 
 # The cluster is described by these variables:
 #   ROOT              live | deleting | empty for an installation that is gone
+#   ROOT_AFTER_MARK   moved (another namespace) | deleting after the retention mark
 #   ROOT_STAYS        the installation is still there after its DELETE
 #   PVC               owned | foreign | deleting | empty for no state PVC
 #                     collected with the root or raced at DELETE (also METRICS)
+#                     unreadable after the root DELETE (also METRICS)
+#                     not-found-output | unversioned | other-name | other-namespace on first read
 #   AFTER_RACE        present, replaced or unreadable after NotFound, or conflict on DELETE
+#                     before-delete for a replacement already visible before the DELETE
 #   OWNERS_STAY       the operator never releases the PVC for retention
+#   PVC_AFTER_MARK    deleting when the operator releases the marked PVC
+#                     or unreadable until the retention wait expires
 #   OPERATOR_NS       the operator namespaces, separated by spaces
 #   CONTROLLER_STAYS  the controller Deployment is still there
 #   CONTROLLER_PODS   fail the Pod list before (fail) or after (fail-after-list) printing it
 #   AGENT_NODES       the nodes where the agent runs, separated by spaces
 #   OBJECTS           there is a playbook, a policy and a Secret to delete
+#                     unreadable-playbook fails the last playbook read
+#                     unreadable-secret fails the initial Secret scan
+#                     secret-final-unreadable, -uid or -version affects the second read
 #   OWN               there is a playbook and a policy without the labels of
 #                     install.sh, and one of each with the labels of another
 #                     installation; fail: their lists fail
@@ -75,9 +84,10 @@ case " $* " in
 " version ") ;;
 *" get kubeneuron kubeneuron -o json "*)
 	[[ -n $ROOT && ( ! -e $s/root-deleted || -n ${ROOT_STAYS:-} ) ]] || not_found kubeneurons.kubeneuron.io kubeneuron
+	if [[ -e $s/annotated ]]; then ROOT=${ROOT_AFTER_MARK:-$ROOT}; fi
 	jq -n --arg root "$ROOT" '{metadata:({name:"kubeneuron",uid:"uid-1",resourceVersion:"1"}
 		+ (if $root == "deleting" then {deletionTimestamp:"2026-01-01T00:00:00Z"} else {} end)),
-		spec:{namespace:"kube-neuron",agent:{image:"example/agent:test"}}}' ;;
+		spec:{namespace:(if $root == "moved" then "other" else "kube-neuron" end),agent:{image:"example/agent:test"}}}' ;;
 *" get kubeneuron -"*|*" get kubeneurons -o json "*)
 	joined=""
 	if [[ $2 == kubeneurons ]]; then
@@ -104,13 +114,16 @@ case " $* " in
 	jq -n --arg ns "${OPERATOR_NS-kube-neuron}" '{items:[$ns | splits(" ") | select(length > 0) |
 		{metadata:{name:"kubeneuron-operator",namespace:.,uid:("op-" + .),resourceVersion:"1"}}]}' ;;
 *" pvc kubeneuron-metrics-store -o json "*)
+	if [[ ${METRICS:-} == unreadable && -e $s/root-deleted ]]; then exit 1; fi
 	if [[ ${METRICS:-} == collected && -e $s/root-deleted ]]; then not_found persistentvolumeclaims kubeneuron-metrics-store; fi
 	[[ -n ${METRICS:-} && ! -e $s/metrics-deleted ]] || not_found persistentvolumeclaims kubeneuron-metrics-store
 	echo '{"metadata":{"name":"kubeneuron-metrics-store","namespace":"kube-neuron","uid":"uid-m","resourceVersion":"1","labels":{"app.kubernetes.io/instance":"kubeneuron","app.kubernetes.io/component":"metrics-store","app.kubernetes.io/managed-by":"kubeneuron-operator"}}}' ;;
 *" pvc kubeneuron-controller-state -o json "*)
+	if [[ $PVC == unreadable && -e $s/root-deleted ]]; then exit 1; fi
 	if [[ $PVC == collected && -e $s/root-deleted ]]; then not_found persistentvolumeclaims kubeneuron-controller-state; fi
 	[[ -n $PVC && ! -e $s/pvc-deleted ]] || not_found persistentvolumeclaims kubeneuron-controller-state
 	uid=uid-pvc
+	if [[ $PVC == raced && ${AFTER_RACE:-} == before-delete && -e $s/root-deleted ]]; then uid=replacement; fi
 	if [[ -e $s/pvc-raced ]]; then
 		case ${AFTER_RACE:-} in
 		unreadable) exit 1 ;;
@@ -126,11 +139,23 @@ case " $* " in
 		retained=kubeneuron
 		[[ -n ${OWNERS_STAY:-} ]] || owner=""
 	fi
+	if [[ -e $s/annotated ]]; then
+		PVC=${PVC_AFTER_MARK:-$PVC}
+		if [[ $PVC == unreadable ]]; then
+			echo read >>"$s/marked-reads"
+			exit 1
+		fi
+	fi
 	jq -n --arg uid "$uid" --arg pvc "$PVC" --arg owner "$owner" --arg retained "$retained" '
 		{metadata:({name:"kubeneuron-controller-state",namespace:"kube-neuron",uid:$uid,resourceVersion:"1"}
 		+ (if $pvc | endswith("deleting") then {deletionTimestamp:"2026-01-01T00:00:00Z"} else {} end)
 		+ (if $owner == "" then {} else {ownerReferences:[{uid:$owner}]} end)
-		+ (if $retained == "" then {} else {annotations:{"kubeneuron.io/retain-state-for":$retained,"kubeneuron.io/retain-state-uid":"uid-1"}} end))}' ;;
+		+ (if $retained == "" then {} else {annotations:{"kubeneuron.io/retain-state-for":$retained,"kubeneuron.io/retain-state-uid":"uid-1"}} end))}
+		| if $pvc == "unversioned" then del(.metadata.resourceVersion)
+		  elif $pvc == "other-name" then .metadata.name = "other"
+		  elif $pvc == "other-namespace" then .metadata.namespace = "other"
+		  else . end'
+	if [[ $PVC == not-found-output ]]; then not_found persistentvolumeclaims kubeneuron-controller-state; fi ;;
 *" annotate pvc "*) echo "annotate pvc" >>"$s/mutations"; touch "$s/annotated" ;;
 *" get daemonsets -l "*) echo '{"items":[{"metadata":{"name":"kubeneuron-agent","namespace":"kube-neuron","uid":"agent-ds","resourceVersion":"1","ownerReferences":[{"controller":true,"uid":"uid-1"}]}}]}' ;;
 *" get pods -l "*"component in "*" -o json "*)
@@ -219,6 +244,7 @@ case " $* " in
 		esac
 	else
 		[[ -n ${OBJECTS:-} && $3 == "$name" ]] || unexpected "$@"
+		[[ $OBJECTS != unreadable-playbook || $2 != gpuplaybooks ]] || exit 1
 	fi
 	jq -n --arg name "$name" --arg uid "$uid" --arg inst "$installation" --arg mode "$3" '
 		{metadata:{name:$name,uid:$uid,resourceVersion:"1",
@@ -226,8 +252,19 @@ case " $* " in
 		spec:{kubeNeuronRef:"kubeneuron"}} | if $mode == "-l" then {items:[.]} else . end' ;;
 *" -n kube-neuron get secret "*" -o json "*)
 	[[ $# == 7 ]] || unexpected "$@"
+	[[ ${OBJECTS:-} != unreadable-secret || $5 != kubeneuron-webhook-token ]] || exit 1
 	[[ -n ${OBJECTS:-} && $5 == kubeneuron-operator-api-token ]] || not_found secrets "$5"
-	echo '{"metadata":{"name":"kubeneuron-operator-api-token","namespace":"kube-neuron","uid":"uid-s","resourceVersion":"1","labels":{"kubeneuron.io/installed-by":"install-sh","kubeneuron.io/installation":"kubeneuron"}}}' ;;
+	uid=uid-s
+	rv=1
+	if [[ -e $s/token-read ]]; then
+		case $OBJECTS in
+		secret-final-unreadable) exit 1 ;;
+		secret-final-uid) uid=uid-new ;;
+		secret-final-version) rv=2 ;;
+		esac
+	fi
+	: >"$s/token-read"
+	printf '{"metadata":{"name":"kubeneuron-operator-api-token","namespace":"kube-neuron","uid":"%s","resourceVersion":"%s","labels":{"kubeneuron.io/installed-by":"install-sh","kubeneuron.io/installation":"kubeneuron"}}}\n' "$uid" "$rv" ;;
 *" get nodes -l kubeneuron.io/journal-dir -o json "*)
 	[[ -n ${JOURNAL:-} ]] || { echo '{"items":[]}'; exit 0; }
 	[[ $JOURNAL != list ]] || touch "$s/joined"
@@ -344,7 +381,7 @@ expect_stop() {
 expect_mutations() {
 	local name=$1
 	shift
-	diff -u <(printf '%s\n' "$@" | sed '/^$/d') "$tmp/$name/mutations" >&2 || fail "$name: unexpected writes"
+	printf '%s\n' "$@" | sed '/^$/d' | diff -u - "$tmp/$name/mutations" >&2 || fail "$name: unexpected writes"
 }
 
 root_deleting="installation kubeneuron is already being deleted, so this run changed nothing and cannot make sure its data is kept. To see its finalizers: kubectl get kubeneuron kubeneuron -o jsonpath='{.metadata.finalizers}'. Run the uninstall again once it is gone."
@@ -432,6 +469,15 @@ ROOT=deleting PVC=owned run root-deleting-data --delete-data --yes
 expect_stop root-deleting-data "$root_deleting_data"
 expect_mutations root-deleting-data
 
+# A matching NotFound with output, a missing version or a different object
+# cannot establish the identity or absence of the state claim.
+for reply in not-found-output unversioned other-name other-namespace; do
+	scenario=pvc-$reply
+	ROOT=live PVC=$reply run "$scenario" --delete-data --yes --skip-open-incident-check
+	expect_stop "$scenario" "Uninstall stopped: could not read pvc/kube-neuron/kubeneuron-controller-state. This run changed nothing. Check that kubectl can read it, then run the same uninstall again."
+	expect_mutations "$scenario"
+done
+
 # A state PVC already being deleted stops every run that keeps data while it
 # is there, whether the installation still exists or not; once it is gone, a
 # run goes on.
@@ -470,19 +516,37 @@ for claim in '' collected raced; do
 	fi
 	if [[ $claim == raced && ! -e $STATE/pvc-raced ]]; then fail "missing raced delete"; fi
 done
-# A Conflict or a new UID after NotFound means the replacement was kept.
+# A failed read just before a claim's DELETE does not show that it is gone.
+for claim in kubeneuron-controller-state kubeneuron-metrics-store; do
+	scenario=unreadable-$claim
+	if [[ $claim == kubeneuron-controller-state ]]; then
+		ROOT=live PVC=unreadable METRICS='' run "$scenario" --delete-data --yes --skip-open-incident-check
+	else
+		ROOT=live PVC='' METRICS=unreadable run "$scenario" --delete-data --yes --skip-open-incident-check
+	fi
+	expect_mutations "$scenario" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
+	if grep -Fq -e "PVC kube-neuron/$claim is gone" -e 'deleted SQLite PVC' -e 'deleted metrics store PVC' "$tmp/$scenario.out"; then
+		fail "$scenario: reported a deletion or absence"
+	fi
+	expect_stop "$scenario" "Uninstall stopped: could not read pvc/kube-neuron/$claim. This run does not undo the steps it had already done, and it did not run this step or the steps after it. Check that kubectl can read it. Once the installation and any PVC that is being deleted are gone, run the same uninstall again."
+done
+# A changed UID before DELETE or after NotFound, or a Conflict, keeps the PVC.
 # Do not report a deletion if the confirming GET fails or contradicts NotFound.
-for after in present replaced conflict unreadable; do
+for after in before-delete present replaced conflict unreadable; do
 	scenario=pvc-raced-$after
 	ROOT=live PVC=raced AFTER_RACE=$after run "$scenario" --delete-data --yes --skip-open-incident-check
 	expect_mutations "$scenario" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
-	[[ -e $STATE/pvc-raced ]] || fail "$scenario: missing raced delete"
+	if [[ $after == before-delete ]]; then
+		[[ ! -e $STATE/pvc-raced ]] || fail "$scenario: attempted to delete the replacement"
+	else
+		[[ -e $STATE/pvc-raced ]] || fail "$scenario: missing raced delete"
+	fi
 	if grep -Fq 'deleted SQLite PVC' "$tmp/$scenario.out"; then fail "$scenario: reported a deletion"; fi
 	if grep -Fq 'SQLite PVC kube-neuron/kubeneuron-controller-state is gone' "$tmp/$scenario.out"; then fail "$scenario: false absence"; fi
 	case $after in
 	present)
 		expect_stop "$scenario" "Uninstall stopped: could not confirm that PVC kube-neuron/kubeneuron-controller-state is gone: kubectl's answer to the delete had a NotFound error, but a read after it still shows this PVC. This run does not undo the steps it had already done, and it did not run the steps after this one. Check with: kubectl -n kube-neuron get pvc kubeneuron-controller-state. If the PVC is being deleted, wait until it is gone. Otherwise check its owners and the Pods that use it before you run the same uninstall again." ;;
-	replaced | conflict)
+	before-delete | replaced | conflict)
 		[[ $status == 0 ]] || fail "$scenario: exit status $status, want 0"
 		grep -Fq 'kept pvc/kubeneuron-controller-state: changed since it was read' "$tmp/$scenario.out" ||
 			fail "$scenario: did not report the replacement"
@@ -593,6 +657,59 @@ expect_mutations not-released "annotate pvc"
 ROOT=live PVC=owned OWNERS_STAY=1 OPERATOR_NS='kube-neuron ops' run not-released-two --skip-open-incident-check
 expect_stop not-released-two "$(not_released 'kube-neuron, ops')"
 expect_mutations not-released-two "annotate pvc"
+
+# Losing read access after the mark does not prove that the operator
+# failed to release the claim. The wait must retry and report the read.
+ROOT=live PVC=owned PVC_AFTER_MARK=unreadable run release-unreadable --skip-open-incident-check
+expect_stop release-unreadable "Uninstall stopped: could not read pvc/kube-neuron/kubeneuron-controller-state. This run does not undo the steps it had already done, and it did not run this step or the steps after it. Check that kubectl can read it, then run the same uninstall again."
+expect_mutations release-unreadable "annotate pvc"
+[[ $(wc -l <"$STATE/marked-reads") -gt 1 ]] || fail "release-unreadable: did not retry the marked claim"
+
+# The list succeeded but the read just before the playbook DELETE failed.
+ROOT=live PVC='' OBJECTS=unreadable-playbook run playbook-unreadable --skip-open-incident-check
+expect_stop playbook-unreadable "Uninstall stopped: could not read gpuplaybook/kubeneuron-observe. This run does not undo the steps it had already done, and it did not run this step or the steps after it. Check that kubectl can read it. Once the installation and any PVC that is being deleted are gone, run the same uninstall again."
+expect_mutations playbook-unreadable "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
+
+# The operator token was eligible for deletion before the webhook token
+# read failed. No Secret may be deleted on an incomplete first scan.
+before_secret=("delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
+	"delete /apis/kubeneuron.io/v1alpha1/gpuplaybooks/kubeneuron-observe"
+	"delete /apis/kubeneuron.io/v1alpha1/gpuremediationpolicies/kubeneuron-xid")
+ROOT=live PVC='' OBJECTS=unreadable-secret run secret-scan-unreadable --skip-open-incident-check
+expect_stop secret-scan-unreadable "Uninstall stopped: could not read the Secrets of installation 'kubeneuron' in kube-neuron, so none of them was deleted. Check that your kubectl account can read Secrets in kube-neuron and run the uninstall again."
+expect_mutations secret-scan-unreadable "${before_secret[@]}"
+
+# The scan succeeded. Only the last read of the operator token fails or
+# changes one field. A changed Secret is kept before any DELETE is sent.
+for change in unreadable uid version; do
+	scenario=secret-final-$change
+	ROOT=live PVC='' OBJECTS=$scenario run "$scenario" --skip-open-incident-check
+	expect_mutations "$scenario" "${before_secret[@]}"
+	if [[ $change == unreadable ]]; then
+		expect_stop "$scenario" "Uninstall stopped: could not read secret/kube-neuron/kubeneuron-operator-api-token. This run does not undo the steps it had already done, and it did not run this step or the steps after it. Check that kubectl can read it. Once the installation and any PVC that is being deleted are gone, run the same uninstall again."
+	else
+		[[ $status == 0 ]] || fail "$scenario: exit status $status, want 0"
+		grep -Fq 'kept secret/kubeneuron-operator-api-token: changed since it was read' "$tmp/$scenario.out" ||
+			fail "$scenario: missing the line for a changed Secret"
+		grep -Fq 'An object that changed after the uninstall read it was kept. Run the uninstall again; it checks the object once more.' "$tmp/$scenario.out" ||
+			fail "$scenario: missing the summary for a changed object"
+	fi
+	if grep -Fq 'deleted secret/kubeneuron-operator-api-token' "$tmp/$scenario.out"; then fail "$scenario: reported a deletion"; fi
+done
+
+# Even with the right mark and no owner, a PVC being deleted cannot be kept.
+ROOT=live PVC=owned PVC_AFTER_MARK=deleting run release-deleting --skip-open-incident-check
+expect_stop release-deleting "$(not_released kube-neuron)"
+expect_mutations release-deleting "annotate pvc"
+
+# The installation still has its original UID, but it changed while the PVC
+# was being released. Neither the installation nor the PVC may be deleted.
+for change in moved deleting; do
+	scenario="root-$change-after-mark"
+	ROOT=live PVC=owned ROOT_AFTER_MARK=$change run "$scenario" --skip-open-incident-check
+	expect_stop "$scenario" "Installation kubeneuron changed since this uninstall read it. Nothing was deleted. Check that it is the installation you mean, then run the uninstall again."
+	expect_mutations "$scenario" "annotate pvc"
+done
 
 # A DELETE that fails for another reason than Conflict or NotFound, at each
 # place the uninstall deletes: kubectl's text, then the object.
