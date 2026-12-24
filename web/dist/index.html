@@ -1078,7 +1078,8 @@ function holdPlace(el, now){
   const top = el.getBoundingClientRect().top;
   return () => {
     const same = now(), moved = same ? same.getBoundingClientRect().top - top : 0;
-    if(moved) page.scrollTop += moved;
+    // Rounded: a browser that drops the fraction would lose some each time.
+    if(moved) page.scrollTop += Math.round(moved);
   };
 }
 // readingPlace holds the page below the results of decisions.

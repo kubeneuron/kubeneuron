@@ -1219,6 +1219,26 @@ const cases = {
       }
     }
   },
+  // Some browsers scroll by whole pixels only and drop the fraction.
+  async "corrections do not add up to a shift"(html) {
+    const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404});
+    const page = p.document.documentElement, box = p.$("incDecisionResult"), high = 48.78125;
+    let scroll = 500;
+    Object.defineProperty(page, "scrollTop", {get: () => scroll, set(to) { scroll = Math.trunc(to); }});
+    const tall = () => high * ["incNewestResult", "incEarlierResult"].filter(id => p.$(id).textContent).length;
+    p.document.placeOf = el => () => ({top: 100 - scroll + (el.contains(box) ? 0 : tall()), bottom: 0, left: 0, right: 0, height: 0});
+    const finish = {};
+    for (const id of ["inc-1", "inc-2"]) {
+      p.routes[`incidents/${id}/reject`] = new Promise(resolve => { finish[id] = resolve; });
+      await p.click(rowButton(p, id, "reject"));
+    }
+    for (const id of ["inc-2", "inc-1"]) {
+      finish[id](503);
+      await settle(); await settle();
+    }
+    assert.equal(tall(), 2 * high);
+    assert(Math.abs(scroll - 500 - tall()) < 1, `scrolled by ${scroll - 500} for ${tall()}`);
+  },
   async "a list refresh keeps the row in its place"(html) {
     // The list begins 200 down the page, a row that asks for a decision is
     // 100 high and any other 71. Scrolled by 480, row 2 is half above the
