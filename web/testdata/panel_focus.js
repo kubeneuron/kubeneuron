@@ -682,6 +682,141 @@ const cases = {
     await approve("incRows")(p);
     assert.equal(approved(p).length, 1, "the next session could not approve");
   },
+  // The result of a decision stays in a line of the list or the drawer, and
+  // moves no focus. Only a later press or the end of the session changes it.
+  async "the result of a decision stays"(html) {
+    const long = "inc-ecc-dbe-training-west-accelerated-reserved-capacity-pool-001-122abcde";
+    const marked = {"KubeNeuron-Error": "v1", "Content-Type": "text/plain"};
+    const start = async (more = {}) => {
+      const p = await panel(html, "incidents", {marked, incidents: [waiting("inc-1"), waiting("inc-2"), waiting(long)], impact: 404, ...more});
+      p.lines = () => ["incDecisionResult", "dDecisionResult"].map(id => p.$(id).textContent);
+      p.decide = (from, verb, id = "inc-1") => p.click(p.$(from).querySelectorAll("button").find(b => b.dataset.decision === verb && b.dataset.id === id));
+      p.hold = (id, verb) => { let finish; p.routes[`incidents/${id}/${verb}`] = new Promise(resolve => { finish = resolve; });
+        return async data => { finish(data); await settle(); await settle(); }; };
+      return p;
+    };
+    let p = await start();
+    for (const id of ["incDecisionResult", "dDecisionResult"]) {
+      assert.equal(p.$(id).getAttribute("role"), "status");
+      assert.equal(p.$(id).getAttribute("aria-atomic"), "true");
+    }
+    // In the list: it stays when the message goes, through a refresh, and
+    // when the last row that waits is gone.
+    await p.decide("incRows", "reject", long);
+    const recorded = "reject recorded for " + long;
+    assert.deepEqual(p.lines(), [recorded, ""]);
+    assert.equal(p.$("incDecisionResult").className, "decisionResult bad");
+    p.$("toasts").innerHTML = "";
+    p.routes.incidents = [incident("inc-3")];
+    await p.poll();
+    assert.deepEqual(p.lines(), [recorded, ""]);
+    assert(p.$("incHelp").classList.contains("hide"));
+    assert.equal(p.$("toasts").textContent, "", "the refresh told the result again");
+    // In the drawer: the same, and the result takes no focus.
+    p = await start();
+    await openByKey(p);
+    const finish = p.hold("inc-1", "approve");
+    await p.decide("dActions", "approve");
+    assert.deepEqual(p.lines(), ["", ""], "a decision on its way has no result");
+    p.$("dId").focus();
+    await finish({});
+    const unbound = "approve recorded for inc-1 without an impact digest: the controller has no impact preview for round 2";
+    assert.deepEqual(p.lines(), ["", unbound]);
+    p.at(p.$("dId"), "after the result");
+    await p.poll();
+    assert.deepEqual(p.lines(), ["", unbound]);
+    // A dropped press and a refused one say so.
+    p = await start();
+    vm.runInContext('decidedRounds.set("inc-1", 2)', p.context);
+    await p.decide("incRows", "approve");
+    assert.deepEqual(p.lines(), [notSent, ""]);
+    p.routes["incidents/inc-2/reject"] = 403;
+    await p.decide("incRows", "reject", "inc-2");
+    assert.deepEqual(p.lines(), ["refused inc-1", ""]);
+    // "Already on its way" goes with the result of the earlier decision, also
+    // when the presses were made in different places.
+    for (const [first, second] of [["incRows", "dActions"], ["dActions", "incRows"], ["incRows", "incRows"], ["dActions", "dActions"]]) {
+      for (const [answer, says] of [[{}, "reject recorded for inc-1"], [500, "refused inc-1"]]) {
+        const at = [first, second, answer].join();
+        p = await start();
+        if (first === "dActions") await openByKey(p);
+        const end = p.hold("inc-1", "reject");
+        await p.decide(first, "reject");
+        if (first !== second) { if (p.isOpen()) await p.press("Escape"); else await openByKey(p); }
+        await p.decide(second, "approve");
+        const own = second === "dActions" ? 1 : 0, other = first === "dActions" ? 1 : 0;
+        assert.deepEqual(p.lines(), [0, 1].map(i => i === own ? onItsWay : ""), at);
+        await end(answer);
+        assert.deepEqual(p.lines(), [0, 1].map(i => i === own || i === other ? says : ""), at);
+      }
+    }
+    // The result of an earlier press leaves that of a later one alone.
+    p = await start();
+    const older = p.hold("inc-1", "reject");
+    await p.decide("incRows", "reject");
+    await p.decide("incRows", "reject");
+    await p.decide("incRows", "reject", "inc-2");
+    assert.deepEqual(p.lines(), ["reject recorded for inc-2", ""]);
+    await older({});
+    assert.deepEqual(p.lines(), ["reject recorded for inc-2", ""]);
+    assert(p.$("toasts").textContent.endsWith("reject recorded for inc-1"));
+    // Nor does it replace what an earlier decision for another one says.
+    p = await start();
+    const other = p.hold("inc-1", "reject");
+    p.hold("inc-2", "reject");
+    await p.decide("incRows", "reject");
+    for (const _ of [1, 2]) await p.decide("incRows", "reject", "inc-2");
+    await other({});
+    assert.deepEqual(p.lines(), [onItsWay.replace("inc-1", "inc-2"), ""]);
+    // A request that changed, answered after the reader left the drawer.
+    p = await start();
+    await openByKey(p);
+    const late = p.hold("inc-1", "approve");
+    await p.decide("dActions", "approve");
+    await p.press("Escape");
+    p.routes.marked = {...marked, "X-Approval-Conflict": "request-changed"};
+    await late(409);
+    assert(!p.isOpen());
+    assert.deepEqual(p.lines(), ["refused inc-1", "refused inc-1"]);
+    // A press whose place left the screen is told on the screen too.
+    for (const from of ["incRows", "dActions"]) {
+      p = await start({impact: 503});
+      if (from === "dActions") await openByKey(p);
+      let answer;
+      p.routes.impact = new Promise(resolve => { answer = resolve; });
+      await p.decide(from, "approve");
+      p.routes.impact = 503;
+      if (from === "dActions") await p.press("Escape"); else await openByKey(p, "inc-2");
+      answer(404);
+      await settle(); await settle();
+      assert.deepEqual(p.lines(), [notSent, notSent], from);
+    }
+    // A preview to be read first, or a request that changed, is told by the
+    // notice in the drawer; the line does not keep the result before it.
+    for (const refuse of [false, true]) {
+      p = await start();
+      vm.runInContext('decidedRounds.set("inc-2", 2)', p.context);
+      await openByKey(p);
+      await p.press("Escape");
+      await p.decide("incRows", "approve", "inc-2");
+      assert.deepEqual(p.lines(), [notSent.replace("inc-1", "inc-2"), ""]);
+      if (refuse) { p.routes.marked = {...marked, "X-Approval-Conflict": "request-changed"}; p.routes["incidents/inc-1/approve"] = 409; }
+      else { p.routes.impact = 503; vm.runInContext('delete impactSeen["inc-1#2"]', p.context); }
+      await p.decide("incRows", "approve");
+      assert.equal(p.lines()[0], "", "refused " + refuse);
+      assert.match(p.$("dImpactNotice").textContent, refuse ? /^approve not recorded/ : /^approve not sent/);
+    }
+    // The next session starts with empty lines.
+    p = await start();
+    await openByKey(p);
+    await p.decide("dActions", "reject");
+    await p.press("Escape");
+    await p.decide("incRows", "reject", "inc-2");
+    assert.deepEqual(p.lines(), ["reject recorded for inc-2", "reject recorded for inc-1"]);
+    p.routes.incidents = 401;
+    await p.poll();
+    assert.deepEqual(p.lines(), ["", ""]);
+  },
   // Retry reads the preview again; the reader may leave the drawer meanwhile.
   async "retry from a drawer that was left"(html) {
     for (const left of [false, "Escape", "inc-2"]) {

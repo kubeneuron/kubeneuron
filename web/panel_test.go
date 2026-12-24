@@ -608,7 +608,7 @@ process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map
 // Reject do next to the buttons; the incidents table leaves it out of its rows
 // and says it once above them.
 func TestPanelApprovalHelpIsInTheDrawerAndOnceAboveTheTable(t *testing.T) {
-	const help = "Clicking records your decision immediately. Reject stops this repair; the incident then waits for the operator."
+	const help = "Approve or Reject can send your decision immediately. Check the result before trying again. Reject stops this repair; the incident then waits for the operator."
 	raw, err := os.ReadFile("dist/index.html")
 	if err != nil {
 		t.Fatal(err)
@@ -632,10 +632,10 @@ process.stdout.write(JSON.stringify({drawer: rowActions(inc, true), row: rowActi
 	if strings.Count(got["drawer"], help) != 1 || !strings.Contains(got["drawer"], ">Reject</button>") {
 		t.Errorf("drawer of an incident awaiting approval = %s", got["drawer"])
 	}
-	if strings.Contains(got["row"], "Clicking records") || !strings.Contains(got["row"], ">Approve</button>") {
+	if strings.Contains(got["row"], "can send your decision") || !strings.Contains(got["row"], ">Approve</button>") {
 		t.Errorf("table row = %s", got["row"])
 	}
-	if strings.Contains(got["executing"], "Clicking records") {
+	if strings.Contains(got["executing"], "can send your decision") {
 		t.Errorf("drawer of an executing incident = %s", got["executing"])
 	}
 }
@@ -2203,7 +2203,8 @@ func TestPanelRemembersVoteBeforeRefresh(t *testing.T) {
 		Posts, Refreshes    int
 	}
 	panelScript(t, []string{"decide", "tick", "rowActions", "rowPending", "rememberDecision", "healthCheckControl", "loadRowApprovals"}, `
-const openIncident = "fixture", drawerIncident = null, actor = () => "tester", toast = () => {};
+const openIncident = "fixture", drawerIncident = null, actor = () => "tester", toast = () => {}, showDecision = () => {};
+let decisionPresses = 0;
 const cache = {incidents:[]}, decidedRounds = new Map(), pendingRows = new Map(), decisionsOnTheWay = new Set();
 const impactSeen = {"fixture#2": {digest:"read",shown:true}};
 const actions = {querySelector:() => ({dataset:{round:"2"}})};

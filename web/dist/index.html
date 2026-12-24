@@ -210,11 +210,17 @@ tr.selected td{background:#5b8cff14}
   transition:right .25s cubic-bezier(.2,.8,.25,1),visibility 0s .25s;visibility:hidden;display:flex;flex-direction:column;
 }
 #drawer.open{right:0;visibility:visible;transition-delay:0s}
-.dhead{padding:1rem 1.2rem .8rem;border-bottom:1px solid var(--line)}
+.dhead{padding:1rem 1.2rem .8rem;border-bottom:1px solid var(--line);min-height:0;overflow-y:auto}
 .dhead .row1{display:flex;align-items:center;gap:.7rem}
 .dhead h2{font-size:.78rem;font-weight:400;color:var(--dim);word-break:break-all}
 .dbody:focus-visible{outline-offset:-2px}
-.dbody{overflow-y:auto;overflow-wrap:anywhere;padding:1rem 1.2rem 2rem;flex:1}
+.dbody{overflow-y:auto;overflow-wrap:anywhere;padding:1rem 1.2rem 2rem;flex:1;min-height:25%}
+/* The last result of a decision, in the list and in the drawer. */
+.decisionResult{flex:none;font-size:.83rem;overflow-wrap:anywhere}
+.decisionResult:not(:empty){margin:0 0 .8rem;padding:.3rem .7rem;border-left:3px solid var(--accent)}
+#dDecisionResult:not(:empty){margin:.7rem 1.2rem}
+.decisionResult.bad{border-left-color:var(--bad)}
+.decisionResult.good{border-left-color:var(--ok)}
 .dactions{display:flex;gap:.5rem;margin:.8rem 0 .2rem;flex-wrap:wrap}
 .kv{display:grid;grid-template-columns:110px minmax(0,1fr);gap:.3rem .8rem;font-size:.82rem;margin:.8rem 0}
 .kv .k{color:var(--dimmer)}
@@ -438,7 +444,8 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
       <div class="viewhead"><h1 tabindex="-1">Incidents</h1><span class="readStatus" id="incidentsStatus" role="status">Loading…</span></div>
       <div class="readWarning hide" id="incidentsWarning" role="status"></div>
       <div class="chips" id="chips"></div>
-      <p id="incHelp" class="small dim hide">Clicking records your decision immediately. Reject stops this repair; the incident then waits for the operator.</p>
+      <p id="incHelp" class="small dim hide">Approve or Reject can send your decision immediately. Check the result before trying again. Reject stops this repair; the incident then waits for the operator.</p>
+      <div id="incDecisionResult" class="decisionResult" role="status" aria-atomic="true"></div>
       <table class="card acts"><thead><tr>
         <th>Incident</th><th>State</th><th>Class</th><th>Node</th><th>Playbook</th><th>Signals</th><th class="ta-r">Actions</th>
       </tr></thead><tbody id="incRows"></tbody></table>
@@ -523,6 +530,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
     <div class="c-warn" id="dLoadError" role="status"></div>
     <div class="dactions" id="dActions"></div>
   </div>
+  <div id="dDecisionResult" class="decisionResult" role="status" aria-atomic="true"></div>
   <div class="dbody" role="region" aria-label="Incident details" tabindex="0">
     <div class="kv" id="dMeta"></div>
     <div class="mt-4 sectiontitle">Impact <span class="dimmer small">— what the pending step would touch</span></div>
@@ -981,6 +989,26 @@ function dropImpactSeen(id){
   for(const k of impactReads.keys()) if(k.startsWith(id + "#")) impactReads.delete(k);
 }
 const decisionsOnTheWay = new Set(); // incident#round of each approve or reject not answered yet
+let decisionPresses = 0; // presses of Approve and Reject, in their order
+/* showDecision says how a press ended, in a message that goes away and in the
+   line of the list or the drawer: where the button was pressed, and in the
+   open drawer or else the list. The line stays until a later press has a
+   result. waits marks the notice that an earlier decision of the round, key,
+   is on its way: the result of that one replaces it wherever it is shown. No
+   text empties the line, when a notice in the drawer tells the result. */
+function showDecision(text, cls, place, press, key, waits){
+  const pressed = place && place.id === "dActions" ? "dDecisionResult" : "incDecisionResult";
+  const onScreen = openIncident ? "dDecisionResult" : "incDecisionResult";
+  for(const id of ["incDecisionResult", "dDecisionResult"]){
+    const line = $(id), last = Number(line.dataset.press) || 0;
+    if(line.dataset.waits !== key && !((id === pressed || id === onScreen) && press > last)) continue;
+    line.textContent = text;
+    line.className = "decisionResult " + cls;
+    line.dataset.press = Math.max(press, last);
+    line.dataset.waits = waits ? key : "";
+  }
+  if(text) toast(text, cls);
+}
 /* An approve binds to the preview the human read. One that was not read yet
    (the list row) opens the drawer to show it, and one that could not be read
    is not sent. It goes out unbound only when the round has no preview, and
@@ -988,7 +1016,8 @@ const decisionsOnTheWay = new Set(); // incident#round of each approve or reject
 async function decide(id, verb, round, pressed){
   if(!(round > 0)) return;
   const turn = drawerTurn, asked = latestIncidents.get(id), key = id + "#" + round;
-  const place = pressed.closest("#incRows,#dActions");
+  const place = pressed.closest("#incRows,#dActions"), press = ++decisionPresses;
+  const result = (text, cls, waits) => showDecision(text, cls, place, press, key, waits);
   // The one check before a decision is sent. The read of the preview takes
   // time, so what held when the button was pressed is looked at again.
   // The incident still asks for this decision and the panel knows of none.
@@ -1001,12 +1030,16 @@ async function decide(id, verb, round, pressed){
     !b.disabled && b.getClientRects().length > 0);
   const unchanged = () => asks() && offered();
   unchanged.approves = verb === "approve";
-  const notSent = earlier => toast(`The panel did not send your decision for ${id}` + (earlier || decisionsOnTheWay.has(key)
-    ? ": an earlier decision for it is already on its way." : ". Review the incident again before deciding."), "bad");
+  const notSent = earlier => {
+    const waits = earlier || decisionsOnTheWay.has(key);
+    result(`The panel did not send your decision for ${id}` + (waits
+      ? ": an earlier decision for it is already on its way." : ". Review the incident again before deciding."), "bad", waits);
+  };
   // A refusal is shown in the drawer, unless the reader left it or went to
   // another incident meanwhile.
   const showRefusal = async (e, notice) => {
-    if(openIncident !== id && turn !== drawerTurn){ toast(e.message, "bad"); return; }
+    if(openIncident !== id && turn !== drawerTurn){ result(e.message, "bad"); return; }
+    result("", "");
     impactNotice = notice;
     if(openIncident === id) await renderDrawer(); else await openDrawer(id);
   };
@@ -1036,6 +1069,7 @@ async function decide(id, verb, round, pressed){
       if(!seen || !unchanged()){ notSent(); return; }
       if(seen.failed || (seen.digest && !seen.shown)){
         impactNotice = {id, verb, round, unread: seen.failed ? "failed" : "unshown"};
+        result("", "");
         if(openIncident === id) await renderDrawer(); else await openDrawer(id);
         return;
       }
@@ -1047,7 +1081,7 @@ async function decide(id, verb, round, pressed){
     try { await api(`/api/v1/incidents/${encodeURIComponent(id)}/${verb}`, "POST", body); }
     finally { decisionsOnTheWay.delete(key); }
     decided();
-    toast(unbound ? `approve recorded for ${id} without an impact digest: ${unbound}`
+    result(unbound ? `approve recorded for ${id} without an impact digest: ${unbound}`
       : `${verb} recorded for ${id}`, verb === "reject" ? "bad" : "good");
     await tick("incidents");
   } catch(e){
@@ -1061,7 +1095,7 @@ async function decide(id, verb, round, pressed){
       await showRefusal(e, {id, verb, text: e.message});
       return;
     }
-    toast(e.message, "bad");
+    result(e.message, "bad");
   }
 }
 async function refreshDecidedIncident(){
@@ -1190,7 +1224,7 @@ function rowActions(inc, help, decided){
       <button class="btn danger" data-action="decide" data-id="${esc(inc.id)}" data-decision="reject" data-round="${Number(round)||0}">Reject</button> `;
     // The drawer, where a person decides, keeps the help next to the buttons;
     // the incidents table shows it once above the rows.
-    if(help) out += `<span class="small">Clicking records your decision immediately. Reject stops this repair; the incident then waits for the operator.</span> `;
+    if(help) out += `<span class="small">Approve or Reject can send your decision immediately. Check the result before trying again. Reject stops this repair; the incident then waits for the operator.</span> `;
   }
   if(ACTIVE(inc.state))
     out += `<button class="btn" data-action="acknowledge" data-id="${esc(inc.id)}" data-version="${Number(inc.resource_version)||0}">Acknowledge</button> <button class="btn" data-action="resolve" data-id="${esc(inc.id)}" data-version="${Number(inc.resource_version)||0}">Resolve</button>`;
