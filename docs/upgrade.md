@@ -51,185 +51,6 @@ kubectl get clusterrole,clusterrolebinding,validatingwebhookconfiguration,mutati
 
 The remaining instructions apply to installations running v1.0.0-rc.1 or later.
 
-## Upgrading from v1.0.0-rc.3
-
-This section covers what changed after v1.0.0-rc.3. From v1.0.0-rc.1 or
-v1.0.0-rc.2, also read the section for your release below.
-
-Three store migrations (up to SQLite 0047 and PostgreSQL 0038): one adds an
-empty table for incident notices that wait for a channel, another adds a
-column that marks an incident whose remove-first replacement is left for an
-operator and whose record names the node pool, and the third adds a column
-on incidents for a GPU count and fills it, for the records of nodes already
-marked as gone, on the incidents on those nodes that recorded no
-accelerators, no GPU UUID and no PCI address and no node UID other than the
-record's (see [data and privacy](data-and-privacy.md#deletion-and-access)).
-No other table or column changes. The migration deletes no node record. The
-record of a node marked as gone 30 days or longer before the upgrade can be
-deleted on the first complete read of the Node objects after it, under the
-rules on that page. As after every schema migration, an earlier controller
-refuses the
-migrated store, and the rollback is the restore of the snapshot taken before
-the upgrade. Incident notices that were waiting at the rollback are lost with
-the other rows written after that snapshot. Agents of v1.0.0-rc.3 have the same
-registration protocols and register with the new controller during the rolling
-upgrade. Back up the store first, as in [Before any
-upgrade](#before-any-upgrade). Read from the code.
-
-Before you upgrade:
-
-- **A node without `nvidia-bug-report.sh` no longer stops a ladder at
-  `CollectBundle`.** The step is refused, the audit says so, and the ladder
-  goes on: `<name>-rma` opens its ticket without a bundle and `<name>-reboot`
-  asks for its reboot approval without one. This applies once the controller
-  and the node's agent both run this release. Until then the step fails and
-  the incident goes to a person as before; with a new agent the failed
-  step's detail is the refusal sentence.
-- A node pool where a remove-first cloud replacement was left for an operator
-  now holds a new remove-first replacement, before its node is cordoned, until
-  the outcome is recorded, also for records written before the upgrade that name
-  a pool; a replacement that has already cordoned or drained its node is refused
-  at its replace step. After the upgrade run `kubeneuronctl status`; for each
-  pool it lists as waiting for an operator, check the pool's size, set it back
-  if it is short, and run
-  `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you found>"`.
-- **Two more node labels keep KubeNeuron's Pods away.** The operator, the
-  controller and the managed observability Pods no longer run on nodes with
-  the label `nvidia.com/gpu=true` or `neuron.amazonaws.com/present=true`. A
-  Pod on such a node moves during the upgrade. If every node that takes these
-  Pods today has one of the two, the new Pods stay `Pending`, and the
-  controller and the metrics store are not running until a node takes them.
-  Before you upgrade such a cluster, add a node without these labels, or set
-  `spec.controller.allowGPUNodes: true` and, for the operator, install the
-  chart with `--set affinity=null` or remove the `affinity` from the install
-  manifest's Deployment. A backup CronJob that you applied from the sample is
-  your copy and does not change.
-- **Incidents that wait for approval under a hold.** An incident whose
-  approval request was rejected, or passed its deadline, while its step was
-  held stayed in `AWAITING_APPROVAL`. The new controller ends such a request
-  on its first pass, also for a rejection recorded before the upgrade: the
-  incident goes to `EXPIRED` or `NEEDS_HUMAN`, with the usual notice for that
-  state.
-- **Roles.** A Kubernetes group named `diagnostics-extended` or
-  `disruption-budget-approver` no longer holds the role. After the upgrade,
-  bind each role to the group that held it, or to the users and
-  ServiceAccounts that need it:
-
-  ```sh
-  kubectl create clusterrolebinding <binding-name> --clusterrole=kubeneuron-role-diagnostics-extended --group=<group>
-  kubectl create clusterrolebinding <binding-name> --clusterrole=kubeneuron-role-disruption-budget-approver --group=<group>
-  ```
-
-  Instead of `--group=<group>`, use `--user=<user>` or
-  `--serviceaccount=<namespace>:<name>`. Binding the group you used before
-  keeps the same people. Until a binding exists, Extended health checks and
-  autonomy approvals with a role are refused for everyone with `403`; the
-  refusal names the missing role. If you install ClusterRoles by hand, add the
-  two new ones. See
-  [Roles for Extended health checks and autonomy approvals](operations.md#roles-for-extended-health-checks-and-autonomy-approvals).
-- **Scripts that approve or reject through the API.** A decision that reaches
-  the controller just as its approval round ends is now answered 409 and is
-  not recorded; before, it was answered 204 and recorded, and no step ran
-  because of it. The answer is the one a decision on an ended round already
-  got: the header `X-Incident-Terminal-State` for a closed incident,
-  `X-Approval-Conflict: request-changed` for a new round, the incident's state
-  in the body otherwise. Treat it as not recorded and read the incident again.
-- **Reasons for a paused node and an open maintenance window.** Readiness, a
-  simulation, a repair, an autonomy plan and the decision a Passive health
-  check carries are still `Blocked` for a node that a `GPUNodeConfig` pauses.
-  For a node with an open maintenance window the same requests are still
-  `Blocked`, except that of autonomy plans only one that names no maintenance
-  window is. In both cases the reason is no longer `MaintenanceWindowClosed`.
-  A paused node now reports `NodePaused` with the next step `unpause_node`; an
-  open window reports `MaintenanceWindowOpen` with the next step
-  `wait_for_maintenance_window_to_close`. If a script or an alert matches on
-  `MaintenanceWindowClosed` or on `wait_for_maintenance_window` for these two
-  cases, add the new values. `MaintenanceWindowClosed` with
-  `wait_for_maintenance_window` stays for a request that needs a maintenance
-  window when none is open: an Extended health check, and an autonomy plan
-  that names windows of which none is active. A Quick or Extended health check
-  on a paused node keeps `HealthCheckNodePaused`; in the short time before the
-  controller has taken up a new pause it reports `NodePaused` (before:
-  `MaintenanceWindowClosed`). No decision changes: only the reason, the next
-  step and the explanation. Checked in unit tests; not run on a live cluster.
-- **Reason while a published configuration is not loaded.** A request that
-  would be `Blocked` with `MaintenanceWindowClosed` or `MaintenanceWindowOpen`
-  now reports `ConfigurationNotLoaded` with the next step
-  `check_configuration_load` while the configuration that the operator
-  published is not the one the controller has loaded. It is still `Blocked`.
-  If a script or an alert matches on `MaintenanceWindowClosed`,
-  `MaintenanceWindowOpen` or their next steps, add the new values, and have it
-  ask again after the load instead of waiting for a window. Checked in unit
-  tests; not run on a live cluster.
-- **Reasons of a health check for a node that has sent no accelerator
-  report.** Before, a Quick or Extended health check for such a node, while
-  its agent reported, was `Unknown` with `EvidenceStale` and the next step
-  `refresh_evidence` where no other reason came first. Now it reports one
-  of these:
-  - `NotApplicable` with `NoAccelerators` and no next step, where the agent
-    registered no GPUs and the Kubernetes Node shows no accelerator, also
-    where the agent no longer reports (before, in that case: `Unknown` with
-    `NoHealthyAgent` and `refresh_evidence`);
-  - `Unknown` with `EvidenceStale` and the next step `check_agent_gpu_access`,
-    where the Node shows NVIDIA GPUs and the agent registered none;
-  - `ObservedOnly` with `ProfileMismatch` and `review_runtime_profile`, where
-    the agent registered GPUs and no `AcceleratorRuntimeProfile` selects the
-    node, or more than one does;
-  - `Blocked` with `RuntimeNotReady` and `allow_node_level_actions`, where the
-    agent reports, a profile selects the node and node-level actions are not
-    allowed; where no GPUs are detected on that node, the first case applies.
-
-  In the other cases the reason and the next step stay, and a node whose agent
-  last refused to start is not changed. If a script or an alert matches on
-  `EvidenceStale`, `NoHealthyAgent` or `refresh_evidence` for a health check,
-  add these values. A script that asked again after `refresh_evidence` should
-  not ask again for `NoAccelerators`: there is nothing to check on that node.
-  The health check still ends `blocked` and nothing is queued. While
-  automation is paused or the installation is in DryRun, a Quick or Extended
-  health check reports `HealthCheckPaused` or `HealthCheckDryRun` instead, and
-  none of these reasons shows. Checked in unit tests; not run on a live
-  cluster.
-- **Scripts that match the `403` body.** When a Kubernetes token lacks the
-  right on the KubeNeuron object that a request needs, the `403` body is no
-  longer `operator authentication failed`: it now names the missing right,
-  `get` for a read and `update` for a change. Do not match on the body. Match
-  on the status `403` and the header `KubeNeuron-Refusal: object-right`; a
-  request refused for missing roles carries `KubeNeuron-Refusal: roles`. A
-  controller of an earlier version sets no such header. The `403` for the
-  backup download and for an incident's details carries no such header, and
-  its body is unchanged. The `401` body is unchanged. Checked in unit tests;
-  not run on a live cluster.
-- On AKS, let open replacements finish before you upgrade. A replacement
-  that an earlier release started has no saved list that pairs each
-  machine of the pool with its Azure resource ID, and the new controller
-  checks the pool against that list before each write: such a
-  replacement can need an operator after
-  the upgrade. A restore of a backup taken before the
-  upgrade can bring such a record back. Read from the code; no upgrade
-  with an open replacement was run.
-- **An External store with a Managed collector.** `ObservabilityStoreReady`
-  is no longer `True` with reason `External`: it now says whether the store
-  accepts what the collector sends, see
-  [Whether an External store accepts the metrics](observability.md#whether-an-external-store-accepts-the-metrics).
-  After the upgrade, and after a later change of the KubeNeuron's spec that
-  replaces the collector's Pod, it is `Unknown` until the operator has reads
-  to compare. A script that waits for `True` must allow for `Unknown`, and
-  one that matches the reason `External` finds it no longer. The upgrade
-  changes the collector's configuration and replaces its Pod once; the
-  collector then serves its delivery counters on port 8888 of its Pod. Its
-  NetworkPolicy admits only the operator there; where the cluster's network
-  plugin does not enforce NetworkPolicy, any Pod that can reach the
-  collector's Pod can read them. If a policy of your own limits what the
-  operator's Pod may connect to, allow port 8888 of the collector's Pods, or
-  the condition stays `Unknown`. If you set
-  `--otel-collector-image` on the operator, see
-  [Metrics path](install.md#metrics-path-specobservability) for what the
-  image must report. A script that matches the line `✓ KubeNeuron is Ready.`
-  of install.sh does not find it while the condition is `False`. Read from
-  the code, with no policy of that kind tried; an upgrade from v1.0.0-rc.2 with an External store was not run,
-  and the collector's memory and CPU use with the new setting were not
-  measured.
-
 ## Upgrading from v1.0.0-rc.2
 
 The operator and the managed observability Pods no longer run on GPU nodes,
@@ -451,6 +272,10 @@ privacy](data-and-privacy.md#deletion-and-access)); it rewrites only those
 rows. No migration deletes a row. Each migration is committed by itself, and a
 controller that starts after an interrupted upgrade continues with the
 migrations that are still missing.
+The
+record of a node marked as gone 30 days or longer before the upgrade can be
+deleted on the first complete read of the Node objects after it, under the
+rules on that page.
 The controller builds the indexes before it starts serving, so the first start after
 the upgrade takes longer on a large store. Until the build finishes the
 controller Pod is not Ready: the controller Service has no endpoint and
@@ -970,6 +795,157 @@ Before you upgrade:
   is replaced by
   `clearing the records of a degraded taint removed by hand failed, will retry`.
   If you alert on these lines, alert on a single line and on the new text.
+- **A node without `nvidia-bug-report.sh` no longer stops a ladder at
+  `CollectBundle`.** The step is refused, the audit says so, and the ladder
+  goes on: `<name>-rma` opens its ticket without a bundle and `<name>-reboot`
+  asks for its reboot approval without one. This applies once the controller
+  and the node's agent both run this release. Until then the step fails and
+  the incident goes to a person as before; with a new agent the failed
+  step's detail is the refusal sentence.
+- A node pool where a remove-first cloud replacement was left for an operator
+  now holds a new remove-first replacement, before its node is cordoned, until
+  the outcome is recorded, also for records written before the upgrade that name
+  a pool; a replacement that has already cordoned or drained its node is refused
+  at its replace step. After the upgrade run `kubeneuronctl status`; for each
+  pool it lists as waiting for an operator, check the pool's size, set it back
+  if it is short, and run
+  `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you found>"`.
+- **Two more node labels keep KubeNeuron's Pods away.** The operator, the
+  controller and the managed observability Pods no longer run on nodes with
+  the label `nvidia.com/gpu=true` or `neuron.amazonaws.com/present=true`. A
+  Pod on such a node moves during the upgrade. If every node that takes these
+  Pods today has one of the two, the new Pods stay `Pending`, and the
+  controller and the metrics store are not running until a node takes them.
+  Before you upgrade such a cluster, add a node without these labels, or set
+  `spec.controller.allowGPUNodes: true` and, for the operator, install the
+  chart with `--set affinity=null` or remove the `affinity` from the install
+  manifest's Deployment. A backup CronJob that you applied from the sample is
+  your copy and does not change.
+- **Incidents that wait for approval under a hold.** An incident whose
+  approval request was rejected, or passed its deadline, while its step was
+  held stayed in `AWAITING_APPROVAL`. The new controller ends such a request
+  on its first pass, also for a rejection recorded before the upgrade: the
+  incident goes to `EXPIRED` or `NEEDS_HUMAN`, with the usual notice for that
+  state.
+- **Roles.** A Kubernetes group named `diagnostics-extended` or
+  `disruption-budget-approver` no longer holds the role. After the upgrade,
+  bind each role to the group that held it, or to the users and
+  ServiceAccounts that need it:
+
+  ```sh
+  kubectl create clusterrolebinding <binding-name> --clusterrole=kubeneuron-role-diagnostics-extended --group=<group>
+  kubectl create clusterrolebinding <binding-name> --clusterrole=kubeneuron-role-disruption-budget-approver --group=<group>
+  ```
+
+  Instead of `--group=<group>`, use `--user=<user>` or
+  `--serviceaccount=<namespace>:<name>`. Binding the group you used before
+  keeps the same people. Until a binding exists, Extended health checks and
+  autonomy approvals with a role are refused for everyone with `403`; the
+  refusal names the missing role. If you install ClusterRoles by hand, add the
+  two new ones. See
+  [Roles for Extended health checks and autonomy approvals](operations.md#roles-for-extended-health-checks-and-autonomy-approvals).
+- **Scripts that approve or reject through the API.** A decision that reaches
+  the controller just as its approval round ends is now answered 409 and is
+  not recorded; before, it was answered 204 and recorded, and no step ran
+  because of it. The answer is the one a decision on an ended round already
+  got: the header `X-Incident-Terminal-State` for a closed incident,
+  `X-Approval-Conflict: request-changed` for a new round, the incident's state
+  in the body otherwise. Treat it as not recorded and read the incident again.
+- **Reasons for a paused node and an open maintenance window.** Readiness, a
+  simulation, a repair, an autonomy plan and the decision a Passive health
+  check carries are still `Blocked` for a node that a `GPUNodeConfig` pauses.
+  For a node with an open maintenance window the same requests are still
+  `Blocked`, except that of autonomy plans only one that names no maintenance
+  window is. In both cases the reason is no longer `MaintenanceWindowClosed`.
+  A paused node now reports `NodePaused` with the next step `unpause_node`; an
+  open window reports `MaintenanceWindowOpen` with the next step
+  `wait_for_maintenance_window_to_close`. If a script or an alert matches on
+  `MaintenanceWindowClosed` or on `wait_for_maintenance_window` for these two
+  cases, add the new values. `MaintenanceWindowClosed` with
+  `wait_for_maintenance_window` stays for a request that needs a maintenance
+  window when none is open: an Extended health check, and an autonomy plan
+  that names windows of which none is active. A Quick or Extended health check
+  on a paused node keeps `HealthCheckNodePaused`; in the short time before the
+  controller has taken up a new pause it reports `NodePaused` (before:
+  `MaintenanceWindowClosed`). No decision changes: only the reason, the next
+  step and the explanation. Checked in unit tests; not run on a live cluster.
+- **Reason while a published configuration is not loaded.** A request that
+  would be `Blocked` with `MaintenanceWindowClosed` or `MaintenanceWindowOpen`
+  now reports `ConfigurationNotLoaded` with the next step
+  `check_configuration_load` while the configuration that the operator
+  published is not the one the controller has loaded. It is still `Blocked`.
+  If a script or an alert matches on `MaintenanceWindowClosed`,
+  `MaintenanceWindowOpen` or their next steps, add the new values, and have it
+  ask again after the load instead of waiting for a window. Checked in unit
+  tests; not run on a live cluster.
+- **Reasons of a health check for a node that has sent no accelerator
+  report.** Before, a Quick or Extended health check for such a node, while
+  its agent reported, was `Unknown` with `EvidenceStale` and the next step
+  `refresh_evidence` where no other reason came first. Now it reports one
+  of these:
+  - `NotApplicable` with `NoAccelerators` and no next step, where the agent
+    registered no GPUs and the Kubernetes Node shows no accelerator, also
+    where the agent no longer reports (before, in that case: `Unknown` with
+    `NoHealthyAgent` and `refresh_evidence`);
+  - `Unknown` with `EvidenceStale` and the next step `check_agent_gpu_access`,
+    where the Node shows NVIDIA GPUs and the agent registered none;
+  - `ObservedOnly` with `ProfileMismatch` and `review_runtime_profile`, where
+    the agent registered GPUs and no `AcceleratorRuntimeProfile` selects the
+    node, or more than one does;
+  - `Blocked` with `RuntimeNotReady` and `allow_node_level_actions`, where the
+    agent reports, a profile selects the node and node-level actions are not
+    allowed; where no GPUs are detected on that node, the first case applies.
+
+  In the other cases the reason and the next step stay, and a node whose agent
+  last refused to start is not changed. If a script or an alert matches on
+  `EvidenceStale`, `NoHealthyAgent` or `refresh_evidence` for a health check,
+  add these values. A script that asked again after `refresh_evidence` should
+  not ask again for `NoAccelerators`: there is nothing to check on that node.
+  The health check still ends `blocked` and nothing is queued. While
+  automation is paused or the installation is in DryRun, a Quick or Extended
+  health check reports `HealthCheckPaused` or `HealthCheckDryRun` instead, and
+  none of these reasons shows. Checked in unit tests; not run on a live
+  cluster.
+- **Scripts that match the `403` body.** When a Kubernetes token lacks the
+  right on the KubeNeuron object that a request needs, the `403` body is no
+  longer `operator authentication failed`: it now names the missing right,
+  `get` for a read and `update` for a change. Do not match on the body. Match
+  on the status `403` and the header `KubeNeuron-Refusal: object-right`; a
+  request refused for missing roles carries `KubeNeuron-Refusal: roles`. A
+  controller of an earlier version sets no such header. The `403` for the
+  backup download and for an incident's details carries no such header, and
+  its body is unchanged. The `401` body is unchanged. Checked in unit tests;
+  not run on a live cluster.
+- On AKS, let open replacements finish before you upgrade. A replacement
+  that an earlier release started has no saved list that pairs each
+  machine of the pool with its Azure resource ID, and the new controller
+  checks the pool against that list before each write: such a
+  replacement can need an operator after
+  the upgrade. A restore of a backup taken before the
+  upgrade can bring such a record back. Read from the code; no upgrade
+  with an open replacement was run.
+- **An External store with a Managed collector.** `ObservabilityStoreReady`
+  is no longer `True` with reason `External`: it now says whether the store
+  accepts what the collector sends, see
+  [Whether an External store accepts the metrics](observability.md#whether-an-external-store-accepts-the-metrics).
+  After the upgrade, and after a later change of the KubeNeuron's spec that
+  replaces the collector's Pod, it is `Unknown` until the operator has reads
+  to compare. A script that waits for `True` must allow for `Unknown`, and
+  one that matches the reason `External` finds it no longer. The upgrade
+  changes the collector's configuration and replaces its Pod once; the
+  collector then serves its delivery counters on port 8888 of its Pod. Its
+  NetworkPolicy admits only the operator there; where the cluster's network
+  plugin does not enforce NetworkPolicy, any Pod that can reach the
+  collector's Pod can read them. If a policy of your own limits what the
+  operator's Pod may connect to, allow port 8888 of the collector's Pods, or
+  the condition stays `Unknown`. If you set
+  `--otel-collector-image` on the operator, see
+  [Metrics path](install.md#metrics-path-specobservability) for what the
+  image must report. A script that matches the line `✓ KubeNeuron is Ready.`
+  of install.sh does not find it while the condition is `False`. Read from
+  the code, with no policy of that kind tried; an upgrade from v1.0.0-rc.2 with an External store was not run,
+  and the collector's memory and CPU use with the new setting were not
+  measured.
 
 During and after the upgrade:
 
