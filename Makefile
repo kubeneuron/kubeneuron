@@ -53,6 +53,10 @@ test:
 	$(GO) test ./...
 	@for m in $(NESTED_MODULES); do (cd $$m && $(GO) test ./...) || exit 1; done
 
+.PHONY: test-linux
+test-linux:
+	GO="$(GO)" hack/test-linux.sh
+
 # The version range of the site's build tool is kept in one list,
 # hack/docs-requirements.txt, for local runs and CI alike.
 MKDOCS_MISSING = { echo "mkdocs is not installed; install it with: pip install -r hack/docs-requirements.txt" >&2; exit 1; }
