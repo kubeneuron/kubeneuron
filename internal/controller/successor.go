@@ -1191,6 +1191,8 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 		return err
 	}
 	if err != nil {
+		// Any other error of ReleaseSuccessor is for a later pass to try again:
+		// a read that failed, or a change still under way.
 		return c.successorCleanupFailed(ctx, inc, cordoned, err)
 	}
 	if rec.Phase == cloud.SuccessorCreated {
