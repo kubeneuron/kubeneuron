@@ -51,25 +51,41 @@ func TestIncidentListStateFilterIsMatchedWithoutCase(t *testing.T) {
 	}
 }
 
-func TestOperationalListStateFilterIsMatchedWithoutCase(t *testing.T) {
+func TestListStateFilterIsMatchedWithoutCase(t *testing.T) {
 	handler, closeStore := newOperationalHTTPServer(t)
 	defer closeStore()
 
-	for _, path := range []string{
-		"/api/v1/candidates?state=UPLOADED",
-		"/api/v1/previews?state=Complete",
-		"/api/v1/health-checks?state=%20queued%20",
-		"/api/v1/nodes/gpu-a/health-checks?state=TIMED_OUT",
-		"/api/v1/simulations?state=Permitted",
-		"/api/v1/autonomy/plans?state=awaitingapproval",
-		"/api/v1/runtime-contract-qualifications?state=observing",
-		"/api/v1/candidates?tenant=%20team-a%20&cluster=%20c1%20",
+	for _, tc := range []struct{ path, state string }{
+		{"/api/v1/incidents", "oPeN"},
+		{"/api/v1/readiness", "eLiGiBlE"},
+		{"/api/v1/candidates", "uPlOaDeD"},
+		{"/api/v1/previews", "cOmPlEtE"},
+		{"/api/v1/health-checks", "qUeUeD"},
+		{"/api/v1/nodes/gpu-a/health-checks", "TiMeD_oUt"},
+		{"/api/v1/simulations", "pErMiTtEd"},
+		{"/api/v1/autonomy/plans", "aWaItInGaPpRoVaL"},
+		{"/api/v1/runtime-contract-qualifications", "oBsErViNg"},
 	} {
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, operatorRequest(http.MethodGet, path, "secret", ""))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s = %d %s, want 200", path, rec.Code, rec.Body.String())
-		}
+		t.Run(tc.path, func(t *testing.T) {
+			for state, want := range map[string]int{" " + tc.state + " ": http.StatusOK, "bogus": http.StatusBadRequest} {
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, operatorRequest(http.MethodGet, tc.path+"?state="+url.QueryEscape(state), "secret", ""))
+				if rec.Code != want {
+					t.Errorf("state %q = %d %s, want %d", state, rec.Code, rec.Body.String(), want)
+				}
+			}
+		})
+	}
+}
+
+func TestOperationalListFilters(t *testing.T) {
+	handler, closeStore := newOperationalHTTPServer(t)
+	defer closeStore()
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, operatorRequest(http.MethodGet, "/api/v1/candidates?tenant=%20team-a%20&cluster=%20c1%20", "secret", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("padded tenant and cluster = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 	for path, want := range map[string]string{
 		"/api/v1/candidates?state=bogus":                       "send one of uploaded, revoked",

@@ -916,19 +916,6 @@ func (s *Server) sendBackup(ctx context.Context, deadline *backupDeadline, w io.
 // maxStateFilter caps the ?state= list. See the comment at its use.
 const maxStateFilter = 32
 
-// incidentListState returns the incident state that state names, compared
-// without regard to case or the spaces around it, and false when it names
-// none.
-func incidentListState(state string) (string, bool) {
-	state = strings.TrimSpace(state)
-	for _, known := range types.IncidentStates() {
-		if strings.EqualFold(string(known), state) {
-			return string(known), true
-		}
-	}
-	return "", false
-}
-
 // incidentStateNames lists the incident states for a refusal.
 func incidentStateNames() string {
 	names := make([]string, 0, len(types.IncidentStates()))
@@ -969,13 +956,15 @@ func (s *Server) handleListIncidents(w http.ResponseWriter, r *http.Request) {
 		}
 		// The store matches a state exactly, so a padded, lower-case or
 		// unknown state used to give an empty list.
+		allowed := types.IncidentStates()
 		for i, state := range states {
-			known, ok := incidentListState(state)
+			state = strings.TrimSpace(state)
+			known, ok := operations.MatchListState(allowed, state)
 			if !ok {
-				writeAPIError(w, fmt.Sprintf("state %q is not an incident state: send one or more of %s, separated by commas", strings.TrimSpace(state), incidentStateNames()), http.StatusBadRequest)
+				writeAPIError(w, fmt.Sprintf("state %q is not an incident state: send one or more of %s, separated by commas", state, incidentStateNames()), http.StatusBadRequest)
 				return
 			}
-			states[i] = known
+			states[i] = string(known)
 		}
 	}
 	limit := 0

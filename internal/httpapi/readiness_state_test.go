@@ -5,6 +5,7 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -17,9 +18,11 @@ func TestReadinessStateFilterTakesEveryState(t *testing.T) {
 	for state, want := range map[string]string{
 		"Eligible": `"node":"gpu-a"`, "ObservedOnly": `"items":[]`, "Blocked": `"items":[]`,
 		"Unknown": `"items":[]`, "NotApplicable": `"items":[]`,
+		" eLiGiBlE ": `"node":"gpu-a"`, "bLoCkEd": `"items":[]`,
+		"NOTAPPLICABLE": `"items":[]`, "   ": `"node":"gpu-a"`,
 	} {
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, operatorRequest(http.MethodGet, "/api/v1/readiness?state="+state, "secret", ""))
+		handler.ServeHTTP(rec, operatorRequest(http.MethodGet, "/api/v1/readiness?state="+url.QueryEscape(state), "secret", ""))
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("state=%s: %d %s", state, rec.Code, rec.Body.String())
 		}

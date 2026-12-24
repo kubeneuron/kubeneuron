@@ -48,8 +48,14 @@ func ListStates(kind types.OperationalResourceKind) []string {
 // ListState returns the state of kind that state names, compared without
 // regard to case, and false when it names none.
 func ListState(kind types.OperationalResourceKind, state string) (string, bool) {
-	for _, known := range listStates[kind] {
-		if strings.EqualFold(known, state) {
+	return MatchListState(listStates[kind], state)
+}
+
+// MatchListState returns the canonical spelling of a list filter value.
+// Stored and computed states are compared exactly after this step.
+func MatchListState[S ~string](states []S, state string) (S, bool) {
+	for _, known := range states {
+		if strings.EqualFold(string(known), state) {
 			return known, true
 		}
 	}

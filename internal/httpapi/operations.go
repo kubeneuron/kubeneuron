@@ -756,11 +756,12 @@ func readinessFilterFromRequest(r *http.Request) (operations.ReadinessFilter, er
 		Cluster: strings.TrimSpace(r.URL.Query().Get("cluster")),
 		Limit:   limit,
 	}
-	if state := strings.TrimSpace(r.URL.Query().Get("state")); state != "" {
-		filter.State = decision.State(state)
-		if !filter.State.Valid() {
+	if raw := strings.TrimSpace(r.URL.Query().Get("state")); raw != "" {
+		state, ok := operations.MatchListState(decision.States, raw)
+		if !ok {
 			return operations.ReadinessFilter{}, errors.New("state must be Eligible, ObservedOnly, Blocked, Unknown, or NotApplicable")
 		}
+		filter.State = state
 	}
 	if filter.Vendor != "" && !filter.Vendor.Valid() {
 		return operations.ReadinessFilter{}, errors.New(invalidVendorMessage)
