@@ -170,9 +170,9 @@ case " $* " in
 	[[ -n ${JOURNAL:-} ]] || exit 0
 	echo node/gpu-a
 	[[ $JOURNAL != list ]] || touch "$s/joined"
-	[[ $JOURNAL != second ]] || echo node/gpu-b ;;
+	[[ $JOURNAL != second && $JOURNAL != denied-second ]] || echo node/gpu-b ;;
 *" get node gpu-"*" -o json "*)
-	[[ $3 != gpu-b ]] || touch "$s/joined"
+	[[ $3 != gpu-b || $JOURNAL != second ]] || touch "$s/joined"
 	[[ $JOURNAL != gone ]] || exit 0
 	rv=31
 	[[ $JOURNAL != unversioned ]] || rv=""
@@ -198,7 +198,7 @@ case " $* " in
 		touch "$s/joined" "$s/conflict"
 		exit 1
 	fi
-	[[ $JOURNAL != denied ]] || exit 1
+	[[ $JOURNAL != denied && ( $JOURNAL != denied-second || $3 != gpu-b ) ]] || exit 1
 	if [[ ( $JOURNAL == cleared || $JOURNAL == retry || $JOURNAL == conflict ) && $rv == 31 ]]; then
 		touch "$s/conflict"
 		exit 1
@@ -283,6 +283,26 @@ interrupted() {
 }
 export ROOT PVC
 
+plain_out() { sed $'s/\033\\[[0-9;]*m//g' "$tmp/$1.out"; } # NAME: the run's stdout without colours
+
+# Compare every journal label line on both streams, including the count.
+expect_journal_stop() {
+	local name=$1 node=$2 prior="" out="" err=""
+	if grep -q '^removed ' "$STATE/mutations"; then
+		prior=" This run already removed the label from one or more nodes."
+	fi
+	if [[ -n $node ]]; then
+		[[ $status == 1 ]] || fail "$name: exit status $status, want 1"
+		err="ERROR: Could not confirm removal of the kubeneuron.io/journal-dir node label from node $node after two attempts.$prior The uninstall stopped at this step and did not run the steps after it. Run the uninstall again: if its earlier steps succeed and no other installation remains, the new run tries this step again."
+	elif [[ -n ${JOINS_UNREAD:-} ]]; then
+		err="WARNING: Stopped removing the kubeneuron.io/journal-dir node label: could not read the KubeNeuron installations in the cluster.$prior Check with: kubectl get kubeneuron. Only if that command succeeds and lists no installation, and none is being installed, remove the label yourself: kubectl label nodes --all kubeneuron.io/journal-dir-"
+	else
+		out="==> Stopped removing the kubeneuron.io/journal-dir node label: another KubeNeuron installation was found.$prior"
+	fi
+	diff -u <(echo "$out" | sed '/^$/d') <(plain_out "$name" | grep -F 'kubeneuron.io/journal-dir') >&2 || fail "$name: label stdout"
+	diff -u <(echo "$err" | sed '/^$/d') <(grep -F 'kubeneuron.io/journal-dir' "$tmp/$name.err") >&2 || fail "$name: label stderr"
+}
+
 # A new installation may start during the list, between Nodes or on retry.
 # Its label stays, including when the repeat installation read fails.
 journal() {
@@ -291,6 +311,9 @@ journal() {
 	ROOT=live PVC='' JOURNAL=$scenario run "$name" --skip-open-incident-check
 	[[ $status == 0 ]] || { cat "$tmp/$name.err" >&2; fail "$name: exit $status"; }
 	expect_mutations "$name" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "$@"
+	case "$scenario" in
+	list | second | retry | late) expect_journal_stop "$name" "" ;;
+	esac
 	if ! grep -q '^removed ' "$STATE/mutations" && grep -Fq 'removed the kubeneuron.io/journal-dir' "$tmp/$name.out"; then
 		fail "$name: reported removal without a successful write"
 	fi
@@ -309,8 +332,11 @@ ROOT='' PVC='' JOURNAL=unversioned run journal-unversioned
 [[ $status != 0 ]] || fail "uninstall accepted an empty Node version"
 expect_mutations journal-unversioned
 ROOT='' PVC='' JOURNAL=denied run journal-denied
-[[ $status != 0 ]] || fail "uninstall ignored both failed writes"
+expect_journal_stop journal-denied gpu-a
 expect_mutations journal-denied "attempt gpu-a" "attempt gpu-a"
+ROOT='' PVC='' JOURNAL=denied-second run journal-denied-second
+expect_journal_stop journal-denied-second gpu-b
+expect_mutations journal-denied-second "attempt gpu-a" "removed gpu-a 31" "attempt gpu-b" "attempt gpu-b"
 
 # An installation already being deleted: nothing is written, in either mode.
 ROOT=deleting PVC=owned run root-deleting
@@ -488,7 +514,6 @@ not_checked="==> Could not check whether the operator Deployment, which the rema
   kubectl -n kube-neuron get deployment kubeneuron-operator -o jsonpath='{.spec.template.spec.affinity}'
 ==> If no row of the first command shows true and the second command prints nothing, run install.sh for one of the remaining installations."
 remaining=$'training\tml\tfalse\ninference\t\t'
-plain_out() { sed $'s/\033\\[[0-9;]*m//g' "$tmp/$1.out"; } # NAME: the run's stdout without colours
 uninstall_with_others() { # NAME: an uninstall that keeps data while REMAINING are left; it ends
 	ROOT=live PVC=owned run "$1" --skip-open-incident-check
 	[[ $status == 0 ]] || { cat "$tmp/$1.err" >&2; fail "$1: exit status $status, want 0"; }

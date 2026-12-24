@@ -474,7 +474,7 @@ another_installation() {
 # The list gives candidates only. Check for other installations after each
 # Node read and use that version so a label written later survives the patch.
 remove_journal_labels() {
-	local labelled_nodes node snapshot patch attempt removed=0
+	local labelled_nodes node snapshot patch attempt prior=""
 	labelled_nodes=$(kubectl get nodes -l kubeneuron.io/journal-dir -o name)
 	while IFS= read -r node; do
 		[[ -n $node ]] || continue
@@ -488,15 +488,22 @@ remove_journal_labels() {
 				else {metadata: {resourceVersion, labels: {"kubeneuron.io/journal-dir": null}}}
 				end' <<<"$snapshot")
 			[[ -n $patch ]] || break
-			if another_installation; then return 0; fi
+			if another_installation; then
+				if [[ $remaining_installations == unknown ]]; then
+					warn "Stopped removing the kubeneuron.io/journal-dir node label: could not read the KubeNeuron installations in the cluster.$prior Check with: kubectl get kubeneuron. Only if that command succeeds and lists no installation, and none is being installed, remove the label yourself: kubectl label nodes --all kubeneuron.io/journal-dir-"
+				else
+					say "Stopped removing the kubeneuron.io/journal-dir node label: another KubeNeuron installation was found.$prior"
+				fi
+				return 0
+			fi
 			if kubectl patch node "$node" --type=merge -p "$patch" >/dev/null; then
-				removed=1
+				prior=" This run already removed the label from one or more nodes."
 				break
 			fi
-			((attempt == 1)) || return 1
+			((attempt == 1)) || die "Could not confirm removal of the kubeneuron.io/journal-dir node label from node $node after two attempts.$prior The uninstall stopped at this step and did not run the steps after it. Run the uninstall again: if its earlier steps succeed and no other installation remains, the new run tries this step again."
 		done
 	done <<<"$labelled_nodes"
-	((removed == 0)) || say "removed the kubeneuron.io/journal-dir node label"
+	[[ -z $prior ]] || say "removed the kubeneuron.io/journal-dir node label"
 }
 
 # remove_checkpoint_stamps removes the checkpoint request and the advisory

@@ -172,7 +172,11 @@ spec:
 
 `deploy/install.sh --uninstall` removes the label when no other
 installation remains in the cluster. It looks for other installations again
-before it changes each Node. An installation that is created while the
+before it changes each Node. If one of these later checks finds one, or
+cannot read the installations, it removes no further label and prints that
+it stopped. If it cannot confirm that the label was removed from a Node
+after two attempts, the uninstall stops at that step with an error. An
+installation that is created while the
 uninstall runs can still have the label removed from a Node; its controller
 sets the label again in its next pass that succeeds, while it still chooses
 a journal directory for the node. Until then the node can change to an agent
