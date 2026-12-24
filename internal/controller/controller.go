@@ -1231,7 +1231,7 @@ func recordNodeConfirmation(ctx context.Context, tx store.Tx, inc *types.Inciden
 		return err
 	}
 	for _, entry := range entries {
-		if entry.Action == evidence.ConfirmAction {
+		if auditRow(entry).Control(evidence.ConfirmAction) {
 			return nil
 		}
 	}

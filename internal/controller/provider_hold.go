@@ -221,13 +221,14 @@ func (s *providerHoldState) held() bool {
 func providerHoldFromAudit(trail []*types.AuditEntry, round int) *providerHoldState {
 	s := &providerHoldState{notified: map[string]bool{}}
 	for _, e := range trail {
-		switch e.Action {
-		case providerRecoveryUnavailable, providerRecoveryAvailable:
+		row := auditRow(e)
+		switch {
+		case row.Control(providerRecoveryUnavailable, providerRecoveryAvailable):
 			s.last = e
-		case providerRecoveryNotified:
+		case row.Control(providerRecoveryNotified):
 			s.notified[e.Params["code"]] = true
 			s.withdrawn = ""
-		case withdrawnAction:
+		case row.Control(withdrawnAction):
 			if round > 0 && e.Params["channel"] == types.ApprovalChannelProviderUnavailable && e.Params[approvalRoundParam] == strconv.Itoa(round) {
 				s.round, s.withdrawn = round, e.Result
 			}

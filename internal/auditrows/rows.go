@@ -13,7 +13,10 @@
 // texts must keep the old one recognized here next to the new one.
 package auditrows
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Row is the part of an audit entry that tells what kind of row it is.
 type Row struct {
@@ -26,6 +29,7 @@ type Row struct {
 const (
 	executing  = "EXECUTING"
 	evaluating = "EVALUATING"
+	awaiting   = "AWAITING_APPROVAL"
 )
 
 // CloudRecoveryUnavailable starts the result of the row that sends a step back
@@ -80,4 +84,57 @@ func (r Row) Escalates() bool {
 // ReturnsToQuiesce reports whether r took the incident back to its quiesce step.
 func (r Row) ReturnsToQuiesce() bool {
 	return r.Action == QuiesceAgainAction && r.From == r.To && strings.HasPrefix(r.Result, QuiesceAgainResult)
+}
+
+// Control matches actions that the controller never writes as the exit from
+// a step to EVALUATING or VERIFYING. For those exits use Escalates or
+// RestartsStep instead.
+func (r Row) Control(actions ...string) bool {
+	return slices.Contains(actions, r.Action) && !r.StepNamed()
+}
+
+// StepNamed recognizes the shapes written under a playbook step's name.
+// The controller can also write some of these shapes (e.g. restart).
+func (r Row) StepNamed() bool {
+	switch {
+	case r.StartsStep():
+		return true
+	case r.To == awaiting:
+		return r.From != awaiting || slices.ContainsFunc(stepParkTexts, func(prefix string) bool {
+			return strings.HasPrefix(r.Result, prefix)
+		})
+	case r.LeavesStep():
+		return r.To == evaluating || r.To == "VERIFYING"
+	case r.From != r.To:
+		return false
+	case r.To == executing:
+		return strings.HasPrefix(r.Result, "checkpoint: ") || strings.HasPrefix(r.Result, "FAILED: ") || strings.HasPrefix(r.Result, "step-outcome: ")
+	case r.To == evaluating:
+		// A recovered outcome can be recorded after a restart. A policy
+		// assessment may itself start with the step name and a colon.
+		for _, prefix := range []string{"executing ", "simulating ", "unknown ", "not started "} {
+			if strings.HasPrefix(r.Result, "step-outcome: "+prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// NeedsResult reports whether the states alone leave a step note, a
+// recovered outcome or a repeated approval request possible.
+func (r Row) NeedsResult() bool {
+	return r.From == r.To && (r.To == executing || r.To == evaluating || r.To == awaiting)
+}
+
+// A repeated request for approval keeps the state and uses the step name.
+var stepParkTexts = []string{
+	"step requires human approval",
+	"This step creates one temporary additional node in ",
+	"not starting the step: ",
+	"not executing approved step: ",
+	"not executing the withdrawn round's step: ",
+	"re-parking: ",
+	"automatic policy ",
+	"Automatic replacement did not run: ",
 }

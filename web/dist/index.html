@@ -2334,9 +2334,17 @@ function currentHold(d){
   let held = null;
   for(const e of (d.audit || [])){
     if(!e) continue;
-    if(e.from_state !== e.to_state || e.action === "approval-approved" || e.action === "approval-rejected" || e.action === "approval-withdrawn" ||
+    if(e.from_state !== e.to_state){ held = null; continue; }
+    // Same-state step rows can also carry a hold or approval action as their name.
+    const text = String(e.result || "");
+    if(e.to_state === "EVALUATING" && /^step-outcome: (executing|simulating|unknown|not started) /.test(text)) continue;
+    if(e.to_state === "EXECUTING" && /^(step-outcome|FAILED|checkpoint): /.test(text)) continue;
+    if(e.to_state === "AWAITING_APPROVAL" && ["step requires human approval", "This step creates one temporary additional node in ",
+        "not starting the step: ", "not executing approved step: ", "not executing the withdrawn round's step: ",
+        "re-parking: ", "automatic policy ", "Automatic replacement did not run: "].some(prefix => text.startsWith(prefix))) continue;
+    if(e.action === "approval-approved" || e.action === "approval-rejected" || e.action === "approval-withdrawn" ||
         HOLD_SUPERSEDING_ACTIONS.has(e.action)) held = null;
-    else if(e.action === "recovery-held") held = e;
+    else if(e.action === "recovery-held" && e.to_state !== "EXECUTING") held = e;
   }
   return held;
 }
@@ -2567,6 +2575,7 @@ async function drawIncident(id, request, listRead){
   ]).concat(successorRows(d), removeFirstNoticeRows(d), cloudSettlementRows(d), replacementRows(d)).concat(d.observe_only ? [["Observe only", esc(d.observe_only)]] : []).concat([
     ["Recovery eligibility", d.recovery_availability
       ? `${esc(d.recovery_availability.status)} [${esc(d.recovery_availability.source || "unknown")}] <span class="dimmer">(last assessed ${esc(d.recovery_availability.observed_at ? utcTime(d.recovery_availability.observed_at) : "unknown")})</span><br>${esc(d.recovery_availability.reason || "")}<br><span class="dimmer">Assessment only; execution checks still apply.</span>`
+      : Array.isArray(d.audit) && d.audit.some(e => e && e.details_withheld) ? '<span class="dimmer">unknown</span>'
       : '<span class="dimmer">unknown — no recorded assessment</span>'],
     ["Signals", String(inc.signals_seen)],
     ["Opened", `<span class="mono">${esc(utcTime(inc.opened_at))}</span>`],

@@ -43,7 +43,7 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 		start := len(trail)
 		for start > 0 {
 			e := trail[start-1]
-			if e.Action == "recovery-unavailable" || e.Action == "recovery-available" || e.Action == "recovery-available-again" {
+			if auditRow(e).Control("recovery-unavailable", "recovery-available", "recovery-available-again") {
 				break
 			}
 			start--
@@ -60,10 +60,11 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 		// has the new reason above.
 		for i := len(trail) - 1; i >= 0; i-- {
 			e := trail[i]
-			if e.Action == "recovery-available" || e.Action == "recovery-available-again" {
+			row := auditRow(e)
+			if row.Control("recovery-available", "recovery-available-again") {
 				break
 			}
-			if e.Action != "notified" && e.Action != "notify-pending" {
+			if !row.Control("notified", "notify-pending") {
 				continue
 			}
 			if e.Result != msg {

@@ -263,8 +263,8 @@ func (c *Controller) rungStarted(ctx context.Context, inc *types.Incident, book 
 	}
 	for i := len(trail) - 1; i >= 0; i-- {
 		e := trail[i]
-		switch e.Action {
-		case "open", "escalate", "recycle-skipped":
+		row := auditRow(e)
+		if row.Escalates() || row.Control("open", "recycle-skipped") {
 			return false, nil
 		}
 		if e.ToState == types.StateExecuting || e.FromState == types.StateExecuting || e.ToState == types.StateVerifying {
@@ -327,11 +327,12 @@ func (c *Controller) lastPolicyAssessment(ctx context.Context, id string) (strin
 	}
 	last := ""
 	for i := len(trail) - 1; i >= 0; i-- {
-		if trail[i].Action == "recovery-unavailable" {
+		row := auditRow(trail[i])
+		if row.Control("recovery-unavailable") {
 			last = trail[i].Result
 			break
 		}
-		if trail[i].Action == "recovery-available" || trail[i].Action == "recovery-available-again" {
+		if row.Control("recovery-available", "recovery-available-again") {
 			break
 		}
 	}

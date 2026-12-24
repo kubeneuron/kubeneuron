@@ -1447,3 +1447,22 @@ func TestStatusRequiresOneIncidentDetail(t *testing.T) {
 		})
 	}
 }
+
+func TestWithheldAssessmentShowsUnknown(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trail := []*types.AuditEntry{{Action: "recovery-available-again"}, {FromState: types.StateEvaluating, ToState: types.StateEvaluating, Action: "recovery-unavailable", Result: "older denial"}}
+		if !strings.HasSuffix(r.URL.Path, "/diagnostics") {
+			trail = types.WithholdDetails(trail)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"incident": types.Incident{ID: "held", State: types.StateEvaluating}, "audit": trail})
+	}))
+	defer server.Close()
+	out, err := runCommand(t, server.URL, "incidents", "show", "held")
+	if err != nil || !strings.Contains(out, "recovery:  unknown\n") || strings.Contains(out, "reason:    ") || !strings.Contains(out, "--details") {
+		t.Errorf("ordinary: %v\n%s", err, out)
+	}
+	out, err = runCommand(t, server.URL, "incidents", "show", "held", "--details")
+	if err != nil || !strings.Contains(out, "recovery:  unavailable [policy]") || !strings.Contains(out, "reason:    older denial") || strings.Contains(out, "recovery:  unknown") {
+		t.Errorf("details: %v\n%s", err, out)
+	}
+}

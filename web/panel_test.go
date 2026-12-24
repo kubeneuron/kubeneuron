@@ -1999,6 +1999,9 @@ const round = decision => [row(0, E, E, "recovery-held", "old"), row(1, E, A, "r
   row(3, A, A, "approval-" + decision, "")];
 const hold = (state, decision, audit) => { const h = currentHold({incident: {state, approval_epoch: 2}, decision, audit}); return h ? h.result : null; };
 process.stdout.write(JSON.stringify({
+  outcome: hold(E, "", [row(0, E, E, "recovery-held", "step-outcome: executing platform.drain")]),
+  cleared: hold(E, "", [row(0, E, E, "recovery-held", "a"), row(1, E, E, "recovery-unavailable", "step-outcome: executing platform.drain")]),
+  parked: hold(A, "approved", [row(0, A, A, "recovery-held", "re-parking: try again")]),
   evaluating: hold(E, "", [row(0, "OBSERVING", E, "evaluate", ""), row(1, E, E, "recovery-held", "a"), null, row(2, E, E, "recovery-held", "b")]),
   moved: hold(E, "", [row(1, E, E, "recovery-held", "a"), row(2, E, "EXECUTING", "cordon", ""), row(3, "VERIFYING", E, "verify", "")]),
   approved: hold(A, "approved", round("approved").concat([row(4, A, A, "recovery-held", "after")])),
@@ -2026,7 +2029,7 @@ process.stdout.write(JSON.stringify({
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	want := map[string]any{"evaluating": "b", "moved": nil, "approved": "after", "approvedNone": nil,
+	want := map[string]any{"outcome": nil, "cleared": "a", "parked": nil, "evaluating": "b", "moved": nil, "approved": "after", "approvedNone": nil,
 		"withdrawn": "after", "undecided": nil, "rejected": nil, "rc": nil}
 	for k, v := range want {
 		if got[k] != v {
@@ -2377,5 +2380,23 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 		if !reflect.DeepEqual(got[name], want) {
 			t.Errorf("%s: got %v, want %v", name, got[name], want)
 		}
+	}
+}
+
+func TestWithheldAssessmentInPanel(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, found := strings.Cut(string(raw), "[\"Recovery eligibility\",")
+	expr, _, end := strings.Cut(rest, "],\n    [\"Signals\"")
+	if !found || !end {
+		t.Fatal("cannot find the recovery eligibility value")
+	}
+	node := lookNode(t, "recovery eligibility is not rendered")
+	script := "const show=d=>(" + expr + ");process.stdout.write(show({audit:[{details_withheld:true}]})+'\\n'+show({audit:[]}));"
+	out, err := nodeCommand(t, node, "-e", script).CombinedOutput()
+	if err != nil || string(out) != "<span class=\"dimmer\">unknown</span>\n<span class=\"dimmer\">unknown — no recorded assessment</span>" {
+		t.Fatalf("recovery eligibility %q, err %v", out, err)
 	}
 }

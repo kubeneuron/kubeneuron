@@ -798,12 +798,15 @@ func cmdIncidents() *cobra.Command {
 			_, _ = fmt.Fprintf(out, "waits:     %s (recorded %s)\n", held.Result, humanTime(held.Time))
 		}
 		// The current reason recovery is held comes first, before the evidence.
+		withheld := slices.ContainsFunc(detail.Audit, func(e *types.AuditEntry) bool { return e.DetailsWithheld })
 		recovery := detail.RecoveryAvailability
 		if recovery == nil {
 			recovery = types.RecoveryAvailabilityFromAudit(detail.Audit)
 		}
 		if recovery != nil {
 			_, _ = fmt.Fprintf(out, "recovery:  %s [%s] (assessed %s)\nreason:    %s\n", recovery.Status, recovery.Source, humanTime(recovery.ObservedAt), recovery.Reason)
+		} else if withheld {
+			_, _ = fmt.Fprintln(out, "recovery:  unknown")
 		}
 		if snap := detail.NodeConditions; snap != nil {
 			for _, condition := range snap.Conditions {
@@ -843,7 +846,6 @@ func cmdIncidents() *cobra.Command {
 		_, _ = fmt.Fprintln(out, "\naudit trail:")
 		w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
 		_, _ = fmt.Fprintln(w, "TIME\tFROM\tTO\tACTOR\tACTION\tRESULT")
-		withheld := false
 		for _, e := range detail.Audit {
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
 				humanTime(e.Time), e.FromState, e.ToState, e.Actor, e.Action, e.Result)
@@ -853,7 +855,6 @@ func cmdIncidents() *cobra.Command {
 			if text := e.Params[types.AuditDetailParam]; text != "" {
 				_, _ = fmt.Fprintf(w, "  detail: %s\n", text)
 			}
-			withheld = withheld || e.DetailsWithheld
 		}
 		if err := w.Flush(); err != nil {
 			return err

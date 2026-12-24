@@ -1166,12 +1166,13 @@ func (c *Controller) pendingWarning(ctx context.Context, inc *types.Incident) (i
 	var w interruptionWarning
 	found, done := false, false
 	for _, e := range trail {
-		switch e.Action {
-		case interruptionWarnedAction:
+		row := auditRow(e)
+		switch {
+		case row.Control(interruptionWarnedAction):
 			if err := json.Unmarshal([]byte(e.Params["warning"]), &w); err == nil {
 				found, done = true, false
 			}
-		case interruptionOutcomeAction:
+		case row.Control(interruptionOutcomeAction):
 			done = true
 		}
 	}

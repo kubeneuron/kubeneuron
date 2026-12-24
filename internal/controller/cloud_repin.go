@@ -128,10 +128,11 @@ func openRequest(trail []*types.AuditEntry, r cloudRequest, id string) int {
 		if e.Params["action_id"] != id {
 			continue
 		}
-		switch e.Action {
-		case r.requested:
+		row := auditRow(e)
+		switch {
+		case row.Control(r.requested):
 			open = i
-		case r.notAsked:
+		case row.Control(r.notAsked):
 			open = -1
 		}
 	}
@@ -153,7 +154,7 @@ func (c *Controller) recycledByThisStep(ctx context.Context, inc *types.Incident
 		requested = trail[i]
 	}
 	for i, e := range trail {
-		if e.Params["action_id"] != id || e.Action != "cloud-pin-updated" {
+		if e.Params["action_id"] != id || !auditRow(e).Control("cloud-pin-updated") {
 			continue
 		}
 		pinned = e

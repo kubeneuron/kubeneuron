@@ -268,7 +268,7 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 func withoutHoldEnds(trail []*types.AuditEntry) []*types.AuditEntry {
 	ends := types.HoldSupersedingActions()
 	return slices.DeleteFunc(slices.Clone(trail), func(e *types.AuditEntry) bool {
-		return e != nil && slices.Contains(ends, e.Action)
+		return e != nil && e.FromState == e.ToState && auditRow(e).Control(ends...)
 	})
 }
 

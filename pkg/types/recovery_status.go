@@ -2,7 +2,11 @@
 
 package types
 
-import "time"
+import (
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
+)
 
 // RecoveryAvailability is the last recorded eligibility assessment, not a
 // current authorization or evidence that recovery succeeded.
@@ -26,7 +30,8 @@ func RecoveryAvailabilityFromAudit(trail []*AuditEntry) *RecoveryAvailability {
 		}
 		// Once verification begins or the incident closes, an earlier wait
 		// for another repair no longer describes its current step.
-		if e.Action == "verify-owner-replacement" || e.Action == "node-repair-released" || e.ToState.Terminal() {
+		row := e.auditRow()
+		if row.Control("verify-owner-replacement", "node-repair-released") || e.ToState.Terminal() {
 			seen["node-repair"] = true
 		}
 		if e.FromState != e.ToState {
@@ -47,8 +52,15 @@ func RecoveryAvailabilityFromAudit(trail []*AuditEntry) *RecoveryAvailability {
 		case "recovery-available", "recovery-available-again":
 			source, status = "policy", "eligible"
 		}
-		if source == "" || seen[source] {
+		if source == "" || seen[source] || row.StepNamed() {
 			continue
+		}
+		// WithholdDetails can replace both an older denial and a step
+		// outcome with the same text. Do not infer either a denial or
+		// eligibility from before this row. A removed parameter alone
+		// does not obscure the public result.
+		if e.DetailsWithheld && e.Result == AuditDetailsWithheld && row.NeedsResult() {
+			return nil
 		}
 		seen[source] = true
 		assessment := &RecoveryAvailability{Source: source, Status: status, Reason: e.Result, ObservedAt: e.Time}
@@ -64,4 +76,8 @@ func RecoveryAvailabilityFromAudit(trail []*AuditEntry) *RecoveryAvailability {
 		}
 	}
 	return eligible
+}
+
+func (e *AuditEntry) auditRow() auditrows.Row {
+	return auditrows.Row{From: string(e.FromState), To: string(e.ToState), Action: e.Action, Result: e.Result}
 }

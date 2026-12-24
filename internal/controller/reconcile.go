@@ -1273,7 +1273,7 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 			if entry.FromState == entry.ToState || entry.ToState != types.StateVerifying {
 				continue
 			}
-			if entry.Action == "verify-owner-replacement" {
+			if auditRow(entry).Control("verify-owner-replacement") {
 				return c.quarantine(ctx, inc, handover{
 					What:    fmt.Sprintf("The same signal came back on %s while KubeNeuron was verifying the replacement made by incident %s.", inc.Target.Node, entry.Params["owner_id"]),
 					Check:   "Check for a cause outside the node, for example the workload or the driver. Then run",

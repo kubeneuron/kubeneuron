@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -451,7 +452,7 @@ func Latest(audit []*types.AuditEntry) *types.IncidentEvidence {
 // reported it.
 func Confirmer(audit []*types.AuditEntry) (source, who string) {
 	for _, entry := range audit {
-		if entry == nil || entry.Action != ConfirmAction {
+		if entry == nil || !confirmationRow(entry) {
 			continue
 		}
 		source = entry.Params["source"]
@@ -461,4 +462,8 @@ func Confirmer(audit []*types.AuditEntry) (source, who string) {
 		return source, "the agent"
 	}
 	return "", ""
+}
+
+func confirmationRow(e *types.AuditEntry) bool {
+	return auditrows.Row{From: string(e.FromState), To: string(e.ToState), Action: e.Action, Result: e.Result}.Control(ConfirmAction)
 }

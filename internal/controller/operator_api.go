@@ -135,7 +135,7 @@ func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel stri
 			return err
 		}
 		for _, entry := range trail {
-			if entry.FromState == types.StateAwaitingApproval && entry.Action == "approval-expired" {
+			if entry.FromState == types.StateAwaitingApproval && auditRow(entry).Control("approval-expired") {
 				return inc.State.WithTerminalState(approval.ExpiredRequest(id))
 			}
 		}

@@ -23,6 +23,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/evidence"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
@@ -1055,7 +1056,7 @@ func latestNodeConditions(audit []*types.AuditEntry) (*types.NodeConditionSnapsh
 	for i := len(audit) - 1; i >= 0; i-- {
 		entry := audit[i]
 		// The open record contains signal-supplied evidence, not a controller observation.
-		if entry == nil || entry.Action == "open" {
+		if entry == nil || auditRow(entry).Control("open") {
 			continue
 		}
 		if reason := entry.Params["node_conditions_unavailable"]; reason != "" {
@@ -1077,7 +1078,7 @@ func latestNodeConditions(audit []*types.AuditEntry) (*types.NodeConditionSnapsh
 // where it recorded none.
 func recordedStartRefusal(audit []*types.AuditEntry) string {
 	for i := len(audit) - 1; i >= 0; i-- {
-		if entry := audit[i]; entry != nil && entry.Action == "observe-only" {
+		if entry := audit[i]; entry != nil && auditRow(entry).Control("observe-only") {
 			return entry.Params[detect.AgentStartRefusalParam]
 		}
 	}
@@ -2118,4 +2119,8 @@ func (s *Server) handleInventorySummary(w http.ResponseWriter, r *http.Request) 
 		data["unselectedText"] = inventory.UnselectedNodesText(summary.UnselectedNodes)
 	}
 	writeJSON(w, data)
+}
+
+func auditRow(e *types.AuditEntry) auditrows.Row {
+	return auditrows.Row{From: string(e.FromState), To: string(e.ToState), Action: e.Action, Result: e.Result}
 }

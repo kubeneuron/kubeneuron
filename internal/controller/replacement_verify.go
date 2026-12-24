@@ -265,19 +265,21 @@ func replacedByStep(inc *types.Incident, e *types.AuditEntry) bool {
 	if e.DryRun {
 		return false
 	}
-	switch e.Action {
-	case "remove-first-" + types.RemoveFirstDeleteConfirmed:
+	// A step with an operation's name still records its own outcome.
+	row := auditRow(e)
+	switch {
+	case row.Control("remove-first-" + types.RemoveFirstDeleteConfirmed):
 		rec := inc.RemoveFirst
 		return rec != nil && rec.Version == 1 && rec.Outcome == types.RemoveFirstDeleteConfirmed &&
 			rec.Operation == successorOperation(inc) && e.Params["operation"] == rec.Operation &&
 			rec.DeleteTarget != nil && inc.CloudIdentity != nil && *rec.DeleteTarget == *inc.CloudIdentity
-	case "remove-first-" + types.RemoveFirstRestored:
+	case row.Control("remove-first-" + types.RemoveFirstRestored):
 		// A GKE plan of this attempt that ended restored replaced the node.
 		rec := inc.RemoveFirst
 		return rec != nil && rec.Version == 0 && rec.Outcome == types.RemoveFirstRestored &&
 			rec.Operation == successorOperation(inc) && e.Params["operation"] == rec.Operation &&
 			inc.CloudIdentity != nil && rec.Instance == inc.CloudIdentity.InstanceID
-	case "successor-" + types.SuccessorReplaced:
+	case row.Control("successor-" + types.SuccessorReplaced):
 		// So did an add-first delete of this attempt that the pool confirmed.
 		rec := inc.Successor
 		return rec != nil && rec.Outcome == types.SuccessorReplaced && rec.DeleteIntentAt != nil &&
@@ -302,6 +304,7 @@ func (c *Controller) findCloudReplacement(ctx context.Context, inc *types.Incide
 		if e.DryRun {
 			continue
 		}
+		row := auditRow(e)
 		switch {
 		case e.Result == auditStepStartResult(replace) || e.Result == auditExecutingResult(replace) ||
 			e.Result == auditStepStartResult("platform.recycle_node"):
@@ -311,9 +314,9 @@ func (c *Controller) findCloudReplacement(ctx context.Context, inc *types.Incide
 			}
 		case replacedByStep(inc, e):
 			found = &cloudReplacement{since: e.Time}
-		case e.Action == replacementPoolAction:
+		case row.Control(replacementPoolAction):
 			pool = e
-		case e.Action == replacementInstanceAction:
+		case row.Control(replacementInstanceAction):
 			named = e
 		case e.Action == replacedDevicesAction && devices == nil && inc.CloudIdentity != nil && e.Params["node_uid"] == inc.CloudIdentity.NodeUID:
 			// Bound to the node, not to the attempt: the first row stands.

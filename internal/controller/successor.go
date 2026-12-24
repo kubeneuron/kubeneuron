@@ -1742,7 +1742,7 @@ func (c *Controller) lastSuccessorRetry(ctx context.Context, id string) string {
 		return ""
 	}
 	for i := len(trail) - 1; i >= 0; i-- {
-		if trail[i].Action == "successor-retrying" {
+		if auditRow(trail[i]).Control("successor-retrying") {
 			detail = trail[i].Params[types.AuditDetailParam]
 			break
 		}

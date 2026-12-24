@@ -20,9 +20,13 @@ func CurrentHold(trail []*AuditEntry) *AuditEntry {
 			continue
 		}
 		switch {
-		case e.FromState != e.ToState, isApprovalDecision(e.Action), holdSupersedingActions[e.Action]:
+		case e.FromState != e.ToState:
 			held = nil
-		case e.Action == "recovery-held":
+		case e.auditRow().StepNamed():
+			continue
+		case isApprovalDecision(e.Action), holdSupersedingActions[e.Action]:
+			held = nil
+		case e.Action == "recovery-held" && e.ToState != StateExecuting:
 			held = e
 		}
 	}

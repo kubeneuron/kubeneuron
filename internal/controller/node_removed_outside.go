@@ -47,10 +47,11 @@ type nodeMark struct {
 // lastNodeMark reads the nodeMark of trail.
 func lastNodeMark(trail []*types.AuditEntry) nodeMark {
 	for i := len(trail) - 1; i >= 0; i-- {
-		switch trail[i].Action {
-		case nodeNotFoundAction:
+		row := auditRow(trail[i])
+		switch {
+		case row.Control(nodeNotFoundAction):
 			return nodeMark{notFound: trail[i].Time, pool: trail[i].Params["pool"]}
-		case nodeFoundAction:
+		case row.Control(nodeFoundAction):
 			return nodeMark{}
 		}
 	}
