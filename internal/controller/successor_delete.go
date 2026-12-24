@@ -258,10 +258,9 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 
 // replaceStartedUnrecorded reports whether a version that recorded no delete
 // before it sent one, v1.0.0-rc.2 or earlier, may have started a replace step
-// of inc. Such a step may have sent its delete. That version's start row has no
-// action ID, or one that the playbook supplied, so only a start with the ID
-// generated for the current step attempt counts as this version's. A trail that
-// cannot be read counts as one with a start of an earlier version.
+// of inc: any start that namesAttempt does not tell to be of the current step
+// attempt. Such a step may have sent its delete. A trail that cannot be read
+// counts as one with a start of an earlier version.
 func (c *Controller) replaceStartedUnrecorded(ctx context.Context, inc *types.Incident) bool {
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
@@ -270,7 +269,7 @@ func (c *Controller) replaceStartedUnrecorded(ctx context.Context, inc *types.In
 	}
 	id := actionID(inc)
 	return slices.ContainsFunc(trail, func(e *types.AuditEntry) bool {
-		return !e.DryRun && e.Result == auditStepStartResult("platform.replace_node") && e.Params["action_id"] != id
+		return !e.DryRun && e.Result == auditStepStartResult("platform.replace_node") && !namesAttempt(e, id)
 	})
 }
 

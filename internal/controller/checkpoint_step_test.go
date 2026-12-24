@@ -18,6 +18,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
@@ -213,12 +214,17 @@ func TestTheSameStepKeepsItsRequest(t *testing.T) {
 	}
 }
 
-// v1.0.0-rc.2 started the step and asked for a checkpoint. Its rows and its
-// request name no step. The controller that replaces it in the middle of the
-// wait resumes that wait: the deadline and the answer stay, and the request
-// names the step from then on, so that the next step can tell it from its own.
+// v1.0.0-rc.2 started the step and asked for a checkpoint. Its request names no
+// step, and its row has no action ID but one the playbook supplied. The
+// controller that replaces it in the middle of the wait resumes that wait: the
+// deadline and the answer stay, and the request names the step from then on, so
+// that the next step can tell it from its own.
 func TestAnUpgradeInTheMiddleOfAWaitKeepsIt(t *testing.T) {
-	for _, answered := range []bool{true, false} {
+	for _, tc := range []struct {
+		answered bool
+		supplied string
+	}{{true, ""}, {false, ""}, {true, "order-17"}, {false, "order-17"}} {
+		answered := tc.answered
 		c, inc, clock := checkpointFixture(t, &checkpointPlatform{}, enabledPolicy())
 		first := clock.Now()
 		deadline := first.Add(5 * time.Minute)
@@ -229,7 +235,7 @@ func TestAnUpgradeInTheMiddleOfAWaitKeepsIt(t *testing.T) {
 		if answered {
 			carried[checkpoint.AnnotationState] = checkpoint.StateCompleteFor(inc.ID)
 		}
-		appendRows(t, c, inc, started(first, 0, ""))
+		appendRows(t, c, inc, started(first, 0, tc.supplied))
 		inc.State = types.StateExecuting
 		if err := c.store.UpdateIncident(t.Context(), inc); err != nil {
 			t.Fatal(err)
@@ -260,16 +266,20 @@ func TestAnUpgradeInTheMiddleOfAWaitKeepsIt(t *testing.T) {
 			want = checkpoint.OutcomeAcknowledged
 		}
 		if !maps.Equal(s.counts, map[checkpoint.Outcome]int{want: 1}) {
-			t.Fatalf("answered %v: counts = %v, want %s", answered, s.counts, want)
+			t.Fatalf("%+v: counts = %v, want %s", tc, s.counts, want)
 		}
 
 		live := pod.live().Annotations
 		request, ok := checkpoint.ParseRequest(live)
 		if !ok || !request.DeadlineAt.Equal(deadline) || request.Step != actionID(inc) {
-			t.Fatalf("answered %v: request = %+v, want deadline %v and step %s", answered, request, deadline, actionID(inc))
+			t.Fatalf("%+v: request = %+v, want deadline %v and step %s", tc, request, deadline, actionID(inc))
+		}
+		// A workload that is asked again gets a request with a time of its own.
+		if !request.RequestedAt.Equal(first.Add(time.Second)) {
+			t.Fatalf("%+v: requested at %v, want the request of %v: the workload is not asked again", tc, request.RequestedAt, first.Add(time.Second))
 		}
 		if live[checkpoint.AnnotationState] != carried[checkpoint.AnnotationState] {
-			t.Fatalf("answered %v: state = %q, want it as it was", answered, live[checkpoint.AnnotationState])
+			t.Fatalf("%+v: state = %q, want it as it was", tc, live[checkpoint.AnnotationState])
 		}
 		if late := clock.Now().Sub(deadline); !answered && (late < 0 || late > time.Minute) {
 			t.Fatalf("the wait ended %v after the deadline of the request it resumed", late)
@@ -284,6 +294,9 @@ func TestFirstStepStart(t *testing.T) {
 	base := time.Date(2026, 9, 29, 10, 0, 0, 0, time.UTC)
 	exit := func(after time.Duration, action, result string) *types.AuditEntry {
 		return moved(base, after, types.StateExecuting, types.StateEvaluating, action, result, "")
+	}
+	escalated := func(after time.Duration) *types.AuditEntry {
+		return moved(base, after, types.StateEvaluating, types.StateEvaluating, "escalate", "escalating a -> b (attempt 1)", "")
 	}
 	restart := func(after time.Duration) *types.AuditEntry { return exit(after, stepRecoverAction, "restarted") }
 	other := started(base, 0, "")
@@ -312,7 +325,15 @@ func TestFirstStepStart(t *testing.T) {
 		{"an earlier release ended the one before", []*types.AuditEntry{started(base, 1, ""), exit(2, "evict", "failed"), started(base, 3, ""), restart(4), started(base, 5, "act-2")}, 3},
 		{"another step's name before the restart", []*types.AuditEntry{other, restart(2), started(base, 3, "act-2")}, 3},
 		{"another action before the restart", []*types.AuditEntry{otherResult, restart(2), started(base, 3, "act-2")}, 3},
-		{"another attempt before the restart", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), started(base, 3, "act-2")}, 3},
+		{"another attempt before the restart", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), escalated(3), started(base, 4, "act-2")}, 4},
+		{"another attempt of an earlier release before the restart", []*types.AuditEntry{started(base, 1, ""), restart(2), escalated(3), started(base, 4, "act-2")}, 4},
+		// The controller writes the escalation with the new attempt. Without
+		// it, the wait counts from the earlier start and gets no new window.
+		{"another attempt, and no escalation is recorded", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), started(base, 3, "act-2")}, 1},
+		{"another attempt after a return to an earlier step", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), other, started(base, 4, "act-2")}, 4},
+		{"an earlier release started it with an action_id of the playbook", []*types.AuditEntry{started(base, 1, "order-17"), restart(2), started(base, 3, "act-2")}, 1},
+		{"an earlier release started it so twice", []*types.AuditEntry{started(base, 1, "order-17"), restart(2), started(base, 3, "order-17"), restart(4), started(base, 5, "act-2")}, 1},
+		{"an earlier release ended it, with an action_id of the playbook", []*types.AuditEntry{started(base, 1, "order-17"), exit(2, "evict", "failed"), started(base, 3, "act-2")}, 3},
 	} {
 		want := time.Time{}
 		if tc.want != never {
@@ -321,6 +342,95 @@ func TestFirstStepStart(t *testing.T) {
 		if got := firstStepStart(tc.trail, "act-2"); !got.Equal(want) {
 			t.Errorf("%s: started at %v, want %v", tc.name, got, want)
 		}
+	}
+}
+
+// startOf returns the index in trail of the first row that starts the step
+// attempt with the given index and attempt number, and fails without one.
+func startOf(t *testing.T, trail []*types.AuditEntry, id string, step, attempt int) int {
+	t.Helper()
+	want := actionID(&types.Incident{ID: id, StepIndex: step, Attempt: attempt})
+	at := slices.IndexFunc(trail, func(e *types.AuditEntry) bool { return startsStep(e) && namesAttempt(e, want) })
+	if at < 0 {
+		t.Fatalf("step %d of attempt %d has no start%s", step, attempt, dump(trail))
+	}
+	return at
+}
+
+// firstStepStart stops at the escalation, so each start of the next playbook
+// must come after it, also of a step with the name and action of an earlier one.
+func TestTheEscalationIsRecordedBeforeTheNextAttemptStarts(t *testing.T) {
+	g := newGKEPool()
+	g.refuse = removefirst.ErrRefused
+	c, st := gkeFixture(t, g)
+	escalateToReplaceAgain(t, c)
+	id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+	_, entries := untilVerifiedAndResolved(t, c, st, g, id)
+	escalation := slices.IndexFunc(entries, func(e *types.AuditEntry) bool {
+		return e.Action == "escalate" && e.ToState == types.StateEvaluating
+	})
+	if escalation < 0 {
+		t.Fatalf("no escalation is recorded%s", dump(entries))
+	}
+	for step := range 3 {
+		earlier, next := startOf(t, entries, id, step, 0), startOf(t, entries, id, step, 1)
+		if entries[earlier].Action != entries[next].Action || entries[earlier].Result != entries[next].Result {
+			t.Fatalf("step %d: the attempts start with different rows%s", step, dump(entries))
+		}
+		if earlier > escalation || next < escalation {
+			t.Fatalf("step %d: starts at rows %d and %d, the escalation is row %d%s", step, earlier, next, escalation, dump(entries))
+		}
+		got := firstStepStart(entries, actionID(&types.Incident{ID: id, StepIndex: step, Attempt: 1}))
+		if !got.Equal(entries[next].Time) {
+			t.Fatalf("step %d: started at %v, want %v%s", step, got, entries[next].Time, dump(entries))
+		}
+	}
+}
+
+// The return to the quiesce step makes another attempt too, and records no
+// escalation. The quiesce step runs first then, and its rows stop firstStepStart.
+func TestTheReturnToTheQuiesceStepStartsAnotherStepFirst(t *testing.T) {
+	c, st := stackTestControllerWithActuator(t, &stackPlatform{quiescedNodes: []string{"node-a"}}, &hostActuator{output: "restored"})
+	book := &playbook.Playbook{Name: "reset", Target: "gpu", Steps: []playbook.Step{
+		{Name: "quiesce", Action: "platform.quiesce_accelerator_stack"},
+		{Name: "evict", Action: "platform.evict_gpu_workload"},
+		{Name: "reset", Action: "agent.gpu_reset"},
+	}}
+	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{"reset": book}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetEngine(engine)
+	inc := resetIncident()
+	inc.State, inc.Playbook, inc.StepIndex = types.StateEvaluating, "reset", 1
+	if err := st.CreateIncident(t.Context(), inc); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().Add(-time.Hour)
+	appendRows(t, c, inc, started(before, 0, actionID(inc)),
+		moved(before, time.Minute, types.StateExecuting, types.StateEvaluating, stepRecoverAction, "restarted", ""))
+
+	if !c.rewindIncidentsToQuiesce(t.Context(), "node-a") {
+		t.Fatal("the return to the quiesce step is not complete")
+	}
+	inc = mustIncident(t, st, inc.ID)
+	if inc.StepIndex != 0 || inc.Attempt != 1 {
+		t.Fatalf("step %d of attempt %d, want step 0 of attempt 1", inc.StepIndex, inc.Attempt)
+	}
+	if err := c.startStep(t.Context(), inc, &book.Steps[0], "test"); err != nil {
+		t.Fatal(err)
+	}
+	waitStepDone(t, c, inc.ID)
+	evict := &types.Incident{ID: inc.ID, StepIndex: 1, Attempt: 1}
+	again := time.Now()
+	appendRows(t, c, inc, started(again, 0, actionID(evict)))
+	entries, err := st.AuditTrail(t.Context(), inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startOf(t, entries, inc.ID, 0, 1)
+	if got := firstStepStart(entries, actionID(evict)); !got.Equal(again) {
+		t.Fatalf("started at %v, want %v%s", got, again, dump(entries))
 	}
 }
 

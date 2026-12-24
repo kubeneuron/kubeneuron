@@ -192,13 +192,14 @@ func fullCheckpointGrant(policy checkpoint.Policy, candidates []platform.Workloa
 }
 
 // firstStepStart returns the time of the first start of the step attempt id in
-// trail, and the zero time when the trail names none. Releases up to
-// v1.0.0-rc.2 wrote no action ID in that row: a step they started and this
-// release runs again began with their row.
+// trail, and the zero time when the trail names none. A step that a release up
+// to v1.0.0-rc.2 started and this release runs again began with that release's
+// row, which namesAttempt does not recognize. An escalation in between means
+// that the row is of an earlier attempt.
 func firstStepStart(trail []*types.AuditEntry, id string) time.Time {
 	first := -1
 	for i, e := range trail {
-		if startsStep(e) && e.Params["action_id"] == id {
+		if startsStep(e) && namesAttempt(e, id) {
 			first = i
 			break
 		}
@@ -213,13 +214,23 @@ func firstStepStart(trail []*types.AuditEntry, id string) time.Time {
 				return trail[first].Time
 			}
 		case startsStep(e):
-			if _, named := e.Params["action_id"]; named || e.Action != trail[first].Action || e.Result != trail[first].Result {
+			if e.Action != trail[first].Action || e.Result != trail[first].Result {
 				return trail[first].Time
 			}
 			first = i
+		case e.Action == "escalate" && e.ToState == types.StateEvaluating:
+			return trail[first].Time
 		}
 	}
 	return trail[first].Time
+}
+
+// namesAttempt reports whether e, a row that starts a step, is one that this
+// release wrote for the step attempt whose generated action ID is id. Releases
+// up to v1.0.0-rc.2 wrote no ID of their own there, but copied an action_id that
+// the playbook supplied, so another value does not tell who wrote the row.
+func namesAttempt(e *types.AuditEntry, id string) bool {
+	return e.Params["action_id"] == id
 }
 
 // startsStep reports whether e is the row that starts a step.
