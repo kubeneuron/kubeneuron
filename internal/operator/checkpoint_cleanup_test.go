@@ -1103,6 +1103,11 @@ func TestCheckpointCleanupMessageListsThePods(t *testing.T) {
 	if !strings.Contains(message, "-o jsonpath='"+checkpointStampTemplate+"'") {
 		t.Fatalf("message = %q", message)
 	}
+	// Two times on a line do not mean a withdrawn notice, so the message says how
+	// to compare them.
+	if rule := "the notice is withdrawn when the withdrawal is not before the time of the notice. "; !strings.Contains(message, rule) {
+		t.Errorf("message does not say %q: %q", rule, message)
+	}
 	// The uninstall prints the same command, so both say the same before it.
 	installer, err := os.ReadFile("../../deploy/install.sh")
 	if err != nil {
