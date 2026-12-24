@@ -24,6 +24,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/term"
 
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/httpapi"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
@@ -764,7 +765,7 @@ func cmdIncidents() *cobra.Command {
 			// A decided round asks no one: the incident waits for the
 			// controller to act on the decision, which a hold on the step can
 			// delay past the request's deadline.
-			_, _ = fmt.Fprintf(out, "approval:  %s\n", decidedRound(inc.ApprovalEpoch, detail.Decision, detail.DecisionChannel, detail.Audit,
+			_, _ = fmt.Fprintf(out, "approval:  %s\n", decidedRound(inc, detail.Decision, detail.DecisionChannel, detail.Audit,
 				printedCommand(cmd, "kubeneuronctl resolve "+shellWord(inc.ID))))
 		} else if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 {
 			hint := "approve, reject and incidents impact"
@@ -1533,14 +1534,33 @@ func openedByAlert(trail []*types.AuditEntry) string {
 // decision's audit entry has them, that the controller has not acted on it
 // yet, and resolve as the way out that needs no hold to end. An older
 // controller sends no channel, so none is named.
-func decidedRound(round int, decision, channel string, audit []*types.AuditEntry, resolve string) string {
+func decidedRound(inc *types.Incident, decision, channel string, audit []*types.AuditEntry, resolve string) string {
+	// The decision can be newer than the trail. parkRound writes the same
+	// instant on the request and StateChangedAt, even on a repeated request.
+	// Match that pair exactly, then use audit order, not the voter's clock.
 	var entry *types.AuditEntry
-	for i := len(audit) - 1; i >= 0 && entry == nil; i-- {
-		if audit[i].Action == "approval-"+decision {
-			entry = audit[i]
+	matched, current := false, false
+	for _, e := range audit {
+		if e == nil || e.ToState != types.StateAwaitingApproval {
+			current = false
+			continue
+		}
+		row := auditrows.Row{From: string(e.FromState), To: string(e.ToState), Action: e.Action, Result: e.Result}
+		if e.Actor == "system" && (row.StepNamed() || e.DetailsWithheld) {
+			round, named := e.Params["approval_round"]
+			current = !inc.StateChangedAt.IsZero() && e.Time.Equal(inc.StateChangedAt) &&
+				(!named || round == strconv.Itoa(inc.ApprovalEpoch))
+			if current && matched {
+				entry = nil // Two requests fit. Neither identifies the voter.
+				break
+			}
+			matched = matched || current
+		} else if current && row.ApprovalVote(e.Actor, decision) {
+			entry = e
+			current = false
 		}
 	}
-	line := fmt.Sprintf("round %d %s", round, decision)
+	line := fmt.Sprintf("round %d %s", inc.ApprovalEpoch, decision)
 	if entry != nil {
 		line += " by " + entry.Actor
 	}

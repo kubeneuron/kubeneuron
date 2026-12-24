@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1163,7 +1164,7 @@ func TestShowDecidedRound(t *testing.T) {
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				body := map[string]any{
-					"incident": types.Incident{ID: "held", State: types.StateAwaitingApproval, ApprovalEpoch: 2, Playbook: "pb"},
+					"incident": types.Incident{ID: "held", State: types.StateAwaitingApproval, ApprovalEpoch: 2, Playbook: "pb", StateChangedAt: at},
 					"audit":    audit,
 					"decision": tc.decision, "decision_channel": tc.channel,
 				}
@@ -1194,6 +1195,86 @@ func TestShowDecidedRound(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The handler can read the trail before the vote, then the decision after it.
+// Only the vote for the request in the incident can supply a name and time.
+func TestShowDecidedRoundAttribution(t *testing.T) {
+	at := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	const wait = types.StateAwaitingApproval
+	for _, decision := range []string{"approved", "rejected"} {
+		action := "approval-" + decision
+		request := types.AuditEntry{Time: at, FromState: types.StateEvaluating, ToState: wait,
+			Actor: "system", Action: action, Result: "step requires human approval"}
+		again := types.AuditEntry{Time: at.Add(time.Minute), FromState: wait, ToState: wait,
+			Actor: "system", Action: action, Result: "not executing approved step: the step changed"}
+		ordinary := again
+		ordinary.Action = "drain"
+		hidden := again
+		hidden.Action, hidden.Result, hidden.DetailsWithheld = "escalate", types.AuditDetailsWithheld, true
+		mismatch := again
+		mismatch.Params = map[string]string{"approval_round": "3"}
+		prior := types.AuditEntry{Time: at.Add(time.Second), FromState: wait, ToState: wait,
+			Actor: "Pat", Action: "approval-approved"}
+		// A person's reason can start like a request. Clocks can disagree.
+		vote := types.AuditEntry{Time: at.Add(-time.Second), FromState: wait, ToState: wait,
+			Actor: "Sam", Action: action, Result: "step requires human approval"}
+		for _, tc := range []struct {
+			name      string
+			round     int
+			trail     []types.AuditEntry
+			wantActor bool
+		}{
+			{"request only", 1, []types.AuditEntry{request}, false},
+			{"repeated request", 2, []types.AuditEntry{request, prior, again}, false},
+			{"previous vote", 2, []types.AuditEntry{request, prior, ordinary}, false},
+			{"current vote", 2, []types.AuditEntry{request, prior, again, vote}, true},
+			{"later round", 1, []types.AuditEntry{request, ordinary, vote}, false},
+			{"hidden request", 2, []types.AuditEntry{request, prior, hidden}, false},
+			{"hidden request with vote", 2, []types.AuditEntry{request, prior, hidden, vote}, true},
+			{"different round number", 2, []types.AuditEntry{mismatch, vote}, false},
+			{"ambiguous stamp", 2, []types.AuditEntry{again, vote, ordinary}, false},
+			{"missing request", 2, []types.AuditEntry{vote}, false},
+			{"missing stamp", 2, []types.AuditEntry{again, vote}, false},
+			{"moved on", 2, []types.AuditEntry{again, vote}, false},
+			{"closed", 2, []types.AuditEntry{again, vote}, false},
+		} {
+			t.Run(decision+"/"+tc.name, func(t *testing.T) {
+				inc := types.Incident{ID: "held", State: wait, ApprovalEpoch: tc.round, StateChangedAt: at.Add(time.Duration(tc.round-1) * time.Minute)}
+				switch tc.name {
+				case "missing stamp":
+					inc.StateChangedAt = time.Time{}
+				case "moved on":
+					inc.State, inc.StateChangedAt = types.StateExecuting, at.Add(2*time.Minute)
+				case "closed":
+					inc.State, inc.StateChangedAt = types.StateResolved, at.Add(3*time.Minute)
+				}
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_ = json.NewEncoder(w).Encode(map[string]any{"incident": inc, "audit": tc.trail, "decision": decision, "decision_channel": "cli"})
+				}))
+				defer server.Close()
+				out, err := runCommand(t, server.URL, "incidents", "show", "held")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if inc.State != wait {
+					// The wait line goes away. The vote remains in the audit trail.
+					trail := strings.Join(strings.Fields(out), " ")
+					if strings.Contains(out, "approval:  round") || !strings.Contains(trail, "2026-12-09T09:59:59Z AWAITING_APPROVAL AWAITING_APPROVAL Sam "+action) {
+						t.Errorf("want only the recorded vote in %s", out)
+					}
+					return
+				}
+				want := fmt.Sprintf("approval:  round %d %s via cli;", tc.round, decision)
+				if tc.wantActor {
+					want = "approval:  round 2 " + decision + " by Sam via cli at 2026-12-09T09:59:59Z;"
+				}
+				if !strings.Contains(out, want) {
+					t.Errorf("want %q in %s", want, out)
+				}
+			})
+		}
 	}
 }
 

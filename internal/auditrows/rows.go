@@ -99,26 +99,23 @@ func (r Row) StepNamed() bool {
 	switch {
 	case r.StartsStep():
 		return true
-	case r.To == awaiting:
-		return r.From != awaiting || slices.ContainsFunc(stepParkTexts, func(prefix string) bool {
-			return strings.HasPrefix(r.Result, prefix)
-		})
+	case r.To == awaiting && r.From != awaiting:
+		return true
 	case r.LeavesStep():
 		return r.To == evaluating || r.To == "VERIFYING"
 	case r.From != r.To:
 		return false
-	case r.To == executing:
-		return strings.HasPrefix(r.Result, "checkpoint: ") || strings.HasPrefix(r.Result, "FAILED: ") || strings.HasPrefix(r.Result, "step-outcome: ")
-	case r.To == evaluating:
-		// A recovered outcome can be recorded after a restart. A policy
-		// assessment may itself start with the step name and a colon.
-		for _, prefix := range []string{"executing ", "simulating ", "unknown ", "not started "} {
-			if strings.HasPrefix(r.Result, "step-outcome: "+prefix) {
-				return true
-			}
-		}
 	}
-	return false
+	return slices.ContainsFunc(stepResultPrefixes[r.To], func(prefix string) bool {
+		return strings.HasPrefix(r.Result, prefix)
+	})
+}
+
+// ApprovalVote recognizes the human decision recorded while a round waits.
+// The voter can give any reason, including the text of an approval request.
+func (r Row) ApprovalVote(actor, decision string) bool {
+	return actor != "" && actor != "system" && r.From == awaiting && r.To == awaiting &&
+		(decision == "approved" || decision == "rejected") && r.Action == "approval-"+decision
 }
 
 // NeedsResult reports whether the states alone leave a step note, a
@@ -127,14 +124,22 @@ func (r Row) NeedsResult() bool {
 	return r.From == r.To && (r.To == executing || r.To == evaluating || r.To == awaiting)
 }
 
-// A repeated request for approval keeps the state and uses the step name.
-var stepParkTexts = []string{
-	"step requires human approval",
-	"This step creates one temporary additional node in ",
-	"not starting the step: ",
-	"not executing approved step: ",
-	"not executing the withdrawn round's step: ",
-	"re-parking: ",
-	"automatic policy ",
-	"Automatic replacement did not run: ",
+// Same-state rows under a step name include repeated requests, step notes
+// and outcomes recovered after a restart. Keep the panel's table in sync.
+var stepResultPrefixes = map[string][]string{
+	executing: {"checkpoint: ", "FAILED: ", "step-outcome: "},
+	evaluating: {
+		"step-outcome: executing ", "step-outcome: simulating ",
+		"step-outcome: unknown ", "step-outcome: not started ",
+	},
+	awaiting: {
+		"step requires human approval",
+		"This step creates one temporary additional node in ",
+		"not starting the step: ",
+		"not executing approved step: ",
+		"not executing the withdrawn round's step: ",
+		"re-parking: ",
+		"automatic policy ",
+		"Automatic replacement did not run: ",
+	},
 }

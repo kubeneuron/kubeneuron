@@ -2302,9 +2302,21 @@ function decisionBinding(d){
    channel, so none is named. */
 function decidedRound(d){
   if(d.incident.state !== "AWAITING_APPROVAL" || (d.decision !== "approved" && d.decision !== "rejected")) return "";
-  let entry = null;
-  for(const e of (d.audit || [])){
-    if(e && e.action === "approval-" + d.decision) entry = e;
+  // As in incidents show, match the request by the stamp parkRound writes
+  // on both records. The vote can still be missing from this read.
+  let entry = null, matched = false, current = false;
+  for(const e of (Array.isArray(d.audit) ? d.audit : [])){
+    if(!e || e.to_state !== "AWAITING_APPROVAL"){ current = false; continue; }
+    if(e.actor === "system" && (e.from_state !== e.to_state || sameStateStep(e) || e.details_withheld)){
+      const stamp = d.incident.state_changed_at, round = e.params?.approval_round;
+      current = !!stamp && stamp !== "0001-01-01T00:00:00Z" && e.time === stamp &&
+        (round === undefined || round === String(d.incident.approval_epoch));
+      if(current && matched){ entry = null; break; }
+      matched = matched || current;
+    } else if(current && e.from_state === e.to_state && e.actor && e.actor !== "system" && e.action === "approval-" + d.decision){
+      entry = e;
+      current = false;
+    }
   }
   let line = `Round ${Number(d.incident.approval_epoch)||0} ${d.decision}`;
   if(entry) line += ` by ${entry.actor}`;
@@ -2313,6 +2325,26 @@ function decidedRound(d){
   line += d.decision === "approved" ? "; the step has not started yet" : "; the controller has not acted on the rejection yet";
   line += `. Another approve or reject is refused. To end the repair instead of waiting, run kubeneuronctl resolve ${d.incident.id}.`;
   return `<br><span class="small">${esc(line)}</span>`;
+}
+/* Same-state step rows use the result prefixes in internal/auditrows. */
+function sameStateStep(e){
+  const stepResultPrefixes = {
+    "EXECUTING": ["checkpoint: ", "FAILED: ", "step-outcome: "],
+    "EVALUATING": ["step-outcome: executing ", "step-outcome: simulating ",
+      "step-outcome: unknown ", "step-outcome: not started "],
+    "AWAITING_APPROVAL": [
+      "step requires human approval",
+      "This step creates one temporary additional node in ",
+      "not starting the step: ",
+      "not executing approved step: ",
+      "not executing the withdrawn round's step: ",
+      "re-parking: ",
+      "automatic policy ",
+      "Automatic replacement did not run: "
+    ]
+  };
+  const prefixes = stepResultPrefixes[e.to_state];
+  return Array.isArray(prefixes) && prefixes.some(prefix => String(e.result || "").startsWith(prefix));
 }
 /* HOLD_SUPERSEDING_ACTIONS are the rows written without a change of state
    that say the incident now waits for something other than a hold, or has
@@ -2336,12 +2368,7 @@ function currentHold(d){
     if(!e) continue;
     if(e.from_state !== e.to_state){ held = null; continue; }
     // Same-state step rows can also carry a hold or approval action as their name.
-    const text = String(e.result || "");
-    if(e.to_state === "EVALUATING" && /^step-outcome: (executing|simulating|unknown|not started) /.test(text)) continue;
-    if(e.to_state === "EXECUTING" && /^(step-outcome|FAILED|checkpoint): /.test(text)) continue;
-    if(e.to_state === "AWAITING_APPROVAL" && ["step requires human approval", "This step creates one temporary additional node in ",
-        "not starting the step: ", "not executing approved step: ", "not executing the withdrawn round's step: ",
-        "re-parking: ", "automatic policy ", "Automatic replacement did not run: "].some(prefix => text.startsWith(prefix))) continue;
+    if(sameStateStep(e)) continue;
     if(e.action === "approval-approved" || e.action === "approval-rejected" || e.action === "approval-withdrawn" ||
         HOLD_SUPERSEDING_ACTIONS.has(e.action)) held = null;
     else if(e.action === "recovery-held" && e.to_state !== "EXECUTING") held = e;

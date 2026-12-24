@@ -651,10 +651,10 @@ func TestPanelDrawerOfADecidedRound(t *testing.T) {
 		t.Error("the drawer shows the approval request of a decided round")
 	}
 	var got map[string]map[string]string
-	panelScript(t, []string{"utcTime", "rowActions", "decisionBinding", "decidedRound"}, `
-const inc = {id: "i-1", state: "AWAITING_APPROVAL", approval_epoch: 2, resource_version: 7};
-const audit = decision => [{time: "2026-12-09T10:00:00Z", actor: "system", action: "reboot"},
-  {time: "2026-12-09T10:01:00.5Z", actor: "human", action: "approval-" + decision}];
+	panelScript(t, []string{"utcTime", "rowActions", "decisionBinding", "decidedRound", "sameStateStep"}, `
+const inc = {id: "i-1", state: "AWAITING_APPROVAL", approval_epoch: 2, resource_version: 7, state_changed_at:"2026-12-09T10:00:00Z"};
+const audit = decision => [{time: inc.state_changed_at, from_state:"EVALUATING", to_state:inc.state, actor: "system", action: "reboot"},
+  {time: "2026-12-09T10:01:00.5Z", from_state:inc.state, to_state:inc.state, actor: "human", action: "approval-" + decision}];
 const cases = {
   approved: {incident: inc, decision: "approved", decision_channel: "web", audit: audit("approved")},
   rejected: {incident: inc, decision: "rejected", audit: audit("rejected")},
@@ -685,6 +685,57 @@ process.stdout.write(JSON.stringify(out));
 		}
 		if name != "approved" && name != "rejected" && strings.Contains(c["decision"], "Another approve or reject is refused.") {
 			t.Errorf("%s: decision = %s", name, c["decision"])
+		}
+	}
+}
+
+func TestPanelDecidedRoundAttribution(t *testing.T) {
+	var got map[string]string
+	panelScript(t, []string{"decidedRound", "sameStateStep", "renderTimeline", "recoveryActionLabel"}, `
+const wait = "AWAITING_APPROVAL";
+const out = {};
+for(const decision of ["approved","rejected"]){
+  const action = "approval-" + decision;
+  const request = {time:"2026-12-09T10:00:00Z", from_state:"EVALUATING", to_state:wait,
+    actor:"system", action, result:"step requires human approval"};
+  const prior = {time:"2026-12-09T10:00:01Z", from_state:wait, to_state:wait, actor:"Pat", action:"approval-approved"};
+  const again = {...request, time:"2026-12-09T10:01:00Z", from_state:wait, result:"not executing approved step: the step changed"};
+  const ordinary = {...again, action:"drain"};
+  const hidden = {...again, action:"escalate", details_withheld:true, result:"details withheld"};
+  const mismatch = {...again, params:{approval_round:"3"}};
+  const vote = {...prior, time:"2026-12-09T09:59:59Z", actor:"Sam", action, result:"step requires human approval"};
+  const draw = (round,audit) => decidedRound({decision,decision_channel:"cli",audit,
+    incident:{id:"held",state:wait,approval_epoch:round,state_changed_at:round===1 ? request.time : again.time}});
+  out[decision+" request only"] = draw(1,[request]);
+  out[decision+" repeated request"] = draw(2,[request,prior,again]);
+  out[decision+" previous vote"] = draw(2,[request,prior,ordinary]);
+  out[decision+" current vote"] = draw(2,[request,prior,again,vote]);
+  out[decision+" later round"] = draw(1,[request,ordinary,vote]);
+  out[decision+" hidden request"] = draw(2,[request,prior,hidden]);
+  out[decision+" hidden request current vote"] = draw(2,[request,prior,hidden,vote]);
+  out[decision+" different round number"] = draw(2,[mismatch,vote]);
+  out[decision+" ambiguous stamp"] = draw(2,[again,vote,ordinary]);
+  out[decision+" missing request"] = draw(2,[vote]);
+  out[decision+" missing stamp"] = decidedRound({decision,decision_channel:"cli",audit:[again,vote],
+    incident:{id:"held",state:wait,approval_epoch:2}});
+  for(const state of ["EXECUTING", "RESOLVED"]){
+    const incident = {id:"held", state, approval_epoch:2, state_changed_at:"2026-12-09T10:02:00Z"};
+    const audit = [again,vote];
+    if(decidedRound({decision,incident,audit})) throw Error("still waiting in "+state);
+    const timeline = renderTimeline(incident.id,audit);
+    if(!timeline.includes(">Sam</span>") || !timeline.includes(">2026-12-09T09:59:59Z</span>")) throw Error("lost vote in "+state);
+  }
+}
+process.stdout.write(JSON.stringify(out));
+`, nil, &got)
+	for name, line := range got {
+		want := " via cli;"
+		if strings.HasSuffix(name, " current vote") {
+			want = " by Sam via cli at 2026-12-09T09:59:59Z;"
+		}
+		decision, _, _ := strings.Cut(name, " ")
+		if !strings.Contains(line, decision+want) {
+			t.Errorf("%s: %s", name, line)
 		}
 	}
 }
@@ -1992,7 +2043,7 @@ func TestPanelNamesTheCurrentHold(t *testing.T) {
 	if listed == "" {
 		t.Fatal("panel has no HOLD_SUPERSEDING_ACTIONS")
 	}
-	script := escLine + listed + panelFunction(t, page, "decisionBinding") + panelFunction(t, page, "currentHold") + `
+	script := escLine + listed + panelFunction(t, page, "decisionBinding") + panelFunction(t, page, "sameStateStep") + panelFunction(t, page, "currentHold") + `
 const row = (m, from, to, action, result) => ({time: "2026-12-09T10:0" + m + ":00Z", from_state: from, to_state: to, action, result});
 const E = "EVALUATING", A = "AWAITING_APPROVAL";
 const round = decision => [row(0, E, E, "recovery-held", "old"), row(1, E, A, "reboot", ""), row(2, A, A, "recovery-held", "before"),
