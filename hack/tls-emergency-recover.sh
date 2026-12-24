@@ -154,7 +154,73 @@ kubectl_run() {
 	"${kubectl_command[@]}" "$@"
 }
 
-root_json=$(kubectl_run get kubeneuron "$root_name" -o json)
+tmp_dir=$(mktemp -d)
+umask 077
+# shellcheck disable=SC2317,SC2329 # Invoked through the EXIT trap below (SC2329 is the shellcheck 0.11 code).
+cleanup() {
+	rm -rf "$tmp_dir"
+}
+trap cleanup EXIT
+
+read_stderr="$tmp_dir/read.stderr"
+# The root is cluster-scoped and is read before its namespace is known.
+namespace=
+# The generation of the root with this recovery recorded, once it is.
+target_generation=
+
+# read_json <kind> <name> prints an object, read_json <kind> -l <selector> a
+# list. It fails when kubectl fails or prints anything else than that object,
+# with the fields this script relies on, or a list; the error of kubectl is left
+# in $read_stderr. A failed read says nothing about the object: a caller must
+# never take it for an absent object or an empty list. The request timeout keeps
+# one unanswered read from outlasting the time limit of the wait.
+read_json() {
+	local json
+	json=$(kubectl_run --request-timeout=10s -n "$namespace" get "$@" -o json 2>"$read_stderr") || return 1
+	: >"$read_stderr"
+	$JQ_BIN -se --arg kind "$1" --arg name "$2" '
+	  length == 1 and (.[0] |
+	    if $name == "-l" then
+	      (.items | type) == "array" and all(.items[]; (.metadata.name | type) == "string")
+	    elif .metadata.name != $name then false
+	    elif $kind == "secret" then (.metadata.uid | type) == "string" and .metadata.uid != ""
+	    elif $kind == "kubeneuron" then
+	      (.metadata.generation | type) == "number" and (.spec | type) == "object"
+	    else
+	      (.metadata.generation | type) == "number" and (.spec.template.spec.volumes | type) == "array"
+	    end)
+	' <<<"$json" >/dev/null 2>&1 || return 1
+	printf '%s\n' "$json"
+}
+
+# die_unread stops a recovery whose wait ended on a failed read.
+die_unread() {
+	local state='this run has written nothing'
+	[[ -z $target_generation ]] || state='the recovery is recorded but not verified'
+	die "the last read of $1 failed and the time limit of ${TIMEOUT_SECONDS}s is over, so $state; check that kubectl can read $1, then run this again with the same recovery id"
+}
+
+# read_or_stop <what> <get arguments...> repeats a failed read until the time
+# limit is over, then stops. Only the answer of the API server that a root or a
+# Secret does not exist ends the wait at once. The error of kubectl is not
+# printed.
+read_or_stop() {
+	local what=$1 deadline=$((SECONDS + TIMEOUT_SECONDS)) failure
+	shift
+	until read_json "$@"; do
+		failure=$(<"$read_stderr")
+		case "$1 $failure" in
+		"kubeneuron Error from server (NotFound): kubeneurons.kubeneuron.io \"$2\" not found" | \
+			"secret Error from server (NotFound): secrets \"$2\" not found")
+			die "$what does not exist"
+			;;
+		esac
+		((SECONDS < deadline)) || die_unread "$what"
+		sleep 2
+	done
+}
+
+root_json=$(read_or_stop "KubeNeuron $root_name" kubeneuron "$root_name")
 namespace=$($JQ_BIN -r '.spec.namespace // empty' <<<"$root_json")
 installation_uid=$($JQ_BIN -r '.metadata.uid // empty' <<<"$root_json")
 [[ -n $namespace && -n $installation_uid ]] || die "KubeNeuron $root_name is missing spec.namespace or metadata.uid"
@@ -201,13 +267,9 @@ if [[ -n $routine_id && $routine_phase != OldTrustRetired && $routine_phase != R
 	die "routine TLS rotation $routine_id is still at ${routine_phase:-unknown}; complete its documented rollback before emergency recovery"
 fi
 
-secret_json() {
-	kubectl_run -n "$namespace" get secret "$1" -o json
-}
-
 require_candidate() {
 	local name=$1 json
-	json=$(secret_json "$name") || die "candidate Secret $namespace/$name does not exist"
+	json=$(read_or_stop "candidate Secret $namespace/$name" secret "$name") || exit 1
 	$JQ_BIN -e '
       .type == "kubernetes.io/tls" and .immutable == true and
       .data["tls.crt"] != null and .data["tls.crt"] != "" and
@@ -220,17 +282,10 @@ require_candidate() {
 server_leaf_uid=$(require_candidate "$server_leaf_secret")
 client_leaf_uid=$(require_candidate "$client_leaf_secret")
 
-tmp_dir=$(mktemp -d)
-umask 077
-# shellcheck disable=SC2317,SC2329 # Invoked through the EXIT trap below (SC2329 is the shellcheck 0.11 code).
-cleanup() {
-	rm -rf "$tmp_dir"
-}
-trap cleanup EXIT
-
 write_secret_data() {
-	local secret=$1 key=$2 output=$3 encoded
-	encoded=$(secret_json "$secret" | $JQ_BIN -r --arg key "$key" '.data[$key] // empty')
+	local secret=$1 key=$2 output=$3 json encoded
+	json=$(read_or_stop "Secret $namespace/$secret" secret "$secret")
+	encoded=$($JQ_BIN -r --arg key "$key" '.data[$key] // empty' <<<"$json")
 	[[ -n $encoded ]] || die "Secret $namespace/$secret has no data key $key"
 	printf '%s' "$encoded" | base64 --decode >"$output" || die "Secret $namespace/$secret data key $key is not valid base64"
 }
@@ -294,7 +349,6 @@ recorded_server_uid=$($JQ_BIN -r --arg key "$annotation_server_leaf_uid" '.metad
 recorded_client=$($JQ_BIN -r --arg key "$annotation_client_leaf" '.metadata.annotations[$key] // empty' <<<"$root_json")
 recorded_client_uid=$($JQ_BIN -r --arg key "$annotation_client_leaf_uid" '.metadata.annotations[$key] // empty' <<<"$root_json")
 
-target_generation=
 if [[ $recorded_id == "$recovery_id" ]]; then
 	[[ $recorded_server == "$server_leaf_secret" && $recorded_server_uid == "$server_leaf_uid" ]] || die "recorded emergency server leaf plan does not match this candidate"
 	[[ $recorded_client == "$client_leaf_secret" && $recorded_client_uid == "$client_leaf_uid" ]] || die "recorded emergency client leaf plan does not match this candidate"
@@ -364,8 +418,7 @@ else
 			die "emergency patch still conflicted after $PATCH_CONFLICT_RETRIES retry(ies); KubeNeuron $root_name resourceVersion kept moving, rerun with the same recovery id"
 		fi
 		note "emergency patch conflicted at resourceVersion $resource_version (retry $conflicts of $PATCH_CONFLICT_RETRIES); re-reading KubeNeuron $root_name"
-		fresh_json=$(kubectl_run get kubeneuron "$root_name" -o json) ||
-			die "could not re-read KubeNeuron $root_name after the patch conflict"
+		fresh_json=$(read_or_stop "KubeNeuron $root_name" kubeneuron "$root_name")
 		fresh_view=$(tls_view <<<"$fresh_json")
 		if [[ $($JQ_BIN -cS 'del(.generation)' <<<"$fresh_view") == "$expected_view" ]]; then
 			root_json=$fresh_json
@@ -385,17 +438,6 @@ else
 		note "KubeNeuron $root_name re-read at resourceVersion $($JQ_BIN -r '.metadata.resourceVersion' <<<"$root_json") still unready with unchanged TLS references and transaction annotations; retrying the emergency patch"
 	done
 fi
-
-# die_unread stops a recovery whose wait ended on a failed read. The recovery is
-# recorded before the first of these waits.
-die_unread() {
-	die "the last read of $1 failed and the time limit of ${TIMEOUT_SECONDS}s is over, so the recovery is recorded but not verified; check that kubectl can read $1, then run this again with the same recovery id"
-}
-
-# read_workload prints a workload, or nothing when the read fails.
-read_workload() {
-	kubectl_run --request-timeout=10s -n "$namespace" get "$1" "$2" -o json 2>/dev/null || true
-}
 
 # rolled_out says whether the status of a workload shows a complete rollout, by
 # the rules of kubectl rollout status.
@@ -433,7 +475,7 @@ wait_rolled_out() {
 		if failure=$(kubectl_run -n "$namespace" rollout status "$kind/$name" --timeout="${left}s" 2>&1 >/dev/null); then
 			return 0
 		fi
-		json=$(read_workload "$kind" "$name")
+		json=$(read_json "$kind" "$name" || true)
 		if [[ -n $json ]] && rolled_out "$kind" "$json"; then
 			return 0
 		fi
@@ -450,7 +492,7 @@ wait_workload_secret() {
 	local kind=$1 name=$2 volume=$3 secret=$4 deadline json=''
 	deadline=$((SECONDS + TIMEOUT_SECONDS))
 	while ((SECONDS < deadline)); do
-		json=$(read_workload "$kind" "$name")
+		json=$(read_json "$kind" "$name" || true)
 		if [[ -n $json ]] && $JQ_BIN -e --arg volume "$volume" --arg secret "$secret" '
           any(.spec.template.spec.volumes[]?; .name == $volume and .secret.secretName == $secret)
         ' <<<"$json" >/dev/null; then
@@ -468,20 +510,27 @@ wait_workload_secret daemonset "${root_name}-agent" client-tls "$client_leaf_sec
 # Every other agent DaemonSet mounts the same client leaf. A failed list is not
 # an installation without them: it is repeated until the time limit.
 deadline=$((SECONDS + TIMEOUT_SECONDS))
-until variants=$(kubectl_run --request-timeout=10s -n "$namespace" get daemonsets \
-	-l "app.kubernetes.io/instance=${root_name},kubeneuron.io/agent=true" \
-	-o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null); do
+until agents_json=$(read_json daemonsets -l "app.kubernetes.io/instance=${root_name},kubeneuron.io/agent=true") &&
+	variants=$($JQ_BIN -r --arg name "${root_name}-agent" '
+      .items[] | select(.metadata.deletionTimestamp == null and .metadata.name != $name) |
+      .metadata.name' <<<"$agents_json"); do
 	((SECONDS < deadline)) || die_unread "the agent DaemonSets in namespace $namespace"
 	sleep 2
 done
 for variant in $variants; do
-	[[ $variant != "${root_name}-agent" ]] || continue
 	wait_workload_secret daemonset "$variant" client-tls "$client_leaf_secret"
 done
 
 deadline=$((SECONDS + TIMEOUT_SECONDS))
+unread=
 while ((SECONDS < deadline)); do
-	root_json=$(kubectl_run get kubeneuron "$root_name" -o json)
+	if ! fresh_json=$(read_json kubeneuron "$root_name"); then
+		unread=1
+		sleep 2
+		continue
+	fi
+	unread=
+	root_json=$fresh_json
 	if $JQ_BIN -e \
 		--argjson generation "$target_generation" \
 		--arg id_key "$annotation_id" --arg id "$recovery_id" \
@@ -502,5 +551,6 @@ while ((SECONDS < deadline)); do
 	sleep 2
 done
 
+[[ -z $unread ]] || die_unread "KubeNeuron $root_name"
 ready_status=$($JQ_BIN -r '.status.conditions[]? | select(.type == "Ready") | "Ready=\(.status)/\(.reason): \(.message)"' <<<"$root_json")
 die "KubeNeuron $root_name did not recover readiness after emergency leaf patch${ready_status:+ ($ready_status)}"

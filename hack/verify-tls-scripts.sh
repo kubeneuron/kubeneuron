@@ -30,17 +30,25 @@
 #   - a server-CA phase waits for the controller only where it mounts the
 #     server CA (PostgreSQL), and a controller rollout completes with two
 #     ready replicas;
-#   - a failed read of a workload is repeated until the time limit and then
-#     stops the helper; it is never taken for a controller without the server
+#   - a failed read is repeated until the time limit and then stops the helper,
+#     before the patch without a write; it is never taken for an absent root or
+#     Secret, for a replaced Secret, for a controller without the server
 #     CA, for an installation without other agent DaemonSets, for one without
-#     agents, or for a rollout that did not finish;
+#     agents, or for a rollout that did not finish; the same holds for a read
+#     that prints something before it fails and for an answer that is not the
+#     object that was asked for;
+#   - activate-leaf confirms the heartbeats only of agents it has read, and of
+#     as many as the DaemonSets run;
+#   - only the answer of the API server that a root or a Secret does not exist
+#     stops a helper at once;
 #   - a CA reference moved to the default key loses its old key, and a resume
 #     refuses a referenced Secret replaced under the same name;
 #   - emergency recovery run again with the recorded recovery id only verifies
 #     that recovery, and refuses other candidates under that id;
 #   - emergency recovery names an openssl that lacks the options of its
 #     certificate checks (the LibreSSL one of macOS) before it reads anything.
-# No cluster, no network; a few seconds.
+# No cluster, no network; a few minutes, mostly in waits that are meant to end
+# at their time limit.
 # shellcheck disable=SC2016 # Single-quoted jq programs expand jq, not shell.
 set -euo pipefail
 
@@ -223,10 +231,12 @@ emergency_annotations=$($JQ_BIN -n --arg name "$root_name" '
 # against the root as the concurrent writer), unready_gets (root reads to
 # report Ready=False before serving the stored root), fail_mode (one
 # non-conflict patch failure), failing_reads (the reads to fail, one per line)
-# with failing_reads_remaining (how many times) and failing_reads_after (how
-# many succeed first), journal_variant (a second
-# agent DaemonSet; its content is the server CA Secret it mounts, empty for the
-# current one) with variant_lists_remaining (lists until it is gone), no_agents
+# with failing_reads_remaining (how many times), failing_reads_after (how many
+# succeed first), and failing_read_answered (the failed read prints the object
+# all the same) or failing_read_text (the read ends well and prints this text),
+# journal_variant (a second agent DaemonSet; its content is the server CA Secret
+# it mounts, empty for the current one) with variant_lists_remaining (lists until
+# it is gone) or variant_deleted (it is being deleted), no_agents
 # (no node runs an agent) with agents_unobserved (lists until the status of the
 # agent DaemonSet is current) or agent_pods_left (lists until its last Pod is
 # gone), no_agent_daemonsets, and rollout_open (the workload
@@ -282,13 +292,21 @@ if [[ -e $state/failing_reads ]] && (($(counter failing_reads_remaining) > 0)) &
 		decrement failing_reads_after
 	else
 		decrement failing_reads_remaining
+		if [[ -e $state/failing_read_text ]]; then
+			cat "$state/failing_read_text"
+			exit 0
+		fi
 		echo 'Unable to connect to the server: injected read failure' >&2
-		exit 1
+		[[ -e $state/failing_read_answered ]] || exit 1
+		trap 'exit 1' EXIT
 	fi
 fi
 case "${args[*]}" in
 "get kubeneuron integration-smoke")
-	if (($(counter unready_gets) > 0)); then
+	if [[ ! -e $root ]]; then
+		echo 'Error from server (NotFound): kubeneurons.kubeneuron.io "integration-smoke" not found' >&2
+		exit 1
+	elif (($(counter unready_gets) > 0)); then
 		decrement unready_gets
 		jq '.status.conditions |= map(if .type == "Ready" then .status = "False" | .reason = "RuntimeUnavailable" else . end)' "$root"
 	else
@@ -364,6 +382,7 @@ case "${args[*]}" in
 			observed=0
 		fi
 		jq --argjson variant "$variant" --argjson desired "$desired" --argjson observed "$observed" \
+			--argjson deleted "$([[ -e $state/variant_deleted ]] && echo true || echo false)" \
 			--arg variant_ca "$(cat "$state/journal_variant" 2>/dev/null || true)" '
 		  .spec.tls as $tls |
 		  def mounts($ca): {template:{spec:{volumes:[
@@ -372,7 +391,8 @@ case "${args[*]}" in
 		  {items:([{metadata:{name:"integration-smoke-agent", uid:"ds-uid", generation:1},
 		      spec:mounts($tls.serverCASecretRef.name),
 		      status:{desiredNumberScheduled:$desired, observedGeneration:$observed}}] +
-		    (if $variant then [{metadata:{name:"integration-smoke-agent-journal", uid:"ds-journal-uid", generation:1},
+		    (if $variant then [{metadata:({name:"integration-smoke-agent-journal", uid:"ds-journal-uid", generation:1} +
+		        if $deleted then {deletionTimestamp:"2026-11-30T10:00:00Z"} else {} end),
 		      spec:mounts(if $variant_ca == "" then $tls.serverCASecretRef.name else $variant_ca end),
 		      status:{desiredNumberScheduled:0, observedGeneration:1}}] else [] end))}' "$root"
 	else
@@ -486,6 +506,29 @@ fi
 [[ $(wc -l <"$self/patch.log") -eq 3 && $(wc -l <"$self/patch.success.log") -eq 1 ]] ||
 	bad "self-check: the fake miscounted patch attempts"
 
+# The helpers wait two seconds between two reads. A shorter pause leaves more
+# room for the reads themselves within the time limits of the scenarios.
+real_sleep=$(command -v sleep)
+printf '#!/usr/bin/env bash\nexec "%s" 0.2\n' "$real_sleep" >"$fakebin/sleep"
+# rows-jq is jq, except that it fails to list the agent Pods whose heartbeats
+# are read: failing_rows_remaining times, after failing_rows_after good lists.
+cat >"$work/rows-jq" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $* == *'[.metadata.name, .metadata.uid] | @tsv'* ]]; then
+	after=$(cat "$FAKE_STATE/failing_rows_after")
+	remaining=$(cat "$FAKE_STATE/failing_rows_remaining")
+	if ((after > 0)); then
+		printf '%s\n' "$((after - 1))" >"$FAKE_STATE/failing_rows_after"
+	elif ((remaining > 0)); then
+		printf '%s\n' "$((remaining - 1))" >"$FAKE_STATE/failing_rows_remaining"
+		exit 5
+	fi
+fi
+exec "$REAL_JQ" "$@"
+FAKE
+chmod +x "$fakebin/sleep" "$work/rows-jq"
+
 # --- scenario plumbing -------------------------------------------------------
 # stage <label> <root-fixture> <conflicts> <on_conflict.jq program or ->
 state=''
@@ -577,16 +620,34 @@ open_rollout() {
 	printf '%s\n' "$1" >"$state/rollout_open_remaining"
 	printf '%s\n' "$2" >"$state/rollout_open"
 }
+# fail_rows <times> <after> makes the list of agent Pods to read unusable.
+fail_rows() {
+	printf '%s\n' "$1" >"$state/failing_rows_remaining"
+	printf '%s\n' "$2" >"$state/failing_rows_after"
+}
 # expect_unread <label> <what>: the helper stopped on a read that kept failing.
+# How often it was repeated depends on the speed of the machine; the scenarios
+# where the read recovers show that it is repeated.
 expect_unread() {
 	local label=$1 what=$2
 	expect_rc "$label" 1
-	expect_out "$label" stderr "the last read of $what failed and the time limit of 5s is over"
+	expect_last "$label" "the last read of $what failed and the time limit of 5s is over"
 	expect_out "$label" stderr "check that kubectl can read $what, then run this"
 	expect_no_out "$label" stderr 'injected read failure'
+	expect_no_out "$label" stderr 'does not exist'
 	expect_no_out "$label" stderr 'did not complete'
 	expect_no_out "$label" stdout 'is rolled out and KubeNeuron'
-	(($(cat "$state/failing_reads_remaining") <= 98)) || bad "$label: the failing read was not repeated"
+}
+# expect_last <label> <text>: the last line the helper printed says why it stopped.
+expect_last() {
+	local label=$1 needle=$2
+	[[ $(tail -n 1 "$state/stderr") == *"$needle"* ]] || bad "$label: the last line lacks '$needle': $(tr '\n' ' ' <"$state/stderr")"
+}
+# expect_reads <label> <times> <read>
+expect_reads() {
+	local label=$1 want=$2 read=$3 have
+	have=$(grep -cF -- "$read -o json" "$state/calls.log" || true)
+	[[ $have -eq $want ]] || bad "$label: '$read' ran $have time(s), want $want"
 }
 expect_server_trust_expanded() {
 	local label=$1
@@ -762,11 +823,50 @@ expect_out postgres-activate stdout 'deployment/kubeneuron-system/integration-sm
 [[ $(root_field '.spec.tls.serverSecretRef.name') == "$root_name-controller-tls-v2" ]] ||
 	bad "postgres-activate: root did not end on the new server leaf"
 
-# The reads of the scripted kubectl that the next scenarios fail. The limit of
-# three seconds leaves room for more than one attempt.
+# The reads of the scripted kubectl that the next scenarios fail.
 controller_read="get deployment $root_name-controller"
 agents_read="get daemonsets -l app.kubernetes.io/instance=$root_name,kubeneuron.io/agent=true"
 agent_pods_read="get pods -l app.kubernetes.io/instance=$root_name,kubeneuron.io/agent=true"
+controller_pods_read="get pods -l app.kubernetes.io/instance=$root_name,app.kubernetes.io/component=controller"
+root_read="get kubeneuron $root_name"
+heartbeat_read="get --raw /api/v1/namespaces/$namespace/pods/$root_name-agent-0:9402/proxy/readyz"
+# Answers that are not the workload that was asked for.
+unusable_workloads=(
+	''
+	null
+	'{}'
+	'{"metadata":{"name":"integration-smoke-controller","gen'
+	'{"metadata":{"name":"another","generation":1},"spec":{"template":{"spec":{"volumes":[]}}}}'
+	'{"metadata":{"name":"integration-smoke-controller"},"spec":{"template":{"spec":{"volumes":[]}}}}'
+	'{"metadata":{"name":"integration-smoke-controller","generation":1}}'
+	'{"metadata":{"name":"integration-smoke-controller","generation":1},"spec":{"template":{"spec":{"volumes":[]}}}} {}'
+)
+# Answers that are not a list of workloads.
+unusable_lists=('' null '{}' '{"items":{}}' '{"items":[' '{"items":null}' '{"items":[{}]}' '{"items":[]} {"items":[]}')
+# Answers that are not the root.
+unusable_roots=(
+	''
+	null
+	'{}'
+	'{"metadata":{"name":"integration-smoke","gen'
+	'{"metadata":{"name":"another","generation":3},"spec":{}}'
+	'{"metadata":{"name":"integration-smoke"},"spec":{}}'
+	'{"metadata":{"name":"integration-smoke","generation":3}}'
+	'{"metadata":{"name":"integration-smoke","generation":3},"spec":{}} {}'
+)
+# unusable_secrets <name> sets answers that are not the Secret of that name.
+unusable_secrets() {
+	unusable=(
+		''
+		null
+		'{}'
+		'{"metadata":{"name":"'"$1"'","ui'
+		'{"metadata":{"name":"another","uid":"uid-another"}}'
+		'{"metadata":{"name":"'"$1"'"}}'
+		'{"metadata":{"name":"'"$1"'","uid":""}}'
+		'{"metadata":{"name":"'"$1"'","uid":"uid-any"}} {}'
+	)
+}
 
 note "rotate: with PostgreSQL, a failed read of the controller is repeated and the controller is waited for"
 stage controller-read-recovers root-fresh.json 0 -
@@ -779,10 +879,37 @@ expect_out controller-read-recovers stdout 'deployment/kubeneuron-system/integra
 grep -F "get deployment $root_name-controller" "$state/calls.log" | grep -qF -- '--request-timeout=' ||
 	bad "controller-read-recovers: the read of the controller has no request timeout"
 
+note "rotate: with PostgreSQL, an answer that is not the controller is a failed read"
+for answer in "${unusable_workloads[@]}"; do
+	stage controller-unusable root-fresh.json 0 -
+	: >"$state/postgres"
+	fail_reads 1 "$controller_read"
+	printf '%s' "$answer" >"$state/failing_read_text"
+	run_rotate server expand-trust server-routine-v2
+	expect_rc "controller-unusable '$answer'" 0
+	expect_out "controller-unusable '$answer'" stdout 'deployment/kubeneuron-system/integration-smoke-controller is rolled out'
+done
+
+note "rotate: volumes of the controller that cannot be compared stop the phase, and a second run completes it"
+stage controller-volumes root-fresh.json 0 -
+: >"$state/postgres"
+fail_reads 1 "$controller_read"
+printf '{"metadata":{"name":"%s-controller","generation":1},"spec":{"template":{"spec":{"volumes":["any"]}}}}' "$root_name" \
+	>"$state/failing_read_text"
+run_rotate server expand-trust server-routine-v2
+expect_rc controller-volumes 1
+expect_out controller-volumes stderr "could not tell whether deployment/$namespace/$root_name-controller mounts the server CA, so this phase is not verified; run this phase again with the same arguments"
+expect_no_out controller-volumes stdout 'is rolled out and KubeNeuron'
+run_rotate server expand-trust server-routine-v2
+expect_rc controller-volumes-again 0
+expect_out controller-volumes-again stdout 'deployment/kubeneuron-system/integration-smoke-controller is rolled out'
+expect_server_trust_expanded controller-volumes-again
+
 note "rotate: a read of the controller that keeps failing stops the phase, and a second run completes it"
 stage controller-read-fails root-fresh.json 0 -
 : >"$state/postgres"
 fail_reads 100 "$controller_read"
+: >"$state/failing_read_answered"
 rotate_args=(--timeout-seconds 5)
 run_rotate server expand-trust server-routine-v2
 expect_unread controller-read-fails "deployment/$namespace/$root_name-controller"
@@ -802,6 +929,129 @@ rotate_args=(--timeout-seconds 5)
 run_rotate client rollback-leaf client-routine-v2
 expect_unread producer-read-fails "daemonset/$namespace/$root_name-agent"
 
+note "rotate: a failed read of the leaf's own workload is repeated"
+stage producer-read-recovers root-client-leaf-activated.json 0 -
+fail_reads 2 "get daemonset $root_name-agent"
+run_rotate client rollback-leaf client-routine-v2
+expect_rc producer-read-recovers 0
+expect_out producer-read-recovers stdout "daemonset/$namespace/$root_name-agent is rolled out"
+
+note "rotate: the last read of a rolled out workload is repeated when it fails"
+stage last-read-recovers root-client-leaf-activated.json 0 -
+fail_reads 2 "get daemonset $root_name-agent"
+printf '1\n' >"$state/failing_reads_after"
+run_rotate client rollback-leaf client-routine-v2
+expect_rc last-read-recovers 0
+expect_out last-read-recovers stdout "daemonset/$namespace/$root_name-agent is rolled out"
+
+note "rotate: the last read of a rolled out workload that keeps failing stops the phase"
+stage last-read-fails root-client-leaf-activated.json 0 -
+fail_reads 100 "get daemonset $root_name-agent"
+printf '1\n' >"$state/failing_reads_after"
+rotate_args=(--timeout-seconds 5)
+run_rotate client rollback-leaf client-routine-v2
+expect_unread last-read-fails "daemonset/$namespace/$root_name-agent"
+
+note "rotate: a Secret that cannot be read stops the phase before the patch and is not reported as absent"
+for name in "$root_name-controller-tls-v2" "$root_name-controller-server-ca-v2"; do
+	stage secret-unread root-fresh.json 0 -
+	fail_reads 100 "get secret $name"
+	rotate_args=(--timeout-seconds 5)
+	run_rotate server expand-trust server-routine-v2
+	expect_unread "secret-unread $name" "Secret $namespace/$name"
+	expect_attempts "secret-unread $name" 0 0
+	stage secret-recovers root-fresh.json 0 -
+	fail_reads 2 "get secret $name"
+	run_rotate server expand-trust server-routine-v2
+	expect_rc "secret-recovers $name" 0
+	expect_server_trust_expanded "secret-recovers $name"
+done
+
+note "rotate: an answer that is not the Secret is a failed read"
+unusable_secrets "$root_name-controller-tls-v2"
+for answer in "${unusable[@]}"; do
+	stage secret-unusable root-fresh.json 0 -
+	fail_reads 1 "get secret $root_name-controller-tls-v2"
+	printf '%s' "$answer" >"$state/failing_read_text"
+	run_rotate server expand-trust server-routine-v2
+	expect_rc "secret-unusable '$answer'" 0
+	expect_server_trust_expanded "secret-unusable '$answer'"
+done
+
+note "rotate: a Secret that does not exist is reported at once"
+for name in "$root_name-controller-tls-v2" "$root_name-controller-server-ca-v2"; do
+	stage secret-absent root-fresh.json 0 -
+	rm "$state/secrets/$name.json"
+	run_rotate server expand-trust server-routine-v2
+	expect_rc "secret-absent $name" 1
+	expect_attempts "secret-absent $name" 0 0
+	expect_last "secret-absent $name" "Secret $namespace/$name does not exist"
+	expect_reads "secret-absent $name" 1 "get secret $name"
+done
+
+note "rotate: a root that cannot be read stops the phase before the patch"
+stage root-unread root-fresh.json 0 -
+fail_reads 100 "$root_read"
+rotate_args=(--timeout-seconds 5)
+run_rotate server expand-trust server-routine-v2
+expect_unread root-unread "KubeNeuron $root_name"
+expect_attempts root-unread 0 0
+
+note "rotate: a failed read of the root is repeated, before the patch and after it"
+for after in 0 1 2; do
+	stage "root-recovers-$after" root-fresh.json 0 -
+	fail_reads 2 "$root_read"
+	printf '%s\n' "$after" >"$state/failing_reads_after"
+	run_rotate server expand-trust server-routine-v2
+	expect_rc "root-recovers-$after" 0
+	expect_attempts "root-recovers-$after" 1 1
+	expect_server_trust_expanded "root-recovers-$after"
+done
+
+note "rotate: an answer that is not the root is a failed read"
+for answer in "${unusable_roots[@]}"; do
+	stage root-unusable root-fresh.json 0 -
+	fail_reads 1 "$root_read"
+	printf '%s' "$answer" >"$state/failing_read_text"
+	run_rotate server expand-trust server-routine-v2
+	expect_rc "root-unusable '$answer'" 0
+	expect_server_trust_expanded "root-unusable '$answer'"
+done
+
+note "rotate: a root that does not exist is reported at once"
+stage root-absent root-fresh.json 0 -
+rm "$state/root.json"
+run_rotate server expand-trust server-routine-v2
+expect_rc root-absent 1
+expect_attempts root-absent 0 0
+expect_last root-absent "KubeNeuron $root_name does not exist"
+expect_reads root-absent 1 "$root_read"
+
+note "rotate: a failed read of the root after a conflict is repeated, and stops the phase without a second patch when it keeps failing"
+stage conflict-read-recovers root-fresh.json 1 '.status.heartbeat = 1'
+fail_reads 2 "$root_read"
+printf '2\n' >"$state/failing_reads_after"
+run_rotate server expand-trust server-routine-v2
+expect_rc conflict-read-recovers 0
+expect_attempts conflict-read-recovers 2 1
+stage conflict-read-fails root-fresh.json 1 '.status.heartbeat = 1'
+fail_reads 100 "$root_read"
+printf '2\n' >"$state/failing_reads_after"
+rotate_args=(--timeout-seconds 5)
+run_rotate server expand-trust server-routine-v2
+expect_unread conflict-read-fails "KubeNeuron $root_name"
+expect_attempts conflict-read-fails 1 0
+expect_server_untouched conflict-read-fails
+
+note "rotate: a root that cannot be read after the rollout does not complete the phase"
+stage final-read-fails root-fresh.json 0 -
+fail_reads 100 "$root_read"
+printf '2\n' >"$state/failing_reads_after"
+rotate_args=(--timeout-seconds 5)
+run_rotate server expand-trust server-routine-v2
+expect_unread final-read-fails "KubeNeuron $root_name"
+expect_attempts final-read-fails 1 1
+
 # stage_activate stages a root at TrustExpanded, ready for activate-leaf, whose
 # only waits are the controller and the acknowledgments of the agents.
 stage_activate() {
@@ -811,6 +1061,38 @@ stage_activate() {
 	  | .spec.tls.serverCASecretRef = {name:($name+"-controller-server-ca-overlap-v2")}' \
 		"$fixture/root-fresh.json" >"$state/root.json"
 }
+
+note "rotate: a Secret of the recorded plan that cannot be read is not reported as replaced"
+stage_activate bound-secret-unread
+fail_reads 100 "get secret $root_name-controller-server-ca-overlap-v2"
+rotate_args=(--timeout-seconds 5)
+run_rotate server expand-trust server-routine-v2
+expect_unread bound-secret-unread "Secret $namespace/$root_name-controller-server-ca-overlap-v2"
+expect_attempts bound-secret-unread 0 0
+expect_no_out bound-secret-unread stderr 'UID changed'
+
+note "rotate: the controller Pods that cannot be read stop the phase"
+stage_activate controller-pods-unread
+fail_reads 100 "$controller_pods_read"
+rotate_args=(--timeout-seconds 5)
+run_rotate server activate-leaf server-routine-v2
+expect_unread controller-pods-unread "the controller Pods in namespace $namespace"
+expect_no_out controller-pods-unread stdout 'every managed agent completed'
+
+note "rotate: a failed read of the controller Pods is repeated"
+stage_activate controller-pods-recover
+fail_reads 2 "$controller_pods_read"
+run_rotate server activate-leaf server-routine-v2
+expect_rc controller-pods-recover 0
+expect_out controller-pods-recover stdout 'every managed agent completed a durable registration heartbeat'
+for answer in "${unusable_lists[@]}"; do
+	stage_activate controller-pods-unusable
+	fail_reads 1 "$controller_pods_read"
+	printf '%s' "$answer" >"$state/failing_read_text"
+	run_rotate server activate-leaf server-routine-v2
+	expect_rc "controller-pods-unusable '$answer'" 0
+	expect_out "controller-pods-unusable '$answer'" stdout 'every managed agent completed a durable registration heartbeat'
+done
 
 note "rotate: a rollout that kubectl cannot follow is read from the workload"
 stage rollout-status-lost root-client-leaf-activated.json 0 -
@@ -865,11 +1147,40 @@ expect_out variant-open stderr "daemonset/$namespace/$root_name-agent-journal di
 note "rotate: a failed list of the agent DaemonSets does not hide one on the old server CA"
 stage variant-list-recovers root-fresh.json 0 -
 printf '%s\n' "$root_name-controller-server-ca" >"$state/journal_variant"
+printf '2\n' >"$state/variant_lists_remaining"
 fail_reads 1 "$agents_read"
+run_rotate server expand-trust server-routine-v2
+expect_rc variant-list-recovers 0
+[[ $(cat "$state/variant_lists_remaining") -eq 0 ]] ||
+	bad "variant-list-recovers: the DaemonSet on the old server CA was not waited for"
+
+note "rotate: an answer that is not a list of DaemonSets does not hide one on the old server CA"
+for answer in "${unusable_lists[@]}"; do
+	stage variant-list-unusable root-fresh.json 0 -
+	printf '%s\n' "$root_name-controller-server-ca" >"$state/journal_variant"
+	printf '2\n' >"$state/variant_lists_remaining"
+	fail_reads 1 "$agents_read"
+	printf '%s' "$answer" >"$state/failing_read_text"
+	run_rotate server expand-trust server-routine-v2
+	expect_rc "variant-list-unusable '$answer'" 0
+	[[ $(cat "$state/variant_lists_remaining") -eq 0 ]] ||
+		bad "variant-list-unusable '$answer': the DaemonSet on the old server CA was not waited for"
+done
+
+note "rotate: an agent DaemonSet on the old server CA stops the phase at the time limit"
+stage variant-old root-fresh.json 0 -
+printf '%s\n' "$root_name-controller-server-ca" >"$state/journal_variant"
 rotate_args=(--timeout-seconds 5)
 run_rotate server expand-trust server-routine-v2
-expect_rc variant-list-recovers 1
-expect_out variant-list-recovers stderr "daemonset/$namespace/$root_name-agent-journal did not reconcile TLS field serverCASecretRef"
+expect_rc variant-old 1
+expect_out variant-old stderr "daemonset/$namespace/$root_name-agent-journal did not reconcile TLS field serverCASecretRef"
+
+note "rotate: an agent DaemonSet that is being deleted is not waited for"
+stage variant-deleted root-fresh.json 0 -
+printf '%s\n' "$root_name-controller-server-ca" >"$state/journal_variant"
+: >"$state/variant_deleted"
+run_rotate server expand-trust server-routine-v2
+expect_rc variant-deleted 0
 
 note "rotate: a list of the agent DaemonSets that keeps failing stops the phase"
 stage variant-list-fails root-fresh.json 0 -
@@ -910,6 +1221,53 @@ printf '1\n' >"$state/failing_reads_after"
 rotate_args=(--timeout-seconds 5)
 run_rotate server activate-leaf server-routine-v2
 expect_unread agent-pods-unread "the agent Pods in namespace $namespace"
+
+note "rotate: reads of the agent Pods that fail after the first acknowledgments are repeated"
+stage_activate agent-pods-recover
+fail_reads 2 "$agent_pods_read"
+printf '1\n' >"$state/failing_reads_after"
+run_rotate server activate-leaf server-routine-v2
+expect_rc agent-pods-recover 0
+expect_out agent-pods-recover stdout 'every managed agent completed a durable registration heartbeat'
+
+note "rotate: a heartbeat whose read failed is not used, whatever the read printed"
+stage_activate heartbeat-fails
+fail_reads 100 "$heartbeat_read"
+: >"$state/failing_read_answered"
+rotate_args=(--timeout-seconds 5)
+run_rotate server activate-leaf server-routine-v2
+expect_rc heartbeat-fails 1
+expect_out heartbeat-fails stderr 'could not read a current acknowledgment sequence from every managed agent'
+expect_no_out heartbeat-fails stdout 'every managed agent completed'
+
+note "rotate: a later heartbeat whose read failed is not used either"
+stage_activate later-heartbeat-fails
+fail_reads 100 "$heartbeat_read"
+printf '1\n' >"$state/failing_reads_after"
+: >"$state/failing_read_answered"
+rotate_args=(--timeout-seconds 5)
+run_rotate server activate-leaf server-routine-v2
+expect_rc later-heartbeat-fails 1
+expect_out later-heartbeat-fails stderr 'not every managed agent showed a later registration acknowledgment within 5s after controller replacement'
+expect_no_out later-heartbeat-fails stdout 'every managed agent completed'
+
+note "rotate: no heartbeat is confirmed when the agents to read cannot be listed"
+for after in 0 1; do
+	stage_activate "rows-fail-$after"
+	fail_rows 1000 "$after"
+	rotate_args=(--timeout-seconds 5)
+	run_rotate server activate-leaf server-routine-v2 JQ_BIN="$work/rows-jq" REAL_JQ="$(command -v "$JQ_BIN")"
+	expect_rc "rows-fail-$after" 1
+	expect_no_out "rows-fail-$after" stdout 'every managed agent completed'
+	[[ $(cat "$state/acks" 2>/dev/null || echo 0) -eq $after ]] ||
+		bad "rows-fail-$after: the number of heartbeats read is not $after"
+	stage_activate "rows-recover-$after"
+	fail_rows 1 "$after"
+	run_rotate server activate-leaf server-routine-v2 JQ_BIN="$work/rows-jq" REAL_JQ="$(command -v "$JQ_BIN")"
+	expect_rc "rows-recover-$after" 0
+	expect_out "rows-recover-$after" stdout 'every managed agent completed a durable registration heartbeat'
+	[[ $(cat "$state/acks") -eq 2 ]] || bad "rows-recover-$after: the number of heartbeats read is not 2"
+done
 
 note "rotate: failed reads of the agents that recover end in fresh acknowledgments"
 stage_activate agents-read-recovers
@@ -1126,9 +1484,153 @@ run_emergency
 expect_rc emergency-list-fails 0
 expect_attempts emergency-list-fails 1 1
 
-note "emergency: a workload that cannot be read is reported as a failed read"
+note "emergency: an answer that is not a list of DaemonSets does not hide one of them"
+for answer in "${unusable_lists[@]}"; do
+	stage emergency-list-unusable root-unready.json 0 -
+	: >"$state/journal_variant"
+	fail_reads 1 "$agents_read"
+	printf '%s' "$answer" >"$state/failing_read_text"
+	run_emergency
+	expect_rc "emergency-list-unusable '$answer'" 0
+	grep -qF "rollout status daemonset/$root_name-agent-journal" "$state/calls.log" ||
+		bad "emergency-list-unusable '$answer': the rollout of the second agent DaemonSet was not waited for"
+done
+
+note "emergency: an agent DaemonSet that is being deleted is not waited for"
+stage emergency-variant-deleted root-unready.json 0 -
+: >"$state/journal_variant"
+: >"$state/variant_deleted"
+run_emergency
+expect_rc emergency-variant-deleted 0
+if grep -qF "daemonset/$root_name-agent-journal" "$state/calls.log"; then
+	bad "emergency-variant-deleted: the DaemonSet that is being deleted was waited for"
+fi
+
+note "emergency: a Secret that cannot be read stops the recovery before the patch and is not reported as absent"
+stage emergency-secret-unread root-unready.json 0 -
+fail_reads 100 "get secret $root_name-agent-tls-emergency-v2"
+emergency_timeout=5
+run_emergency
+expect_unread emergency-secret-unread "candidate Secret $namespace/$root_name-agent-tls-emergency-v2"
+expect_out emergency-secret-unread stderr 'so this run has written nothing; '
+expect_attempts emergency-secret-unread 0 0
+stage emergency-data-unread root-unready.json 0 -
+fail_reads 100 "get secret $root_name-controller-tls-emergency-v2"
+printf '1\n' >"$state/failing_reads_after"
+run_emergency
+expect_unread emergency-data-unread "Secret $namespace/$root_name-controller-tls-emergency-v2"
+expect_out emergency-data-unread stderr 'so this run has written nothing; '
+expect_attempts emergency-data-unread 0 0
+stage_recorded emergency-resume-unread
+fail_reads 100 "get secret $root_name-agent-tls-emergency-v2"
+run_emergency
+expect_unread emergency-resume-unread "candidate Secret $namespace/$root_name-agent-tls-emergency-v2"
+expect_out emergency-resume-unread stderr 'so this run has written nothing; '
+emergency_timeout=20
+
+note "emergency: a failed read of a Secret is repeated"
+for after in 0 1; do
+	stage "emergency-secret-recovers-$after" root-unready.json 0 -
+	fail_reads 2 "get secret $root_name-controller-tls-emergency-v2"
+	printf '%s\n' "$after" >"$state/failing_reads_after"
+	run_emergency
+	expect_rc "emergency-secret-recovers-$after" 0
+	expect_attempts "emergency-secret-recovers-$after" 1 1
+done
+unusable_secrets "$root_name-controller-tls-emergency-v2"
+for answer in "${unusable[@]}"; do
+	stage emergency-secret-unusable root-unready.json 0 -
+	fail_reads 1 "get secret $root_name-controller-tls-emergency-v2"
+	printf '%s' "$answer" >"$state/failing_read_text"
+	run_emergency
+	expect_rc "emergency-secret-unusable '$answer'" 0
+	expect_attempts "emergency-secret-unusable '$answer'" 1 1
+done
+
+note "emergency: a Secret that does not exist is reported at once"
+stage emergency-secret-absent root-unready.json 0 -
+rm "$state/secrets/$root_name-agent-tls-emergency-v2.json"
+run_emergency
+expect_rc emergency-secret-absent 1
+expect_attempts emergency-secret-absent 0 0
+expect_last emergency-secret-absent "candidate Secret $namespace/$root_name-agent-tls-emergency-v2 does not exist"
+expect_reads emergency-secret-absent 1 "get secret $root_name-agent-tls-emergency-v2"
+stage emergency-ca-absent root-unready.json 0 -
+rm "$state/secrets/$root_name-agent-client-ca.json"
+run_emergency
+expect_rc emergency-ca-absent 1
+expect_attempts emergency-ca-absent 0 0
+expect_last emergency-ca-absent "Secret $namespace/$root_name-agent-client-ca does not exist"
+expect_reads emergency-ca-absent 1 "get secret $root_name-agent-client-ca"
+
+note "emergency: a root that cannot be read stops the recovery, and the line says whether the recovery is recorded"
+emergency_timeout=5
+stage emergency-root-unread root-unready.json 0 -
+fail_reads 100 "$root_read"
+run_emergency
+expect_unread emergency-root-unread "KubeNeuron $root_name"
+expect_out emergency-root-unread stderr 'so this run has written nothing; '
+expect_attempts emergency-root-unread 0 0
+stage emergency-conflict-read-fails root-unready.json 1 '.status.heartbeat = 1'
+fail_reads 100 "$root_read"
+printf '1\n' >"$state/failing_reads_after"
+run_emergency
+expect_unread emergency-conflict-read-fails "KubeNeuron $root_name"
+expect_out emergency-conflict-read-fails stderr 'so this run has written nothing; '
+expect_attempts emergency-conflict-read-fails 1 0
+stage emergency-final-read-fails root-unready.json 0 -
+fail_reads 100 "$root_read"
+printf '1\n' >"$state/failing_reads_after"
+run_emergency
+expect_unread emergency-final-read-fails "KubeNeuron $root_name"
+expect_out emergency-final-read-fails stderr 'so the recovery is recorded but not verified; '
+expect_no_out emergency-final-read-fails stdout 'is Ready'
+expect_attempts emergency-final-read-fails 1 1
+emergency_timeout=20
+
+note "emergency: a failed read of the root is repeated"
+for after in 0 1; do
+	stage "emergency-root-recovers-$after" root-unready.json 0 -
+	fail_reads 2 "$root_read"
+	printf '%s\n' "$after" >"$state/failing_reads_after"
+	run_emergency
+	expect_rc "emergency-root-recovers-$after" 0
+	expect_attempts "emergency-root-recovers-$after" 1 1
+done
+stage emergency-conflict-read-recovers root-unready.json 1 '.status.heartbeat = 1'
+fail_reads 2 "$root_read"
+printf '1\n' >"$state/failing_reads_after"
+run_emergency
+expect_rc emergency-conflict-read-recovers 0
+expect_attempts emergency-conflict-read-recovers 2 1
+for answer in "${unusable_roots[@]}"; do
+	stage emergency-root-unusable root-unready.json 0 -
+	fail_reads 1 "$root_read"
+	printf '%s' "$answer" >"$state/failing_read_text"
+	run_emergency
+	expect_rc "emergency-root-unusable '$answer'" 0
+	expect_attempts "emergency-root-unusable '$answer'" 1 1
+done
+
+note "emergency: a root that does not exist is reported at once"
+stage emergency-root-absent root-unready.json 0 -
+rm "$state/root.json"
+run_emergency
+expect_rc emergency-root-absent 1
+expect_attempts emergency-root-absent 0 0
+expect_last emergency-root-absent "KubeNeuron $root_name does not exist"
+expect_reads emergency-root-absent 1 "$root_read"
+
+note "emergency: a failed read of a workload is repeated"
+stage emergency-read-recovers root-unready.json 0 -
+fail_reads 2 "$controller_read"
+run_emergency
+expect_rc emergency-read-recovers 0
+
+note "emergency: a workload that cannot be read is reported as a failed read, whatever the read printed"
 stage emergency-read-fails root-unready.json 0 -
 fail_reads 100 "$controller_read"
+: >"$state/failing_read_answered"
 emergency_timeout=5
 run_emergency
 emergency_timeout=20
@@ -1142,6 +1644,20 @@ emergency_timeout=5
 run_emergency
 emergency_timeout=20
 expect_unread emergency-rollout-read-fails "daemonset/$namespace/$root_name-agent"
+
+note "emergency: an answer that is not the workload does not complete its rollout"
+for answer in "${unusable_workloads[@]}"; do
+	stage emergency-rollout-unusable root-unready.json 0 -
+	fail_reads 100 "$controller_read"
+	printf '1\n' >"$state/failing_reads_after"
+	printf '%s' "$answer" >"$state/failing_read_text"
+	open_rollout 100 "deployment/$root_name-controller"
+	emergency_timeout=1
+	run_emergency
+	emergency_timeout=20
+	expect_rc "emergency-rollout-unusable '$answer'" 1
+	expect_out "emergency-rollout-unusable '$answer'" stderr "the last read of deployment/$namespace/$root_name-controller failed"
+done
 
 note "emergency: a rollout that kubectl cannot follow is read from the workload"
 stage emergency-rollout-lost root-unready.json 0 -

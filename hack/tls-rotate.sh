@@ -229,6 +229,8 @@ done
 # a conflict can be told from any other failure.
 patch_stderr=$(mktemp) || die "could not create a temporary file for patch diagnostics"
 trap 'rm -f "$patch_stderr"' EXIT
+read_stderr=$(mktemp) || die "could not create a temporary file for read diagnostics"
+trap 'rm -f "$patch_stderr" "$read_stderr"' EXIT
 
 kubectl_command=("$KUBECTL_BIN")
 if [[ -n $KUBECONFIG_PATH ]]; then
@@ -238,6 +240,70 @@ fi
 
 kubectl_run() {
 	"${kubectl_command[@]}" "$@"
+}
+
+# The root is cluster-scoped and is read before its namespace is known.
+namespace=
+
+# read_json <kind> <name> prints an object, read_json <kind> -l <selector> a
+# list. It fails when kubectl fails or prints anything else than that object,
+# with the fields this script relies on, or a list; the error of kubectl is left
+# in $read_stderr. A failed read says nothing about the object: a caller must
+# never take it for an absent object or an empty list. The request timeout keeps
+# one unanswered read from outlasting the time limit of the wait.
+read_json() {
+	local json
+	json=$(kubectl_run --request-timeout=10s -n "$namespace" get "$@" -o json 2>"$read_stderr") || return 1
+	: >"$read_stderr"
+	$JQ_BIN -se --arg kind "$1" --arg name "$2" '
+	  length == 1 and (.[0] |
+	    if $name == "-l" then
+	      (.items | type) == "array" and all(.items[]; (.metadata.name | type) == "string")
+	    elif .metadata.name != $name then false
+	    elif $kind == "secret" then (.metadata.uid | type) == "string" and .metadata.uid != ""
+	    elif $kind == "kubeneuron" then
+	      (.metadata.generation | type) == "number" and (.spec | type) == "object"
+	    else
+	      (.metadata.generation | type) == "number" and (.spec.template.spec.volumes | type) == "array"
+	    end)
+	' <<<"$json" >/dev/null 2>&1 || return 1
+	printf '%s\n' "$json"
+}
+
+report_root_status() {
+	local json
+	json=$(read_json kubeneuron "$root_name") || return 0
+	$JQ_BIN -r '
+      "generation=\(.metadata.generation) observed=\(.status.observedGeneration // 0)",
+      (.status.conditions[]? | select(.type == "Ready") |
+        "Ready=\(.status)/\(.reason): \(.message)")
+    ' <<<"$json" >&2 || true
+}
+
+# die_unread stops a phase whose wait ended on a failed read.
+die_unread() {
+	report_root_status
+	die "the last read of $1 failed and the time limit of ${TIMEOUT_SECONDS}s is over, so this phase is not verified; check that kubectl can read $1, then run this phase again with the same arguments"
+}
+
+# read_or_stop <what> <get arguments...> repeats a failed read until the time
+# limit is over, then stops. Only the answer of the API server that a root or a
+# Secret does not exist ends the wait at once. The error of kubectl is not
+# printed.
+read_or_stop() {
+	local what=$1 deadline=$((SECONDS + TIMEOUT_SECONDS)) failure
+	shift
+	until read_json "$@"; do
+		failure=$(<"$read_stderr")
+		case "$1 $failure" in
+		"kubeneuron Error from server (NotFound): kubeneurons.kubeneuron.io \"$2\" not found" | \
+			"secret Error from server (NotFound): secrets \"$2\" not found")
+			die "$what does not exist"
+			;;
+		esac
+		((SECONDS < deadline)) || die_unread "$what"
+		sleep 2
+	done
 }
 
 # Every agent DaemonSet of the installation and its Pods carry this label.
@@ -277,7 +343,7 @@ read_annotation() {
 # check from that one snapshot. Every refresh goes through here so a precondition
 # can never be judged against an older read than the patch is built from.
 load_root() {
-	root_json=$(kubectl_run get kubeneuron "$root_name" -o json)
+	root_json=$(read_or_stop "KubeNeuron $root_name" kubeneuron "$root_name")
 	current_leaf=$($JQ_BIN -r --arg field "$leaf_field" '.spec.tls[$field].name // empty' <<<"$root_json")
 	current_ca=$($JQ_BIN -r --arg field "$ca_field" '.spec.tls[$field].name // empty' <<<"$root_json")
 	current_ca_key=$($JQ_BIN -r --arg field "$ca_field" '.spec.tls[$field].key // "ca.crt"' <<<"$root_json")
@@ -304,16 +370,11 @@ load_root
 namespace=$($JQ_BIN -r '.spec.namespace // empty' <<<"$root_json")
 [[ -n $namespace ]] || die "KubeNeuron $root_name has no spec.namespace"
 
-secret_json() {
-	local name=$1
-	kubectl_run -n "$namespace" get secret "$name" -o json
-}
-
 require_key_pair_secret() {
 	local name=$1
 	local immutable=$2
 	local json
-	json=$(secret_json "$name") || die "Secret $namespace/$name does not exist"
+	json=$(read_or_stop "Secret $namespace/$name" secret "$name") || exit 1
 	$JQ_BIN -e '
       .type == "kubernetes.io/tls" and
       .data["tls.crt"] != null and .data["tls.crt"] != "" and
@@ -332,7 +393,7 @@ require_ca_secret() {
 	local key=$2
 	local immutable=$3
 	local json
-	json=$(secret_json "$name") || die "Secret $namespace/$name does not exist"
+	json=$(read_or_stop "Secret $namespace/$name" secret "$name") || exit 1
 	$JQ_BIN -e --arg key "$key" '
       .data[$key] != null and .data[$key] != "" and
       ((.metadata.ownerReferences // []) | length) == 0
@@ -344,11 +405,14 @@ require_ca_secret() {
 	$JQ_BIN -r '.metadata.uid' <<<"$json"
 }
 
+# require_uid <label> <recorded UID> <check> <arguments...> runs the check of a
+# Secret and compares the UID it prints with the recorded one. A check that
+# fails has said why.
 require_uid() {
-	local label=$1
-	local actual=$2
-	local expected=$3
+	local label=$1 expected=$2 actual
+	shift 2
 	[[ -n $expected ]] || die "active transaction has no recorded UID for $label"
+	actual=$("$@") || exit 1
 	[[ $actual == "$expected" ]] || \
 		die "$label Secret UID changed from $expected to $actual; versioned Secret names may not be reused"
 }
@@ -375,23 +439,23 @@ require_phase_uids() {
 	local recorded_phase=$1
 	case $recorded_phase in
 	TrustExpanded)
-		require_uid "overlap CA" "$(require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true)" "$recorded_overlap_ca_uid"
+		require_uid "overlap CA" "$recorded_overlap_ca_uid" require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true
 		;;
 	LeafActivated)
-		require_uid "new leaf" "$(require_key_pair_secret "$new_leaf_secret" true)" "$recorded_new_leaf_uid"
-		require_uid "overlap CA" "$(require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true)" "$recorded_overlap_ca_uid"
+		require_uid "new leaf" "$recorded_new_leaf_uid" require_key_pair_secret "$new_leaf_secret" true
+		require_uid "overlap CA" "$recorded_overlap_ca_uid" require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true
 		;;
 	OldTrustRetired)
-		require_uid "new leaf" "$(require_key_pair_secret "$new_leaf_secret" true)" "$recorded_new_leaf_uid"
-		require_uid "final CA" "$(require_ca_secret "$final_ca_secret" "$final_ca_key" true)" "$recorded_final_ca_uid"
+		require_uid "new leaf" "$recorded_new_leaf_uid" require_key_pair_secret "$new_leaf_secret" true
+		require_uid "final CA" "$recorded_final_ca_uid" require_ca_secret "$final_ca_secret" "$final_ca_key" true
 		;;
 	LeafRolledBack)
-		require_uid "old leaf" "$(require_key_pair_secret "$from_leaf_secret" false)" "$recorded_from_leaf_uid"
-		require_uid "overlap CA" "$(require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true)" "$recorded_overlap_ca_uid"
+		require_uid "old leaf" "$recorded_from_leaf_uid" require_key_pair_secret "$from_leaf_secret" false
+		require_uid "overlap CA" "$recorded_overlap_ca_uid" require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true
 		;;
 	RolledBack)
-		require_uid "old leaf" "$(require_key_pair_secret "$from_leaf_secret" false)" "$recorded_from_leaf_uid"
-		require_uid "old CA" "$(require_ca_secret "$from_ca_secret" "$from_ca_key" false)" "$recorded_from_ca_uid"
+		require_uid "old leaf" "$recorded_from_leaf_uid" require_key_pair_secret "$from_leaf_secret" false
+		require_uid "old CA" "$recorded_from_ca_uid" require_ca_secret "$from_ca_secret" "$from_ca_key" false
 		;;
 	*) die "cannot verify unknown recorded phase $recorded_phase" ;;
 	esac
@@ -414,7 +478,7 @@ load_initial_plan() {
 }
 
 root_ready() {
-	local json=${1:-$(kubectl_run get kubeneuron "$root_name" -o json)}
+	local json=$1
 	$JQ_BIN -e '
       .metadata.generation as $generation |
       .status.observedGeneration == $generation and
@@ -422,17 +486,6 @@ root_ready() {
         .type == "Ready" and .status == "True" and .reason == "RuntimeAvailable" and
         .observedGeneration == $generation)
     ' <<<"$json" >/dev/null
-}
-
-report_root_status() {
-	local json
-	json=$(kubectl_run get kubeneuron "$root_name" -o json 2>/dev/null || true)
-	[[ -n $json ]] || return 0
-	$JQ_BIN -r '
-      "generation=\(.metadata.generation) observed=\(.status.observedGeneration // 0)",
-      (.status.conditions[]? | select(.type == "Ready") |
-        "Ready=\(.status)/\(.reason): \(.message)")
-    ' <<<"$json" >&2
 }
 
 require_stable_root() {
@@ -600,8 +653,7 @@ apply_phase() {
 		fi
 		note "phase $recorded_phase patch conflicted at resourceVersion $resource_version (retry $conflicts of $PATCH_CONFLICT_RETRIES); re-reading KubeNeuron $root_name"
 		while :; do
-			fresh_json=$(kubectl_run get kubeneuron "$root_name" -o json) ||
-				die "could not re-read KubeNeuron $root_name after the patch conflict"
+			fresh_json=$(read_or_stop "KubeNeuron $root_name" kubeneuron "$root_name")
 			fresh_view=$(rotation_view <<<"$fresh_json")
 			if [[ $($JQ_BIN -cS 'del(.generation)' <<<"$fresh_view") == "$expected_view" ]]; then
 				generation=$($JQ_BIN -r '.metadata.generation' <<<"$fresh_json")
@@ -747,32 +799,22 @@ root_matches_target() {
 		root_has_bound_plan "$json" && root_has_phase_refs "$json" "$recorded_phase"
 }
 
-# read_json prints what a kubectl read returns, and fails when kubectl fails or
-# returns nothing. A failed read says nothing about the object: a caller must
-# never take it for an absent object or an empty list. The request timeout
-# keeps one unanswered read from outlasting the time limit of the wait.
-read_json() {
-	local json
-	json=$(kubectl_run --request-timeout=10s -n "$namespace" get "$@" -o json 2>/dev/null) || return 1
-	[[ -n $json ]] || return 1
-	printf '%s\n' "$json"
+# agent_pod_rows prints the name and the UID of every agent Pod of a list that is
+# not being deleted.
+agent_pod_rows() {
+	$JQ_BIN -r '.items[] | select(.metadata.deletionTimestamp == null) |
+	  [.metadata.name, .metadata.uid] | @tsv' <<<"$1"
 }
 
-# die_unread stops a phase whose wait ended on a failed read.
-die_unread() {
-	report_root_status
-	die "the last read of $1 failed and the time limit of ${TIMEOUT_SECONDS}s is over, so this phase is not verified; check that kubectl can read $1, then run this phase again with the same arguments"
-}
-
-# read_or_stop <what> <get arguments...> repeats a failed read until the time
-# limit of the phase, then stops.
-read_or_stop() {
-	local what=$1 deadline=$((SECONDS + TIMEOUT_SECONDS))
-	shift
-	until read_json "$@"; do
-		((SECONDS < deadline)) || die_unread "$what"
-		sleep 2
-	done
+# read_acknowledgment prints the acknowledgment sequence of an agent Pod, and
+# fails when the read fails or returns none.
+read_acknowledgment() {
+	local response sequence
+	response=$(kubectl_run --request-timeout=5s get --raw \
+		"/api/v1/namespaces/${namespace}/pods/$1:9402/proxy/readyz" 2>/dev/null) || return 1
+	sequence=$(sed -n 's/^ack_sequence=\([1-9][0-9]*\)$/\1/p' <<<"$response")
+	[[ $sequence =~ ^[1-9][0-9]*$ ]] || return 1
+	printf '%s\n' "$sequence"
 }
 
 # wait_fresh_agent_acknowledgments sets agents_expected to 0 when no node runs
@@ -780,8 +822,8 @@ read_or_stop() {
 agents_expected=1
 wait_fresh_agent_acknowledgments() {
 	local controller_json controller_started_at
-	controller_json=$(kubectl_run -n "$namespace" get pods \
-		-l "app.kubernetes.io/instance=${root_name},app.kubernetes.io/component=controller" -o json)
+	controller_json=$(read_or_stop "the controller Pods in namespace $namespace" pods \
+		-l "app.kubernetes.io/instance=${root_name},app.kubernetes.io/component=controller")
 	# One ready replica with SQLite, two with PostgreSQL; after the rollout
 	# every ready one is a replacement, and the last of them to start is the
 	# one the baseline must follow.
@@ -794,10 +836,11 @@ wait_fresh_agent_acknowledgments() {
 	[[ -n $controller_started_at ]] || die "could not identify a ready controller Pod after rollout"
 
 	local deadline=$((SECONDS + TIMEOUT_SECONDS))
-	local daemonset_json daemonset_uid agent_owners='{}' desired=0 pods_json pod_name pod_uid response sequence all_fresh
+	local daemonset_json daemonset_uid agent_owners='{}' desired=0 pods_json pod_rows pod_name pod_uid sequence all_fresh
 	local baseline_taken=0
 	local -A baseline_uids=()
 	local -A baseline_sequences=()
+	local -A fresh_uids=()
 	# Take the baseline only after the replacement controller is Ready. A later
 	# increment must therefore have been acknowledged by that controller; this
 	# avoids comparing clocks on different Kubernetes nodes.
@@ -836,19 +879,17 @@ wait_fresh_agent_acknowledgments() {
 			all_fresh=1
 			baseline_uids=()
 			baseline_sequences=()
+			pod_rows=$(agent_pod_rows "$pods_json") || pod_rows=''
 			while IFS=$'\t' read -r pod_name pod_uid; do
-				[[ -n $pod_name ]] || continue
-				response=$(kubectl_run --request-timeout=5s get --raw \
-					"/api/v1/namespaces/${namespace}/pods/${pod_name}:9402/proxy/readyz" 2>/dev/null || true)
-				sequence=$(sed -n 's/^ack_sequence=\([1-9][0-9]*\)$/\1/p' <<<"$response")
-				if [[ ! $sequence =~ ^[1-9][0-9]*$ ]]; then
+				[[ -n $pod_name && -n $pod_uid ]] || continue
+				if ! sequence=$(read_acknowledgment "$pod_name"); then
 					all_fresh=0
 					break
 				fi
 				baseline_uids["$pod_name"]=$pod_uid
 				baseline_sequences["$pod_name"]=$sequence
-			done < <($JQ_BIN -r '.items[] | select(.metadata.deletionTimestamp == null) | [.metadata.name, .metadata.uid] | @tsv' <<<"$pods_json")
-			if ((all_fresh)); then
+			done <<<"$pod_rows"
+			if ((all_fresh && ${#baseline_uids[@]} == desired)); then
 				baseline_taken=1
 				break
 			fi
@@ -873,11 +914,11 @@ wait_fresh_agent_acknowledgments() {
 		      $owners[.name].uid == .uid))
 		' <<<"$pods_json" >/dev/null; then
 			all_fresh=1
+			fresh_uids=()
+			pod_rows=$(agent_pod_rows "$pods_json") || pod_rows=''
 			while IFS=$'\t' read -r pod_name pod_uid; do
-				response=$(kubectl_run --request-timeout=5s get --raw \
-					"/api/v1/namespaces/${namespace}/pods/${pod_name}:9402/proxy/readyz" 2>/dev/null || true)
-				sequence=$(sed -n 's/^ack_sequence=\([1-9][0-9]*\)$/\1/p' <<<"$response")
-				if [[ ! $sequence =~ ^[1-9][0-9]*$ ]]; then
+				[[ -n $pod_name && -n $pod_uid ]] || continue
+				if ! sequence=$(read_acknowledgment "$pod_name"); then
 					all_fresh=0
 					break
 				fi
@@ -886,8 +927,9 @@ wait_fresh_agent_acknowledgments() {
 					all_fresh=0
 					break
 				fi
-			done < <($JQ_BIN -r '.items[] | select(.metadata.deletionTimestamp == null) | [.metadata.name, .metadata.uid] | @tsv' <<<"$pods_json")
-			if ((all_fresh)); then
+				fresh_uids["$pod_name"]=$pod_uid
+			done <<<"$pod_rows"
+			if ((all_fresh && ${#fresh_uids[@]} == desired)); then
 				note "every managed agent completed a durable registration heartbeat after replacement controller $controller_started_at was Ready"
 				return 0
 			fi
@@ -895,7 +937,7 @@ wait_fresh_agent_acknowledgments() {
 		sleep 2
 	done
 	[[ -n $pods_json ]] || die_unread "the agent Pods in namespace $namespace"
-	die "agents did not advance their registration acknowledgment sequences after controller replacement"
+	die "not every managed agent showed a later registration acknowledgment within ${TIMEOUT_SECONDS}s after controller replacement"
 }
 
 # rolled_out says whether the status of a workload shows a complete rollout, by
@@ -980,7 +1022,7 @@ wait_rollout_and_ready() {
 	local secret=$4
 	local key=$5
 	local recorded_phase=$6
-	local volume deadline workload_json
+	local volume deadline workload_json mounts_ca
 	local -a workloads=("$kind/$name")
 	volume=$(volume_name_for_field "$field")
 	wait_workload_rollout "$kind" "$name" "$field" "$volume" "$secret"
@@ -990,8 +1032,10 @@ wait_rollout_and_ready() {
 	# Deployment with either store, so "not found" is a failed read too.
 	if [[ $field == serverCASecretRef ]]; then
 		workload_json=$(read_or_stop "deployment/$namespace/${root_name}-controller" deployment "${root_name}-controller")
-		if $JQ_BIN -e --arg volume "$volume" '
-		  any(.spec.template.spec.volumes[]?; .name == $volume)' <<<"$workload_json" >/dev/null; then
+		mounts_ca=$($JQ_BIN --arg volume "$volume" '
+		  any(.spec.template.spec.volumes[]; .name == $volume)' <<<"$workload_json") ||
+			die "could not tell whether deployment/$namespace/${root_name}-controller mounts the server CA, so this phase is not verified; run this phase again with the same arguments"
+		if [[ $mounts_ca == true ]]; then
 			wait_workload_rollout deployment "${root_name}-controller" "$field" "$volume" "$secret"
 			workloads+=("deployment/${root_name}-controller")
 		fi
@@ -1024,13 +1068,22 @@ wait_rollout_and_ready() {
 		done
 	fi
 	deadline=$((SECONDS + TIMEOUT_SECONDS))
-	local json
+	local json unread=''
 	while ((SECONDS < deadline)); do
-		json=$(kubectl_run get kubeneuron "$root_name" -o json)
+		unread=''
+		if ! json=$(read_json kubeneuron "$root_name"); then
+			unread="KubeNeuron $root_name"
+			sleep 2
+			continue
+		fi
 		if root_ready "$json" && root_matches_target "$json" "$field" "$secret" "$key" "$recorded_phase"; then
 			local settled=1 workload
 			for workload in "${workloads[@]}"; do
-				workload_json=$(kubectl_run -n "$namespace" get "${workload%%/*}" "${workload#*/}" -o json)
+				if ! workload_json=$(read_json "${workload%%/*}" "${workload#*/}"); then
+					unread="${workload%%/*}/$namespace/${workload#*/}"
+					settled=0
+					break
+				fi
 				if ! $JQ_BIN -e '.metadata.generation == .status.observedGeneration' <<<"$workload_json" >/dev/null; then
 					settled=0
 					break
@@ -1052,6 +1105,7 @@ wait_rollout_and_ready() {
 		fi
 		sleep 2
 	done
+	[[ -z $unread ]] || die_unread "$unread"
 	report_root_status
 	die "KubeNeuron $root_name did not become Ready; run the matching rollback phase"
 }
@@ -1094,8 +1148,8 @@ activate-leaf)
 	fi
 	require_stable_root
 	require_transaction TrustExpanded
-	require_uid "new leaf" "$(require_key_pair_secret "$new_leaf_secret" true)" "$recorded_new_leaf_uid"
-	require_uid "overlap CA" "$(require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true)" "$recorded_overlap_ca_uid"
+	require_uid "new leaf" "$recorded_new_leaf_uid" require_key_pair_secret "$new_leaf_secret" true
+	require_uid "overlap CA" "$recorded_overlap_ca_uid" require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true
 	[[ $current_leaf == "$from_leaf_secret" ]] || die "current $leaf_field is $current_leaf, want old leaf $from_leaf_secret"
 	[[ $current_ca == "$overlap_ca_secret" && $current_ca_key == "$overlap_ca_key" ]] || \
 		die "trust is not on the declared overlap CA Secret"
@@ -1115,9 +1169,9 @@ retire-old-trust)
 	fi
 	require_stable_root
 	require_transaction LeafActivated
-	require_uid "new leaf" "$(require_key_pair_secret "$new_leaf_secret" true)" "$recorded_new_leaf_uid"
-	require_uid "overlap CA" "$(require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true)" "$recorded_overlap_ca_uid"
-	require_uid "final CA" "$(require_ca_secret "$final_ca_secret" "$final_ca_key" true)" "$recorded_final_ca_uid"
+	require_uid "new leaf" "$recorded_new_leaf_uid" require_key_pair_secret "$new_leaf_secret" true
+	require_uid "overlap CA" "$recorded_overlap_ca_uid" require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true
+	require_uid "final CA" "$recorded_final_ca_uid" require_ca_secret "$final_ca_secret" "$final_ca_key" true
 	[[ $current_leaf == "$new_leaf_secret" ]] || die "new leaf is not active"
 	[[ $current_ca == "$overlap_ca_secret" && $current_ca_key == "$overlap_ca_key" ]] || \
 		die "trust is not on the declared overlap CA Secret"
@@ -1135,7 +1189,7 @@ retire-old-trust)
 		exit 0
 	fi
 	require_transaction OldTrustRetired
-	require_uid "overlap CA" "$(require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true)" "$recorded_overlap_ca_uid"
+	require_uid "overlap CA" "$recorded_overlap_ca_uid" require_ca_secret "$overlap_ca_secret" "$overlap_ca_key" true
 	[[ $current_leaf == "$new_leaf_secret" ]] || die "current leaf is not the declared new leaf"
 	[[ $current_ca == "$final_ca_secret" && $current_ca_key == "$final_ca_key" ]] || \
 		die "rollback-retirement requires the declared final CA reference"
@@ -1153,7 +1207,7 @@ retire-old-trust)
 		exit 0
 	fi
 	require_transaction LeafActivated
-	require_uid "old leaf" "$(require_key_pair_secret "$from_leaf_secret" false)" "$recorded_from_leaf_uid"
+	require_uid "old leaf" "$recorded_from_leaf_uid" require_key_pair_secret "$from_leaf_secret" false
 	[[ $current_leaf == "$new_leaf_secret" ]] || die "current leaf is not the declared new leaf"
 	[[ $current_ca == "$overlap_ca_secret" && $current_ca_key == "$overlap_ca_key" ]] || \
 		die "rollback-leaf is safe only while overlap trust remains active"
@@ -1183,7 +1237,7 @@ rollback-trust)
 		note "$direction rotation $rotation_id is verifying the old leaf rollout before contracting overlap trust"
 		wait_rollout_and_ready "$producer_kind" "$producer_name" "$leaf_field" "$from_leaf_secret" '' LeafRolledBack
 	fi
-	require_uid "old CA" "$(require_ca_secret "$from_ca_secret" "$from_ca_key" false)" "$recorded_from_ca_uid"
+	require_uid "old CA" "$recorded_from_ca_uid" require_ca_secret "$from_ca_secret" "$from_ca_key" false
 	apply_phase "$ca_field" "$(ca_ref_json "$from_ca_secret" "$from_ca_key")" RolledBack 0
 	wait_rollout_and_ready "$consumer_kind" "$consumer_name" "$ca_field" "$from_ca_secret" "$from_ca_key" RolledBack
 	;;
