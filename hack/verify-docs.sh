@@ -92,7 +92,7 @@ head_of() {
 }
 sqlite_head=$(head_of internal/store/sqlite/migrations)
 pg_head=$(head_of internal/store/postgres/migrations)
-if ! python3 -I hack/verify-schema-numbers.py "$sqlite_head" "$pg_head" ||
+if ! python3 -I hack/verify-schema-numbers.py ||
    ! bash hack/test-verify-schema-numbers.sh; then
 	fail=1
 fi
