@@ -813,10 +813,10 @@ const cases = {
     p.$("dId").focus();
     await finish({});
     const unbound = "approve recorded for inc-1 without an impact digest: the controller has no impact preview for round 2";
-    assert.deepEqual(p.lines(), ["", unbound]);
+    assert.deepEqual(p.lines(), [unbound, unbound]);
     p.at(p.$("dId"), "after the result");
     await p.poll();
-    assert.deepEqual(p.lines(), ["", unbound]);
+    assert.deepEqual(p.lines(), [unbound, unbound]);
     // A dropped press and a refused one say so.
     p = await start();
     vm.runInContext('decidedRounds.set("inc-1", 2)', p.context);
@@ -839,10 +839,10 @@ const cases = {
         await p.decide(first, "reject");
         if (first !== second) { if (p.isOpen()) await p.press("Escape"); else await openByKey(p); }
         await p.decide(second, "approve");
-        const own = second === "dActions" ? 1 : 0, other = first === "dActions" ? 1 : 0;
-        assert.deepEqual(p.lines(), [0, 1].map(i => i === own ? onItsWay("approve") : ""), at);
+        const inDrawer = second === "dActions";
+        assert.deepEqual(p.lines(), [onItsWay("approve"), inDrawer ? onItsWay("approve") : ""], at);
         await end(answer);
-        assert.deepEqual(p.lines(), [0, 1].map(i => i === own || i === other ? says : ""), at);
+        assert.deepEqual(p.lines(), [says, inDrawer || first === "dActions" ? says : ""], at);
       }
     }
     // The result of an earlier press goes below that of a later one, until a
@@ -956,6 +956,42 @@ const cases = {
     }
   },
   // A 409 opens the drawer to say why, but not over what the reader went to.
+  // Back in the list, or in the drawer again, no older result for the incident
+  // is the one that shows. One for another incident stays in a closed drawer.
+  async "a later result replaces the older one everywhere"(html) {
+    const unsent = notSent("approve"), rejected = "reject recorded for inc-1";
+    for (const [answer, says] of [[{}, rejected], [500, unconfirmed("reject")]]) for (const moved of [false, true]) {
+      const at = [answer, moved].join();
+      const p = await panel(html, "incidents", {marked: {"KubeNeuron-Error": "v1", "Content-Type": "text/plain"}, incidents: [waiting("inc-1"), waiting("inc-2")], impact: 503});
+      const lines = () => ["incRows", "dActions"].map(from => told(p, from));
+      p.routes["incidents/inc-1/reject"] = answer;
+      // The first press opens the drawer, the second one is made there.
+      await p.click(rowButton(p, "inc-1", "approve"));
+      assert(p.isOpen(), at);
+      assert.deepEqual(lines(), [unsent, unsent], at);
+      await p.click(p.$("dActions").querySelectorAll("button").find(b => b.dataset.decision === "reject"));
+      assert.deepEqual(lines(), [says, says], at);
+      if (moved) p.routes.incidents = [{...incident("inc-1"), resource_version: 9}, waiting("inc-2")];
+      for (const then of [() => p.press("Escape"), p.poll]) {
+        await then();
+        assert(!p.isOpen(), at);
+        assert.deepEqual(lines(), [says, says], at);
+        for (const from of ["incRows", "dActions"]) assert.equal(toldLate(p, from), "", at);
+      }
+    }
+    // The other way round: a press in the drawer, then one in the list.
+    for (const [id, inDrawer] of [["inc-1", rejected], ["inc-2", unsent]]) {
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 503});
+      await openByKey(p);
+      await p.click(p.$("dActions").querySelectorAll("button").find(b => b.dataset.decision === "approve"));
+      assert.equal(told(p, "dActions"), unsent, id);
+      await p.press("Escape");
+      await p.click(rowButton(p, id, "reject"));
+      assert.equal(told(p, "incRows"), "reject recorded for " + id);
+      await openByKey(p);
+      assert.equal(told(p, "dActions"), inDrawer, id);
+    }
+  },
   async "a refused decision after leaving the drawer"(html) {
     for (const conflict of ["already-decided", "request-changed"]) for (const left of [false, "Escape", "inc-2"]) {
       const p = await panel(html);
@@ -973,7 +1009,7 @@ const cases = {
       assert.equal(p.isOpen(), left !== "Escape", at);
       if (p.isOpen()) assert.equal(p.$("dId").textContent, left || "inc-1", at);
       assert.equal(told(p, "dActions"), refused("approve"), at);
-      assert.equal(told(p, "incRows"), left ? refused("approve") : "", at);
+      assert.equal(told(p, "incRows"), refused("approve"), at);
     }
   },
   // An answer that comes after the person did something else is told in its

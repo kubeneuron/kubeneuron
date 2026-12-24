@@ -1011,10 +1011,10 @@ function dropImpactSeen(id){
   for(const k of impactReads.keys()) if(k.startsWith(id + "#")) impactReads.delete(k);
 }
 /* Each press of Approve or Reject is a record: n is its place in the order of
-   the presses, verb what was pressed, box where ("inc" is the list, "d" the
-   drawer) and drawer the turn of the drawer at the press. What comes later
-   (a result, a notice, a read of the preview) keeps the record it belongs
-   to, because two presses can share an incident and a round. */
+   the presses, id and verb what was pressed, box where ("inc" is the list,
+   "d" the drawer) and drawer the turn of the drawer at the press. What comes
+   later (a result, a notice, a read of the preview) keeps the record it
+   belongs to, because two presses can share an incident and a round. */
 let decisionPresses = 0; // how many there were
 const decisionsOnTheWay = new Map(); // incident#round of each approve or reject not answered yet: the press that sent it
 const decisionResults = new Map(); // the results each pair of lines shows, the one of the newest press first
@@ -1022,21 +1022,20 @@ const decisionResults = new Map(); // the results each pair of lines shows, the 
 // press for the same incident. An answer that comes after such a change
 // opens no drawer and moves no focus.
 let attention = {};
-/* showDecision says how a press ended, in the lines of the list or the
-   drawer: where the button was pressed, in the open drawer, and in the list
-   when no drawer is open or the one of the press was closed or turned since.
-   Any other open view has a copy. A result stays until a press made after it
-   has one, the copy only until the next press. The answer to an earlier press
+/* showDecision says how a press ended, in the lines of the list and in those
+   of the drawer when it is open, when the button was pressed there, or when
+   they tell of the same incident: no place goes on showing an older result
+   for it. Any other open view has a copy. A result stays until a press made
+   after it has one, the copy only until the next press. The answer to an earlier press
    goes below that of a later one. waits is the earlier press that a notice
    tells of: its result replaces the notice wherever that is shown. */
 function showDecision(press, text, cls, waits){
-  const at = [press.box, openIncident ? "d" : "inc"];
-  if(press.drawer !== drawerTurn) at.push("inc");
+  const at = ["inc", openIncident ? "d" : press.box];
   if(!openIncident && currentView() !== "incidents") at.push("view");
   const placeResults = resultsPlace(), keepPlace = readingPlace();
   for(const box of ["inc", "d", "view"]){
     const had = decisionResults.get(box) || [];
-    if(!at.includes(box) && !had.some(r => r.waits === press)) continue;
+    if(!at.includes(box) && !had.some(r => r.waits === press || r.press.id === press.id)) continue;
     const shown = had.filter(r => r.waits !== press && r.presses >= press.n);
     shown.push({text, cls, press, presses: decisionPresses, waits});
     shown.sort((a, b) => b.press.n - a.press.n);
@@ -1116,7 +1115,7 @@ window.addEventListener("resize", reachResults);
 async function decide(id, verb, round, pressed){
   if(!(round > 0)) return;
   const asked = latestIncidents.get(id), key = id + "#" + round, place = pressed.closest("#incRows,#dActions");
-  const press = {n: ++decisionPresses, verb, box: place && place.id === "dActions" ? "d" : "inc", drawer: drawerTurn};
+  const press = {n: ++decisionPresses, id, verb, box: place && place.id === "dActions" ? "d" : "inc", drawer: drawerTurn};
   const keepPlace = readingPlace();
   clearViewResults();
   keepPlace();
