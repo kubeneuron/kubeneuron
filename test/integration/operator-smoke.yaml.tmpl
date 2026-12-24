@@ -97,6 +97,55 @@ spec:
     class: integration-workload-safe-test
   playbookRef: integration-smoke-workload-safe
 ---
+# Two drains in one incident: the workload-safe phase blocks the first with a
+# PodDisruptionBudget until its step time is over, and the playbook that
+# follows the failure drains again. A drain asks for a checkpoint first, so a
+# Pod that is still there gets a second request while it holds its answer to
+# the first. The first drain may wait its timeout less the 90 seconds kept for
+# the evictions: one minute.
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPUPlaybook
+metadata:
+  name: integration-smoke-checkpoint-first
+spec:
+  kubeNeuronRef: integration-smoke
+  target: Node
+  steps:
+    - name: cordon
+      action: Cordon
+      approval: Required
+    - name: drain
+      action: Drain
+      timeout: 2m30s
+  onFailure:
+    playbookRef: integration-smoke-checkpoint-again
+---
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPUPlaybook
+metadata:
+  name: integration-smoke-checkpoint-again
+spec:
+  kubeNeuronRef: integration-smoke
+  target: Node
+  steps:
+    - name: drain
+      action: Drain
+      timeout: 5m
+---
+# A class of its own: the workload-safe phase opens three incidents of the
+# class above on one node, and a fourth within the flap window is handed over
+# as flapping before its first step.
+apiVersion: kubeneuron.io/v1alpha1
+kind: GPURemediationPolicy
+metadata:
+  name: integration-checkpoint-again-policy
+spec:
+  kubeNeuronRef: integration-smoke
+  priority: 6
+  match:
+    class: integration-checkpoint-again-test
+  playbookRef: integration-smoke-checkpoint-first
+---
 apiVersion: kubeneuron.io/v1alpha1
 kind: GPURemediationPolicy
 metadata:

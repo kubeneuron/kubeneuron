@@ -4036,7 +4036,8 @@ exercise_real_cordon_and_uncordon() {
 # workload-safe recovery surfaces (docs/workload-safe-recovery-design.md) on
 # this same fixture: the advisory at approval park, its withdrawal on a
 # rejection, the durable impact preview and the approve bound to its digest,
-# the Phase 1 request reaching a group peer on ANOTHER node, and the dry-run
+# the Phase 1 request reaching a group peer on ANOTHER node, a second request
+# in one incident that does not take the answer to the first, and the dry-run
 # posture that patches nothing. The workloads are real Pods (the kind node's
 # own pause image, managed by Deployments so a drain evicts them), the
 # disruption is a REAL drain on an armed worker, and every assertion reads
@@ -4125,16 +4126,16 @@ exercise_workload_safe_recovery() {
 			-o jsonpath='{.items[0].metadata.name}' 2>/dev/null
 	}
 	trigger_incident() {
-		local code
+		local code class=${1:-integration-workload-safe-test}
 		code=$(ws_api -H 'Content-Type: application/json' \
-			--data-binary "{\"node\":\"${target_node}\",\"class\":\"integration-workload-safe-test\",\"actor\":\"harness\"}" \
+			--data-binary "{\"node\":\"${target_node}\",\"class\":\"${class}\",\"actor\":\"harness\"}" \
 			-o /dev/null -w '%{http_code}' "http://127.0.0.1:${public_port}/api/v1/incidents")
 		[[ $code == 202 ]] || die "workload-safe incident returned $code, want 202"
 		incident_id=
 		deadline=$((SECONDS + TIMEOUT_SECONDS))
 		while [[ -z $incident_id ]] && ((SECONDS < deadline)); do
 			incident_id=$(ws_api "http://127.0.0.1:${public_port}/api/v1/incidents?node=${target_node}&state=AWAITING_APPROVAL,EVALUATING,EXECUTING" |
-				"$JQ_BIN" -r '[(. // [])[] | select(.class == "integration-workload-safe-test")][0].id // empty')
+				"$JQ_BIN" -r --arg class "$class" '[(. // [])[] | select(.class == $class)][0].id // empty')
 			[[ -n $incident_id ]] || sleep 1
 		done
 		[[ -n $incident_id ]] || die "workload-safe incident never appeared"
@@ -4394,7 +4395,113 @@ exercise_workload_safe_recovery() {
 	resolve_incident b
 	note "approve bound to $digest drained $target_node for real after the local ranks and the peer acknowledged"
 
-	# --- Phase C: dry-run patches nothing
+	# --- Phase C: a second request in one incident does not take the answer to the first
+	# The next incident needs the node back, and rank-1 out of the group: its
+	# replacement waits for the node, and no one would answer for it.
+	"$KUBECTL_BIN" -n "$ns" scale deployment/rank-1 --replicas=0 >/dev/null
+	deadline=$((SECONDS + TIMEOUT_SECONDS))
+	while ((SECONDS < deadline)); do
+		[[ "$("$KUBECTL_BIN" get node "$target_node" -o jsonpath='{.spec.unschedulable}')" != true &&
+			-z "$("$KUBECTL_BIN" -n "$ns" get pods -l app=rank-1 -o name)" ]] && break
+		sleep 2
+	done
+	[[ "$("$KUBECTL_BIN" get node "$target_node" -o jsonpath='{.spec.unschedulable}')" != true ]] ||
+		die "$target_node is still cordoned after its incident resolved"
+	[[ -z "$("$KUBECTL_BIN" -n "$ns" get pods -l app=rank-1 -o name)" ]] || die "rank-1 still has a Pod after the scale to zero"
+	wait_pods_running rank-0 "$target_node"
+	"$KUBECTL_BIN" -n "$ns" apply -f - >/dev/null <<-JSON
+	{"apiVersion":"policy/v1","kind":"PodDisruptionBudget","metadata":{"name":"rank-0"},
+	 "spec":{"minAvailable":1,"selector":{"matchLabels":{"app":"rank-0"}}}}
+	JSON
+	trigger_incident integration-checkpoint-again-test
+	rank0=$(pod_of rank-0)
+	rank0_uid=$("$KUBECTL_BIN" -n "$ns" get pod "$rank0" -o jsonpath='{.metadata.uid}')
+	preview_file="$work_dir/ws-preview-c.json"
+	preview_code=$(ws_api -o "$preview_file" -w '%{http_code}' "http://127.0.0.1:${public_port}/api/v1/incidents/${incident_id}/impact-preview")
+	[[ $preview_code == 200 ]] || die "third impact preview returned $preview_code"
+	digest=$("$JQ_BIN" -r '.digest' "$preview_file")
+	code=$(ws_api -H 'Content-Type: application/json' --data-binary "{\"actor\":\"harness\",\"park_epoch\":1,\"impact_digest\":\"$digest\"}" \
+		-o /dev/null -w '%{http_code}' "http://127.0.0.1:${public_port}/api/v1/incidents/${incident_id}/approve")
+	[[ $code == 204 ]] || die "approve of the two-drain incident returned $code, want 204"
+	local -A first_step=() first_requested=()
+	for pod in "$rank0" ${rank2:+"$rank2"}; do
+		wait_annotation "$pod" 'kubeneuron\.io/checkpoint-incident' "$incident_id" "the first drain's request"
+		first_step[$pod]=$(pod_annotation "$pod" 'kubeneuron\.io/checkpoint-step')
+		first_requested[$pod]=$(pod_annotation "$pod" 'kubeneuron\.io/checkpoint-requested-at')
+		[[ ${first_step[$pod]} == "$incident_id"/* ]] || die "the first request on $pod names the step '${first_step[$pod]}', not one of $incident_id"
+		"$KUBECTL_BIN" -n "$ns" annotate pod "$pod" --overwrite "kubeneuron.io/checkpoint-state=complete:${incident_id}" >/dev/null
+	done
+	# The budget keeps rank-0 in place until the first drain runs out of time;
+	# the second drain then finds both Pods with their first answer.
+	local step='' got
+	for pod in "$rank0" ${rank2:+"$rank2"}; do
+		deadline=$((SECONDS + TIMEOUT_SECONDS + 150))
+		while ((SECONDS < deadline)); do
+			step=$(pod_annotation "$pod" 'kubeneuron\.io/checkpoint-step')
+			[[ -n $step && $step != "${first_step[$pod]}" ]] && break
+			sleep 2
+		done
+		[[ $step == "$incident_id"/* && $step != "${first_step[$pod]}" ]] || {
+			audit_results >&2 || true
+			die "$pod never got the second drain's request (step '$step')"
+		}
+		got=$(pod_annotation "$pod" 'kubeneuron\.io/checkpoint-state')
+		[[ -z $got ]] || die "the second request on $pod left the answer to the first in place: '$got'"
+		got=$(pod_annotation "$pod" 'kubeneuron\.io/checkpoint-requested-at')
+		[[ -n $got && $got != "${first_requested[$pod]}" ]] || die "the second request on $pod kept the first one's time '$got'"
+	done
+	# With the budget gone, only the wait for a new answer holds the drain.
+	"$KUBECTL_BIN" -n "$ns" delete poddisruptionbudget rank-0 >/dev/null
+	deadline=$((SECONDS + 15))
+	while ((SECONDS < deadline)); do
+		[[ "$("$KUBECTL_BIN" -n "$ns" get pod "$rank0" -o jsonpath='{.metadata.uid}/{.metadata.deletionTimestamp}' 2>/dev/null)" == "$rank0_uid/" ]] || {
+			audit_results >&2 || true
+			die "$rank0 was evicted before it answered the second request"
+		}
+		sleep 1
+	done
+	local removed="$ns/$rank0"
+	trail=$(audit_results)
+	[[ "$(grep -c 'checkpoint: complete after' <<<"$trail" || true)" == 1 ]] ||
+		{ printf '%s\n' "$trail" >&2; die "the second wait ended before anyone answered it"; }
+	grep -q 'escalating integration-smoke-checkpoint-first -> integration-smoke-checkpoint-again' <<<"$trail" ||
+		{ printf '%s\n' "$trail" >&2; die "the second drain did not follow the failure of the first"; }
+	# The row lists the Pods in the order of their names, and rank-0 is the first.
+	[[ -z $rank2 ]] || removed="$ns/$rank0, $ns/$rank2"
+	grep -qF "; removed the answer to an earlier request of this incident from $((${rank2:+1} + 1)) workload(s) $removed" <<<"$trail" ||
+		{ printf '%s\n' "$trail" >&2; die "no audit row says that the first answers were removed"; }
+	for pod in "$rank0" ${rank2:+"$rank2"}; do
+		"$KUBECTL_BIN" -n "$ns" annotate pod "$pod" --overwrite "kubeneuron.io/checkpoint-state=complete:${incident_id}" >/dev/null
+	done
+	deadline=$((SECONDS + TIMEOUT_SECONDS))
+	while ((SECONDS < deadline)); do
+		state=$(incident_state)
+		[[ $state == VERIFYING || $state == RESOLVED ]] && break
+		sleep 2
+	done
+	trail=$(audit_results)
+	[[ $state == VERIFYING || $state == RESOLVED ]] ||
+		{ printf '%s\n' "$trail" >&2; die "incident is ${state:-unknown} after the second drain, want VERIFYING or RESOLVED"; }
+	[[ "$(grep -c "checkpoint: complete after .*${ns}/${rank0}=acknowledged" <<<"$trail" || true)" == 2 ]] ||
+		{ printf '%s\n' "$trail" >&2; die "$rank0 was not recorded as acknowledged once for each request"; }
+	if [[ -n $rank2 ]]; then
+		[[ "$(grep -c "checkpoint: complete after .*peer ${ns}/${rank2}=acknowledged" <<<"$trail" || true)" == 2 ]] ||
+			{ printf '%s\n' "$trail" >&2; die "the peer $rank2 was not recorded as acknowledged once for each request"; }
+		[[ "$("$KUBECTL_BIN" -n "$ns" get pod "$rank2" -o jsonpath='{.metadata.uid}' 2>/dev/null)" == "$rank2_uid" ]] ||
+			die "the group peer on $peer_node was replaced by the second drain"
+	fi
+	deadline=$((SECONDS + TIMEOUT_SECONDS))
+	while ((SECONDS < deadline)); do
+		[[ "$("$KUBECTL_BIN" -n "$ns" get pod "$rank0" -o jsonpath='{.metadata.uid}' 2>/dev/null)" != "$rank0_uid" ]] && break
+		sleep 2
+	done
+	[[ "$("$KUBECTL_BIN" -n "$ns" get pod "$rank0" -o jsonpath='{.metadata.uid}' 2>/dev/null)" != "$rank0_uid" ]] ||
+		die "$rank0 survived the second drain"
+	resolve_incident c
+	"$KUBECTL_BIN" -n "$ns" scale deployment/rank-1 --replicas=1 >/dev/null
+	note "the second drain of one incident removed the first answers, waited for new ones and only then evicted"
+
+	# --- Phase D: dry-run patches nothing
 	"$KUBECTL_BIN" patch kubeneuron "$ROOT_NAME" --type=merge \
 		-p '{"spec":{"safety":{"executionMode":"DryRun","destructiveExecution":null}}}' >/dev/null
 	deadline=$((SECONDS + TIMEOUT_SECONDS))
@@ -4416,11 +4523,11 @@ exercise_workload_safe_recovery() {
 	[[ -z "$(pod_annotation "$rank0" 'kubeneuron\.io/checkpoint-advisory')" ]] ||
 		die "a dry-run park stamped an advisory on $rank0"
 	grep -q 'dry-run: would have advised' <<<"$(audit_results)" || { audit_results >&2; die "the dry-run park did not say what it would have advised"; }
-	resolve_incident c
+	resolve_incident d
 	note "dry-run parked, patched nothing and audited what it would have advised"
 
 	restore_workload_safe
-	note "workload-safe recovery phases passed on real Pods: advisory, preview-bound approval, group peer request, real drain, dry-run"
+	note "workload-safe recovery phases passed on real Pods: advisory, preview-bound approval, group peer request, real drain, second request, dry-run"
 }
 
 exercise_controller_restart_mid_playbook() {
@@ -5486,5 +5593,5 @@ if [[ $INTEGRATION_SUITE == tls ]]; then
 	exit 0
 fi
 
-	note "PASS: 99 CEL checks (including the destructive-execution admission gate, the checkpoint-coordination, advisory, group and impact-preview bounds, and the GPUAutonomyPlan envelope rules), scoped RBAC, mTLS plus Pod/node identity rejection, authenticated public API and Alertmanager webhook, manual immutable/versioned routine TLS rotation, explicit dual-leaf emergency recovery, stale-state/plan rejection, failed-leaf and failed-contraction rollback, fresh registration proof, durable readiness loss/recovery, 11 owners, ownership collision/non-adoption/recovery, and acknowledged no-op reconciliation, plus a controller restart mid-playbook with durable approval state and no re-executed step, and a REAL cordon with the janitor's uncordon on an armed worker, plus the workload-safe recovery phases on real Pods: advisory at park and its withdrawal, a durable impact preview the approve must carry, a Phase 1 request reaching a group peer on another node, a REAL drain after acknowledgement, and a dry-run park that patches nothing"
+	note "PASS: 99 CEL checks (including the destructive-execution admission gate, the checkpoint-coordination, advisory, group and impact-preview bounds, and the GPUAutonomyPlan envelope rules), scoped RBAC, mTLS plus Pod/node identity rejection, authenticated public API and Alertmanager webhook, manual immutable/versioned routine TLS rotation, explicit dual-leaf emergency recovery, stale-state/plan rejection, failed-leaf and failed-contraction rollback, fresh registration proof, durable readiness loss/recovery, 11 owners, ownership collision/non-adoption/recovery, and acknowledged no-op reconciliation, plus a controller restart mid-playbook with durable approval state and no re-executed step, and a REAL cordon with the janitor's uncordon on an armed worker, plus the workload-safe recovery phases on real Pods: advisory at park and its withdrawal, a durable impact preview the approve must carry, a Phase 1 request reaching a group peer on another node, a REAL drain after acknowledgement, a second request in one incident that waits for a new answer, and a dry-run park that patches nothing"
 note "CPU-only boundary: this validates transport, the tested manual TLS-rotation and leaf-recovery contracts, and Kubernetes workload identity; it also proves operator-issued TLS reissuance for a deleted, operator-owned set; it does not validate expiry-driven renewal timing, emergency CA revocation, NVIDIA, NVML, DCGM, or GPU actions. Remediation is now partly covered: one destructive controller-side step (Cordon) and its janitor run for real against an armed node"
