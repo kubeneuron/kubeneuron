@@ -173,8 +173,8 @@ td.mono{overflow-wrap:anywhere}
 .acts .btn{white-space:nowrap;margin:.12rem 0}
 .acts td.ta-r{overflow-wrap:anywhere}
 tr.sel{cursor:pointer;transition:background .12s}
-tr.sel:hover td{background:#5b8cff0d}
-tr.selected td{background:#5b8cff14}
+tr.sel:hover{background:#5b8cff0d}
+tr.selected{background:#5b8cff14}
 
 /* ============ operations ============ */
 .opsgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:.75rem}
@@ -1192,7 +1192,7 @@ async function decide(id, verb, round, pressed){
     recorded = true;
     decided();
     result(unbound ? `approve recorded for ${id} without an impact digest: ${unbound}`
-      : `${verb} recorded for ${id}`, verb === "reject" ? "bad" : "good");
+      : `${verb} recorded for ${id}`, "good");
     await tick("incidents");
   } catch(e){
     if(recorded) throw e; // the refresh failed, not the decision

@@ -783,7 +783,23 @@ const cases = {
     await p.decide("incRows", "reject", long);
     const recorded = "reject recorded for " + long;
     assert.deepEqual(p.lines(), [recorded, ""]);
-    assert.equal(p.$("incNewestResult").className, "decisionResult bad");
+    // The color says whether it was recorded, not what was decided.
+    for (const [from, box] of [["incRows", "inc"], ["dActions", "d"]]) for (const verb of ["approve", "reject"]) {
+      for (const [answer, says, color] of [[{}, /recorded for/, "good"], [409, /refused/, "bad"], [500, /could not confirm/, "bad"], [null, /did not send/, "bad"]]) {
+        const at = [from, verb, answer].join();
+        p = await start();
+        p.routes.marked = {...marked, "X-Approval-Conflict": "request-changed"};
+        p.routes["incidents/inc-1/" + verb] = answer;
+        if (from === "dActions") await openByKey(p);
+        if (!answer) vm.runInContext('decidedRounds.set("inc-1", 2)', p.context);
+        await p.decide(from, verb);
+        assert.match(told(p, from), says, at);
+        assert.equal(p.$(box + "NewestResult").className, "decisionResult " + color, at);
+        assert.equal(p.$(box + "EarlierResult").className, "decisionResult", at);
+      }
+    }
+    p = await start();
+    await p.decide("incRows", "reject", long);
     p.routes.incidents = [incident("inc-3")];
     await p.poll();
     assert.deepEqual(p.lines(), [recorded, ""]);
