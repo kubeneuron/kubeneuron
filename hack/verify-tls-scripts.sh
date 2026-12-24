@@ -32,6 +32,8 @@
 #     ready replicas;
 #   - a CA reference moved to the default key loses its old key, and a resume
 #     refuses a referenced Secret replaced under the same name;
+#   - emergency recovery run again with the recorded recovery id only verifies
+#     that recovery, and refuses other candidates under that id;
 #   - emergency recovery names an openssl that lacks the options of its
 #     certificate checks (the LibreSSL one of macOS) before it reads anything.
 # No cluster, no network; a few seconds.
@@ -746,6 +748,55 @@ run_emergency
 expect_rc emergency-ready-root 1
 expect_attempts emergency-ready-root 0 0
 expect_out emergency-ready-root stderr 'is currently Ready; routine rotation is required instead of emergency recovery'
+
+# stage_recorded <label> [jq filter] stages a root on which emergency-v2 is
+# recorded, as after a run that stopped while it waited for a workload.
+stage_recorded() {
+	stage "$1" root-unready.json 0 -
+	$JQ_BIN --argjson recorded "$emergency_annotations" --arg name "$root_name" '
+	  .metadata.annotations += $recorded
+	  | .spec.tls.serverSecretRef = {name:($name+"-controller-tls-emergency-v2")}
+	  | .spec.tls.clientSecretRef = {name:($name+"-agent-tls-emergency-v2")}
+	  | .status.conditions[0] |= (.status = "True" | .reason = "RuntimeAvailable")
+	  | '"${2:-.}" "$fixture/root-unready.json" >"$state/root.json"
+}
+
+note "emergency: a second run with the recorded recovery id completes the recovery without a patch"
+stage_recorded emergency-resume
+printf '1\n' >"$state/unready_gets"
+run_emergency
+expect_rc emergency-resume 0
+expect_attempts emergency-resume 0 0
+expect_out emergency-resume stdout 'emergency recovery emergency-v2 is already recorded; verifying rollout and readiness'
+expect_out emergency-resume stdout "KubeNeuron $root_name is Ready"
+
+note "emergency: a second run with the recorded recovery id also verifies a root that is Ready by then"
+stage_recorded emergency-resume-ready
+run_emergency
+expect_rc emergency-resume-ready 0
+expect_attempts emergency-resume-ready 0 0
+expect_out emergency-resume-ready stdout "KubeNeuron $root_name is Ready"
+
+note "emergency: the recorded recovery id with a replaced candidate is refused"
+stage_recorded emergency-resume-other-plan '.metadata.annotations["kubeneuron.io/tls-emergency-recovery-client-leaf-uid"] = "uid-other"'
+run_emergency
+expect_rc emergency-resume-other-plan 1
+expect_attempts emergency-resume-other-plan 0 0
+expect_out emergency-resume-other-plan stderr 'recorded emergency client leaf plan does not match this candidate'
+
+note "emergency: the recorded recovery id is refused when the root no longer refers to its leaves"
+stage_recorded emergency-resume-moved '.spec.tls.clientSecretRef = {name:($name+"-agent-tls")}'
+run_emergency
+expect_rc emergency-resume-moved 1
+expect_attempts emergency-resume-moved 0 0
+expect_out emergency-resume-moved stderr 'recorded emergency recovery does not match current leaf references'
+
+note "emergency: current leaves are refused as candidates of another recovery"
+stage_recorded emergency-current-leaf '.metadata.annotations["kubeneuron.io/tls-emergency-recovery-id"] = "emergency-v1"'
+run_emergency
+expect_rc emergency-current-leaf 1
+expect_attempts emergency-current-leaf 0 0
+expect_out emergency-current-leaf stderr 'server candidate is already the current leaf'
 
 note "emergency: baseline without a conflict patches once"
 stage emergency-baseline root-unready.json 0 -

@@ -168,8 +168,14 @@ client_ca_key=$($JQ_BIN -r '.spec.tls.clientCASecretRef.key // "ca.crt"' <<<"$ro
 for value in current_server_leaf current_client_leaf server_ca_secret server_ca_key client_ca_secret client_ca_key; do
 	[[ -n ${!value} ]] || die "KubeNeuron $root_name has an incomplete TLS configuration"
 done
-[[ $server_leaf_secret != "$current_server_leaf" ]] || die "server candidate is already the current leaf; use the normal readiness investigation instead"
-[[ $client_leaf_secret != "$current_client_leaf" ]] || die "client candidate is already the current leaf; use the normal readiness investigation instead"
+recorded_id=$($JQ_BIN -r --arg key "$annotation_id" '.metadata.annotations[$key] // empty' <<<"$root_json")
+# A run with the recorded recovery id resumes that recovery: its candidates are
+# the current leaves by then, and the root may have become Ready meanwhile. It
+# writes nothing, and the recorded plan is compared with this one below.
+if [[ $recorded_id != "$recovery_id" ]]; then
+	[[ $server_leaf_secret != "$current_server_leaf" ]] || die "server candidate is already the current leaf; use the normal readiness investigation instead"
+	[[ $client_leaf_secret != "$current_client_leaf" ]] || die "client candidate is already the current leaf; use the normal readiness investigation instead"
+fi
 
 # Bind the generation before descending into the conditions: inside any() the
 # input is the condition, so a bare .metadata.generation there is null and the
@@ -185,7 +191,7 @@ root_ready() {
     ' <<<"$json" >/dev/null
 }
 
-if root_ready "$root_json"; then
+if [[ $recorded_id != "$recovery_id" ]] && root_ready "$root_json"; then
 	die "KubeNeuron $root_name is currently Ready; routine rotation is required instead of emergency recovery"
 fi
 
@@ -283,7 +289,6 @@ describe_view_drift() {
 	' >&2
 }
 
-recorded_id=$($JQ_BIN -r --arg key "$annotation_id" '.metadata.annotations[$key] // empty' <<<"$root_json")
 recorded_server=$($JQ_BIN -r --arg key "$annotation_server_leaf" '.metadata.annotations[$key] // empty' <<<"$root_json")
 recorded_server_uid=$($JQ_BIN -r --arg key "$annotation_server_leaf_uid" '.metadata.annotations[$key] // empty' <<<"$root_json")
 recorded_client=$($JQ_BIN -r --arg key "$annotation_client_leaf" '.metadata.annotations[$key] // empty' <<<"$root_json")
