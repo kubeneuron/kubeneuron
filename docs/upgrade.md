@@ -1252,8 +1252,25 @@ installations has any of these incidents. If you cannot identify a record or
 cannot make every check, leave both:
 
 ```sh
-kubectl annotate pod -n <namespace> <pod> kubeneuron.io/checkpoint-requested-at- kubeneuron.io/checkpoint-deadline-at- kubeneuron.io/checkpoint-incident- kubeneuron.io/checkpoint-reason- kubeneuron.io/checkpoint-next-action- kubeneuron.io/checkpoint-installation- kubeneuron.io/checkpoint-advisory- kubeneuron.io/checkpoint-advisory-at- kubeneuron.io/checkpoint-advisory-incident- kubeneuron.io/checkpoint-advisory-round- kubeneuron.io/checkpoint-advisory-reason- kubeneuron.io/checkpoint-advisory-next-action- kubeneuron.io/checkpoint-advisory-installation- kubeneuron.io/checkpoint-advisory-withdrawn-at-
+kubectl annotate pod -n <namespace> <pod> kubeneuron.io/checkpoint-requested-at- kubeneuron.io/checkpoint-deadline-at- kubeneuron.io/checkpoint-incident- kubeneuron.io/checkpoint-reason- kubeneuron.io/checkpoint-next-action- kubeneuron.io/checkpoint-installation- kubeneuron.io/checkpoint-step- kubeneuron.io/checkpoint-advisory- kubeneuron.io/checkpoint-advisory-at- kubeneuron.io/checkpoint-advisory-incident- kubeneuron.io/checkpoint-advisory-round- kubeneuron.io/checkpoint-advisory-reason- kubeneuron.io/checkpoint-advisory-next-action- kubeneuron.io/checkpoint-advisory-installation- kubeneuron.io/checkpoint-advisory-withdrawn-at-
 ```
+
+A request that v1.0.0-rc.1 or v1.0.0-rc.2 wrote also names no step; this
+version writes the step that asked into the request key
+`kubeneuron.io/checkpoint-step`. When the upgrade happens while a step waits
+for such a request, the request, its deadline and an answer already given
+stay, and the controller adds the key. When a step meets such a request
+later, it takes the request as an earlier step's if its request time is
+before the start of the current step in the incident's audit trail, and then
+makes a new request. Both times come from a controller's clock; when they
+come from two controllers whose clocks differ, the comparison can be wrong by
+that difference. After a downgrade, v1.0.0-rc.1 and v1.0.0-rc.2 neither read
+nor remove `kubeneuron.io/checkpoint-step`, so it can stay beside a request
+they write; this version ignores a value that names another incident than the
+request beside it. From this version on, a workload that stays alive and
+answered only the first request of an incident is waited for until the
+deadline of each new request and counted `expired`; see "When a later step
+asks again" in `docs/operations.md`.
 
 Read from the code and checked in unit tests; not run as an upgrade from
 v1.0.0-rc.2.

@@ -105,7 +105,7 @@ see [Phases](#phases).
 
 ### 2. KubeNeuron requests
 
-For the request the controller patches the same Pod with only these five keys
+For the request the controller patches the same Pod with only these seven keys
 (with the advisory enabled it also writes its own
 `kubeneuron.io/checkpoint-advisory*` keys, below):
 
@@ -115,14 +115,17 @@ kubeneuron.io/checkpoint-deadline-at:  "2026-08-05T11:10:13Z"   # absolute
 kubeneuron.io/checkpoint-incident:     "inc-8f2a"
 kubeneuron.io/checkpoint-reason:       "ecc-dbe"                # problem class
 kubeneuron.io/checkpoint-next-action:  "platform.drain"
+kubeneuron.io/checkpoint-installation: "<installation UID>/inc-8f2a"
+kubeneuron.io/checkpoint-step:         "inc-8f2a/<action ID>"   # the step that asked
 ```
 
 The deadline is **absolute and durable on the object**, not a timer in
 controller memory. A controller restart mid-wait re-derives the same deadline
-from the Pod: a stamp of the same incident already on the Pod resolves to the
+from the Pod: a stamp of the same incident and the same step already on the Pod resolves to the
 *earlier* of the stamp and the fresh proposal, so a crash cannot silently
-restart an 8-minute grant, and an already-expired stamp is found expired and
-disrupted immediately. This is the same shape as the "durable bit is truth,
+restart an 8-minute grant, and an already-expired stamp of that step is found expired and
+disrupted immediately. A stamp of the same incident that another step made is
+over with that step; see "A later step asks again" below. This is the same shape as the "durable bit is truth,
 the gate is a projection" invariant in
 [design.md §2.4d Concurrency and lifecycle invariants](design.md#24d-concurrency-and-lifecycle-invariants).
 
@@ -154,8 +157,9 @@ Two paths, both accepted:
   `kubeneuron.io/checkpoint-incident` the workload read off its own Pod —
   for a workload that already has patch rights on its own Pod (for example a
   training operator that must keep the pod alive). Counted as
-  `acknowledged`. KubeNeuron grants no such rights and never writes, and
-  never deletes, this key.
+  `acknowledged`. KubeNeuron grants no such rights and never writes a value
+  under this key; the one case in which it removes the key is under "A later
+  step asks again" below.
 
 The acknowledgement is **bound to the request**. A long-lived Pod keeps
 whatever it last wrote to `checkpoint-state`, so an unbound `complete` would
@@ -171,6 +175,32 @@ incident ID on the Pod is the durable key. Anything else, including
 deliberately no "extend" verb. A late bound `complete:<incident>`, after
 the deadline but before the disruption, still reads as acknowledged: the
 outcome is the same, and the cleaner disruption is still worth recording.
+
+**A later step asks again.** A request belongs to the step that made it:
+`kubeneuron.io/checkpoint-step` names it as `<incident>/<action ID>`, where
+the action ID is a short hash of the incident, the step number and the
+attempt. A step that runs again after a controller restart, or that was held
+and is tried again, is the same step and keeps its request, as above. Another
+step of the same incident (a later step of the playbook, a step of the next
+playbook, or another attempt) that meets a Pod still carrying the earlier
+request writes a new one with its own request time and deadline. A new
+request asks for a new answer, and an answer to the earlier request of the
+same incident reads exactly like the one now asked for. The write that makes
+the new request therefore also removes `checkpoint-state` if its value is
+exactly `complete:<incident>` for the incident that asks. It is one JSON
+Patch that tests the `checkpoint-state` value that was read, the request keys
+it writes, the Pod's UID and its node; when the API server refuses it because
+one of these changed, the controller reads and decides once more, and after a
+second refusal the workload counts as `unreachable`. Any other value under the key (an answer to
+another incident, `in-progress`, any other text) stays, and KubeNeuron never
+writes a value there. The clean-up after an incident, the switch-off and
+`deploy/install.sh --uninstall` do not touch the key. A request that
+v1.0.0-rc.1 or v1.0.0-rc.2 wrote names no step: it is taken as an earlier
+step's when its request time is before the start of the current step in the
+incident's audit trail. Whoever may change the Pod can change or remove
+`checkpoint-step`. If it then names another step of the incident, the step
+makes a new request when it runs again; if it is gone, the request is judged
+by its time, like one from an earlier release.
 
 ### 4. KubeNeuron proceeds
 
@@ -303,7 +333,8 @@ annotation. It is a bounded, best-effort courtesy, not a guarantee:
 | The job never answers (crashed, wedged, no sidecar) | Deadline expires, `outcome="expired"` counted, the audit row is attempted under the coordination budget (dropped and logged if that is spent), disruption proceeds. |
 | The job answers *after* the eviction started | The acknowledgement lands on a pod that is terminating or gone; it is advisory input to a decision that has already been made. |
 | Controller restarts mid-wait | The absolute deadline on the Pod is the truth; the new leader resumes the same window, or finds it expired, instead of granting a fresh one. An acknowledgement the workload wrote against that request (`complete:<incident>`) is recognized by the resumed step, because it is bound to the incident ID on the Pod. |
-| The Pod carries a `checkpoint-state` from an earlier incident | It is bound to that incident and is not an answer to this one; the Pod is asked and waited for as if it had said nothing. KubeNeuron never deletes the workload-owned key. |
+| The Pod carries a `checkpoint-state` from an earlier incident | It is bound to that incident and is not an answer to this one; the Pod is asked and waited for as if it had said nothing. The value stays. |
+| The Pod carries `checkpoint-state: complete:<incident>` from an earlier request of the same incident, and another step asks | The write that makes the new request removes that value; the Pod is asked and waited for as if it had said nothing. |
 | A workload writes a plain `complete` | Not bound to any request, so not an acknowledgement; the deadline decides. |
 | The listing, a patch or a read hangs | It ends with the coordination budget; the reserve is untouched and the disruption starts under the step's own context. The hang counts `unreachable`, and candidates whose turn had not yet come are not asked and count `unreachable` too. The audit row that would record the outcome is attempted under the spent budget and may be dropped (logged); the metrics are not. |
 | The Pod is one the drain will skip (finished, mirror, DaemonSet, unmanaged without `force`) | Not a candidate: no request, no wait, since the drain would not evict it. With `force`, an unmanaged Pod is a candidate because it will be destroyed. |
@@ -350,8 +381,9 @@ The rule: **a workload may influence how it dies, never whether.**
   on the incident's node, and the exact UID that was listed; the write is a
   JSON Patch whose `test` operations re-assert the UID, the node, and the
   current value of every key it changes; and the key set it may write is a
-  closed list: the five request keys and, with the advisory enabled, the
-  advisory keys. The operator itself does not hold
+  closed list: the seven request keys and, with the advisory enabled, the
+  advisory keys; besides them it may only remove the workload's
+  `checkpoint-state`, in the one case under "A later step asks again". The operator itself does not hold
   `pods: patch`: it may only read and bind that ClusterRole, which the install
   manifest and the Helm chart bring.
 - **The audit is the narrative; the metrics are the count.** Requests,

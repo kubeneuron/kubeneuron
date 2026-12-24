@@ -2260,8 +2260,10 @@ operator's rollout guide.
 - The operator binds the controller to the ClusterRole
   `kubeneuron-controller-checkpoint`, which grants `patch` on core `pods`,
   cluster-wide, because RBAC cannot narrow a patch to an annotation prefix or
-  a namespace list. The controller confines itself in code to the six
-  `kubeneuron.io/checkpoint-*` request keys, on Pods in the allowlisted
+  a namespace list. The controller confines itself in code to the seven
+  `kubeneuron.io/checkpoint-*` request keys, and to removing the workload's
+  `kubeneuron.io/checkpoint-state` in the one case under "When a later step
+  asks again" below, on Pods in the allowlisted
   namespaces, on the incident's node, and only after re-checking the live
   Pod's UID. With `groups.crossNode: true` it also patches group peers on
   other nodes, and with `advisory.enabled` it also writes the
@@ -2393,7 +2395,7 @@ The incident's audit trail carries the record under the `system` actor:
 `checkpoint: requested N workload(s) …; deadline …`, `checkpoint: no request
 in force for …`, `checkpoint: skipped (…)`, and `checkpoint: complete after …:
 …; proceeding with platform.drain`. Rows name at most five Pods and count the
-rest. The `checkpoint:` rows are written under the same bounded coordination
+rest. When a new request removed a workload's answer to an earlier request (see "When a later step asks again" below), the `checkpoint: requested` row ends with `; removed the answer to an earlier request of this incident from N workload(s) <namespace/name, …>`; the value that was removed is not repeated. The `checkpoint:` rows are written under the same bounded coordination
 budget as the requests themselves, not under the step's remaining time. The
 `checkpoint-group-request` rows are written under that budget too, each also
 capped at 2 seconds. Only one of them is written after the budget is spent,
@@ -2407,11 +2409,53 @@ budget … leaves nothing to wait with …)` row of a step too short to
 coordinate at all is attempted under an already-cancelled context for the
 same reason and may be missing from the trail; the `skipped` count is not.
 
+**When a later step asks again.** A request belongs to the step that made
+it; the request key `kubeneuron.io/checkpoint-step` names that step. A step
+that runs again after a controller restart, or that was held and is tried
+again, keeps its request, its deadline and an answer already given. Another
+step of the same incident that meets a Pod still carrying the earlier request
+makes a new request with its own request time and deadline, and the same
+write removes the workload's `kubeneuron.io/checkpoint-state` if its value is
+exactly `complete:<incident>` for that incident; no other value of that key
+is removed, and KubeNeuron writes none. A workload that stays alive and does
+not answer the new request is waited for until the new deadline and counted
+`expired`. See `docs/playbook-authoring.md` for what a trainer has to do.
+
+**When the audit trail cannot be read.** Before a drain or evict step asks
+the first workload to checkpoint, and before the warning that precedes a
+cloud interruption, the controller reads the incident's audit trail. It
+repeats a failed read for about a minute, or until the step's time for asking
+ends if that is sooner. If the trail could not be read by then, the step is
+held: no workload is asked, nothing is drained or evicted, and the step is
+tried again as the same step. A drain or evict step is also held when a
+repeated read succeeded but the time that is left is shorter than the full
+wait a workload of the step would get from the whole time (for a workload in
+a checkpoint group, with `groups.enabled: true`, the longest wait the policy
+allows in that time): a failed read does not shorten the wait a workload is
+promised, and the next try has the whole time again. The warning before a
+cloud interruption takes its deadline from the cloud: after a late read it
+asks with the time that is left, or asks nobody when none is left. The
+incident's audit trail and the controller log (`step held`) give the reason
+in these words, also when the step is held after a late read: `the audit
+trail could not be read, and this step reads it before it asks a workload to
+checkpoint; nothing was asked or disrupted in this pass, and the step is
+tried again`. If the store cannot be written either, only the log has it.
+
+**The clocks of the controller's instances.** The deadline of a request is a
+time of the controller instance that wrote it. When another instance goes on
+with the wait, after a restart, a rollout or a change of leader, it compares
+that deadline with its own clock. If its clock is ahead, the wait is shorter
+by the difference, down to none, and a workload can be counted `expired`
+before its time is over. If its clock is behind, the wait is longer by the
+difference, but from the moment that instance takes over it is never longer
+than a new wait of the same length. Keep the clocks of the machines that run
+the controller in agreement.
+
 **Behavior and failure modes to expect.**
 
 - Expiry is not a step failure and never escalates. A job that never answers
   costs one bounded wait, then is disrupted exactly as before.
-- A patch or read failure, a listing failure, or a bare-metal platform never
+- A failed patch or read of a Pod, a listing failure, or a bare-metal platform never
   blocks the step: the workload is counted `unreachable` or the step
   `skipped`, and the disruption proceeds within its own budget.
 - The deadline is stamped on the Pod as an absolute time. A controller

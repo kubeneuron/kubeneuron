@@ -218,7 +218,7 @@ spec:
               fieldPath: metadata.annotations
 ```
 
-**KubeNeuron requests** by patching six annotations onto that Pod, and the
+**KubeNeuron requests** by patching seven annotations onto that Pod, and the
 Downward API volume above delivers them to the container with **no RBAC at
 all**: the trainer polls `/etc/podinfo/annotations` for
 `kubeneuron.io/checkpoint-deadline-at` (an absolute RFC 3339 time),
@@ -227,8 +227,10 @@ all**: the trainer polls `/etc/podinfo/annotations` for
 `platform.evict_gpu_workload`), `kubeneuron.io/checkpoint-incident`,
 `kubeneuron.io/checkpoint-requested-at`, and
 `kubeneuron.io/checkpoint-installation` (the mark of the installation that
-asked, `<installation UID>/<incident>`; a trainer does not need it). The
-controller removes the six keys when the incident is resolved, expired or
+asked, `<installation UID>/<incident>`; a trainer does not need it), and
+`kubeneuron.io/checkpoint-step` (the step that asked,
+`<incident>/<action ID>`; only KubeNeuron reads it). The
+controller removes the seven keys when the incident is resolved, expired or
 superseded or goes to a person, so a request can stay on the Pod after its
 deadline: treat a request whose deadline has passed as over. The kubelet refreshes the file on
 its sync loop, not instantly; budget for that when choosing a short
@@ -244,8 +246,9 @@ its sync loop, not instantly; budget for that when choosing a short
   `kubeneuron.io/checkpoint-incident` it read from the request (counted as
   `acknowledged`). This path requires the workload to **already hold
   `patch` on its own Pod**, for example through a training operator's
-  ServiceAccount; KubeNeuron grants no such rights and never writes or
-  deletes this key. The acknowledgement is bound to the request: a plain
+  ServiceAccount; KubeNeuron grants no such rights and never writes a value
+  under this key; the one case in which it removes the key is under "When a
+  later step asks again" below. The acknowledgement is bound to the request: a plain
   `complete`, a value naming another incident (for example one left over
   from an earlier disruption of the same long-lived Pod), a different case or
   surrounding whitespace is not an acknowledgement, and neither is
@@ -258,6 +261,23 @@ its sync loop, not instantly; budget for that when choosing a short
   kubectl annotate pod "$POD_NAME" --overwrite \
     "kubeneuron.io/checkpoint-state=complete:${INCIDENT}"
   ```
+
+**When a later step asks again.** A request belongs to the step that made
+it. A step that runs again after a controller restart, or that was held and
+is tried again, keeps its request: the request time stays, the deadline is
+never moved later, and an answer already given counts. Another step of the
+same incident (a later step of the playbook, a step of the next playbook, or
+another attempt) can meet a Pod that still carries the earlier request, for
+example a group member on another node or a Pod whose eviction failed. That
+step makes a new request, with its own
+`kubeneuron.io/checkpoint-requested-at` and
+`kubeneuron.io/checkpoint-deadline-at`. In the same write the controller
+removes `kubeneuron.io/checkpoint-state` from that Pod if its value is
+exactly `complete:<incident>` for the incident that asks, so an answer given
+before the new request does not count for it. It removes no other value of
+that key. A trainer that stays alive has to answer each request: one that
+does not answer the new request is waited for until the new deadline and
+counted `expired`. A live request of another incident is not replaced.
 
 **What the wait cannot do.** The deadline is operator policy, stamped on the
 Pod as an absolute time so a controller restart resumes the same window. Each
@@ -342,7 +362,7 @@ shown as `group-invalid` in the impact preview). The group is every live Pod
 in the same namespace with the same value. With
 `checkpointCoordination.groups.enabled: true`, when a
 `Drain` or `EvictGPUWorkload` on a node coordinates with a member, the
-member's **peers** receive the same five request keys — the same incident,
+member's **peers** receive the same request keys — the same incident,
 their own deadline from the same formula, from the same request time — and
 nothing else: disruption stays on the one node, peers are never evicted,
 their nodes are never cordoned, and the step waits for them no longer than
