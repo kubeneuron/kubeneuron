@@ -263,8 +263,9 @@ cluster_read() (
 		secret|node|pod) plural=${resource}s ;;
 		gpuplaybooks|gpuremediationpolicies) plural=$resource.kubeneuron.io ;;
 		validatingadmissionpolicy)
-			# Older servers do not serve this optional kind.
-			if [[ $last_error == "error: the server doesn't have a resource type \"validatingadmissionpolicy\"" ]]; then
+			# A discovery failure can end with the same line as an
+			# older server that does not serve this optional kind.
+			if [[ $(<"$dir/error") == "error: the server doesn't have a resource type \"validatingadmissionpolicy\"" ]]; then
 				return 0
 			fi
 			plural=validatingadmissionpolicies.admissionregistration.k8s.io ;;

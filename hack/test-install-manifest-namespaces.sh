@@ -63,7 +63,14 @@ case " $* " in
 " get validatingadmissionpolicy kubeneuron-operator-grants "*)
 	case $GRANTS_POLICY in
 	present) echo '{"metadata":{"name":"kubeneuron-operator-grants","uid":"policy-1","resourceVersion":"1"}}' ;;
-	unserved) echo private-plugin-note >&2; echo "error: the server doesn't have a resource type \"validatingadmissionpolicy\"" >&2; exit 1 ;;
+	unserved|note|discovery-503|discovery-403)
+		case $GRANTS_POLICY in
+		note) echo private-plugin-note >&2 ;;
+		discovery-503) echo "couldn't get resource list for admissionregistration.k8s.io/v1: the server is currently unable to handle the request" >&2 ;;
+		discovery-403) echo "couldn't get resource list for admissionregistration.k8s.io/v1: forbidden" >&2 ;;
+		esac
+		echo "error: the server doesn't have a resource type \"validatingadmissionpolicy\"" >&2
+		exit 1 ;;
 	refused) echo "Error from server (Forbidden): validatingadmissionpolicies" >&2; exit 1 ;;
 	*) not_found validatingadmissionpolicies.admissionregistration.k8s.io kubeneuron-operator-grants ;;
 	esac ;;
@@ -105,10 +112,10 @@ diff -u "$tmp/operator-objects" "$tmp/hinted-objects"
 # The policy on what the operator binds is not in the manifest: its command is
 # printed where the policy is, or where that could not be read.
 policy_command='kubectl delete validatingadmissionpolicybinding/kubeneuron-operator-grants validatingadmissionpolicy/kubeneuron-operator-grants --ignore-not-found'
-for state in absent unserved present refused; do
+for state in absent unserved present refused discovery-503 discovery-403 note; do
 	GRANTS_POLICY=$state PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --skip-open-incident-check >"$tmp/policy-$state" 2>"$tmp/policy-$state.err"
 	want=0
-	case $state in present|refused) want=1 ;; esac
+	case $state in present|refused|discovery-*|note) want=1 ;; esac
 	[[ $(grep -Fxc -- "$policy_command" "$tmp/policy-$state") == "$want" ]] ||
 		{ echo "uninstall with the operator grants policy $state: want its command $want time(s)" >&2; exit 1; }
 done
