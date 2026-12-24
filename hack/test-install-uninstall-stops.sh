@@ -31,7 +31,7 @@ mkdir "$tmp/bin"
 #   OWN               there is a playbook and a policy without the labels of
 #                     install.sh, and one of each with the labels of another
 #                     installation; fail: their lists fail
-#   METRICS           there is a Managed metrics store PVC
+#   METRICS           there is a Managed metrics store PVC; conflict: it changes at DELETE
 #   REMAINING         the other installations, a line each, as name,
 #                     installation namespace and spec.controller.allowGPUNodes,
 #                     tab-separated; LIST_RC fails the list
@@ -287,6 +287,12 @@ case " $* " in
 		fi
 		not_found persistentvolumeclaims kubeneuron-controller-state
 	fi
+	if [[ ${METRICS:-} == conflict && $3 == */persistentvolumeclaims/kubeneuron-metrics-store ]]; then
+		[[ ! -e $s/metrics-conflict ]] || unexpected "$@"
+		touch "$s/metrics-conflict"
+		echo 'Error from server (Conflict): PVC resourceVersion changed' >&2
+		exit 1
+	fi
 	if [[ ${METRICS:-} == raced && $3 == */persistentvolumeclaims/kubeneuron-metrics-store ]]; then
 		touch "$s/metrics-deleted"
 		not_found persistentvolumeclaims kubeneuron-metrics-store
@@ -488,19 +494,26 @@ for after in present replaced conflict unreadable; do
 			fail "$scenario: did not stop on a failed confirmation" ;;
 	esac
 done
-for metrics in '' collected raced; do
+for metrics in '' collected raced conflict; do
 	scenario=metrics-${metrics:-absent}-data
 	ROOT=live PVC='' METRICS=$metrics run "$scenario" --delete-data --yes --skip-open-incident-check
 	[[ $status == 0 ]] || fail "$scenario: exit status $status, want 0"
 	expect_mutations "$scenario" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
 	if grep -Fq 'deleted metrics store PVC' "$tmp/$scenario.out"; then fail "$scenario: reported a deletion"; fi
-	if [[ -n $metrics ]]; then
+	if [[ $metrics == collected || $metrics == raced ]]; then
 		grep -Fq 'metrics store PVC kube-neuron/kubeneuron-metrics-store is gone' "$tmp/$scenario.out" ||
 			fail "$scenario: missing the line for a vanished metrics claim"
 	elif grep -Fq 'metrics store PVC kube-neuron/kubeneuron-metrics-store is gone' "$tmp/$scenario.out"; then
 		fail "$scenario: unexpected vanished metrics claim"
 	fi
 	if [[ $metrics == raced && ! -e $STATE/metrics-deleted ]]; then fail "missing raced metrics delete"; fi
+	if [[ $metrics == conflict ]]; then
+		[[ -e $STATE/metrics-conflict ]] || fail "$scenario: missing metrics delete attempt"
+		grep -Fq 'kept pvc/kubeneuron-metrics-store: changed since it was read' "$tmp/$scenario.out" ||
+			fail "$scenario: did not report the changed metrics claim"
+		grep -Fq 'An object that changed after the uninstall read it was kept. Run the uninstall again; it checks the object once more.' "$tmp/$scenario.out" ||
+			fail "$scenario: missing the summary for a changed object"
+	fi
 done
 # Once the installation is gone, a run that deletes the data stops as a
 # run that keeps it does and changes nothing, whether the claim still names
