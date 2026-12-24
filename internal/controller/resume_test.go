@@ -933,3 +933,26 @@ func isActionType(expr ast.Expr, pkg string) bool {
 	}
 	return false
 }
+
+// A step may have the name recover, and the row that ends it has the action of
+// the row that sends a step back after a controller restart. Only the second
+// says that the controller restarted.
+func TestAFinishedStepNamedRecoverIsNoRestart(t *testing.T) {
+	base := time.Date(2026, 9, 29, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ name, step, result, want string }{
+		{"finished", stepRecoverAction, types.StepCompleteNote, ""},
+		{"restarted", stepRecoverAction, stepRecoverResult, "the controller had started it before the restart"},
+		{"restarted, another name", "drain", stepRecoverResult, "the controller had started it before the restart"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, inc, _ := checkpointFixture(t, nil, enabledPolicy())
+			got, err := c.startedBeforeRestart(t.Context(), inc, tc.step, []*types.AuditEntry{
+				moved(base, 0, types.StateEvaluating, types.StateExecuting, tc.step, auditStepStartResult("platform.drain"), ""),
+				moved(base, time.Minute, types.StateExecuting, types.StateEvaluating, stepRecoverAction, tc.result, ""),
+			})
+			if err != nil || got != tc.want {
+				t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}

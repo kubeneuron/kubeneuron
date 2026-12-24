@@ -184,7 +184,7 @@ func (c *Controller) startedBeforeRestart(ctx context.Context, inc *types.Incide
 	}
 	recovered := -1
 	for i := len(trail) - 1; i >= 0; i-- {
-		if e := trail[i]; e.Action == "recover" && e.FromState == types.StateExecuting {
+		if auditRow(trail[i]).RestartsStep() {
 			recovered = i
 			break
 		}
@@ -194,7 +194,7 @@ func (c *Controller) startedBeforeRestart(ctx context.Context, inc *types.Incide
 	}
 	for i := len(trail) - 1; i >= 0; i-- {
 		e := trail[i]
-		if e.ToState != types.StateExecuting || e.FromState == types.StateExecuting {
+		if !auditRow(e).StartsStep() {
 			continue
 		}
 		// The last start: one after the restart is not this round's.

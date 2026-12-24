@@ -281,7 +281,7 @@ func TestRebuildGateOccupancyHoldsCapsAcrossFailover(t *testing.T) {
 	// Recovery re-drives node-a out of EXECUTING: the seeded per-step (reboot)
 	// slot is handed back, but node-a still holds its remediation slot — it is
 	// mid-remediation in EVALUATING, and the cap counts remediations, not steps.
-	if err := c.transition(ctx, inc, types.StateEvaluating, "system", "recover", "controller restarted mid-step", nil); err != nil {
+	if err := c.transition(ctx, inc, types.StateEvaluating, "system", stepRecoverAction, stepRecoverResult, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Allow(types.Target{Node: "node-b"}, types.ActionReboot); err == nil {

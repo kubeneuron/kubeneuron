@@ -4,6 +4,7 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -126,6 +127,197 @@ func TestALaterStepMakesItsOwnRequest(t *testing.T) {
 	}
 }
 
+// A request that names no step is no step's of this release, unless an earlier
+// release had started that step too and the request names its next action. Its
+// time does not decide: it may be ahead, missing or not a time. The workload has
+// the whole wait again, also when it had not answered.
+func TestARequestWithoutAStepIsNoStepsOfThisRelease(t *testing.T) {
+	for next, tc := range map[string]struct {
+		step, attempt int
+		row           *types.AuditEntry
+		// asked is the next action in the request.
+		asked string
+	}{
+		"the next step": {step: 1},
+		"the next step, that an earlier release started and did not ask for": {
+			step: 1, row: started(time.Now(), 0, ""), asked: "platform.drain",
+		},
+		"an escalation":                  {attempt: 1, row: moved(time.Now(), 0, types.StateEvaluating, types.StateEvaluating, "escalate", "the step failed; escalating a -> b (attempt 1)", "")},
+		"an attempt that no row records": {attempt: 1},
+	} {
+		for stamp, change := range map[string]func(map[string]string, time.Time){
+			"ahead": func(a map[string]string, now time.Time) {
+				a[checkpoint.AnnotationRequestedAt] = now.Add(3 * time.Second).Format(checkpoint.TimestampLayout)
+			},
+			"missing":    func(a map[string]string, _ time.Time) { delete(a, checkpoint.AnnotationRequestedAt) },
+			"not a time": func(a map[string]string, _ time.Time) { a[checkpoint.AnnotationRequestedAt] = "then" },
+		} {
+			for _, answered := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, %s, answered %v", next, stamp, answered), func(t *testing.T) {
+					c, inc, clock := checkpointFixture(t, nil, enabledPolicy())
+					first := clock.Now()
+					clock.Advance(2 * time.Minute)
+					carried := checkpoint.Request{
+						IncidentID: inc.ID, RequestedAt: first, DeadlineAt: first.Add(5 * time.Minute),
+						Reason: inc.Class, NextAction: cmp.Or(tc.asked, "platform.evict_gpu_workload"),
+					}.Annotations()
+					change(carried, clock.Now())
+					if answered {
+						carried[checkpoint.AnnotationState] = checkpoint.StateCompleteFor(inc.ID)
+					}
+					inc.StepIndex, inc.Attempt = tc.step, tc.attempt
+					appendRows(t, c, inc, started(first, 0, ""),
+						moved(first, time.Minute, types.StateExecuting, types.StateEvaluating, stepRecoverAction, stepRecoverResult, ""))
+					if tc.step > 0 {
+						appendRows(t, c, inc, moved(first, time.Minute, types.StateExecuting, types.StateEvaluating, "evict", "ok", ""))
+					}
+					if tc.row != nil {
+						row := *tc.row
+						row.Time = clock.Now()
+						appendRows(t, c, inc, &row)
+					}
+					appendRows(t, c, inc, started(clock.Now(), 0, actionID(inc)))
+					pod := newAnsweringPod(clock.Now, carried)
+					pod.answers = false
+					c.platform = podAPIPlatform(t, pod.client)
+					pod.client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+						clock.Advance(30 * time.Second)
+						return false, nil, nil
+					})
+					asked := clock.Now()
+
+					s, err := c.coordinateCheckpoint(t.Context(), inc, evictStep(), "evict_gpu_workload", []platform.Workload{optedIn("trainer", true)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !maps.Equal(s.counts, map[checkpoint.Outcome]int{checkpoint.OutcomeExpired: 1}) {
+						t.Fatalf("counts = %v, want one expired", s.counts)
+					}
+					live := pod.live().Annotations
+					request, ok := checkpoint.ParseRequest(live)
+					if !ok || request.Step != actionID(inc) || !request.RequestedAt.Equal(asked) || !request.DeadlineAt.Equal(asked.Add(5*time.Minute)) {
+						t.Fatalf("request = %+v, want a new one of %v with the whole wait", request, asked)
+					}
+					if state, ok := live[checkpoint.AnnotationState]; ok || clock.Now().Before(request.DeadlineAt) {
+						t.Fatalf("state = %q (present %v), the wait ended at %v", state, ok, clock.Now())
+					}
+				})
+			}
+		}
+	}
+}
+
+// Two steps, or two attempts, may name the same next action. When an earlier
+// release started both, a request without a step may be of either and is not
+// resumed, whatever its time says. The starts of one step attempt are not two
+// steps: the wait of the only step with that action goes on.
+func TestARequestThatTwoStepsMayHaveMadeIsNotResumed(t *testing.T) {
+	first := time.Date(2026, 9, 29, 10, 0, 0, 0, time.UTC)
+	ended := func(after time.Duration) *types.AuditEntry {
+		return moved(first, after, types.StateExecuting, types.StateEvaluating, "evict", types.StepCompleteNote, "")
+	}
+	restart := func(after time.Duration) *types.AuditEntry {
+		return moved(first, after, types.StateExecuting, types.StateEvaluating, stepRecoverAction, stepRecoverResult, "")
+	}
+	another := func(name, action string) *types.AuditEntry {
+		return moved(first, 0, types.StateEvaluating, types.StateExecuting, name, auditStepStartResult(action), "")
+	}
+	escalated := moved(first, 40*time.Second, types.StateEvaluating, types.StateEvaluating, "escalate", "the step failed; escalating a -> b (attempt 1)", "")
+	for _, tc := range []struct {
+		name    string
+		before  []*types.AuditEntry
+		attempt int
+		// own is a step that this release started first, before a downgrade.
+		own  bool
+		kept bool
+		// step is the name of the step when it is not evict.
+		step string
+	}{
+		// A finished step named recover ends with the action of a restart row.
+		{name: "the step before, named recover", step: stepRecoverAction, before: []*types.AuditEntry{
+			another(stepRecoverAction, "platform.evict_gpu_workload"),
+			moved(first, 30*time.Second, types.StateExecuting, types.StateEvaluating, stepRecoverAction, types.StepCompleteNote, ""),
+		}},
+		{name: "no step before one named recover", step: stepRecoverAction, kept: true},
+		{name: "the step before", before: []*types.AuditEntry{started(first, 0, ""), ended(30 * time.Second)}},
+		{name: "a step before with another name", before: []*types.AuditEntry{another("free", "platform.evict_gpu_workload"), ended(30 * time.Second)}},
+		{name: "a step before of this release", before: []*types.AuditEntry{started(first, 0, "act-0"), ended(30 * time.Second)}},
+		{name: "the attempt before", before: []*types.AuditEntry{started(first, 0, ""), ended(30 * time.Second), escalated}, attempt: 1},
+		{name: "no step before", kept: true},
+		{name: "no step before, and this release started it first", own: true},
+		{name: "a step before with another action", before: []*types.AuditEntry{another("evict", "platform.drain"), ended(30 * time.Second)}, kept: true},
+	} {
+		for stamp, made := range map[string]time.Duration{"then": time.Second, "now": 61 * time.Second, "ahead": 3 * time.Minute} {
+			if tc.kept && stamp == "then" {
+				continue
+			}
+			for _, answered := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, stamp %s, answered %v", tc.name, stamp, answered), func(t *testing.T) {
+					c, inc, clock := checkpointFixture(t, nil, enabledPolicy())
+					clock.Advance(first.Add(2 * time.Minute).Sub(clock.Now()))
+					carried := checkpoint.Request{
+						IncidentID: inc.ID, RequestedAt: first.Add(made), DeadlineAt: first.Add(5 * time.Minute),
+						Reason: inc.Class, NextAction: "platform.evict_gpu_workload",
+					}
+					annotations := carried.Annotations()
+					if answered {
+						annotations[checkpoint.AnnotationState] = checkpoint.StateCompleteFor(inc.ID)
+					}
+					inc.StepIndex, inc.Attempt = 1, tc.attempt
+					for _, row := range tc.before {
+						row := *row
+						appendRows(t, c, inc, &row)
+					}
+					// An earlier release started the step twice, and this one
+					// starts it again.
+					id := ""
+					if tc.own {
+						id = actionID(inc)
+					}
+					start := func(after time.Duration, id string) *types.AuditEntry {
+						row := started(first, after, id)
+						row.Action = cmp.Or(tc.step, row.Action)
+						return row
+					}
+					appendRows(t, c, inc, start(time.Minute, id), restart(70*time.Second),
+						start(80*time.Second, ""), restart(90*time.Second), start(2*time.Minute, actionID(inc)))
+					pod := newAnsweringPod(clock.Now, annotations)
+					pod.answers = false
+					c.platform = podAPIPlatform(t, pod.client)
+					pod.client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+						clock.Advance(30 * time.Second)
+						return false, nil, nil
+					})
+					asked, want := clock.Now(), checkpoint.OutcomeExpired
+					deadline := asked.Add(5 * time.Minute)
+					if tc.kept {
+						asked, deadline = carried.RequestedAt, carried.DeadlineAt
+						if answered {
+							want = checkpoint.OutcomeAcknowledged
+						}
+					}
+
+					s, err := c.coordinateCheckpoint(t.Context(), inc, evictStep(), "evict_gpu_workload", []platform.Workload{optedIn("trainer", true)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !maps.Equal(s.counts, map[checkpoint.Outcome]int{want: 1}) {
+						t.Fatalf("counts = %v, want one %s", s.counts, want)
+					}
+					live := pod.live().Annotations
+					request, ok := checkpoint.ParseRequest(live)
+					if !ok || request.Step != actionID(inc) || !request.RequestedAt.Equal(asked) || !request.DeadlineAt.Equal(deadline) {
+						t.Fatalf("request = %+v, want one of %v with the deadline %v", request, asked, deadline)
+					}
+					if _, has := live[checkpoint.AnnotationState]; has != (tc.kept && answered) {
+						t.Fatalf("state present %v", has)
+					}
+				})
+			}
+		}
+	}
+}
+
 // The request to a peer of the group names the step too, like the request on the
 // node itself: without the name, only its time tells it from the request of an
 // earlier step.
@@ -158,18 +350,27 @@ func TestTheRequestToAGroupPeerNamesItsStep(t *testing.T) {
 func TestTheSameStepKeepsItsRequest(t *testing.T) {
 	type back struct{ action, result string }
 	for name, b := range map[string]back{
-		"controller restart": {stepRecoverAction, "controller restarted while the step was running"},
+		"controller restart": {stepRecoverAction, stepRecoverResult},
 		"step held":          {"evict", errCloudRecoveryUnavailable.Error()},
 	} {
-		for _, answered := range []bool{true, false} {
+		for _, tc := range []struct {
+			answered bool
+			attempt  int
+			// made is when the request was made, by a clock that was behind
+			// the one that recorded the start of the step, or ahead of it.
+			made time.Duration
+		}{
+			{true, 0, -time.Second}, {false, 0, -time.Second}, {true, 1, -time.Second}, {false, 1, -time.Second},
+			{true, 1, 3*time.Minute + 3*time.Second}, {false, 1, 3*time.Minute + 3*time.Second},
+		} {
+			answered := tc.answered
 			t.Run(name, func(t *testing.T) {
 				c, inc, clock := checkpointFixture(t, nil, enabledPolicy())
+				inc.Attempt = tc.attempt
 				first := clock.Now()
 				deadline := first.Add(5 * time.Minute)
-				// The clock that made the request was behind the one that
-				// recorded the start of the step.
 				carried := checkpoint.Request{
-					IncidentID: inc.ID, RequestedAt: first.Add(-time.Second), DeadlineAt: deadline,
+					IncidentID: inc.ID, RequestedAt: first.Add(tc.made), DeadlineAt: deadline,
 					Reason: inc.Class, NextAction: "platform.evict_gpu_workload", Step: actionID(inc),
 				}.Annotations()
 				if answered {
@@ -201,7 +402,7 @@ func TestTheSameStepKeepsItsRequest(t *testing.T) {
 				}
 				live := pod.live().Annotations
 				request, ok := checkpoint.ParseRequest(live)
-				if !ok || !request.DeadlineAt.Equal(deadline) || live[checkpoint.AnnotationState] != carried[checkpoint.AnnotationState] {
+				if !ok || !request.DeadlineAt.Equal(deadline) || !request.RequestedAt.Equal(first.Add(tc.made)) || live[checkpoint.AnnotationState] != carried[checkpoint.AnnotationState] {
 					t.Fatalf("answered %v: annotations = %v, want the request and the answer as they were", answered, live)
 				}
 				if late := clock.Now().Sub(deadline); !answered && (late < 0 || late > time.Minute) {
@@ -299,6 +500,14 @@ func TestAnUpgradeInTheMiddleOfAWaitKeepsIt(t *testing.T) {
 	}
 }
 
+// timeOf is the time of a row, and the zero time without one.
+func timeOf(e *types.AuditEntry) time.Time {
+	if e == nil {
+		return time.Time{}
+	}
+	return e.Time
+}
+
 func TestFirstStepStart(t *testing.T) {
 	base := time.Date(2026, 9, 29, 10, 0, 0, 0, time.UTC)
 	exit := func(after time.Duration, action, result string) *types.AuditEntry {
@@ -313,7 +522,14 @@ func TestFirstStepStart(t *testing.T) {
 		return moved(base, after, types.StateEvaluating, types.StateEvaluating, quiesceAgainAction, quiesceAgainResult+" (attempt 1)", "")
 	}
 	named := moved(base, 0, types.StateExecuting, types.StateExecuting, quiesceAgainAction, auditStepOutcomeResult("platform.evict_gpu_workload", false, true), "")
-	restart := func(after time.Duration) *types.AuditEntry { return exit(after, stepRecoverAction, "restarted") }
+	restart := func(after time.Duration) *types.AuditEntry { return exit(after, stepRecoverAction, stepRecoverResult) }
+	// The rows of a step have its name as their action.
+	as := func(name string, after time.Duration, id string) *types.AuditEntry {
+		e := started(base, after, id)
+		e.Action = name
+		return e
+	}
+	recover := func(after time.Duration, id string) *types.AuditEntry { return as(stepRecoverAction, after, id) }
 	other := started(base, 0, "")
 	other.Action = "drain"
 	otherResult := started(base, 0, "")
@@ -340,6 +556,12 @@ func TestFirstStepStart(t *testing.T) {
 		{"an earlier release held it", []*types.AuditEntry{started(base, 1, ""), exit(2, "evict", errCloudRecoveryUnavailable.Error()+": the node pool is being updated"), started(base, 3, "act-2")}, 1, 0},
 		{"an earlier release ended it", []*types.AuditEntry{started(base, 1, ""), exit(2, "evict", "failed"), started(base, 3, "act-2")}, 3, 0},
 		{"an earlier release ended the one before", []*types.AuditEntry{started(base, 1, ""), exit(2, "evict", "failed"), started(base, 3, ""), restart(4), started(base, 5, "act-2")}, 3, 0},
+		{"a step named recover finished", []*types.AuditEntry{recover(1, ""), exit(2, stepRecoverAction, types.StepCompleteNote), recover(3, "act-2")}, 3, 0},
+		{"a step ended with the text of a restart", []*types.AuditEntry{started(base, 1, ""), exit(2, "evict", stepRecoverResult), started(base, 3, "act-2")}, 3, 0},
+		{"a step named escalate was held", []*types.AuditEntry{as("escalate", 1, ""), exit(2, "escalate", errCloudRecoveryUnavailable.Error()+": the node pool is being updated"), as("escalate", 3, "act-2")}, 1, 0},
+		{"a step named escalate finished", []*types.AuditEntry{as("escalate", 1, ""), exit(2, "escalate", types.StepCompleteNote), as("escalate", 3, "act-2")}, 3, 0},
+		{"a step named quiesce-again was held", []*types.AuditEntry{as(quiesceAgainAction, 1, ""), exit(2, quiesceAgainAction, errCloudRecoveryUnavailable.Error()), as(quiesceAgainAction, 3, "act-2")}, 1, 0},
+		{"a step named recover, then a restart", []*types.AuditEntry{recover(1, ""), restart(2), recover(3, "act-2")}, 1, 0},
 		{"another step's name before the restart", []*types.AuditEntry{other, restart(2), started(base, 3, "act-2")}, 3, 0},
 		{"another action before the restart", []*types.AuditEntry{otherResult, restart(2), started(base, 3, "act-2")}, 3, 0},
 		{"another attempt before the restart", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), escalated(3), started(base, 4, "act-2")}, 4, 1},
@@ -364,7 +586,7 @@ func TestFirstStepStart(t *testing.T) {
 		if tc.want != never {
 			want = base.Add(tc.want)
 		}
-		if got := firstStepStart(tc.trail, "act-2", tc.attempt); !got.Equal(want) {
+		if got := timeOf(firstStepStart(tc.trail, "act-2", tc.attempt)); !got.Equal(want) {
 			t.Errorf("%s: started at %v, want %v", tc.name, got, want)
 		}
 	}
@@ -375,7 +597,7 @@ func TestFirstStepStart(t *testing.T) {
 func startOf(t *testing.T, trail []*types.AuditEntry, id string, step, attempt int) int {
 	t.Helper()
 	want := actionID(&types.Incident{ID: id, StepIndex: step, Attempt: attempt})
-	at := slices.IndexFunc(trail, func(e *types.AuditEntry) bool { return startsStep(e) && namesAttempt(e, want) })
+	at := slices.IndexFunc(trail, func(e *types.AuditEntry) bool { return auditRow(e).StartsStep() && namesAttempt(e, want) })
 	if at < 0 {
 		t.Fatalf("step %d of attempt %d has no start%s", step, attempt, dump(trail))
 	}
@@ -405,7 +627,7 @@ func TestTheEscalationIsRecordedBeforeTheNextAttemptStarts(t *testing.T) {
 		if earlier > escalation || next < escalation {
 			t.Fatalf("step %d: starts at rows %d and %d, the escalation is row %d%s", step, earlier, next, escalation, dump(entries))
 		}
-		got := firstStepStart(entries, actionID(&types.Incident{ID: id, StepIndex: step, Attempt: 1}), 1)
+		got := timeOf(firstStepStart(entries, actionID(&types.Incident{ID: id, StepIndex: step, Attempt: 1}), 1))
 		if !got.Equal(entries[next].Time) {
 			t.Fatalf("step %d: started at %v, want %v%s", step, got, entries[next].Time, dump(entries))
 		}
@@ -433,7 +655,7 @@ func TestTheReturnToTheQuiesceStepStartsAnotherStepFirst(t *testing.T) {
 	}
 	before := time.Now().Add(-time.Hour)
 	appendRows(t, c, inc, started(before, 0, actionID(inc)),
-		moved(before, time.Minute, types.StateExecuting, types.StateEvaluating, stepRecoverAction, "restarted", ""))
+		moved(before, time.Minute, types.StateExecuting, types.StateEvaluating, stepRecoverAction, stepRecoverResult, ""))
 
 	if !c.rewindIncidentsToQuiesce(t.Context(), "node-a") {
 		t.Fatal("the return to the quiesce step is not complete")
@@ -454,7 +676,7 @@ func TestTheReturnToTheQuiesceStepStartsAnotherStepFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	startOf(t, entries, inc.ID, 0, 1)
-	if got := firstStepStart(entries, actionID(evict), 1); !got.Equal(again) {
+	if got := timeOf(firstStepStart(entries, actionID(evict), 1)); !got.Equal(again) {
 		t.Fatalf("started at %v, want %v%s", got, again, dump(entries))
 	}
 }
@@ -478,7 +700,7 @@ func TestTheStartRowNamesTheStepAttempt(t *testing.T) {
 	}
 	starts := 0
 	for _, e := range trail {
-		if startsStep(e) {
+		if auditRow(e).StartsStep() {
 			if starts++; !maps.Equal(e.Params, want) {
 				t.Fatalf("the start row has %v, want %v", e.Params, want)
 			}
@@ -676,7 +898,10 @@ func TestAHeldStepWritesNoRowsForEachPass(t *testing.T) {
 // works from what that pass read: a store that fails again right after it does
 // not hold the step once more.
 func TestAHeldStepStartsWithTheTrailThePassRead(t *testing.T) {
-	c, plat, unreadable, clock, _, pass := unreadTrailFixture(t)
+	c, plat, unreadable, clock, step, pass := unreadTrailFixture(t)
+	// An earlier release started the step first, which only the trail knows.
+	earlier := clock.Now().Add(-time.Minute)
+	appendRows(t, c, &types.Incident{ID: fixtureIncidentID}, moved(earlier, 0, types.StateEvaluating, types.StateExecuting, step.Name, auditStepStartResult(step.Action), ""))
 	inc := pass()
 	held := len(auditRows(t, unreadable, inc.ID))
 	clock.Advance(10 * time.Second)
@@ -702,10 +927,8 @@ func TestAHeldStepStartsWithTheTrailThePassRead(t *testing.T) {
 	if calls := strings.Join(plat.Calls(), "\n"); !strings.Contains(calls, "request training/trainer@n1") || !strings.Contains(calls, "drain n1") {
 		t.Fatalf("calls = %v, want the request and the drain", plat.Calls())
 	}
-	// The step began with its first start, which only the trail knows.
-	first := slices.IndexFunc(auditRows(t, unreadable, inc.ID), startsStep)
-	if at := auditRows(t, unreadable, inc.ID)[first].Time; len(plat.stepStarts) != 1 || !plat.stepStarts[0].Equal(at) {
-		t.Fatalf("step starts = %v, want %v", plat.stepStarts, at)
+	if len(plat.stepStarts) != 1 || !plat.stepStarts[0].Equal(earlier) {
+		t.Fatalf("step starts = %v, want %v", plat.stepStarts, earlier)
 	}
 	if _, ok := c.unreadTrailOf(inc); ok {
 		t.Fatal("the hold outlived the step")
@@ -1042,6 +1265,9 @@ func TestAnApprovalRequestKeepsTheTrailHold(t *testing.T) {
 // comes with the next pass and does not depend on the store again.
 func TestALateTrailServesTheNextStart(t *testing.T) {
 	c, plat, unreadable, clock, step, pass := unreadTrailFixture(t)
+	// An earlier release started the step first, which only the trail knows.
+	earlier := clock.Now().Add(-time.Minute)
+	appendRows(t, c, &types.Incident{ID: fixtureIncidentID}, moved(earlier, 0, types.StateEvaluating, types.StateExecuting, step.Name, auditStepStartResult(step.Action), ""))
 	// The window is no longer than the longest wait, so any delay holds the
 	// step.
 	step.Timeout = playbook.Duration(checkpointBudgetReserve + agentResultGrace + 4*time.Minute)
@@ -1062,18 +1288,18 @@ func TestALateTrailServesTheNextStart(t *testing.T) {
 	if calls := strings.Join(plat.Calls(), "\n"); !strings.Contains(calls, "request training/trainer@n1") || !strings.Contains(calls, "drain n1") {
 		t.Fatalf("calls = %v, want the request and the drain", plat.Calls())
 	}
-	first := slices.IndexFunc(auditRows(t, unreadable, inc.ID), startsStep)
-	if at := auditRows(t, unreadable, inc.ID)[first].Time; len(plat.stepStarts) != 1 || !plat.stepStarts[0].Equal(at) {
-		t.Fatalf("step starts = %v, want %v", plat.stepStarts, at)
+	if len(plat.stepStarts) != 1 || !plat.stepStarts[0].Equal(earlier) {
+		t.Fatalf("step starts = %v, want %v", plat.stepStarts, earlier)
 	}
 }
 
-// Everyone a step asks is asked in the name of that step and as of its start.
+// Everyone a step asks is asked in the name of that step and as of the start of
+// it that an earlier release recorded.
 func TestEveryRequestIsGivenItsStepAndTheStartOfIt(t *testing.T) {
 	t.Run("group peers", func(t *testing.T) {
 		c, plat, clock, drain := groupFixture(t, groupPolicy(true, 64))
 		inc := mustIncident(t, c.store.(*sqlite.Store), fixtureIncidentID)
-		appendRows(t, c, inc, started(clock.Now(), -time.Minute, actionID(inc)))
+		appendRows(t, c, inc, started(clock.Now(), -time.Minute, ""), started(clock.Now(), 0, actionID(inc)))
 		drain()
 		if len(plat.stepStarts) != 4 {
 			t.Fatalf("requests = %d, want 4", len(plat.stepStarts))
@@ -1093,15 +1319,18 @@ func TestEveryRequestIsGivenItsStepAndTheStartOfIt(t *testing.T) {
 		c, st, plat, _ := interruptionFixture(t, interruptionEngine(t, recoverymode.Approval, nil), liveLimits(), 1)
 		plat.announce(spotNotice("n1", time.Time{}))
 		c.pollInterruptions(t.Context())
-		inc := settle(t, c, st, interruptionIncident(t, st, "n1").ID)
+		inc := interruptionIncident(t, st, "n1")
+		earlier := time.Now().Add(-time.Minute)
+		appendRows(t, c, inc, moved(earlier, 0, types.StateEvaluating, types.StateExecuting, "warn", auditStepStartResult(playbook.CheckpointWarningAction), ""))
+		settle(t, c, st, inc.ID)
 		trail, err := st.AuditTrail(t.Context(), inc.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, e := range trail {
-			if startsStep(e) {
-				if len(plat.stepStarts) != 1 || !plat.stepStarts[0].Equal(e.Time) {
-					t.Fatalf("step starts = %v, want %v", plat.stepStarts, e.Time)
+			if auditRow(e).StartsStep() && e.Params["action_id"] != "" {
+				if len(plat.stepStarts) != 1 || !plat.stepStarts[0].Equal(earlier) {
+					t.Fatalf("step starts = %v, want %v", plat.stepStarts, earlier)
 				}
 				if len(plat.steps) != 1 || plat.steps[0] != e.Params["action_id"] {
 					t.Fatalf("steps = %q, want the one of the start row, %q", plat.steps, e.Params["action_id"])

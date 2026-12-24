@@ -611,7 +611,7 @@ func TestCheckpointWindowIsOneAcrossTheSwitch(t *testing.T) {
 	// Each look at the clock is a second later, so an unanswered wait ends.
 	c.checkpointNow = func() time.Time { clock.Advance(time.Second); return clock.Now() }
 
-	request := checkpoint.Request{IncidentID: inc.ID, RequestedAt: clock.Now(), DeadlineAt: clock.Now().Add(3 * time.Minute), Reason: "ecc-dbe", NextAction: "platform.drain"}
+	request := checkpoint.Request{IncidentID: inc.ID, RequestedAt: clock.Now(), DeadlineAt: clock.Now().Add(3 * time.Minute), Reason: "ecc-dbe", NextAction: "platform.drain", Step: actionID(inc)}
 	if _, err := c.stampCheckpoint(t.Context(), plat, enabledPolicy(), "n1", optedIn("train", true), request, time.Time{}); err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
 	"github.com/kubeneuron/kubeneuron/internal/actuator"
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
@@ -1525,10 +1526,10 @@ func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident,
 // an attempt: the next playbook of the ladder, and the return to the quiesce
 // step.
 const (
-	escalateAction     = "escalate"
-	escalatingText     = "; escalating "
-	quiesceAgainAction = "quiesce-again"
-	quiesceAgainResult = "The node carries KubeNeuron's mark that it switched the accelerator stack off, and KubeNeuron holds no current record of the repair that did it; this incident goes back to its quiesce step so that KubeNeuron can restore the stack"
+	escalateAction     = auditrows.EscalateAction
+	escalatingText     = auditrows.EscalatingText
+	quiesceAgainAction = auditrows.QuiesceAgainAction
+	quiesceAgainResult = auditrows.QuiesceAgainResult
 )
 
 // beginAttempt raises the attempt number of inc and stores inc and the row that
@@ -1553,21 +1554,15 @@ func (c *Controller) beginAttempt(ctx context.Context, inc *types.Incident, acti
 	})
 }
 
-// beginsAttempt reports whether e is a row of beginAttempt. A step may have the
-// name quiesce-again, so the text of that row counts too.
+// beginsAttempt reports whether e is a row of beginAttempt.
 func beginsAttempt(e *types.AuditEntry) bool {
-	return e.Action == escalateAction && e.ToState == types.StateEvaluating ||
-		e.Action == quiesceAgainAction && strings.HasPrefix(e.Result, quiesceAgainResult)
+	return auditRow(e).Escalates() || auditRow(e).ReturnsToQuiesce()
 }
 
 // beginsAttemptNumber reports whether e is the row that began the given attempt.
-// Releases up to v1.0.0-rc.2 ended the row of an escalation in the same way. A
-// step may have the name escalate. The row that holds such a step makes the same
-// move, and its result in those releases was the text of an error, so the text of
-// an escalation counts too.
+// Releases up to v1.0.0-rc.2 ended the row of an escalation in the same way.
 func beginsAttemptNumber(e *types.AuditEntry, attempt int) bool {
-	return beginsAttempt(e) && strings.HasSuffix(e.Result, attemptSuffix(attempt)) &&
-		(e.Action != escalateAction || strings.Contains(e.Result, escalatingText))
+	return beginsAttempt(e) && strings.HasSuffix(e.Result, attemptSuffix(attempt))
 }
 
 // attemptSuffix ends the text of the row that begins the given attempt.

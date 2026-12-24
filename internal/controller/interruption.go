@@ -1036,7 +1036,7 @@ func (c *Controller) warnCheckpoint(ctx context.Context, inc *types.Incident) (*
 	if len(candidates) == 0 {
 		return outcome("no-jobs", fmt.Sprintf("no workload on %s takes part in checkpoint coordination; %d listed", inc.Target.Node, listed))
 	}
-	stepStarted := firstStepStart(trail, actionID(inc), inc.Attempt)
+	earlierStart := earlierReleaseStart(trail, inc)
 	asked := 0
 	var names []string
 	for _, w := range candidates {
@@ -1044,7 +1044,7 @@ func (c *Controller) warnCheckpoint(ctx context.Context, inc *types.Incident) (*
 			IncidentID: inc.ID, RequestedAt: now, DeadlineAt: deadline,
 			Reason: inc.Class, NextAction: "cloud." + string(notice.Kind), Step: actionID(inc),
 		}
-		if _, got := c.requestCheckpoint(ctx, checkpointer, policy, inc, inc.Target.Node, w, req, stepStarted); got == "" {
+		if _, got := c.requestCheckpoint(ctx, checkpointer, policy, inc, inc.Target.Node, w, req, earlierStart); got == "" {
 			asked++
 			names = append(names, checkpointWorkloadID(w))
 		}

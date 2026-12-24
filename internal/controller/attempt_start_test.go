@@ -181,16 +181,22 @@ type reloadPlatform struct {
 // that step, so that the step an earlier version had started comes first. It is
 // a step of another attempt: the workload is asked again, and the answer to the
 // request of the earlier version, which names no step, does not count. That holds
-// too when the earlier version made the return, which it did not record.
+// too when the earlier version made the return, which it did not record, whatever
+// the time of its request says.
 func TestAReloadAfterTheReturnToTheQuiesceStepAsksAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name, supplied string
 		unrecorded     bool
+		// stamp replaces the time of the request, "-" removes it.
+		stamp string
 	}{
-		{"no action ID", "", false},
-		{"supplied action ID", "order-17", false},
-		{"unrecorded return", "", true},
-		{"unrecorded return, supplied action ID", "order-17", true},
+		{"no action ID", "", false, ""},
+		{"supplied action ID", "order-17", false, ""},
+		{"unrecorded return", "", true, ""},
+		{"unrecorded return, supplied action ID", "order-17", true, ""},
+		{"unrecorded return, request by a clock that was ahead", "", true, time.Now().UTC().Add(time.Minute).Format(checkpoint.TimestampLayout)},
+		{"unrecorded return, request without a time", "", true, "-"},
+		{"unrecorded return, request with a broken time", "", true, "then"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			supplied := tc.supplied
@@ -219,6 +225,13 @@ func TestAReloadAfterTheReturnToTheQuiesceStepAsksAgain(t *testing.T) {
 				Reason: inc.Class, NextAction: "platform.evict_gpu_workload",
 			}.Annotations()
 			carried[checkpoint.AnnotationState] = checkpoint.StateCompleteFor(inc.ID)
+			switch tc.stamp {
+			case "":
+			case "-":
+				delete(carried, checkpoint.AnnotationRequestedAt)
+			default:
+				carried[checkpoint.AnnotationRequestedAt] = tc.stamp
+			}
 			pod := newAnsweringPod(clock.Now, carried)
 			pod.answers = false
 			live := pod.live()
@@ -258,12 +271,12 @@ func TestAReloadAfterTheReturnToTheQuiesceStepAsksAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			at := startOf(t, rows, inc.ID, 0, 1)
-			if got := firstStepStart(rows, actionID(inc), inc.Attempt); !got.Equal(rows[at].Time) {
+			if got := timeOf(firstStepStart(rows, actionID(inc), inc.Attempt)); !got.Equal(rows[at].Time) {
 				t.Errorf("started at %v, want %v%s", got, rows[at].Time, dump(rows))
 			}
 			request, ok := checkpoint.ParseRequest(pod.live().Annotations)
-			if !ok || request.Step != actionID(inc) || !request.RequestedAt.After(asked) {
-				t.Errorf("request = %+v, want a new one", request)
+			if !ok || request.Step != actionID(inc) || !request.RequestedAt.After(asked) || request.DeadlineAt.Sub(request.RequestedAt) != 5*time.Minute {
+				t.Errorf("request = %+v, want a new one with the whole wait", request)
 			}
 			if text := strings.Join(auditResults(t, c, inc), "\n"); strings.Contains(text, "trainer=acknowledged") || !strings.Contains(text, "trainer=expired") {
 				t.Errorf("the answer to the earlier request counts:%s", dump(rows))

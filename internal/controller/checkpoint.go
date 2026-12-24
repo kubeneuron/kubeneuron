@@ -363,7 +363,7 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 	if err != nil {
 		return summary, err
 	}
-	stepStarted := firstStepStart(trail, actionID(inc), inc.Attempt)
+	earlierStart := earlierReleaseStart(trail, inc)
 	if waited {
 		// Nobody was asked yet. The window ends where it did, and what is
 		// promised below is measured from now. A workload is not promised less
@@ -406,7 +406,7 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 			DeadlineAt: requestedAt.Add(policy.BoundedWait(w.Checkpoint(), budget)),
 			Reason:     inc.Class, NextAction: nextAction, Step: actionID(inc),
 		}
-		tr, outcome := c.requestCheckpoint(coordCtx, checkpointer, policy, inc, inc.Target.Node, w, req, stepStarted)
+		tr, outcome := c.requestCheckpoint(coordCtx, checkpointer, policy, inc, inc.Target.Node, w, req, earlierStart)
 		switch outcome {
 		case "":
 			tracked = append(tracked, tr)
@@ -434,7 +434,7 @@ func (c *Controller) coordinateCheckpoint(ctx context.Context, inc *types.Incide
 			DeadlineAt: peerDeadline(policy, peer, requestedAt, budget),
 			Reason:     inc.Class, NextAction: nextAction, Step: actionID(inc),
 		}
-		tr, outcome := c.requestCheckpoint(coordCtx, checkpointer, policy, inc, peer.Node, peer, req, stepStarted)
+		tr, outcome := c.requestCheckpoint(coordCtx, checkpointer, policy, inc, peer.Node, peer, req, earlierStart)
 		if outcome != "" {
 			metrics.CheckpointGroupRequests.WithLabelValues(string(outcome)).Inc()
 			continue
@@ -677,13 +677,13 @@ func checkpointSleep(ctx context.Context, d time.Duration) bool {
 // with patch rights could have written, and the log names only the workload by
 // namespace/name and this step's own incident. The returned request is kept
 // as values compared and waited to, never formatted.
-func (c *Controller) requestCheckpoint(ctx context.Context, checkpointer platform.WorkloadCheckpointer, policy checkpoint.Policy, inc *types.Incident, node string, w platform.Workload, req checkpoint.Request, stepStarted time.Time) (*checkpointTracked, checkpoint.Outcome) {
+func (c *Controller) requestCheckpoint(ctx context.Context, checkpointer platform.WorkloadCheckpointer, policy checkpoint.Policy, inc *types.Incident, node string, w platform.Workload, req checkpoint.Request, earlierStart time.Time) (*checkpointTracked, checkpoint.Outcome) {
 	var (
 		inForce platform.CheckpointInForce
 		err     error
 	)
 	for attempt := 0; attempt < 2; attempt++ {
-		inForce, err = c.stampCheckpoint(ctx, checkpointer, policy, node, w, req, stepStarted)
+		inForce, err = c.stampCheckpoint(ctx, checkpointer, policy, node, w, req, earlierStart)
 		if !errors.Is(err, platform.ErrCheckpointConflict) || ctx.Err() != nil {
 			// A conflict is retried once, but not after the coordination
 			// window closed: no call goes out on a spent context.

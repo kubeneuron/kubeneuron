@@ -223,9 +223,9 @@ func TestNoOtherWriteTouchesTheState(t *testing.T) {
 
 // The pod carries a request of this very incident. The step it names says
 // whether it is the one that is asked for, whatever the clocks were. A request
-// that names none, as an earlier release wrote it, is the step's own when it was
-// made after the step had started. A caller that knows no start takes it as its
-// own.
+// that names none, as an earlier release wrote it, is the step's own when such a
+// release had started the step before, and the next action is the same. When none
+// had, no request without a step is, whatever its time says.
 func TestARequestOfAnEarlierStepIsReplaced(t *testing.T) {
 	made := checkpointNow.Add(-20 * time.Minute)
 	set := func(key, value string) func(map[string]string) {
@@ -247,8 +247,12 @@ func TestARequestOfAnEarlierStepIsReplaced(t *testing.T) {
 		{"no step, made before the step", "", made.Add(time.Nanosecond), nil, true},
 		{"no step, made as the step started", "", made, nil, false},
 		{"no step, made by the step", "", made.Add(-time.Second), nil, false},
-		{"no step, and no start is known", "", time.Time{}, nil, false},
-		{"no step, and no time of the request is known", "", checkpointNow, set(checkpoint.AnnotationRequestedAt, "then"), false},
+		{"no step, made by the step, and another next action", "", made.Add(-time.Second), set(checkpoint.AnnotationNextAction, "platform.evict_gpu_workload"), true},
+		{"no step, made by the step, and no next action", "", made.Add(-time.Second), func(a map[string]string) { delete(a, checkpoint.AnnotationNextAction) }, true},
+		{"no step, and no earlier release started this one", "", time.Time{}, nil, true},
+		{"no step, no earlier release started this one, by a clock that was ahead", "", time.Time{}, set(checkpoint.AnnotationRequestedAt, checkpointNow.Add(3*time.Second).Format(checkpoint.TimestampLayout)), true},
+		{"no step, no earlier release started this one, and no time of the request is known", "", time.Time{}, set(checkpoint.AnnotationRequestedAt, "then"), true},
+		{"no step, and no time of the request is known", "", checkpointNow, set(checkpoint.AnnotationRequestedAt, "then"), true},
 		{"the step of another incident's request, made before the step", "", made.Add(time.Nanosecond), set(checkpoint.AnnotationStep, "inc-0/act-1"), true},
 		{"the step of another incident's request, made by the step", "", made.Add(-time.Second), set(checkpoint.AnnotationStep, "inc-0/act-0"), false},
 	} {

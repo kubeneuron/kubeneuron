@@ -1699,7 +1699,7 @@ func (c *Controller) recoverOrphanedExecution(ctx context.Context, inc *types.In
 		return err
 	}
 	return c.transition(ctx, inc, types.StateEvaluating, "system", stepRecoverAction,
-		"controller restarted mid-step; re-evaluating (idempotent action IDs)", nil)
+		stepRecoverResult, nil)
 }
 
 // markStepEnd is params with types.AuditDetailParam, empty unless set, when

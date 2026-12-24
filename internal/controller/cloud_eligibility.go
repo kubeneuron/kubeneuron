@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/mutation"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
@@ -100,7 +101,7 @@ func (c *Controller) cloudRecoveryEligibility(ctx context.Context, inc *types.In
 }
 
 // A refusal at the final boundary must hold the same step, never escalate.
-var errCloudRecoveryUnavailable = errors.New("cloud recovery unavailable")
+var errCloudRecoveryUnavailable = errors.New(auditrows.CloudRecoveryUnavailable)
 
 // takesNodeOutOfService reports whether a step of the action takes the node
 // out of service: it stops new work landing on the node, moves work off it,

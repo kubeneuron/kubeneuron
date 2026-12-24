@@ -79,7 +79,7 @@ func (p *Platform) ownCheckpoint(pod *corev1.Pod, key, incidentID string) bool {
 //
 // No clock is consulted here: req.RequestedAt is the caller's now, which is
 // also what decides whether a request from another incident is still live.
-func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request, stepStarted time.Time) (platform.CheckpointInForce, error) {
+func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Policy, node string, w platform.Workload, req checkpoint.Request, earlierStart time.Time) (platform.CheckpointInForce, error) {
 	if err := checkpointScope(policy, node, w); err != nil {
 		return platform.CheckpointInForce{}, err
 	}
@@ -113,7 +113,7 @@ func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Poli
 					platform.ErrCheckpointForeignRequest, w.Namespace, w.Name)
 			}
 			// An expired stamp of an earlier incident is residue, not a hold.
-		case ofEarlierStep(existing, req, stepStarted):
+		case ofEarlierStep(existing, req, earlierStart):
 			// So is the stamp of an earlier step of this incident.
 		default:
 			isNew = false
@@ -160,13 +160,15 @@ func (p *Platform) RequestCheckpoint(ctx context.Context, policy checkpoint.Poli
 
 // ofEarlierStep reports whether existing, a request of the same incident as
 // req, was made by another step than req. The step is part of both. Only a
-// request of a release that did not write it is told by its time instead: it is
-// an earlier step's when it was made before the step that asks now started.
-func ofEarlierStep(existing, req checkpoint.Request, stepStarted time.Time) bool {
+// request of a release that did not write it is told by other means. It can be
+// this step's only when such a release started this step (earlierStart) and it
+// names the same next action. Its time never makes it this step's: it only
+// rules out a request made before that start, or one whose time is not known.
+func ofEarlierStep(existing, req checkpoint.Request, earlierStart time.Time) bool {
 	if existing.Step != "" {
 		return existing.Step != req.Step
 	}
-	return !existing.RequestedAt.IsZero() && existing.RequestedAt.Before(stepStarted)
+	return earlierStart.IsZero() || existing.NextAction != req.NextAction || existing.RequestedAt.Before(earlierStart)
 }
 
 // ObserveCheckpoint reads the exact pod live and reports what

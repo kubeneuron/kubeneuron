@@ -8,18 +8,26 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// stepRecoverAction is the audit action of a step sent back after a controller
-// restart (recoverOrphanedExecution). The step runs again; it did not end.
-const stepRecoverAction = "recover"
+// stepRecoverAction and stepRecoverResult are the audit action and the text of a
+// step sent back after a controller restart.
+const (
+	stepRecoverAction = auditrows.RestartAction
+	stepRecoverResult = auditrows.RestartResult
+)
+
+// auditRow returns the part of e that tells what kind of row it is.
+func auditRow(e *types.AuditEntry) auditrows.Row {
+	return auditrows.Row{From: string(e.FromState), To: string(e.ToState), Action: e.Action, Result: e.Result}
+}
 
 // errStepStartUnread holds a step whose start could not be read from the audit
 // trail before it asked a workload to checkpoint.
@@ -192,44 +200,63 @@ func fullCheckpointGrant(policy checkpoint.Policy, candidates []platform.Workloa
 	return longest
 }
 
-// firstStepStart returns the time of the first start of the step attempt id in
-// trail, and the zero time when the trail names none. attempt is the attempt
+// earlierReleaseStart returns when a release up to v1.0.0-rc.2 started the step
+// attempt that inc is in, and the zero time when the trail does not show that
+// one did. Only then can a request that names no step be this step's. With an
+// earlier start of the same action in the incident, by another step or attempt,
+// such a request may be of either, so that is the zero time too. A start that a
+// restart or a hold followed is a start of the same step attempt.
+func earlierReleaseStart(trail []*types.AuditEntry, inc *types.Incident) time.Time {
+	id := actionID(inc)
+	first := firstStepStart(trail, id, inc.Attempt)
+	if first == nil || namesAttempt(first, id) {
+		return time.Time{}
+	}
+	before := trail[:slices.Index(trail, first)]
+	if slices.ContainsFunc(before, func(e *types.AuditEntry) bool { return auditRow(e).StartsStep() && e.Result == first.Result }) {
+		return time.Time{}
+	}
+	return first.Time
+}
+
+// firstStepStart returns the row of the first start of the step attempt id in
+// trail, and nil when the trail names none. attempt is the attempt
 // number in id. A step that a release up to v1.0.0-rc.2 started and this release
 // runs again began with that release's row, which namesAttempt does not
 // recognize. A row in between that begins an attempt means that the row is of an
 // earlier attempt. Those releases wrote no row for the return to the quiesce
 // step: where the row that began this attempt is missing, an earlier start may
 // be of another attempt, and only this release's own count.
-func firstStepStart(trail []*types.AuditEntry, id string, attempt int) time.Time {
+func firstStepStart(trail []*types.AuditEntry, id string, attempt int) *types.AuditEntry {
 	first := -1
 	for i, e := range trail {
-		if startsStep(e) && namesAttempt(e, id) {
+		if auditRow(e).StartsStep() && namesAttempt(e, id) {
 			first = i
 			break
 		}
 	}
 	if first < 0 {
-		return time.Time{}
+		return nil
 	}
 	if attempt > 0 && !slices.ContainsFunc(trail[:first], func(e *types.AuditEntry) bool { return beginsAttemptNumber(e, attempt) }) {
-		return trail[first].Time
+		return trail[first]
 	}
 	for i := first - 1; i >= 0; i-- {
 		switch e := trail[i]; {
-		case e.FromState == types.StateExecuting && e.ToState != types.StateExecuting:
-			if e.Action != stepRecoverAction && !strings.HasPrefix(e.Result, errCloudRecoveryUnavailable.Error()) {
-				return trail[first].Time
+		case auditRow(e).LeavesStep():
+			if !auditRow(e).RestartsStep() && !auditRow(e).HoldsStep() {
+				return trail[first]
 			}
-		case startsStep(e):
+		case auditRow(e).StartsStep():
 			if e.Action != trail[first].Action || e.Result != trail[first].Result {
-				return trail[first].Time
+				return trail[first]
 			}
 			first = i
 		case beginsAttempt(e):
-			return trail[first].Time
+			return trail[first]
 		}
 	}
-	return trail[first].Time
+	return trail[first]
 }
 
 // namesAttempt reports whether e, a row that starts a step, is one that this
@@ -238,9 +265,4 @@ func firstStepStart(trail []*types.AuditEntry, id string, attempt int) time.Time
 // the playbook supplied, so another value does not tell who wrote the row.
 func namesAttempt(e *types.AuditEntry, id string) bool {
 	return e.Params["action_id"] == id
-}
-
-// startsStep reports whether e is the row that starts a step.
-func startsStep(e *types.AuditEntry) bool {
-	return e.ToState == types.StateExecuting && e.FromState != types.StateExecuting
 }
