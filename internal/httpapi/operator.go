@@ -162,9 +162,9 @@ type SubresourceAuthenticator interface {
 // downloads the workflow-store backup.
 const backupSubresource = "backup"
 
-// diagnosticsSubresource is the subresource of the KubeNeuron object whose
-// "get" reads an incident's audit with the text from a cloud provider or an
-// agent that an ordinary reader does not get.
+// diagnosticsSubresource is the KubeNeuron subresource whose "get" verb
+// allows a Kubernetes identity to read the audit details omitted from an
+// ordinary incident response.
 const diagnosticsSubresource = "diagnostics"
 
 // DiagnosticsRuleHint names the RBAC rule a Kubernetes identity needs to read
@@ -1095,15 +1095,16 @@ func recordedStartRefusal(audit []*types.AuditEntry) string {
 	return ""
 }
 
-// handleIncidentDetail serves an incident as an ordinary reader gets it:
-// without the text from a cloud provider or an agent in its records (see
-// types.WithholdDetails).
+// handleIncidentDetail serves the ordinary incident view. It omits audit
+// causes and details, including KubeNeuron's own explanations, and masks
+// older results that may contain step output or errors.
 func (s *Server) handleIncidentDetail(w http.ResponseWriter, r *http.Request) {
 	s.serveIncidentDetail(w, r, true)
 }
 
-// handleIncidentDiagnostics serves an incident with that text, to a caller
-// with the diagnostics right.
+// handleIncidentDiagnostics returns the stored audit entries to a caller
+// with diagnostics access. The incident itself still passes through
+// types.DiagnosticRecord.
 func (s *Server) handleIncidentDiagnostics(w http.ResponseWriter, r *http.Request) {
 	s.serveIncidentDetail(w, r, false)
 }

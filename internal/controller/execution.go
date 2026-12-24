@@ -1669,9 +1669,8 @@ func repairStepScope(wire string) (device, guarded bool) {
 	return false, false
 }
 
-// withDetail is a copy of params with detail as types.AuditDetailParam: the
-// text from a cloud or an agent behind the record's own result, "" when
-// there is none.
+// withDetail copies params and sets types.AuditDetailParam even when
+// detail is empty. The key tells ordinary readers they can show the result.
 func withDetail(params map[string]string, detail string) map[string]string {
 	out := make(map[string]string, len(params)+1)
 	for k, v := range params {

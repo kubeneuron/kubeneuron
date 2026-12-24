@@ -4,24 +4,25 @@ package types
 
 import "strings"
 
-// AuditDetailParam is the audit parameter that keeps the text behind a
-// record's own sentence: an error from a cloud SDK or an agent, or a step's
-// output. Such text can name a cloud account, a role, a provider ID, a node
-// address or a GPU serial. A record of a kind that can carry such text has
-// the parameter, empty when there was none, from this release on; a record
-// of such a kind without it was written before, and its result may be that
-// text itself. Its name has ReservedParamPrefix, which no playbook step may
-// use, so a step's own parameters, copied into the step's record, cannot
-// set or hide it.
+// AuditDetailParam holds a successful step's output, which can include a
+// node address or a GPU serial number. Output starting with DryRunPrefix
+// goes in the result instead and leaves the detail empty. For a failed
+// step, a hold on recovery or a handover, any detail is KubeNeuron's own
+// explanation. Underlying agent and cloud errors belong in the controller log.
+//
+// Even an empty parameter tells WithholdDetails to keep the result.
+// Without the marker, it checks the record kind because older results can
+// contain the original output or error. Playbook steps cannot supply the
+// marker because its name starts with ReservedParamPrefix.
 const AuditDetailParam = ReservedParamPrefix + "detail"
 
 // ReservedParamPrefix starts the names of the audit parameters only the
 // controller writes. Playbook validation refuses a step parameter with it.
 const ReservedParamPrefix = "kubeneuron."
 
-// AuditCauseParam is the audit parameter with the error behind a handover.
-// It can carry the same text as AuditDetailParam, in records of every
-// release.
+// AuditCauseParam holds KubeNeuron's reason for a handover. Older records
+// can contain the original error here. WithholdDetails removes the parameter
+// in either case.
 const AuditCauseParam = "cause"
 
 // AuditDetailsWithheld is the result an ordinary reader gets for a record
@@ -29,8 +30,8 @@ const AuditCauseParam = "cause"
 // an agent's text.
 const AuditDetailsWithheld = "details withheld: this record may hold text from a cloud provider or an agent; read it with kubeneuronctl incidents show <id> --details"
 
-// Post-step notes the controller writes as the result of a step that ended
-// without output.
+// The controller uses these results for successful steps even when the
+// detail holds output. A simulation message takes their place.
 const (
 	StepCompleteNote     = "step complete; evaluating next step"
 	PlaybookCompleteNote = "playbook complete; verifying quiet window"
@@ -50,10 +51,10 @@ const (
 	RemoveFirstUnavailableNoted = "remove-first replacement is not available for this node: "
 )
 
-// WithholdDetails is entries as an ordinary reader gets them: without the
-// cause and detail parameters, and with AuditDetailsWithheld in place of a
-// result that may be a cloud provider's or an agent's text. DetailsWithheld
-// marks each entry that lost something. The entries are copies.
+// WithholdDetails copies the entries for an ordinary read. It removes the
+// cause and detail parameters and replaces potentially raw results from
+// older records with AuditDetailsWithheld. It sets DetailsWithheld when it
+// removes a nonempty value or replaces a result.
 func WithholdDetails(entries []*AuditEntry) []*AuditEntry {
 	if entries == nil {
 		return nil
