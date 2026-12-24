@@ -543,7 +543,9 @@ const cases = {
       finish(404);
       await settle(); await settle();
       assert.deepEqual(p.sent.map(s => s.body.park_epoch), name === "unchanged" ? [2] : [], from + ", " + name);
-      if (name !== "unchanged") assert.equal(told(p, from), notSent("approve"), from + ", " + name);
+      // The drawer of another incident is over the list and tells it too.
+      const at = name === "other incident" ? ["incRows", "dActions"] : [from];
+      if (name !== "unchanged") for (const box of at) assert.equal(told(p, box), notSent("approve"), from + ", " + name);
       assert.equal(p.$("toasts").textContent, "", from + ", " + name);
       if (name === "other incident") assert(p.isOpen() && p.$("dId").textContent === shown, "the drawer turned to " + p.$("dId").textContent);
       else if (from === "incRows") assert(!p.isOpen(), name + " opened the drawer");
@@ -842,7 +844,11 @@ const cases = {
         const inDrawer = second === "dActions";
         assert.deepEqual(p.lines(), [onItsWay("approve"), inDrawer ? onItsWay("approve") : ""], at);
         await end(answer);
-        assert.deepEqual(p.lines(), [says, inDrawer || first === "dActions" ? says : ""], at);
+        const told = inDrawer || first === "dActions" ? says : "";
+        assert.deepEqual(p.lines(), [says, told], at);
+        if (!p.isOpen()) await openByKey(p);
+        assert.deepEqual(p.lines(), [says, told], at);
+        assert.equal(toldLate(p, "dActions"), "", at);
       }
     }
     // The result of an earlier press goes below that of a later one, until a
@@ -957,7 +963,7 @@ const cases = {
   },
   // A 409 opens the drawer to say why, but not over what the reader went to.
   // Back in the list, or in the drawer again, no older result for the incident
-  // is the one that shows. One for another incident stays in a closed drawer.
+  // is the one that shows. No drawer opens with one for another incident.
   async "a later result replaces the older one everywhere"(html) {
     const unsent = notSent("approve"), rejected = "reject recorded for inc-1";
     for (const [answer, says] of [[{}, rejected], [500, unconfirmed("reject")]]) for (const moved of [false, true]) {
@@ -1010,7 +1016,125 @@ const cases = {
       if (p.isOpen()) assert.equal(p.$("dId").textContent, left || "inc-1", at);
       assert.equal(told(p, "dActions"), refused("approve"), at);
       assert.equal(told(p, "incRows"), refused("approve"), at);
+      for (const id of ["inc-1", "inc-2", "inc-1"]) {
+        if (p.isOpen()) await p.press("Escape");
+        await openByKey(p, id);
+        assert.equal(told(p, "dActions"), id === "inc-1" ? refused("approve") : "", at + ", then " + id);
+      }
     }
+  },
+  // A drawer that had no result for its incident gets none from a press in the
+  // list, one that had shows the newest, and what the drawer of another one
+  // showed does not matter. Nothing opens it and nothing moves the focus.
+  async "a drawer shows the results of its incident"(html) {
+    for (const from of ["incRows", "dActions"]) for (const view of ["incidents", "overview"]) {
+      const at = from + ", " + view;
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2"), waiting("inc-3")], impact: 503});
+      const press = (id, verb) => p.click(p.$(from).querySelectorAll("button").find(b => b.dataset.id === id && b.dataset.decision === verb));
+      const finish = {};
+      for (const id of ["inc-1", "inc-2"]) p.routes[`incidents/${id}/reject`] = new Promise(resolve => { finish[id] = resolve; });
+      // Only looked at, which changes nothing.
+      await openByKey(p, "inc-1");
+      await p.press("Escape");
+      for (const id of ["inc-1", "inc-2"]) {
+        if (from === "dActions") await openByKey(p, id);
+        await press(id, "reject");
+        if (p.isOpen()) await p.press("Escape");
+      }
+      p.context.location.hash = "#/" + view;
+      await settle(); await settle();
+      const focus = p.focus;
+      for (const id of ["inc-2", "inc-1"]) {
+        finish[id]({});
+        await settle(); await settle();
+        assert(!p.isOpen(), at);
+        if (focus.isConnected) p.at(focus, at);
+      }
+      const boxes = view === "overview" ? ["incRows", "view"] : ["incRows"];
+      for (const box of boxes) {
+        assert.equal(told(p, box), "reject recorded for inc-2", at);
+        assert.equal(toldLate(p, box), "Earlier press: reject recorded for inc-1", at);
+      }
+      for (const id of ["inc-1", "inc-2", "inc-3"]) {
+        vm.runInContext(`openDrawer("${id}")`, p.context);
+        await settle(); await settle();
+        const none = id === "inc-3" || from === "incRows";
+        assert.equal(told(p, "dActions"), none ? "" : "reject recorded for " + id, at);
+        assert.equal(p.$("dNewestResult").className, none ? "decisionResult" : "decisionResult good", at);
+        assert.equal(toldLate(p, "dActions"), "", at);
+        if (id === "inc-2") await p.press("Escape"); // the next one opens, the one before turned
+      }
+    }
+    // The answer for one incident comes while the drawer of another is open:
+    // it hides the list, so it tells the answer below its own result, and only
+    // until it closes or turns.
+    for (const view of ["incidents", "fleet"]) {
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 503});
+      const reject = () => p.click(p.$("dActions").querySelectorAll("button").find(b => b.dataset.decision === "reject"));
+      let finish;
+      p.routes["incidents/inc-2/reject"] = new Promise(resolve => { finish = resolve; });
+      await openByKey(p, "inc-2");
+      await reject();
+      await p.press("Escape");
+      p.routes["incidents/inc-1/reject"] = 503;
+      await openByKey(p, "inc-1");
+      await reject();
+      p.context.location.hash = "#/" + view;
+      await settle(); await settle();
+      const focus = p.focus;
+      finish({});
+      await settle(); await settle();
+      assert.equal(p.$("dId").textContent, "inc-1", view);
+      if (focus.isConnected) p.at(focus, view);
+      assert.equal(told(p, "dActions"), unconfirmed("reject", "inc-1", "HTTP 503"), view);
+      for (const box of ["incRows", "dActions"]) assert.equal(toldLate(p, box), "Earlier press: reject recorded for inc-2", view);
+      assert.equal(told(p, "view"), "", view);
+      vm.runInContext('openDrawer("inc-2")', p.context); // it turns
+      await settle(); await settle();
+      assert.equal(told(p, "dActions"), "reject recorded for inc-2", view);
+      assert.equal(toldLate(p, "dActions"), "", view);
+      if (view === "fleet") await p.press("Escape");
+      vm.runInContext('openDrawer("inc-1")', p.context);
+      await settle(); await settle();
+      assert.equal(told(p, "dActions"), unconfirmed("reject", "inc-1", "HTTP 503"), view);
+      assert.equal(toldLate(p, "dActions"), "", view);
+      assert.equal(toldLate(p, "incRows"), "Earlier press: reject recorded for inc-2", view);
+    }
+    // The same for a press in the list: the drawer of its own incident, which
+    // had no result for it, stays without one.
+    for (const next of ["inc-1", "inc-2"]) {
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 503});
+      let finish;
+      p.routes["incidents/inc-2/reject"] = new Promise(resolve => { finish = resolve; });
+      await p.click(rowButton(p, "inc-2", "reject"));
+      await openByKey(p, "inc-1");
+      finish({});
+      await settle(); await settle();
+      for (const box of ["incRows", "dActions"]) assert.equal(told(p, box), "reject recorded for inc-2", next);
+      await p.poll();
+      assert.equal(told(p, "dActions"), "reject recorded for inc-2", next);
+      await p.press("Escape");
+      await openByKey(p, next);
+      assert.equal(told(p, "dActions"), "", next);
+      assert.equal(told(p, "incRows"), "reject recorded for inc-2", next);
+    }
+    // A notice that was answered does not bring back what it had replaced.
+    const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2"), waiting("inc-3")], impact: 503});
+    let finish;
+    p.routes["incidents/inc-1/reject"] = new Promise(resolve => { finish = resolve; });
+    await p.click(rowButton(p, "inc-1", "reject"));
+    await p.click(rowButton(p, "inc-2", "reject"));
+    await p.click(rowButton(p, "inc-1", "reject"));
+    assert.equal(told(p, "incRows"), onItsWay("reject"));
+    assert.equal(toldLate(p, "incRows"), "");
+    finish({});
+    await settle(); await settle();
+    assert.equal(told(p, "incRows"), "reject recorded for inc-1");
+    assert.equal(toldLate(p, "incRows"), "");
+    // What no place can show again is not kept.
+    p.routes["incidents/inc-3/reject"] = 503;
+    for (const _ of [1, 2, 3]) await p.click(rowButton(p, "inc-3", "reject"));
+    assert.equal(vm.runInContext('[...decisionResults].filter(r => r.press.id === "inc-3").length', p.context), 1);
   },
   // An answer that comes after the person did something else is told in its
   // line only: it opens no drawer, moves no focus and leaves the result of a
@@ -1499,7 +1623,7 @@ const cases = {
     const held = p => vm.runInContext(`JSON.stringify({cache, filter, panelReads: [...panelReads.keys()],
       latestIncidents: [...latestIncidents.keys()], decidedRounds: [...decidedRounds], pendingRows: [...pendingRows.keys()],
       topoSeen, impactSeen, impactShowAll, impactNotice, openIncident, drawerIncident, readinessLoading, readinessAgain,
-      reportPeriod, reportFetchedAt, decisionResults: [...decisionResults], gpuVisibilityAt: gpuVisibility.at, focusWhenShown, focusMark: !!focusMark})`, p.context);
+      reportPeriod, reportFetchedAt, decisionResults: [...decisionResults], drawnResults: [...drawnResults], gpuVisibilityAt: gpuVisibility.at, focusWhenShown, focusMark: !!focusMark})`, p.context);
     // What bob is shown in each view while the first answers are on their way.
     const hang = {...more, session: bob, list: new Promise(() => {}), nodes: new Promise(() => {})};
     for (const name of ["runtime-config", "autonomy/plans", "candidates", "provider-holds", "inventory-summary"]) hang[name] = hang.list;
@@ -1526,7 +1650,7 @@ const cases = {
     p.context.prompt = () => "";
     await openByKey(p);
     await p.click(p.button("dActions", "acknowledge"));
-    vm.runInContext('impactNotice = {id: "inc-2", verb: "approve", text: "alice"}; impactShowAll["inc-1#2"] = true; decidedRounds.set("inc-1", 2); decisionResults.set("inc", [{text: "alice"}]); focusWhenShown = "healthNode"', p.context);
+    vm.runInContext('impactNotice = {id: "inc-2", verb: "approve", text: "alice"}; impactShowAll["inc-1#2"] = true; decidedRounds.set("inc-1", 2); decisionResults.add({text: "alice"}); drawnResults.set("inc", {text: "alice"}); focusWhenShown = "healthNode"', p.context);
     let typed = 0;
     for (const el of all(p)) {
       if (["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName)) { el.value = "alice"; el.checked = true; typed++; }
@@ -1538,7 +1662,7 @@ const cases = {
     const unused = JSON.parse(held(await panel(html, "overview", {session: {authenticated: false, basic: true}})));
     const used = JSON.parse(held(p));
     for (const name of ["cache", "filter", "panelReads", "latestIncidents", "decidedRounds", "pendingRows", "topoSeen", "impactSeen",
-      "impactShowAll", "impactNotice", "decisionResults", "openIncident", "drawerIncident", "reportPeriod", "reportFetchedAt", "gpuVisibilityAt", "focusWhenShown"]) {
+      "impactShowAll", "impactNotice", "decisionResults", "drawnResults", "openIncident", "drawerIncident", "reportPeriod", "reportFetchedAt", "gpuVisibilityAt", "focusWhenShown"]) {
       assert.notDeepEqual(used[name], unused[name], name + " was not in use");
     }
     p.routes.incidents = 401;

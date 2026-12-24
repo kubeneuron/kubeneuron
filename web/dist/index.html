@@ -884,7 +884,7 @@ function resetPage(){
   for(const id of ["lu","lp","token"]) $(id).value = "";
   cache = emptyCache();
   filter = keptFilter();
-  for(const seen of [panelReads, latestIncidents, decidedRounds, decisionsOnTheWay, impactReads, decisionResults]) seen.clear();
+  for(const seen of [panelReads, latestIncidents, decidedRounds, decisionsOnTheWay, impactReads, decisionResults, drawnResults]) seen.clear();
   for(const seen of [topoSeen, impactSeen, impactShowAll]) for(const key of Object.keys(seen)) delete seen[key];
   pendingRows = new Map();
   drawerRequest++;
@@ -956,11 +956,11 @@ window.addEventListener("hashchange", () => {
   clearViewResults();
   route();
 });
-// clearViewResults takes away the copy of the results that a view other than
-// Incidents shows. The list keeps its own.
+// clearViewResults takes the results away from a view other than Incidents.
+// The list and the drawer go on showing them.
 function clearViewResults(){
-  decisionResults.delete("view");
-  $("viewNewestResult").textContent = $("viewEarlierResult").textContent = "";
+  for(const r of decisionResults) r.view = false;
+  renderResults();
 }
 // focusWhenShown is the control to focus in the view that comes next, for a
 // button that leads from the drawer to a form.
@@ -1017,40 +1017,52 @@ function dropImpactSeen(id){
    belongs to, because two presses can share an incident and a round. */
 let decisionPresses = 0; // how many there were
 const decisionsOnTheWay = new Map(); // incident#round of each approve or reject not answered yet: the press that sent it
-const decisionResults = new Map(); // the results each pair of lines shows, the one of the newest press first
+const decisionResults = new Set(); // how presses ended: the one store that the list, the drawer and the other views show
+const drawnResults = new Map(); // the newest result that each of them shows now
 // attention changes with whatever a person does in the panel, except another
 // press for the same incident. An answer that comes after such a change
 // opens no drawer and moves no focus.
 let attention = {};
-/* showDecision says how a press ended, in the lines of the list and in those
-   of the drawer when it is open, when the button was pressed there, or when
-   they tell of the same incident: no place goes on showing an older result
-   for it. Any other open view has a copy. A result stays until a press made
-   after it has one, the copy only until the next press. The answer to an earlier press
-   goes below that of a later one. waits is the earlier press that a notice
-   tells of: its result replaces the notice wherever that is shown. */
+/* showDecision keeps how a press ended and shows it. waits is the earlier
+   press that a notice tells of: its result replaces the notice. The list has
+   every result. The drawer has it too when the button was pressed there, when
+   it shows that incident now, and when it had an older result for it. The open
+   drawer of another incident has it too, but only until it closes or turns. A
+   view other than Incidents has it when no drawer is open. */
 function showDecision(press, text, cls, waits){
-  const at = ["inc", openIncident ? "d" : press.box];
-  if(!openIncident && currentView() !== "incidents") at.push("view");
+  const about = [...decisionResults].filter(r => r.press.id === press.id), open = openIncident === press.id;
   const placeResults = resultsPlace(), keepPlace = readingPlace();
-  for(const box of ["inc", "d", "view"]){
-    const had = decisionResults.get(box) || [];
-    if(!at.includes(box) && !had.some(r => r.waits === press || r.press.id === press.id)) continue;
-    const shown = had.filter(r => r.waits !== press && r.presses >= press.n);
-    shown.push({text, cls, press, presses: decisionPresses, waits});
-    shown.sort((a, b) => b.press.n - a.press.n);
-    decisionResults.set(box, shown);
-    const [newest, ...earlier] = shown;
-    if(newest !== had[0]){
-      $(box + "NewestResult").textContent = newest.text;
-      $(box + "NewestResult").className = "decisionResult " + newest.cls;
-    }
-    $(box + "EarlierResult").textContent = earlier.map(r => "Earlier press: " + r.text).join("\n");
-    if(newest !== had[0]) $(box + "DecisionResult").scrollTop = 0;
-  }
+  // One that no place can show again is dropped.
+  for(const r of about) if(r.presses < press.n) decisionResults.delete(r);
+  decisionResults.add({text, cls, press, presses: decisionPresses, waits,
+    drawer: open || press.box === "d" || about.some(r => r.drawer), over: openIncident && drawerTurn,
+    view: !openIncident && currentView() !== "incidents" || about.some(r => r.view)});
+  renderResults();
   placeResults();
   keepPlace();
   reachResults();
+}
+/* renderResults draws the results from their one store. The list shows those
+   of all incidents, the drawer those of the incident in its heading and what
+   came for another one since it opened. A result stays until a press made after it has one, and a notice until the
+   press it waits for has one. The answer to an earlier press goes below that
+   of a later one. */
+function renderResults(){
+  const all = [...decisionResults], answered = r => all.some(q => q.press === r.waits);
+  const places = {inc: () => true, d: r => r.over === drawerTurn || r.drawer && r.press.id === $("dId").textContent, view: r => r.view};
+  for(const [box, mine] of Object.entries(places)){
+    const here = all.filter(mine);
+    const [newest, ...earlier] = here.filter(r => !answered(r) && !here.some(q => q.press.n > r.presses))
+      .sort((a, b) => b.press.n - a.press.n);
+    const fresh = newest !== drawnResults.get(box);
+    if(fresh){
+      drawnResults.set(box, newest);
+      $(box + "NewestResult").textContent = newest ? newest.text : "";
+      $(box + "NewestResult").className = newest ? "decisionResult " + newest.cls : "decisionResult";
+    }
+    $(box + "EarlierResult").textContent = earlier.map(r => "Earlier press: " + r.text).join("\n");
+    if(fresh) $(box + "DecisionResult").scrollTop = 0;
+  }
 }
 // resultsPlace looks where the focused control is before the results in the
 // list change. The function it returns lets them stay in sight, unless they
@@ -2093,6 +2105,7 @@ async function openDrawer(id){
   renderIncidents();
   $("scrim").classList.add("open"); $("drawer").classList.add("open");
   $("drawer").inert = false; $("shell").inert = true;
+  renderResults();
   reachResults();
   if(opening) $("dId").focus({preventScroll: true}); // an answer can open it
   await renderDrawer();
