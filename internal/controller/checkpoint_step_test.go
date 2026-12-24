@@ -124,6 +124,33 @@ func TestALaterStepMakesItsOwnRequest(t *testing.T) {
 	}
 }
 
+// The request to a peer of the group names the step too, like the request on the
+// node itself: without the name, only its time tells it from the request of an
+// earlier step.
+func TestTheRequestToAGroupPeerNamesItsStep(t *testing.T) {
+	local, peer := grouped("rank-0", "training", "n1", "run-42"), grouped("rank-1", "training", "n2", "run-42")
+	asked := map[string]string{}
+	plat := &checkpointPlatform{members: []platform.Workload{local, peer}}
+	plat.request = func(w platform.Workload, req checkpoint.Request, _ int) (checkpoint.Request, error) {
+		asked[w.Name] = req.Step
+		return req, nil
+	}
+	plat.observe = func(w platform.Workload, _ int) checkpoint.Observation {
+		return stampedAck(w, fixtureIncidentID, time.Now().Add(time.Minute))
+	}
+	c, inc, _ := checkpointFixture(t, plat, groupPolicy(true, 64))
+	for _, attempt := range []string{"first", "second"} {
+		clear(asked)
+		if _, err := c.coordinateCheckpoint(t.Context(), inc, evictStep(), "evict_gpu_workload", []platform.Workload{local}); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[string]string{"rank-0": actionID(inc), "rank-1": actionID(inc)}; !maps.Equal(asked, want) {
+			t.Fatalf("%s attempt: the requests name the steps %q, want %q", attempt, asked, want)
+		}
+		inc.Attempt++
+	}
+}
+
 // The same step run again, after a restart of the controller or after it was
 // held, resumes the window it opened and still counts the answer to it.
 func TestTheSameStepKeepsItsRequest(t *testing.T) {
