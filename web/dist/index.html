@@ -1209,7 +1209,7 @@ async function decide(id, verb, round, pressed){
     if(recorded) throw e; // the refresh failed, not the decision
     if(e.status === 409 && e.approvalConflict === "already-decided"){
       decided();
-      await showRefusal(e, {id, verb, decided: e.decided});
+      await showRefusal(e, {id, verb, round, decided: e.decided});
       return;
     }
     if(e.status === 409 && e.approvalConflict === "request-changed"){
@@ -2251,11 +2251,6 @@ async function retryImpact(id, round){
   delete impactSeen[id + "#" + round];
   const seen = await readImpact(id, round, unchanged);
   if(!seen || !unchanged()) return;
-  // After a good read the notice of the failed one asks to read the preview,
-  // or goes when the round has none; a failed retry keeps it.
-  if(!seen.failed && impactNotice && impactNotice.id === id && impactNotice.unread === "failed" && impactNotice.round === round){
-    impactNotice = seen.digest ? {...impactNotice, unread: "unshown"} : null;
-  }
   await renderDrawer();
 }
 async function recomputeImpact(id){
@@ -2460,6 +2455,52 @@ async function renderDrawer(poll=false, listRead){
   catch(e){ console.error(e); }
   finally { if(renderDrawer.loading === request) renderDrawer.loading = null; }
 }
+// noticeHolds looks whether a notice still fits the incident on the screen, and
+// brings one that tells of an unread preview up to date with what was read
+// since. A notice that asks for a decision goes when none is asked for, one
+// about a round when another round is up for a decision.
+function noticeHolds(inc, decision){
+  const notice = impactNotice, asked = inc.state === "AWAITING_APPROVAL" && !decision;
+  const same = inc.approval_epoch === notice.round;
+  if(notice.decided) return same;
+  if(!asked || notice.unread && !same) return false;
+  const seen = notice.unread && impactSeen[inc.id + "#" + notice.round];
+  if(seen) notice.unread = seen.failed ? "failed" : "unshown";
+  return !seen || !!(seen.failed || seen.digest); // nothing to read when the round has no preview
+}
+function drawNotice(inc, decision){
+  // A 409 from approve/reject left a notice for this incident: shown above
+  // the (reloaded) preview until the operator decides again or closes.
+  if(impactNotice && impactNotice.id === inc.id && !noticeHolds(inc, decision)) impactNotice = null;
+  const notice = $("dImpactNotice");
+  if(impactNotice && impactNotice.id === inc.id && impactNotice.decided){
+    const d = impactNotice.decided;
+    if(d.decision === "withdrawn" && d.channel === "reset-unavailable"){
+      notice.style.display = "block";
+      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the step cannot succeed, because a GPU reset is not possible on the node, and the incident went to a person. No decision is needed. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
+    } else if(d.decision === "withdrawn" && d.channel === "provider-unavailable"){
+      notice.style.display = "block";
+      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the step cannot run while the incident waits for its cloud provider. No decision is needed; when the step can run, a new request follows if it still needs approval. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
+    } else if(d.decision === "withdrawn"){
+      notice.style.display = "block";
+      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again. No decision is needed. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
+    } else {
+      const by = d.actor ? ` by <span class="d-inline mono">${esc(d.actor)}</span>` : "";
+      const via = d.channel ? ` via ${esc(d.channel)}` : "";
+      const at = d.at ? ` at ${esc(utcTime(d.at))}` : "";
+      notice.style.display = "block";
+      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was already decided: <b>${esc(d.decision || "decided")}</b>${by}${via}${at}. The first decision is final. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
+    }
+  } else if(impactNotice && impactNotice.id === inc.id && impactNotice.unread){
+    notice.style.display = "block";
+    notice.innerHTML = impactNotice.unread === "failed"
+      ? `<b>approve not sent.</b> The impact preview of round ${esc(String(impactNotice.round))} could not be read, and an approval is bound to the preview you read. Read it below (Retry), then click Approve again.`
+      : `<b>approve not sent.</b> Read the impact preview of round ${esc(String(impactNotice.round))} below, then click Approve again: the approval is bound to that preview.`;
+  } else if(impactNotice && impactNotice.id === inc.id){
+    notice.style.display = "block";
+    notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> The approval request or its impact preview changed since it was displayed. The preview below was reloaded from the controller — review it and click Approve or Reject again. Nothing was resubmitted.<span class="mono">${esc(impactNotice.text || "")}</span>`;
+  } else { notice.style.display = "none"; notice.innerHTML = ""; }
+}
 async function drawIncident(id, request, listRead){
   let d;
   const sessionRows = pendingRows;
@@ -2519,36 +2560,7 @@ async function drawIncident(id, request, listRead){
    .concat((h => h ? [["Waits", `${esc(h.result || "")} <span class="dimmer">(recorded ${esc(utcTime(h.time))})</span>`]] : [])(currentHold(d)))
    .map(([k,v]) => `<div class="k">${k}</div><div>${v}</div>`).join("");
 
-  // A 409 from approve/reject left a notice for this incident: shown above
-  // the (reloaded) preview until the operator decides again or closes.
-  const notice = $("dImpactNotice");
-  if(impactNotice && impactNotice.id === inc.id && impactNotice.decided){
-    const d = impactNotice.decided;
-    if(d.decision === "withdrawn" && d.channel === "reset-unavailable"){
-      notice.style.display = "block";
-      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the step cannot succeed, because a GPU reset is not possible on the node, and the incident went to a person. No decision is needed. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
-    } else if(d.decision === "withdrawn" && d.channel === "provider-unavailable"){
-      notice.style.display = "block";
-      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the step cannot run while the incident waits for its cloud provider. No decision is needed; when the step can run, a new request follows if it still needs approval. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
-    } else if(d.decision === "withdrawn"){
-      notice.style.display = "block";
-      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again. No decision is needed. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
-    } else {
-      const by = d.actor ? ` by <span class="d-inline mono">${esc(d.actor)}</span>` : "";
-      const via = d.channel ? ` via ${esc(d.channel)}` : "";
-      const at = d.at ? ` at ${esc(utcTime(d.at))}` : "";
-      notice.style.display = "block";
-      notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> This approval round was already decided: <b>${esc(d.decision || "decided")}</b>${by}${via}${at}. The first decision is final. <button class="btn" type="button" data-action="refresh-decided-incident">Refresh incident</button>`;
-    }
-  } else if(impactNotice && impactNotice.id === inc.id && impactNotice.unread){
-    notice.style.display = "block";
-    notice.innerHTML = impactNotice.unread === "failed"
-      ? `<b>approve not sent.</b> The impact preview of round ${esc(String(impactNotice.round))} could not be read, and an approval is bound to the preview you read. Read it below (Retry), then click Approve again.`
-      : `<b>approve not sent.</b> Read the impact preview of round ${esc(String(impactNotice.round))} below, then click Approve again: the approval is bound to that preview.`;
-  } else if(impactNotice && impactNotice.id === inc.id){
-    notice.style.display = "block";
-    notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> The approval request or its impact preview changed since it was displayed. The preview below was reloaded from the controller — review it and click Approve or Reject again. Nothing was resubmitted.<span class="mono">${esc(impactNotice.text || "")}</span>`;
-  } else { notice.style.display = "none"; notice.innerHTML = ""; }
+  drawNotice(inc, d.decision);
 
   // Impact preview of the current approval round. Cached
   // per round so the 5s tick does not refetch it; a 404 is "previews are
@@ -2562,6 +2574,7 @@ async function drawIncident(id, request, listRead){
     if(!shown()) return;
     const seen = impactSeen[key];
     if(seen){
+      drawNotice(inc, d.decision); // the read can have changed what it says
       seen.inc = inc; // lets the items toggle re-render without a refetch
       $("dImpact").innerHTML = renderImpact(seen.doc, inc, seen.off, seen.failed);
       seen.shown = true; // only now: an approve is sent for a preview that was drawn

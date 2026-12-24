@@ -1883,6 +1883,80 @@ const cases = {
     process.off("unhandledRejection", note);
     assert.deepEqual(unhandled, []);
   },
+  // The notice in the drawer follows the incident: it asks to read a preview
+  // again only while that read failed, and to decide only while the round it
+  // tells of can be decided.
+  async "the notice follows the round"(html) {
+    const preview = n => ({schema: "impact-preview/v1", digest: "sha256:round" + n, unavailable: null});
+    const notice = p => p.$("dImpactNotice").style.display === "block" ? p.$("dImpactNotice").textContent : "";
+    const approve = (p, box) => p.$(box).querySelectorAll("button").find(b => b.dataset.decision === "approve");
+    const marked = {"KubeNeuron-Error": "v1", "Content-Type": "text/plain"};
+    const start = async kind => {
+      const p = await panel(html);
+      if (kind === "failed") p.routes.impact = 503;
+      else if (kind === "unshown") p.routes.impact = preview(2);
+      else {
+        p.routes.impact = 404;
+        p.routes.marked = {...marked, "X-Approval-Conflict": kind, "X-Approval-Decision": "approved"};
+        p.routes["incidents/inc-1/approve"] = 409;
+      }
+      // Someone else's decision: the list and the details still show the round.
+      if (kind === "already-decided") p.routes["incidents/inc-1"] = {incident: waiting("inc-1"), audit: [], decision: "approved"};
+      await p.click(approve(p, "incRows"));
+      await settle(); await settle();
+      assert.match(notice(p), {failed: /not sent.*round 2 could not be read.*Retry/, unshown: /not sent.*Read the impact preview of round 2/,
+        "request-changed": /not recorded.*click Approve or Reject again/, "already-decided": /not recorded.*was already decided/}[kind], kind);
+      return p;
+    };
+    const next = async (p, round, more = {}) => {
+      delete p.routes["incidents/inc-1"];
+      p.routes.incidents[0] = {...waiting("inc-1"), approval_epoch: round, resource_version: 4, ...more};
+      p.routes.impact = p.routes.impact === 404 ? 404 : preview(round);
+      p.routes.digest = p.routes.impact.digest;
+      await p.poll();
+    };
+    for (const kind of ["failed", "unshown", "request-changed", "already-decided"]) {
+      // Another round is up for a decision.
+      let p = await start(kind);
+      await next(p, 3);
+      if (kind === "request-changed") assert.match(notice(p), /click Approve or Reject again/);
+      else assert.equal(notice(p), "", kind + ", round 3");
+      delete p.routes["incidents/inc-1/approve"];
+      await p.click(approve(p, "dActions"));
+      assert.equal(p.sent.at(-1).body.park_epoch, 3);
+      assert.match(told(p, "dActions"), /^approve recorded for inc-1/);
+      assert.equal(notice(p), "", kind + ", round 3 approved");
+      // Nothing is up for a decision any more.
+      p = await start(kind);
+      await next(p, 2, {state: "EXECUTING"});
+      if (kind === "already-decided") assert.match(notice(p), /was already decided/);
+      else assert.equal(notice(p), "", kind + ", no round");
+      p = await start(kind);
+      p.routes["incidents/inc-1"] = {incident: waiting("inc-1"), audit: [], decision: "approved"};
+      await p.poll();
+      if (kind === "already-decided") assert.match(notice(p), /was already decided/);
+      else assert.equal(notice(p), "", kind + ", decided elsewhere");
+    }
+    // The same round, read by a refresh.
+    let p = await start("failed");
+    await p.poll();
+    assert.match(notice(p), /Retry/, "not read yet");
+    await next(p, 2);
+    assert.match(notice(p), /^approve not sent\. Read the impact preview of round 2 below/);
+    assert(!p.button("dImpact", "retry-impact"));
+    // A newer preview of the round that cannot be read.
+    p.routes.digest = "sha256:newer";
+    p.routes.impact = 503;
+    await p.poll();
+    assert.match(notice(p), /could not be read.*Retry/);
+    assert(p.button("dImpact", "retry-impact"));
+    // Retry finds that the round has no preview.
+    p.routes.digest = undefined;
+    p.routes.impact = 404;
+    await p.click(p.button("dImpact", "retry-impact"));
+    await settle(); await settle();
+    assert.equal(notice(p), "", "no preview");
+  },
   // Cancel in the box for the reason sends nothing; an empty answer does.
   async "Cancel on acknowledge"(html) { await cancel(html, "acknowledge"); },
   async "Cancel on resolve"(html) { await cancel(html, "resolve"); },
