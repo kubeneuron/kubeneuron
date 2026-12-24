@@ -2203,7 +2203,7 @@ func TestPanelRemembersVoteBeforeRefresh(t *testing.T) {
 		Posts, Refreshes    int
 	}
 	panelScript(t, []string{"decide", "tick", "rowActions", "rowPending", "rememberDecision", "healthCheckControl", "loadRowApprovals"}, `
-const openIncident = "fixture", drawerIncident = null, actor = () => "tester", toast = () => {}, showDecision = () => {}, clearViewResults = () => {};
+const openIncident = "fixture", drawerIncident = null, actor = () => "tester", toast = () => {}, showDecision = () => {}, clearViewResults = () => {}, readingPlace = () => () => {};
 let decisionPresses = 0;
 const cache = {incidents:[]}, decidedRounds = new Map(), pendingRows = new Map(), decisionsOnTheWay = new Map();
 let attention = {};

@@ -111,6 +111,50 @@ const resultBox = {incRows: "inc", dActions: "d", view: "view"};
 const told = (p, from) => p.$(resultBox[from] + "NewestResult").textContent;
 const toldLate = (p, from) => p.$(resultBox[from] + "EarlierResult").textContent;
 
+const rowButton = (p, id, verb) => p.$("incRows").querySelectorAll("button").find(b => b.dataset.id === id && b.dataset.decision === verb);
+const filterButton = (p, name) => p.$("chips").querySelectorAll("button").find(b => b.dataset.filter === name);
+// resultsOver answers two presses while a control at the given place has the
+// focus. top is where the results are in the page.
+async function resultsOver(p, name, place, first, second, top) {
+  const lines = p.$("incDecisionResult"), inPage = () => lines.classList.contains("inflow");
+  const tall = () => 49 * ["incNewestResult", "incEarlierResult"].filter(id => p.$(id).textContent).length;
+  lines.place = () => {
+    const height = tall();
+    const at = inPage() ? top : Math.max(0, top);
+    return {top: at, bottom: at + height, left: 100, right: 600, height};
+  };
+  const finish = {};
+  for (const id of ["inc-1", "inc-2"]) {
+    p.routes[`incidents/${id}/reject`] = new Promise(resolve => { finish[id] = resolve; });
+    await p.click(rowButton(p, id, "reject"));
+  }
+  const focused = p.button("incRows", "acknowledge", "inc-3");
+  focused.focus();
+  // The browser brings the page back to its place only after the results
+  // made it longer: until then the control is lower.
+  let settled = 0;
+  focused.place = () => {
+    const lower = tall() - settled;
+    return {left: 200, right: 300, height: 30, top: place.top + lower, bottom: place.bottom + lower, ...(place.right && {left: place.left, right: place.right})};
+  };
+  finish["inc-2"](503);
+  await settle(); await settle();
+  assert.equal(inPage(), first, name + ", one result");
+  settled = tall();
+  p.at(focused, name);
+  finish["inc-1"](503);
+  await settle(); await settle();
+  assert.equal(inPage(), second, name + ", two results");
+  p.at(focused, name);
+  // With the control out of the way the next result stays in sight again.
+  focused.place = () => ({left: 200, right: 300, height: 30, top: 400, bottom: 430});
+  p.routes["incidents/inc-1/reject"] = 503;
+  p.document.click(rowButton(p, "inc-1", "reject"));
+  focused.focus();
+  await settle(); await settle();
+  assert.equal(inPage(), false, name + ", the next result");
+}
+
 const cases = {
   // Enter on the ID opens the drawer on its heading, never on a decision.
   async "opens by key"(html) {
@@ -238,6 +282,7 @@ const cases = {
       for (let i = 0; i < 2; i++) await p.poll();
       assert(!old.isConnected, "the refresh did not replace " + name);
       p.at(find(), name);
+      assert.equal(p.document.scrolledTo, null, "the refresh scrolls to " + name);
     }
     // Pressing a filter keeps it focused too.
     pick.filter().focus();
@@ -248,6 +293,20 @@ const cases = {
     p.button("dActions", "resolve").focus();
     await p.poll();
     p.at(p.button("dActions", "resolve"), "Resolve in the drawer");
+  },
+  // While another window is in front a browser may focus the control again
+  // without an event for it. The refreshes after that keep it as well.
+  async "keeps the focus while another window is in front"(html) {
+    const p = await panel(html);
+    p.button("incRows", "resolve", "inc-2").focus();
+    p.document.inFront = false;
+    for (let i = 0; i < 3; i++) {
+      const old = p.button("incRows", "resolve", "inc-2");
+      p.routes.incidents = p.routes.incidents.map(i => ({...i, resource_version: i.resource_version + 1})).reverse();
+      await p.poll();
+      assert(!old.isConnected, "the refresh did not replace the button");
+      p.at(p.button("incRows", "resolve", "inc-2"), "refresh " + i);
+    }
   },
   // When the focused control is gone, the focus goes to no other button that
   // acts: Approve of a new round is not the button the reader was on.
@@ -913,12 +972,17 @@ const cases = {
       "a refresh": [true, p => p.poll()],
       "a press for the same incident": [true, p => p.click(pick(p, "inc-1", "reject"))],
       "a newer decision": [false, p => p.click(pick(p, "inc-2", "reject"))],
-      "a filter": [false, p => p.click(p.$("chips").querySelectorAll("button").find(b => b.dataset.filter === "active"))],
+      "a filter": [false, p => p.click(filterButton(p, "active"))],
       "another view and back": [false, async p => { for (const view of ["audit", "incidents"]) { p.context.location.hash = "#/" + view; await settle(); await settle(); } }],
       // The keys move the focus of the stand-in page by hand, as a browser does.
       "Tab to another control": [false, async p => { await p.press("Tab"); pick(p, "inc-2", "approve").focus(); }],
       "Shift+Tab to another control": [false, async p => { await p.press("Tab", true); p.button("incRows", "open-incident", "inc-1").focus(); }],
       "the link of the open view": [false, p => p.click(p.document.querySelectorAll("a").find(a => a.dataset.view === "incidents"))],
+      "a key on the button": [true, p => p.press("ArrowDown")],
+      "Shift on its own": [true, async p => { filterButton(p, "all").focus(); await p.press("Shift"); }],
+      "a key elsewhere": [false, async p => { filterButton(p, "all").focus(); await p.press("a"); }],
+      "Escape": [false, p => p.press("Escape")],
+      "a click without the mouse": [false, async p => { p.$("incidentsStatus").dispatch("click"); await settle(); }],
       "a blank place": [false, p => p.click(p.$("incidentsStatus"))],
       "a drawer opened and closed": [false, async p => { await openByKey(p, "inc-2"); await p.press("Escape"); }],
     };
@@ -984,6 +1048,177 @@ const cases = {
   },
   // A view without the lines of the list shows the result at its top. It goes
   // when the person leaves the view, and the list keeps its own.
+  // The presses give the order, not the answers. In another view too both
+  // results are shown.
+  async "two answers in either order"(html) {
+    for (const view of ["", "fleet"]) for (const order of [[1, 2], [2, 1]]) {
+      const at = [view, ...order].join();
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404});
+      const finish = {};
+      for (const n of [1, 2]) {
+        p.routes[`incidents/inc-${n}/reject`] = new Promise(resolve => { finish[n] = resolve; });
+        await p.click(rowButton(p, "inc-" + n, "reject"));
+      }
+      if (view) { p.context.location.hash = "#/" + view; await settle(); await settle(); }
+      const boxes = view ? ["incRows", "view"] : ["incRows"];
+      finish[order[0]]({});
+      await settle(); await settle();
+      for (const box of boxes) {
+        assert.equal(told(p, box), "reject recorded for inc-" + order[0], at);
+        assert.equal(toldLate(p, box), "", at);
+      }
+      finish[order[1]]({});
+      await settle(); await settle();
+      for (const box of boxes) {
+        assert.equal(told(p, box), "reject recorded for inc-2", at);
+        assert.equal(toldLate(p, box), "Earlier press: reject recorded for inc-1", at);
+      }
+    }
+  },
+  // The line that an earlier press has no result yet goes with the result of
+  // that press, not with that of another press for the round.
+  async "a line waits for its own press"(html) {
+    const p = await panel(html, "incidents", {impact: 404});
+    let preview, finish;
+    p.routes.impact = new Promise(resolve => { preview = resolve; });
+    p.routes["incidents/inc-1/reject"] = new Promise(resolve => { finish = resolve; });
+    for (const verb of ["approve", "reject", "reject"]) await p.click(rowButton(p, "inc-1", verb));
+    assert.equal(told(p, "incRows"), onItsWay("reject"));
+    preview(404);
+    await settle(); await settle();
+    assert.equal(told(p, "incRows"), onItsWay("reject"));
+    assert.equal(toldLate(p, "incRows"), "Earlier press: " + notSent("approve"));
+    finish({});
+    await settle(); await settle();
+    assert.equal(p.sent.length, 1);
+    assert.equal(told(p, "incRows"), "reject recorded for inc-1");
+    assert.equal(toldLate(p, "incRows"), "Earlier press: " + notSent("approve"));
+  },
+  // The answer to a press in a drawer that was left goes in the list too when
+  // the drawer is open again for the same incident.
+  async "a late answer for a drawer opened again"(html) {
+    const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404});
+    let finish;
+    p.routes["incidents/inc-1/reject"] = new Promise(resolve => { finish = resolve; });
+    p.routes["incidents/inc-2/reject"] = 503;
+    await openByKey(p);
+    await p.click(p.$("dActions").querySelectorAll("button").find(b => b.dataset.decision === "reject"));
+    await p.press("Escape");
+    await p.click(rowButton(p, "inc-2", "reject"));
+    assert.equal(told(p, "incRows"), unconfirmed("reject", "inc-2", "HTTP 503"));
+    await openByKey(p);
+    finish(503);
+    await settle(); await settle();
+    assert.match(p.$("dDecisionResult").textContent, /inc-1/);
+    await p.press("Escape");
+    assert.equal(told(p, "incRows"), unconfirmed("reject", "inc-2", "HTTP 503"));
+    assert.equal(toldLate(p, "incRows"), "Earlier press: " + unconfirmed("reject", "inc-1", "HTTP 503"));
+  },
+  // A press elsewhere begins when the button goes down: an answer between
+  // that and the click opens no drawer. A press on a button for the same
+  // incident is no such press, one for another incident is.
+  async "an answer while the button is down"(html) {
+    for (const verb of ["approve", "reject"]) for (const to of ["link", "blank", "same", "other"]) {
+      const at = [verb, to].join();
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404,
+        marked: {"KubeNeuron-Error": "v1", "Content-Type": "text/plain", "X-Approval-Conflict": "request-changed"}});
+      let answer;
+      p.routes[verb === "approve" ? "impact" : "incidents/inc-1/reject"] = new Promise(resolve => { answer = resolve; });
+      await p.click(rowButton(p, "inc-1", verb));
+      const el = {link: p.document.querySelectorAll("a").find(a => a.dataset.view === "incidents"), blank: p.document.body,
+        same: rowButton(p, "inc-1", verb), other: rowButton(p, "inc-2", verb)}[to];
+      el.dispatch("pointerdown");
+      el.focus();
+      answer(verb === "approve" ? {schema: "impact-preview/v1", round: 2, digest: "sha256:unseen", unavailable: null} : 409);
+      await settle(); await settle();
+      assert.equal(p.isOpen(), to === "same", at);
+      if (to === "same") p.at(p.$("dId"), at);
+      else if (to !== "blank") p.at(el, at);
+      assert.match(told(p, "incRows"), /inc-1/, at);
+    }
+  },
+  // The results in the list stay in sight, unless they would cover the
+  // control that has the focus. Each one looks at that again, the second one
+  // with the height of both. The places here are given, not laid out.
+  async "results never cover the focused control"(html) {
+    // The place of the control, and whether the results are in the
+    // page after the first answer and after the second.
+    for (const [name, place, first, second] of [
+      ["at the top", {top: 16, bottom: 46}, true, true],
+      ["partly above", {top: -20, bottom: 10}, true, true],
+      ["below one result", {top: 68, bottom: 98}, false, true],
+      ["just below one result", {top: 52, bottom: 82}, false, true],
+      ["just under the end of one result", {top: 48, bottom: 78}, true, true],
+      ["below both", {top: 190, bottom: 220}, false, false],
+      ["above the window", {top: -60, bottom: -30}, false, false],
+      ["beside the results", {top: 16, bottom: 46, left: 0, right: 90}, false, false],
+      ["the list is not scrolled", {top: 16, bottom: 46}, false, false],
+    ]) {
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2"), waiting("inc-3")], impact: 404});
+      await resultsOver(p, name, place, first, second, name === "the list is not scrolled" ? 300 : -500);
+    }
+  },
+  // A list drawn again takes its focused button with it: the one that comes
+  // back is looked at. A place where nothing can be pressed does not count,
+  // nor does the drawer above the list.
+  async "results and what has the focus"(html) {
+    for (const [name, focus, want] of [
+      ["a button drawn again", p => p.button("incRows", "acknowledge", "inc-2").focus(), true],
+      ["nothing", p => p.click(p.$("incidentsStatus")), false],
+      ["a heading", p => { const h = p.$("incidentsStatus"); h.setAttribute("tabindex", "-1"); h.focus(); }, false],
+      ["a button in the drawer", async p => { await openByKey(p, "inc-2"); p.button("drawer", "close-drawer").focus(); }, false],
+    ]) {
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404});
+      const lines = p.$("incDecisionResult");
+      p.document.placeOf = el => () => el === lines ? {top: lines.classList.contains("inflow") ? -500 : 0, left: 100, right: 600, height: 49}
+        : {top: 16, bottom: 46, left: 200, right: 300, height: 30};
+      let finish;
+      p.routes["incidents/inc-1/reject"] = new Promise(resolve => { finish = resolve; });
+      await p.click(rowButton(p, "inc-1", "reject"));
+      await focus(p);
+      finish({});
+      await settle(); await settle();
+      assert(p.$("incNewestResult").textContent, name);
+      assert.equal(lines.classList.contains("inflow"), want, name);
+    }
+  },
+  // What a person reads below the results stays where it is in the window when
+  // they change, whether the browser sees to that or not.
+  async "results keep the page in its place"(html) {
+    for (const browser of ["moves the page itself", "leaves it"]) for (const view of ["incidents", "fleet"]) for (const [scroll, keeps] of [[500, true], [30, true], [0, false]]) {
+      const name = `${browser}, ${view}, scrolled ${scroll}`, list = view === "incidents";
+      const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404});
+      const box = p.$(list ? "incDecisionResult" : "viewDecisionResult"), page = p.document.documentElement;
+      const lines = list ? ["incNewestResult", "incEarlierResult"] : ["viewNewestResult", "viewEarlierResult"];
+      const tall = () => 49 * lines.filter(id => p.$(id).textContent).length;
+      // The results begin 100 down the page; a hidden element has no place.
+      let seen = 0;
+      p.document.placeOf = el => () => {
+        const more = tall() - seen;
+        seen = tall();
+        if (browser === "moves the page itself" && page.scrollTop > 100) page.scrollTop += more;
+        if (!el.rendered) return {top: 0, bottom: 0, left: 0, right: 0, height: 0};
+        const top = 100 - page.scrollTop + (el === box ? 0 : tall());
+        return {top, bottom: top + 49, left: 100, right: 600, height: el === box ? tall() : 49};
+      };
+      const finish = {};
+      for (const id of ["inc-1", "inc-2"]) {
+        p.routes[`incidents/${id}/reject`] = new Promise(resolve => { finish[id] = resolve; });
+        await p.click(rowButton(p, id, "reject"));
+      }
+      if (!list) { p.context.location.hash = "#/fleet"; await settle(); await settle(); }
+      page.scrollTop = scroll;
+      for (const id of ["inc-2", "inc-1"]) {
+        const before = page.scrollTop, height = tall();
+        finish[id](503);
+        await settle(); await settle();
+        assert.equal(tall() - height, 49, name);
+        // At the top the results push the page down, else it is scrolled by
+        // as much as they grew.
+        assert.equal(page.scrollTop - before, keeps ? 49 : 0, name);
+      }
+    }
+  },
   async "a result in another view"(html) {
     for (const view of ["overview", "fleet", "audit"]) {
       const p = await panel(html, "incidents", {incidents: [waiting("inc-1"), waiting("inc-2")], impact: 404});

@@ -61,8 +61,9 @@ func TestPanelStackedTablesNameTheirColumns(t *testing.T) {
 	}
 }
 
-// In the incident list and the drawer the results of decisions stay in sight.
-// In the other views they scroll with the page. Nothing here lays it out.
+// In the incident list and the drawer the results of decisions stay in sight,
+// in the list unless they are marked to stay in the page. In the other views
+// they scroll with the page. Nothing here lays it out.
 func TestPanelDecisionResultsScrollWithTheOtherViews(t *testing.T) {
 	raw, err := dist.ReadFile("dist/index.html")
 	if err != nil {
@@ -71,7 +72,7 @@ func TestPanelDecisionResultsScrollWithTheOtherViews(t *testing.T) {
 	page := string(raw)
 	style := page[strings.Index(page, "<style>"):strings.Index(page, "</style>")]
 	all := strings.Index(style, "\n.decisionResults{flex:none;position:sticky;top:0;")
-	view := strings.Index(style, "\n#viewDecisionResult{position:static}\n")
+	view := strings.Index(style, "\n#viewDecisionResult,.decisionResults.inflow{position:static}\n")
 	if all < 0 || view < all {
 		t.Error("the results do not stay in sight in the list, or do in the other views")
 	}

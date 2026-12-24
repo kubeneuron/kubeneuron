@@ -29,7 +29,7 @@ function element(className = "", text = "") {
     },
     addEventListener(name, fn) { this[name] = fn; },
     setAttribute() {}, removeAttribute() {},
-    dataset: {}, focus() {}, closest: () => null, querySelector: () => element(), querySelectorAll: () => [],
+    dataset: {}, getBoundingClientRect: () => ({}), getClientRects: () => [], focus() {}, closest: () => null, querySelector: () => element(), querySelectorAll: () => [],
     appendChild(child) { this.innerHTML += child.innerHTML; },
   };
 }

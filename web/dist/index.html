@@ -217,7 +217,8 @@ tr.selected td{background:#5b8cff14}
 .dbody{overflow-y:auto;overflow-wrap:anywhere;padding:1rem 1.2rem 2rem;flex:1;min-height:25%}
 /* The last results of decisions, in the views and in the drawer. The incident
    list scrolls below them, and a control that gets the focus stops short of
-   them. In the other views they scroll with the page.
+   them. Where a new one would cover the control that has the focus, and in
+   the other views, they scroll with the page.
    Results that need more than a third of the window scroll in their box. */
 .decisionResults{flex:none;position:sticky;top:0;z-index:5;background:var(--bg);max-height:min(33vh,13rem);overflow-y:auto}
 .decisionResults:focus-visible{outline-offset:-2px}
@@ -225,7 +226,7 @@ html:has(#incDecisionResult .decisionResult:not(:empty)){scroll-padding-top:min(
 .decisionResult{font-size:.83rem;overflow-wrap:anywhere;white-space:pre-line}
 .decisionResult:not(:empty){margin:0 0 .4rem;padding:.3rem .7rem;border-left:3px solid var(--accent)}
 #dDecisionResult{margin:0 1.2rem;background:none}
-#viewDecisionResult{position:static}
+#viewDecisionResult,.decisionResults.inflow{position:static}
 #dNewestResult:not(:empty){margin-top:.7rem}
 .decisionResult.bad{border-left-color:var(--bad)}
 .decisionResult.good{border-left-color:var(--ok)}
@@ -1009,8 +1010,13 @@ function dropImpactSeen(id){
   for(const k of Object.keys(impactSeen)) if(k.startsWith(id + "#")) delete impactSeen[k];
   for(const k of impactReads.keys()) if(k.startsWith(id + "#")) impactReads.delete(k);
 }
+/* Each press of Approve or Reject is a record: n is its place in the order of
+   the presses, verb what was pressed, box where ("inc" is the list, "d" the
+   drawer) and drawer the turn of the drawer at the press. What comes later
+   (a result, a notice, a read of the preview) keeps the record it belongs
+   to, because two presses can share an incident and a round. */
+let decisionPresses = 0; // how many there were
 const decisionsOnTheWay = new Map(); // incident#round of each approve or reject not answered yet: the press that sent it
-let decisionPresses = 0; // presses of Approve and Reject, in their order
 const decisionResults = new Map(); // the results each pair of lines shows, the one of the newest press first
 // attention changes with whatever a person does in the panel, except another
 // press for the same incident. An answer that comes after such a change
@@ -1018,20 +1024,22 @@ const decisionResults = new Map(); // the results each pair of lines shows, the 
 let attention = {};
 /* showDecision says how a press ended, in the lines of the list or the
    drawer: where the button was pressed, in the open drawer, and in the list
-   unless the drawer shows this incident. Any other open view has a copy. A result stays until a
-   press made after it has one, the copy only until the next press. The answer to an earlier press goes below that
-   of a later one. waits marks the notice that an earlier press for the round,
-   key, has no result yet: that result replaces it wherever it is shown. */
-function showDecision(text, cls, place, press, id, key, waits){
-  const at = [place && place.id === "dActions" ? "d" : "inc", openIncident ? "d" : "inc"];
-  if(openIncident !== id) at.push("inc");
+   when no drawer is open or the one of the press was closed or turned since.
+   Any other open view has a copy. A result stays until a press made after it
+   has one, the copy only until the next press. The answer to an earlier press
+   goes below that of a later one. waits is the earlier press that a notice
+   tells of: its result replaces the notice wherever that is shown. */
+function showDecision(press, text, cls, waits){
+  const at = [press.box, openIncident ? "d" : "inc"];
+  if(press.drawer !== drawerTurn) at.push("inc");
   if(!openIncident && currentView() !== "incidents") at.push("view");
+  const placeResults = resultsPlace(), keepPlace = readingPlace();
   for(const box of ["inc", "d", "view"]){
     const had = decisionResults.get(box) || [];
-    if(!at.includes(box) && !had.some(r => r.waits === key)) continue;
-    const shown = had.filter(r => r.waits !== key && r.presses >= press);
-    shown.push({text, cls, press, presses: decisionPresses, waits: waits ? key : ""});
-    shown.sort((a, b) => b.press - a.press);
+    if(!at.includes(box) && !had.some(r => r.waits === press)) continue;
+    const shown = had.filter(r => r.waits !== press && r.presses >= press.n);
+    shown.push({text, cls, press, presses: decisionPresses, waits});
+    shown.sort((a, b) => b.press.n - a.press.n);
     decisionResults.set(box, shown);
     const [newest, ...earlier] = shown;
     if(newest !== had[0]){
@@ -1041,7 +1049,39 @@ function showDecision(text, cls, place, press, id, key, waits){
     $(box + "EarlierResult").textContent = earlier.map(r => "Earlier press: " + r.text).join("\n");
     if(newest !== had[0]) $(box + "DecisionResult").scrollTop = 0;
   }
+  placeResults();
+  keepPlace();
   reachResults();
+}
+// resultsPlace looks where the focused control is before the results in the
+// list change. The function it returns lets them stay in sight, unless they
+// would cover that control: the page keeps the control in its place on the
+// screen. Then they stay in the page above the table until the next result.
+function resultsPlace(){
+  const lines = $("incDecisionResult");
+  restoreFocus();
+  const el = document.activeElement, control = !!el && el.matches("a,button,input,select,textarea") && !el.closest("#drawer");
+  const at = control && el.getBoundingClientRect();
+  return () => {
+    const now = lines.getBoundingClientRect(), end = now.height;
+    lines.classList.toggle("inflow", control && now.top < end && at.top < end && at.bottom > 0 && at.right > now.left);
+  };
+}
+// readingPlace looks where the page below the results is before they change.
+// The function it returns scrolls by what they moved it, so that a person who
+// reads further down keeps the line. Some browsers do that themselves, some do
+// not. At the top of the page the results push it down.
+function readingPlace(){
+  const box = ["incDecisionResult", "viewDecisionResult"].map($).find(el => el.getClientRects().length);
+  let next = box && box.nextElementSibling;
+  while(next && !next.getClientRects().length) next = next.nextElementSibling;
+  const page = document.documentElement;
+  if(!next || !(page.scrollTop > 0)) return () => {};
+  const top = next.getBoundingClientRect().top;
+  return () => {
+    const moved = next.getBoundingClientRect().top - top;
+    if(moved) page.scrollTop += moved;
+  };
 }
 // reachResults puts results that do not fit their box on the way of the Tab
 // key, so that the arrow keys can scroll them.
@@ -1059,12 +1099,14 @@ window.addEventListener("resize", reachResults);
    says so. A reject never waits for the preview. */
 async function decide(id, verb, round, pressed){
   if(!(round > 0)) return;
-  const turn = drawerTurn, asked = latestIncidents.get(id), key = id + "#" + round;
-  const place = pressed.closest("#incRows,#dActions"), press = ++decisionPresses;
+  const asked = latestIncidents.get(id), key = id + "#" + round, place = pressed.closest("#incRows,#dActions");
+  const press = {n: ++decisionPresses, verb, box: place && place.id === "dActions" ? "d" : "inc", drawer: drawerTurn};
+  const keepPlace = readingPlace();
   clearViewResults();
-  if(attention.id !== id) attention = {id};
+  keepPlace();
+  attention.id = id;
   const pressedAt = attention;
-  const result = (text, cls, waits) => showDecision(text, cls, place, press, id, key, waits);
+  const result = (text, cls, waits) => showDecision(press, text, cls, waits);
   // The one check before a decision is sent. The read of the preview takes
   // time, so what held when the button was pressed is looked at again.
   // The incident still asks for this decision and the panel knows of none.
@@ -1072,23 +1114,23 @@ async function decide(id, verb, round, pressed){
     !((decidedRounds.get(id) || 0) >= round) && !decisionsOnTheWay.has(key);
   // The list or the drawer, whichever the button was pressed in, still offers
   // it, and the drawer was not opened, closed or turned meanwhile.
-  const offered = () => turn === drawerTurn && !!place && [...place.querySelectorAll("button")].some(b =>
+  const offered = () => press.drawer === drawerTurn && !!place && [...place.querySelectorAll("button")].some(b =>
     b.dataset.action === "decide" && b.dataset.id === id && b.dataset.decision === verb && Number(b.dataset.round) === round &&
     !b.disabled && b.getClientRects().length > 0);
   const unchanged = () => asks() && offered();
-  unchanged.approves = verb === "approve";
+  if(verb === "approve") unchanged.press = press;
   const notSent = reading => {
-    const sent = decisionsOnTheWay.get(key) < press; // a later press can have sent one too
+    const other = decisionsOnTheWay.get(key), sent = other && other.n < press.n; // a later press can have sent one too
     result(`The panel did not send your ${verb} decision for ${id}` + (sent ? ": an earlier decision for it is already on its way."
       : reading ? ": it is still working on your earlier press for it."
-      : ". Review the incident again before deciding."), "bad", sent || reading);
+      : ". Review the incident again before deciding."), "bad", sent ? other : reading);
   };
   // The drawer explains why, once it has the details of the incident. They
   // may not come, so the result is told without waiting for them. It opens
   // only for a person who did nothing else since the press.
   const explain = async (notice, tell) => {
     if(openIncident !== id && attention !== pressedAt){ tell(); return; }
-    if(!(impactNotice && impactNotice.id === id && impactNotice.press > press)) impactNotice = {...notice, press};
+    if(!(impactNotice && impactNotice.id === id && impactNotice.press.n > press.n)) impactNotice = {...notice, press};
     const drawn = openIncident === id ? renderDrawer() : openDrawer(id);
     tell();
     await drawn;
@@ -1116,7 +1158,7 @@ async function decide(id, verb, round, pressed){
       let seen = impactSeen[key];
       if(!seen || seen.failed){
         const running = impactReads.get(key);
-        if(running && running.approves && running()){ notSent(true); return; } // pressed twice
+        if(running && running.press && running()){ notSent(running.press); return; } // pressed twice
         seen = await readImpact(id, round, unchanged);
       }
       if(!seen || !unchanged()){ notSent(); return; }
@@ -2003,7 +2045,12 @@ function restoreFocus(){
   focusMark = null;
   if(document.activeElement && document.activeElement !== document.body) return;
   const same = [...mark.box.querySelectorAll(mark.tag)].filter(x => focusKey(x) === mark.key);
-  (same[mark.at] || incidentLink(mark.box, mark.id) || (openIncident ? $("dId") : viewHeading())).focus();
+  // The page does not scroll back to the same control: the reader may have
+  // scrolled away from it.
+  if(same[mark.at]) same[mark.at].focus({preventScroll: true});
+  else (incidentLink(mark.box, mark.id) || (openIncident ? $("dId") : viewHeading())).focus();
+  // While another window is in front the browser may not tell of the new focus.
+  markFocus(document.activeElement);
 }
 function incidentLink(box, id){
   return id && [...box.querySelectorAll("button")].find(b => b.dataset.action === "open-incident" && b.dataset.id === id);
@@ -2048,7 +2095,6 @@ function hideDrawer(){
 // reader came from, or to the view's heading when the list has it no more.
 function closeDrawer(){
   const id = openIncident;
-  attention = {};
   hideDrawer();
   renderIncidents();
   if(id) (incidentLink(viewBox(), id) || viewHeading()).focus();
@@ -2677,13 +2723,22 @@ function runAction(el){
   if(el.closest("#drawer") && (!openIncident || (el.dataset.id && el.dataset.id !== openIncident))) return;
   if(Object.hasOwn(ACTIONS, el.dataset.action)) ACTIONS[el.dataset.action](el.dataset, el);
 }
+// personActed notes that a person went on to something else, a blank place
+// too: a button that goes down, a key, or a click that came without either.
+// Another press on Approve or Reject of the incident last decided on is not
+// that, and neither is a key such as Shift on its own.
+function personActed(e){
+  if(["Shift", "Control", "Alt", "Meta"].includes(e.key)) return;
+  const el = e.target.closest && e.target.closest("[data-action]");
+  const again = el && el.dataset.action === "decide" && el.dataset.id === attention.id;
+  if(!again || e.key === "Tab" || e.key === "Escape") attention = {};
+}
+for(const type of ["pointerdown", "keydown", "click"]) document.addEventListener(type, personActed, true);
 document.addEventListener("click", e => {
   const el = e.target.closest && e.target.closest("[data-action]");
-  if(!el || el.dataset.action !== "decide") attention = {}; // whatever else is pressed, a blank place too
   if(el) runAction(el);
 });
 document.addEventListener("keydown", e => {
-  if(e.key === "Tab") attention = {}; // moves on to another control
   if(!openIncident) return;
   if(e.key === "Escape") closeDrawer();
   else if(e.key === "Tab") keepTabInside(e);
@@ -2691,7 +2746,9 @@ document.addEventListener("keydown", e => {
 document.addEventListener("focusin", e => markFocus(e.target));
 // A press elsewhere on the page takes the focus away on purpose: nothing to
 // restore. One on the focused control itself leaves the focus there.
-document.addEventListener("pointerdown", e => { if(focusMark && !focusMark.el.contains(e.target)) focusMark = null; });
+document.addEventListener("pointerdown", e => {
+  if(focusMark && !focusMark.el.contains(e.target)) focusMark = null;
+});
 new MutationObserver(restoreFocus).observe(document.body, {childList: true, subtree: true});
 // The page has no inline handler at all: its Content-Security-Policy runs
 // only this script.

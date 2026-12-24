@@ -81,7 +81,7 @@ const toasts = [];
 const elements = new Map();
 function stub(where) {
   const store = {
-    id: where, style: {}, dataset: {}, value: "", checked: false, files: [], children: [],
+    id: where, style: {}, dataset: {}, value: "", checked: false, files: [], children: [], nextElementSibling: null,
     classList: {add() {}, remove() {}, toggle() {}, contains: () => false},
     className: "",
   };

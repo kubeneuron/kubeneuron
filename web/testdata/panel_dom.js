@@ -114,12 +114,14 @@ class Element {
   appendChild(child) { this.replace([...this.childNodes, child]); return child; }
   remove() { if (this.parentElement) this.parentElement.replace(this.parentElement.childNodes.filter(n => n !== this)); }
   contains(other) { for (let el = other; el; el = el.parentElement) if (el === this) return true; return false; }
+  get nextElementSibling() { const all = this.parentElement?.children || []; return all[all.indexOf(this) + 1] || null; }
   get isConnected() { return this.ownerDocument.body.contains(this); }
   closest(selector) {
     const match = matcher(selector);
     for (let el = this; el; el = el.parentElement) if (match(el)) return el;
     return null;
   }
+  matches(selector) { return matcher(selector)(this); }
   *descendants() { for (const el of this.children) { yield el; yield* el.descendants(); } }
   querySelectorAll(selector) { return [...this.descendants()].filter(matcher(selector)); }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
@@ -128,6 +130,11 @@ class Element {
     return this.isConnected;
   }
   getClientRects() { return this.rendered ? [{}] : []; }
+  // Nothing is laid out here: a test that needs a place gives it.
+  getBoundingClientRect() {
+    const place = this.ownerDocument.placeOf?.(this) || this.place;
+    return place ? place() : {top: 0, bottom: 0, left: 0, right: 0, height: 0};
+  }
   // focusable says whether the element can take the focus at all; tabbable
   // whether Tab stops at it.
   get focusable() {
@@ -137,11 +144,12 @@ class Element {
       || (this.tagName === "A" && this.hasAttribute("href")) || this.hasAttribute("tabindex");
   }
   get tabbable() { return this.focusable && this.getAttribute("tabindex") !== "-1"; }
-  focus() {
+  focus(how) {
     const doc = this.ownerDocument;
     if (!this.focusable || doc.activeElement === this) return;
+    doc.scrolledTo = how?.preventScroll ? null : this; // the browser would bring it in sight
     doc.activeElement = this;
-    this.dispatch("focusin");
+    if (doc.inFront !== false) this.dispatch("focusin");
   }
   addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
   dispatch(name, init = {}) {
@@ -192,6 +200,7 @@ function createDocument(markup) {
   };
   for (const node of parse(markup, doc)) { node.parentElement = doc.body; doc.body.childNodes.push(node); }
   Object.assign(doc, {
+    documentElement: {scrollTop: 0},
     getElementById: id => [...doc.body.descendants()].find(el => el.id === id) || null,
     querySelector: s => doc.body.querySelector(s),
     querySelectorAll: s => doc.body.querySelectorAll(s),
