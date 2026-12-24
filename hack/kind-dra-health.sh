@@ -8,6 +8,8 @@
 # Needs docker, kind and kubectl.
 set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=hack/quiet-step.sh
+source "$REPO_ROOT/hack/quiet-step.sh"
 KIND_BIN=${KIND_BIN:-kind}
 KUBECTL_BIN=${KUBECTL_BIN:-kubectl}
 # Kubernetes 1.36.4, where DRADeviceTaints is beta and on by default.
@@ -20,7 +22,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"$KIND_BIN" create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --kubeconfig "$work/kubeconfig" --wait 120s >/dev/null 2>&1
+quiet_step "kind create cluster" "$KIND_BIN" create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --kubeconfig "$work/kubeconfig" --wait 120s
 export KUBECONFIG="$work/kubeconfig"
 node=$("$KUBECTL_BIN" get nodes -o jsonpath='{.items[0].metadata.name}')
 "$KUBECTL_BIN" apply -f - >/dev/null <<YAML

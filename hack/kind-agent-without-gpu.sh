@@ -39,6 +39,8 @@
 # build/Dockerfile, as CI builds them once per run; by default it builds them.
 set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=hack/quiet-step.sh
+source "$REPO_ROOT/hack/quiet-step.sh"
 KIND_BIN=${KIND_BIN:-kind}
 KUBECTL_BIN=${KUBECTL_BIN:-kubectl}
 DOCKER_BIN=${DOCKER_BIN:-docker}
@@ -132,11 +134,11 @@ printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: contr
 export KUBECONFIG="$work/kubeconfig"
 # Set only once the create succeeded: a create that fails on an existing
 # cluster of the same name must not delete it.
-"$KIND_BIN" create cluster --name "$CLUSTER_NAME" --image "$NODE_IMAGE" --config "$work/kind.yaml" \
-	--kubeconfig "$work/kubeconfig" --wait "${TIMEOUT_SECONDS}s" >/dev/null 2>&1
+quiet_step "kind create cluster" "$KIND_BIN" create cluster --name "$CLUSTER_NAME" --image "$NODE_IMAGE" --config "$work/kind.yaml" \
+	--kubeconfig "$work/kubeconfig" --wait "${TIMEOUT_SECONDS}s"
 created=1
-"$KIND_BIN" load docker-image --name "$CLUSTER_NAME" \
-	"kubeneuron-operator:$tag" "kubeneuron-controller:$tag" "kubeneuron-agent:$tag" >/dev/null 2>&1
+quiet_step "kind load docker-image" "$KIND_BIN" load docker-image --name "$CLUSTER_NAME" \
+	"kubeneuron-operator:$tag" "kubeneuron-controller:$tag" "kubeneuron-agent:$tag"
 control_plane=$("$KUBECTL_BIN" get nodes -l node-role.kubernetes.io/control-plane -o jsonpath='{.items[*].metadata.name}')
 read -r gpu_worker cpu_worker extra < <("$KUBECTL_BIN" get nodes -l '!node-role.kubernetes.io/control-plane' \
 	-o jsonpath='{.items[*].metadata.name}') || true
