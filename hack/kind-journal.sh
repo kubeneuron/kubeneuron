@@ -38,6 +38,8 @@
 # The images of BASE_REF are built here either way.
 set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=hack/quiet-step.sh
+source "$REPO_ROOT/hack/quiet-step.sh"
 KIND_BIN=${KIND_BIN:-kind}
 KUBECTL_BIN=${KUBECTL_BIN:-kubectl}
 DOCKER_BIN=${DOCKER_BIN:-docker}
@@ -153,15 +155,15 @@ if ((upgrade)); then
 fi
 
 printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n- role: worker\n- role: worker\n' >"$work/kind.yaml"
-"$KIND_BIN" create cluster --name "$CLUSTER_NAME" --image "$NODE_IMAGE" --config "$work/kind.yaml" \
-	--kubeconfig "$work/kubeconfig" --wait "${TIMEOUT_SECONDS}s" >/dev/null 2>&1
+quiet_step "kind create cluster" "$KIND_BIN" create cluster --name "$CLUSTER_NAME" --image "$NODE_IMAGE" --config "$work/kind.yaml" \
+	--kubeconfig "$work/kubeconfig" --wait "${TIMEOUT_SECONDS}s"
 created=1
 export KUBECONFIG="$work/kubeconfig"
 images=()
 for which in head ${base_tree:+base}; do
 	for target in operator controller agent; do images+=("kubeneuron-$target:$which-$tag"); done
 done
-"$KIND_BIN" load docker-image --name "$CLUSTER_NAME" "${images[@]}" >/dev/null 2>&1
+quiet_step "kind load docker-image" "$KIND_BIN" load docker-image --name "$CLUSTER_NAME" "${images[@]}"
 mapfile -t workers < <("$KUBECTL_BIN" get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | sort)
 ((${#workers[@]} == 2)) || die "want two workers, got ${#workers[@]}"
 for node in "${workers[@]}"; do

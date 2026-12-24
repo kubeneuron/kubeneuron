@@ -32,6 +32,8 @@
 # kind-integration.sh with local candidate images.
 set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=hack/quiet-step.sh
+source "$REPO_ROOT/hack/quiet-step.sh"
 : "${KUBECONFIG:?isolated test kubeconfig required}"
 : "${CONTROLLER_IMAGE:?candidate controller image required}"
 : "${AGENT_IMAGE:?candidate agent image required}"
@@ -227,7 +229,7 @@ SH
 chmod 755 "$work/bin/curl"
 ln -s "$(command -v "$KUBECTL_BIN")" "$work/bin/kubectl"
 
-"$KIND_BIN" load docker-image --name "$CLUSTER_NAME" "${tagged[@]}" >/dev/null 2>&1 || fail "could not load the candidate images as $version"
+quiet_step "kind load docker-image" "$KIND_BIN" load docker-image --name "$CLUSTER_NAME" "${tagged[@]}" || fail "could not load the candidate images as $version"
 
 # The blocks in one shell, each with its own output and exit status. The
 # output stays here: the installer's holds generated credentials. Each

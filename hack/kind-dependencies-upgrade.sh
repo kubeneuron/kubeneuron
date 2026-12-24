@@ -49,6 +49,8 @@
 # network access to the chart, manifest and image registries both locks name.
 set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=hack/quiet-step.sh
+source "$REPO_ROOT/hack/quiet-step.sh"
 PROFILE_DIR=deploy/kubernetes/dependencies
 KIND_BIN=${KIND_BIN:-kind}
 KUBECTL_BIN=${KUBECTL_BIN:-kubectl}
@@ -142,8 +144,8 @@ kubeconfig=${KIND_KUBECONFIG:-$work/kubeconfig}
 export KUBECONFIG=$kubeconfig
 # Set only once the create succeeded: a create that fails on an existing
 # cluster of the same name must not delete it.
-"$KIND_BIN" create cluster --name "$CLUSTER_NAME" --image "$NODE_IMAGE" --config "$work/kind.yaml" \
-	--kubeconfig "$kubeconfig" --wait "${TIMEOUT_SECONDS}s" >/dev/null 2>&1
+quiet_step "kind create cluster" "$KIND_BIN" create cluster --name "$CLUSTER_NAME" --image "$NODE_IMAGE" --config "$work/kind.yaml" \
+	--kubeconfig "$kubeconfig" --wait "${TIMEOUT_SECONDS}s"
 created=1
 nodes=$("$KUBECTL_BIN" get nodes -o jsonpath='{.items[*].metadata.name}')
 read -r -a node_list <<<"$nodes"
