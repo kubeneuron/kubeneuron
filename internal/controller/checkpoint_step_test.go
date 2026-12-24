@@ -329,7 +329,9 @@ func TestFirstStepStart(t *testing.T) {
 func TestTheStartRowNamesTheStepAttempt(t *testing.T) {
 	c, inc, _ := checkpointFixture(t, &checkpointPlatform{}, checkpoint.Policy{})
 	step := drainStep()
-	step.Params = map[string]string{"force": "false"}
+	// A playbook's own action_id does not take the place of the generated one.
+	own := map[string]string{"force": "false", "action_id": "order-17"}
+	step.Params = maps.Clone(own)
 	want := map[string]string{"force": "false", "action_id": actionID(inc)}
 	if err := c.startStep(t.Context(), inc, step, "test"); err != nil {
 		t.Fatal(err)
@@ -347,7 +349,7 @@ func TestTheStartRowNamesTheStepAttempt(t *testing.T) {
 			}
 		}
 	}
-	if starts != 1 || !maps.Equal(step.Params, map[string]string{"force": "false"}) {
+	if starts != 1 || !maps.Equal(step.Params, own) {
 		t.Fatalf("starts = %d, the step's own parameters = %v", starts, step.Params)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
@@ -163,9 +164,10 @@ func oldInstanceHandover(inc *types.Incident, err error, overdue bool) (handover
 func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Incident, plat platform.SuccessorDeleteRecorder, pin cloud.NodeIdentity) (*types.ActionResult, error) {
 	rec := inc.Successor
 	recorded, sent, found := false, false, addfirst.Finding(0)
-	// A delete recorded before this call may have been sent: what the
-	// provider finds now does not show that KubeNeuron deleted nothing.
-	earlier := rec.DeleteIntentAt != nil
+	// A delete recorded before this call, or one of a version that recorded
+	// none, may have been sent: what the provider finds now does not show
+	// that KubeNeuron deleted nothing.
+	earlier := rec.DeleteIntentAt != nil || c.replaceStartedUnrecorded(ctx, inc)
 	record := func() error {
 		if err := c.claimSuccessorDelete(ctx, inc, pin); err != nil {
 			return err
@@ -252,6 +254,24 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 		return nil, c.unsentSuccessorDelete(ctx, inc, err)
 	}
 	return nil, fmt.Errorf("platform.replace_node: %w: %w", errSuccessorDeletePending, err)
+}
+
+// replaceStartedUnrecorded reports whether a version that recorded no delete
+// before it sent one, v1.0.0-rc.2 or earlier, may have started a replace step
+// of inc. Such a step may have sent its delete. That version's start row has no
+// action ID, or one that the playbook supplied, so only a start with the ID
+// generated for the current step attempt counts as this version's. A trail that
+// cannot be read counts as one with a start of an earlier version.
+func (c *Controller) replaceStartedUnrecorded(ctx context.Context, inc *types.Incident) bool {
+	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		c.warnSuccessor(ctx, inc, "reading the history of a replacement failed", err)
+		return true
+	}
+	id := actionID(inc)
+	return slices.ContainsFunc(trail, func(e *types.AuditEntry) bool {
+		return !e.DryRun && e.Result == auditStepStartResult("platform.replace_node") && e.Params["action_id"] != id
+	})
 }
 
 func (c *Controller) groupIdentityFailure(ctx context.Context, inc *types.Incident) error {

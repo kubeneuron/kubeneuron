@@ -18,6 +18,8 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -272,4 +274,194 @@ func TestAddFirstDeleteNotSentAfterAnEarlierRecordedOneIsFollowed(t *testing.T) 
 	if _, err := c.replaceRecordingDelete(t.Context(), run, sp, pin); !errors.Is(err, errSuccessorDeletePending) || !run.Successor.Open() {
 		t.Fatalf("replace = %v, successor %+v; want the earlier delete followed", err, run.Successor)
 	}
+}
+
+// replaceStart is who wrote the start row of a replace step, and the parameters it
+// gave the row of inc's current step attempt.
+type replaceStart struct {
+	name    string
+	earlier bool
+	params  func(inc *types.Incident) map[string]string
+}
+
+// replaceStarts are the start rows of this version and of an earlier one, which
+// copied the playbook's own parameters into the row.
+var replaceStarts = []replaceStart{
+	{"this version", false, func(inc *types.Incident) map[string]string {
+		return map[string]string{"action_id": actionID(inc)}
+	}},
+	{"earlier version", true, func(*types.Incident) map[string]string { return nil }},
+	{"earlier version, action_id of the playbook", true, func(*types.Incident) map[string]string {
+		return map[string]string{"action_id": "order-17"}
+	}},
+}
+
+// interruptedReplace is an incident on n1 whose replace step a controller
+// started and did not finish, with no delete recorded and the start row that by
+// wrote. The next controller, on plat, runs the step again until done.
+func interruptedReplace(t *testing.T, plat func(*successorPlatform) platform.Platform, by replaceStart, done func(*types.Incident) bool) (*Controller, *sqlite.Store, *types.Incident) {
+	t.Helper()
+	ctx := t.Context()
+	c, st, sp, _, id := successorReadyAtReplace(t)
+	inc := mustIncident(t, st, id)
+	inc.State = types.StateExecuting
+	if err := st.UpdateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendAudit(ctx, &types.AuditEntry{
+		IncidentID: id, Time: time.Now().UTC(), Actor: "system", Action: "replace",
+		FromState: types.StateAwaitingApproval, ToState: types.StateExecuting,
+		Result: auditStepStartResult("platform.replace_node"), Params: by.params(inc),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.platform = plat(sp)
+	decided := 0
+	inc = waitSettled(t, c, st, id, func(inc *types.Incident) bool {
+		if inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch != decided {
+			if _, err := st.GetApprovalRequest(ctx, id, inc.ApprovalEpoch); err != nil {
+				return false
+			}
+			if err := c.DecideApproval(ctx, id, "bob", "test", types.ApprovalApproved, inc.ApprovalEpoch, "ok", ""); err != nil {
+				t.Fatal(err)
+			}
+			decided = inc.ApprovalEpoch
+		}
+		return done(inc)
+	})
+	return c, st, inc
+}
+
+func haltedOrVerifying(inc *types.Incident) bool {
+	return inc.State.Halted() || inc.State == types.StateVerifying
+}
+
+// v1.0.0-rc.2 and earlier recorded no delete before they sent it, and their
+// start of a step carries no action ID but one the playbook supplied. After such a start the step does not
+// say that KubeNeuron deleted nothing. After a start of this version without
+// a recorded delete none was sent, and the step says what the provider found.
+func TestAddFirstAfterAStartOfAnEarlierVersion(t *testing.T) {
+	const unconfirmed = "the instance behind n1 is gone from its pool, and KubeNeuron has no confirmation that its own delete removed it; successor " + successorNodeName + " took over"
+	for _, found := range allFindings[1:] {
+		for _, by := range replaceStarts {
+			t.Run(fmt.Sprint(found, " ", by.name), func(t *testing.T) {
+				_, st, inc := interruptedReplace(t, func(sp *successorPlatform) platform.Platform {
+					return &foundGonePlatform{successorPlatform: sp, found: found}
+				}, by, haltedOrVerifying)
+				entries := trail(t, st, inc.ID)
+				if s := inc.Successor; s == nil || s.Outcome != types.SuccessorReplaced {
+					t.Fatalf("state = %s, successor = %+v%s", inc.State, s, dump(entries))
+				}
+				if !auditHas(entries, stepRecoverAction, "") {
+					t.Fatalf("the step was not run again%s", dump(entries))
+				}
+				if got := auditHas(entries, "replace", unconfirmed); got != by.earlier {
+					t.Fatalf("result %q present=%v%s", unconfirmed, got, dump(entries))
+				}
+				own := fmt.Sprintf(foundTexts[found], "n1", successorNodeName, inc.Successor.Operation)
+				if got := auditHas(entries, "replace", own); got == by.earlier {
+					t.Fatalf("result %q present=%v%s", own, got, dump(entries))
+				}
+			})
+		}
+	}
+}
+
+// A delete that an earlier version may have sent also makes the pool look
+// changed: that this version sent none is then not the whole of it, and the
+// replacement is followed from the pool instead of told to a person as unsent.
+func TestAddFirstDeleteNotSentAfterAStartOfAnEarlierVersionIsFollowed(t *testing.T) {
+	for _, by := range replaceStarts {
+		t.Run(by.name, func(t *testing.T) {
+			_, st, inc := interruptedReplace(t, func(sp *successorPlatform) platform.Platform {
+				sp.mu.Lock()
+				defer sp.mu.Unlock()
+				sp.replaceErr = unsentDelete()
+				sp.observe = func() (addfirst.Observation, error) { return addfirst.Settled, nil }
+				return sp
+			}, by, haltedOrVerifying)
+			entries := trail(t, st, inc.ID)
+			want, unsent := types.SuccessorReplaced, false
+			if !by.earlier {
+				want, unsent = types.SuccessorHandedOver, true
+			}
+			if s := inc.Successor; s == nil || s.Outcome != want || (s.Reason == changedPoolText(inc.ID)) != unsent {
+				t.Fatalf("state = %s, successor = %+v; want it %s%s", inc.State, s, want, dump(entries))
+			}
+		})
+	}
+}
+
+// The earlier version may have sent nothing, and the pool then never shows the
+// machine gone. It is followed for removeFirstDeadline from the record that
+// this version writes, and then left to a person.
+func TestAddFirstFollowedAfterAStartOfAnEarlierVersionEndsAtTheDeadline(t *testing.T) {
+	c, st, inc := interruptedReplace(t, func(sp *successorPlatform) platform.Platform {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		sp.replaceErr = unsentDelete()
+		sp.observe = func() (addfirst.Observation, error) { return addfirst.Deleting, nil }
+		return sp
+	}, replaceStarts[1], func(inc *types.Incident) bool {
+		return inc.State == types.StateEvaluating && inc.Successor.DeleteIntentAt != nil
+	})
+	id := inc.ID
+	recordedBefore(t, st, id, removeFirstDeadline-time.Minute)
+	passes(c, 3)
+	if inc := mustIncident(t, st, id); !inc.Successor.Open() || inc.State != types.StateEvaluating {
+		t.Fatalf("state = %s, successor = %+v before the deadline; want it followed%s", inc.State, inc.Successor, dump(trail(t, st, id)))
+	}
+	recordedBefore(t, st, id, 2*time.Minute)
+	passes(c, 2)
+	inc, entries := mustIncident(t, st, id), trail(t, st, id)
+	want := unconfirmedDeleteText(id)
+	if inc.State != types.StateNeedsHuman || inc.Successor.Outcome != types.SuccessorHandedOver || handedOver(entries) != want {
+		t.Fatalf("state = %s, handover %q, successor %+v; want NEEDS_HUMAN with %q%s", inc.State, handedOver(entries), inc.Successor, want, dump(entries))
+	}
+}
+
+// Only a start of a replace step outside a simulation, without the ID that this
+// version generates for the current step attempt, may have sent a delete that is
+// not recorded; so may one in a trail that cannot be read.
+func TestReplaceStartedUnrecorded(t *testing.T) {
+	start := func(action string, dryRun bool, params map[string]string) *types.AuditEntry {
+		return &types.AuditEntry{Action: "replace", Result: auditStepStartResult(action), DryRun: dryRun, Params: params}
+	}
+	c, st, _, _, id := successorReadyAtReplace(t)
+	inc := mustIncident(t, st, id)
+	own := map[string]string{"action_id": actionID(inc)}
+	next := *inc
+	next.Attempt++
+	for name, tc := range map[string]struct {
+		entry *types.AuditEntry
+		err   error
+		want  bool
+	}{
+		"earlier version":             {start("platform.replace_node", false, nil), nil, true},
+		"earlier version, own params": {start("platform.replace_node", false, map[string]string{"reason": "x"}), nil, true},
+		"earlier version, own ID":     {start("platform.replace_node", false, map[string]string{"action_id": "order-17"}), nil, true},
+		"another attempt":             {start("platform.replace_node", false, map[string]string{"action_id": actionID(&next)}), nil, true},
+		"this version":                {start("platform.replace_node", false, own), nil, false},
+		"simulated":                   {start("platform.replace_node", true, nil), nil, false},
+		"another step":                {start("platform.drain", false, nil), nil, false},
+		"trail not read":              {start("platform.replace_node", false, own), errors.New("no answer"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c.store = &trailOf{Store: st, trail: []*types.AuditEntry{tc.entry}, err: tc.err}
+			if got := c.replaceStartedUnrecorded(t.Context(), inc); got != tc.want {
+				t.Fatalf("replaceStartedUnrecorded = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// trailOf is a store whose audit trail is trail, or err.
+type trailOf struct {
+	store.Store
+	trail []*types.AuditEntry
+	err   error
+}
+
+func (s *trailOf) AuditTrail(context.Context, string) ([]*types.AuditEntry, error) {
+	return s.trail, s.err
 }
