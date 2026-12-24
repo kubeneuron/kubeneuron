@@ -264,7 +264,10 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 func (c *Controller) replaceStartedUnrecorded(ctx context.Context, inc *types.Incident) bool {
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
-		c.warnSuccessor(ctx, inc, "reading the history of a replacement failed", err)
+		if c.log != nil {
+			c.log.Warn("reading the history of a replacement failed", "incident", inc.ID,
+				"step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
+		}
 		return true
 	}
 	id := actionID(inc)

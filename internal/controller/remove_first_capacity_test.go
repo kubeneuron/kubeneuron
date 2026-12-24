@@ -518,6 +518,83 @@ func TestRemoveFirstOfAMachineAlreadyGone(t *testing.T) {
 	}
 }
 
+// v1.0.0-rc.1, and v1.0.0-rc.2 on GKE pools with autoscaling, recorded no
+// delete before they sent it.
+// After a start of the step by such a version, the step run again does not say
+// that KubeNeuron deleted nothing, nor that the instance was ending before
+// KubeNeuron's call. After a start of this version it says what was found.
+func TestRemoveFirstOfAMachineAlreadyGoneAfterAStartOfAnEarlierVersion(t *testing.T) {
+	const waits = "; KubeNeuron now waits for the replacement node and checks it"
+	for _, tc := range []struct {
+		name                     string
+		deleteSent, gone, ending bool
+		own, after               string
+	}{
+		{"gone before the delete", false, true, false,
+			"the instance behind n1 is already gone and KubeNeuron did not delete it" + waits,
+			"the instance behind n1 is already gone, and KubeNeuron has no confirmation that its own delete removed it" + waits},
+		{"delete refused, the machine gone", true, true, false,
+			"the instance behind n1 is already gone and KubeNeuron did not delete it" + waits,
+			"the instance behind n1 is already gone, and KubeNeuron has no confirmation that its own delete removed it" + waits},
+		{"delete taken, the machine already ending", true, false, true,
+			"EC2 answered that the instance behind n1 was already shutting down or terminated before KubeNeuron's terminate call" + waits,
+			"EC2 answered that the instance behind n1 was already shutting down or terminated before this terminate call, and KubeNeuron has no confirmation that an earlier call of its own ended it" + waits},
+		{"delete taken", true, false, false, "terminated the instance behind n1" + waits, "terminated the instance behind n1" + waits},
+	} {
+		for _, by := range replaceStarts {
+			t.Run(tc.name+" "+by.name, func(t *testing.T) {
+				ctx := t.Context()
+				p := &gonePlatform{growPlatform: &growPlatform{plannedPlatform: newPlannedPlatform(), deleteState: removefirst.Deleted},
+					deleteSent: tc.deleteSent, gone: tc.gone, ending: tc.ending}
+				c, st := plannedFixture(t, p.plannedPlatform)
+				c.platform = p
+				id := openOn(t, c, "n1")
+				inc := mustIncident(t, st, id)
+				inc.State, inc.StepIndex, inc.Playbook = types.StateExecuting, 2, "cloud-replace"
+				if err := st.UpdateIncident(ctx, inc); err != nil {
+					t.Fatal(err)
+				}
+				inc = mustIncident(t, st, id)
+				if err := st.WithTx(ctx, func(tx store.Tx) error {
+					_, err := tx.ClaimNodeRemediation(ctx, "n1", inc.CloudIdentity.NodeUID, id, time.Now())
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.AppendAudit(ctx, &types.AuditEntry{
+					IncidentID: id, Time: time.Now().UTC(), Actor: "system", Action: "replace",
+					FromState: types.StateEvaluating, ToState: types.StateExecuting,
+					Result: auditStepStartResult("platform.replace_node"), Params: by.params(inc),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				waitSettled(t, restartWith(t, c, st, p), st, id, haltedOrVerifying)
+				entries := trail(t, st, id)
+				want := tc.own
+				if by.earlier {
+					want = tc.after
+				}
+				if !auditHas(entries, stepRecoverAction, "") || !auditHas(entries, "replace", want) ||
+					tc.own != tc.after && auditHas(entries, "replace", tc.own) == by.earlier {
+					t.Fatalf("want %q%s", want, dump(entries))
+				}
+			})
+		}
+	}
+}
+
+// A trail that cannot be read does not show that KubeNeuron deleted nothing.
+func TestRemoveFirstOfAMachineAlreadyGoneWithoutAReadableTrail(t *testing.T) {
+	p := &gonePlatform{growPlatform: &growPlatform{plannedPlatform: newPlannedPlatform()}, gone: true}
+	c, st := plannedFixture(t, p.plannedPlatform)
+	c.platform = p
+	inc := mustIncident(t, st, openOn(t, c, "n1"))
+	c.store = &trailOf{Store: st, err: errors.New("no answer")}
+	if !c.replaceStartedUnrecorded(t.Context(), inc) {
+		t.Fatal("an unreadable trail counts as one without an earlier start")
+	}
+}
+
 func checkClearHandover(t *testing.T, got *types.Incident, entries []*types.AuditEntry, id string) {
 	t.Helper()
 	want := "After the removal, KubeNeuron could not confirm that it cleared the kubeneuron-replacing tag of the AKS pool. Check the machine and the size of the pool, then run " + settlementCommand(id)

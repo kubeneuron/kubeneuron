@@ -170,6 +170,13 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 				c.log.Warn("recording the replacement's instance failed; the replacement is looked for in its pool", "incident", inc.ID, "err", stepLogError(err))
 			}
 		}
+		// A version that recorded no delete may have sent one before this call.
+		if (gone || ending) && c.replaceStartedUnrecorded(ctx, inc) {
+			if gone {
+				return okResult(inc, "the instance behind "+node+" is already gone, and KubeNeuron has no confirmation that its own delete removed it; KubeNeuron now waits for the replacement node and checks it"), nil
+			}
+			return okResult(inc, "EC2 answered that the instance behind "+node+" was already shutting down or terminated before this terminate call, and KubeNeuron has no confirmation that an earlier call of its own ended it; KubeNeuron now waits for the replacement node and checks it"), nil
+		}
 		// Termination is not proof of replacement or accelerator recovery.
 		if gone {
 			return okResult(inc, "the instance behind "+node+" is already gone and KubeNeuron did not delete it; KubeNeuron now waits for the replacement node and checks it"), nil
