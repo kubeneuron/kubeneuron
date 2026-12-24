@@ -24,6 +24,20 @@ The web panel tests run the panel's script in Node.js. Without `node` on the
 PATH they are skipped; with `KUBENEURON_TEST_REQUIRE_NODE=1`, which CI sets,
 they fail instead of being skipped.
 
+A test can pass on macOS and fail on Linux. On a macOS workstation,
+`make test-linux` runs the tests of `./web` in a Linux container, and
+`hack/test-linux.sh <package>...` does the same for one or more Go packages
+of this repository. The test binaries are built on the workstation with cgo
+off; this build step can download Go modules or the Go toolchain like any
+other `go` command. They run in the container with networking off and the
+checkout mounted read-only; Node.js comes from the container image, so it is
+not needed on the workstation. The script needs the `docker` CLI and a
+running Docker-compatible engine, and `timeout` or `gtimeout`
+(`brew install coreutils`). When the Node.js 22 image that the script pins
+is not on the machine yet, Docker downloads it from Docker Hub. The script
+starts no cluster and no database, so tests that need one are outside its
+scope.
+
 ```sh
 make build      # build all four binaries into bin/
 make test       # run Go unit tests
