@@ -477,11 +477,22 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	}
 	go watchRuntimeConfig(ctx, ctrl, api, paths, log, !election.enabled, leading.Load)
 	api.SetMetricsHandler(metrics.Handler())
+	var export *leaderExport
+	var exportGate *telemetry.Gate
+	collectBase := ctx
+	if election.enabled {
+		export = newLeaderExport(ctx, &leading)
+		exportGate = export.gate
+		// The last export of a leader runs after ctx has ended, and reads the
+		// store for the values that come from it.
+		collectBase = context.WithoutCancel(ctx)
+	}
 	stopTelemetry := telemetry.Start(ctx, telemetry.Options{
 		ServiceName: "kubeneuron-controller",
 		Version:     version,
 		Gatherer:    prometheus.DefaultGatherer,
 		Registerer:  prometheus.DefaultRegisterer,
+		Gate:        exportGate,
 		Log:         log,
 	})
 	defer func() { _ = stopTelemetry(context.Background()) }()
@@ -562,7 +573,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		if !leading.Load() {
 			return nil
 		}
-		collectCtx, cancel := context.WithTimeout(ctx, scrapeCollectBudget)
+		collectCtx, cancel := context.WithTimeout(collectBase, scrapeCollectBudget)
 		defer cancel()
 		degraded, err := ctrl.DegradedGPUs(collectCtx)
 		if err != nil {
@@ -584,7 +595,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			metrics.ActionsPending.Set(0)
 			return nil
 		}
-		collectCtx, cancel := context.WithTimeout(ctx, scrapeCollectBudget)
+		collectCtx, cancel := context.WithTimeout(collectBase, scrapeCollectBudget)
 		defer cancel()
 		counts, err := st.CountIncidentsByState(collectCtx)
 		if err != nil {
@@ -874,8 +885,8 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		term := newTermFailure(stop)
 		failed := term.fail
 		leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
-			Lock:            lock,
-			LeaseDuration:   15 * time.Second,
+			Lock:            export.watch(lock),
+			LeaseDuration:   leaseDuration,
 			RenewDeadline:   10 * time.Second,
 			RetryPeriod:     2 * time.Second,
 			ReleaseOnCancel: true,
@@ -925,6 +936,9 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 					// Fail fast: a fresh process re-enters the election with
 					// clean in-memory state instead of risking a stale writer.
 					log.Error("leadership lost; exiting for a clean restart")
+					// client-go gives the Lease up before it calls this, but
+					// not when it could not read the Lease then.
+					export.end()
 					lease.drop()
 					leading.Store(false)
 					stop()
