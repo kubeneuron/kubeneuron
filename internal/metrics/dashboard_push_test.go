@@ -48,7 +48,7 @@ func processGauges(expr string) [][]int {
 // oneNumber lists the panel queries that read a gauge outside the Current
 // form. None of them adds: a maximum, a minimum or the time of the last push.
 var oneNumber = map[string]bool{
-	`count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(max_over_time(timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"})[1h:1m]),"from_node","$1","k8s.node.name","(.+)"))) > 120) OR on() vector(0)`: true,
+	`count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)`: true,
 	`(min(kubeneuron_tls_certificate_not_after_seconds) - time()) / 86400`: true,
 	`max(kubeneuron_cordon_state_unreadable_nodes)`:                        true,
 }
@@ -166,7 +166,7 @@ func TestUpgradeCasesUseTheBoardQueries(t *testing.T) {
 	cases := 0
 	for _, line := range strings.Split(string(raw), "\n") {
 		expr, ok := strings.CutPrefix(strings.TrimSpace(line), "- expr: ")
-		if !ok || !strings.Contains(expr, "scalar(") {
+		if !ok || !strings.Contains(expr, "scalar(") && !strings.Contains(expr, "vector(0)") {
 			continue
 		}
 		cases++
@@ -174,8 +174,62 @@ func TestUpgradeCasesUseTheBoardQueries(t *testing.T) {
 			t.Errorf("no panel of %s has this query: %s", legacyDashboardPath, expr)
 		}
 	}
-	if cases < 6 {
-		t.Fatalf("found %d upgrade cases, want at least 6", cases)
+	if cases < 20 {
+		t.Fatalf("found %d cases, want at least 20", cases)
+	}
+}
+
+// oneSpelling returns the labels of a pushed series that expr looks up under
+// only one of the names a store may give them. VictoriaMetrics keeps
+// service.name and k8s.node.name, or service_name and k8s_node_name when it
+// is told to. Prometheus writes service.name to job, and k8s_node_name only
+// to target_info unless it is told to promote it.
+func oneSpelling(expr string) []string {
+	var bad []string
+	for _, m := range serviceRe.FindAllStringSubmatch(expr, -1) {
+		if !strings.Contains(expr, m[1]+`{service_name="`+m[2]+`"`) ||
+			!strings.Contains(expr, m[1]+`{job="`+m[2]+`"`) && !strings.Contains(expr, `target_info{job="`+m[2]+`"`) {
+			bad = append(bad, m[2])
+		}
+	}
+	if strings.Contains(expr, `"k8s.node.name"`) &&
+		(!strings.Contains(expr, `"k8s_node_name"`) || !strings.Contains(expr, `target_info{`)) {
+		bad = append(bad, "k8s.node.name")
+	}
+	return bad
+}
+
+var serviceRe = regexp.MustCompile(`([a-z_]+)\{"service\.name"="([a-z-]+)"`)
+
+// A query that knows one spelling selects nothing in the other stores, and
+// "or on() vector(0)" then shows 0 as if it had been counted.
+func TestQueriesFindAProcessInEveryStore(t *testing.T) {
+	seen := 0
+	for _, d := range loadAll(t) {
+		eachTarget(d, func(p panel, tg target) {
+			seen += len(serviceRe.FindAllString(tg.Expr, -1))
+			for _, name := range oneSpelling(tg.Expr) {
+				t.Errorf("%s: %s: %s is looked up in one spelling only: %s", d.Path, p.Title, name, tg.Expr)
+			}
+		})
+	}
+	if seen < 2 {
+		t.Fatalf("found %d queries by service.name, want at least 2", seen)
+	}
+	for expr, bad := range map[string]bool{
+		`x{"service.name"="a"}`:                                                true,
+		`x{"service.name"="a"} or x{service_name="a"}`:                         true,
+		`x{"service.name"="a"} or x{job="a"}`:                                  true,
+		`x{"service.name"="a"} or x{service_name="b"} or x{job="a"}`:           true,
+		`x{"service.name"="a"} or x{service_name="a"} or x{job="a"}`:           false,
+		`x{"service.name"="a"} or x{service_name="a"} or target_info{job="a"}`: false,
+		`label_replace(x,"n","$1","k8s.node.name","(.+)")`:                     true,
+		`label_replace(x or target_info{job="a"},"n","$1","k8s.node.name","")`: true,
+		`max(up{job="a"})`: false,
+	} {
+		if got := oneSpelling(expr); (len(got) > 0) != bad {
+			t.Errorf("oneSpelling(%s) = %v, want a finding: %v", expr, got, bad)
+		}
 	}
 }
 
