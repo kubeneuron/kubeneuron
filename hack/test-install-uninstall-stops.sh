@@ -340,9 +340,9 @@ case " $* " in
 		[[ $JOURNAL != late ]] || label=run
 		[[ $JOURNAL != cleared ]] || label=""
 	fi
-	jq -n --arg name "$3" --arg rv "$rv" --arg label "$label" '
+	jq -n --arg name "$3" --arg rv "$rv" --arg journal "$label" '
 		{metadata:{name:$name,uid:("uid-" + $name),resourceVersion:$rv,
-		labels:({other:"keep"} + (if $label == "" then {} else {"kubeneuron.io/journal-dir":$label} end))},spec:{}}' ;;
+		labels:({other:"keep"} + (if $journal == "" then {} else {"kubeneuron.io/journal-dir":$journal} end))},spec:{}}' ;;
 *" patch node gpu-"*" --type=merge -p "*)
 	echo "attempt $3" >>"$s/mutations"
 	rv=31

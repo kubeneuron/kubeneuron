@@ -219,9 +219,32 @@ operator=kubeneuron-operator-api-token webhook=kubeneuron-webhook-token users=ku
 
 # Without a command it needs the installer stops before it asks the cluster.
 for name in kubectl openssl jq; do
-	MISSING=$name stops "without $name" "$name is required"
-	[[ ! -s $tmp/commands ]] || fail "the installer called kubectl without $name"
+	needs="$name is required"
+	[[ $name != jq ]] || needs="jq 1.6 or newer is required"
+	for mode in "" --uninstall; do
+		MISSING=$name stops "without $name $mode" "$needs" ${mode:+"$mode"}
+		[[ ! -s $tmp/commands ]] || fail "the installer called kubectl without $name $mode"
+	done
 done
+# The same with a jq that is too old: jq 1.5 has no @base64d. The one that
+# prints nothing for the filter and has no version stands for a broken one.
+jq() {
+	case ${OLD_JQ:-}:$* in
+	1.5:--version) echo jq-1.5; return 0 ;;
+	1.5:*@base64d*) echo 'jq: error (at <unknown>): base64d is not a valid format' >&2; return 5 ;;
+	broken:--version) return 1 ;;
+	broken:*@base64d*) return 0 ;;
+	esac
+	builtin command jq "$@"
+}
+export -f jq
+for mode in "" --uninstall; do
+	for old in 1.5/jq-1.5 "broken/version unknown"; do
+		OLD_JQ=${old%%/*} stops "jq ${old%%/*} $mode" "jq 1.6 or newer is required: a filter that needs it failed with the jq on this machine (${old#*/})" ${mode:+"$mode"}
+		[[ ! -s $tmp/commands ]] || fail "the installer called kubectl with jq ${old%%/*} $mode"
+	done
+done
+unset -f jq
 
 # A first install, also with bash -x, writes the four Secrets with its labels.
 for options in "" -x; do
