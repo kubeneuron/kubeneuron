@@ -132,6 +132,11 @@ func TestStepRecordsAndVotes(t *testing.T) {
 		{"rejected step, a person called system", wait, types.StateNeedsHuman, "system", "drain", "no", no, false, false, true, false},
 		{"hand-over by the controller", wait, types.StateNeedsHuman, "system", "approval-expired", "no decision", nil, false, false, false, false},
 		{"controller's note", observing, observing, "system", "evidence", "recorded", nil, false, false, false, false},
+		{"move to EVALUATING in the words of an outcome", types.StateVerifying, types.StateEvaluating, "system", "drain", text, nil, false, false, false, false},
+		{"request of a step named like a vote, other parameters", types.StateEvaluating, wait, "system", "approval-approved", "re-parking: wait", conditions, false, false, true, true},
+		{"start of a step named like a vote by the person who approved", wait, types.StateExecuting, "Pat", "approval-approved", "step-start: platform.drain", nil, true, false, true, false},
+		{"repeated request with other parameters", wait, wait, "system", "drain", "re-parking: wait", conditions, false, false, true, true},
+		{"vote without a name", wait, wait, "", "approval-approved", "yes", nil, false, false, false, false},
 	} {
 		row := auditrows.Row{From: string(tc.from), To: string(tc.to), Actor: tc.actor, Action: tc.action, Result: tc.result, Params: tc.params}
 		vote := row.ApprovalVote("approved")
@@ -144,6 +149,29 @@ func TestStepRecordsAndVotes(t *testing.T) {
 		}
 		if row.ApprovalVote("rejected") {
 			t.Errorf("%s: counts as a rejection", tc.name)
+		}
+	}
+}
+
+// Only approved and rejected are decisions of a person.
+func TestAVoteHasOneOfTwoDecisions(t *testing.T) {
+	const wait = string(types.StateAwaitingApproval)
+	for _, decision := range []string{"approved", "rejected", "expired", "withdrawn", ""} {
+		row := auditrows.Row{From: wait, To: wait, Actor: "Pat", Action: "approval-" + decision}
+		if got, want := row.ApprovalVote(decision), decision == "approved" || decision == "rejected"; got != want {
+			t.Errorf("%q: vote %t, want %t", decision, got, want)
+		}
+	}
+}
+
+func TestNeedsResultInTheStatesOfAStep(t *testing.T) {
+	want := map[types.IncidentState]bool{types.StateExecuting: true, types.StateEvaluating: true, types.StateAwaitingApproval: true}
+	for _, from := range types.IncidentStates() {
+		for _, to := range types.IncidentStates() {
+			row := auditrows.Row{From: string(from), To: string(to)}
+			if got := row.NeedsResult(); got != (from == to && want[to]) {
+				t.Errorf("%s to %s: %t", from, to, got)
+			}
 		}
 	}
 }
