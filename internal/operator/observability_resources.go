@@ -61,7 +61,12 @@ func serviceURL(installation *kubeneuronv1alpha1.KubeNeuron, name string, port i
 // where to send and which resource attributes identify the sender. The node
 // name keeps the series of agents on different nodes apart. Nothing about
 // the user's workloads (pods, jobs, namespaces) is an attribute.
-func telemetryEnv(installation *kubeneuronv1alpha1.KubeNeuron) []corev1.EnvVar {
+//
+// An agent sends its node name as service.instance.id too. Prometheus writes
+// that one to the instance label of every series, and k8s.node.name only to
+// target_info unless it is told otherwise: without it all agents of a fleet
+// write one series there. A controller is not one per node and gets none.
+func telemetryEnv(installation *kubeneuronv1alpha1.KubeNeuron, agent bool) []corev1.EnvVar {
 	var endpoint string
 	var auth *kubeneuronv1alpha1.SecretReference
 	switch collectorMode(installation) {
@@ -73,14 +78,18 @@ func telemetryEnv(installation *kubeneuronv1alpha1.KubeNeuron) []corev1.EnvVar {
 	default:
 		return nil
 	}
+	attributes := "k8s.namespace.name=" + installation.Spec.Namespace +
+		",kubeneuron.installation=" + installation.Name + ",k8s.node.name=$(" + telemetryNodeEnv + ")"
+	if agent {
+		attributes += ",service.instance.id=$(" + telemetryNodeEnv + ")"
+	}
 	env := []corev1.EnvVar{
 		{Name: telemetryNodeEnv, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{
 			APIVersion: "v1", FieldPath: "spec.nodeName",
 		}}},
 		{Name: "OTEL_EXPORTER_OTLP_ENDPOINT", Value: endpoint},
 		{Name: "OTEL_EXPORTER_OTLP_PROTOCOL", Value: "http/protobuf"},
-		{Name: "OTEL_RESOURCE_ATTRIBUTES", Value: "k8s.namespace.name=" + installation.Spec.Namespace +
-			",kubeneuron.installation=" + installation.Name + ",k8s.node.name=$(" + telemetryNodeEnv + ")"},
+		{Name: "OTEL_RESOURCE_ATTRIBUTES", Value: attributes},
 	}
 	if auth != nil {
 		// The components send otlpAuthorizationEnv as it is. The standard

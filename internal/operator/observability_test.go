@@ -56,12 +56,12 @@ func envValue(env []corev1.EnvVar, name string) (corev1.EnvVar, int) {
 
 func TestTelemetryEnvFollowsCollectorMode(t *testing.T) {
 	kn := testKubeNeuron()
-	if env := telemetryEnv(kn); env != nil {
+	if env := telemetryEnv(kn, false); env != nil {
 		t.Fatalf("no collector: env = %v, want none", env)
 	}
 
 	kn = managedObservability(testKubeNeuron())
-	env := telemetryEnv(kn)
+	env := telemetryEnv(kn, false)
 	if e, _ := envValue(env, "OTEL_EXPORTER_OTLP_ENDPOINT"); e.Value != "http://fleet-otel-collector.kube-neuron-system.svc:4318" {
 		t.Errorf("endpoint = %q", e.Value)
 	}
@@ -86,7 +86,7 @@ func TestTelemetryEnvFollowsCollectorMode(t *testing.T) {
 		AuthorizationSecretRef: &kubeneuronv1alpha1.SecretReference{Name: "otlp", Key: "authorization"},
 	}}
 	kn.Spec.Observability.Store = nil
-	env = telemetryEnv(kn)
+	env = telemetryEnv(kn, false)
 	if e, _ := envValue(env, "OTEL_EXPORTER_OTLP_ENDPOINT"); e.Value != "https://otel.example:4318" {
 		t.Errorf("external endpoint = %q", e.Value)
 	}
@@ -116,12 +116,15 @@ func TestControllerAndAgentCarryTelemetryEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, at := envValue(deployment.Spec.Template.Spec.Containers[0].Env, "OTEL_RESOURCE_ATTRIBUTES"); at < 0 {
-		t.Error("controller has no OTEL_RESOURCE_ATTRIBUTES")
+	shared := "k8s.namespace.name=kube-neuron-system,kubeneuron.installation=fleet,k8s.node.name=$(" + telemetryNodeEnv + ")"
+	if e, _ := envValue(deployment.Spec.Template.Spec.Containers[0].Env, "OTEL_RESOURCE_ATTRIBUTES"); e.Value != shared {
+		t.Errorf("controller attributes = %q, want %q", e.Value, shared)
 	}
+	// Prometheus keeps the series of two agents apart by this one only.
+	want := shared + ",service.instance.id=$(" + telemetryNodeEnv + ")"
 	agents := agentDaemonSet(kn, snapshot)
-	if _, at := envValue(agents.Spec.Template.Spec.Containers[0].Env, "OTEL_RESOURCE_ATTRIBUTES"); at < 0 {
-		t.Error("agent has no OTEL_RESOURCE_ATTRIBUTES")
+	if e, _ := envValue(agents.Spec.Template.Spec.Containers[0].Env, "OTEL_RESOURCE_ATTRIBUTES"); e.Value != want {
+		t.Errorf("agent attributes = %q, want %q", e.Value, want)
 	}
 }
 

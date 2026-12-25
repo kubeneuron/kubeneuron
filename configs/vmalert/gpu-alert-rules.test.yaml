@@ -1,14 +1,19 @@
-# Unit tests for the liveness alerts in gpu-alert-rules.yaml, run by
-# hack/test-alert-rules.sh with vmalert-tool. One silent node is an alert;
-# the whole path falling silent, the controller's own series included, is
-# none: that is the Collector, not the nodes.
+# Unit tests for the liveness alerts in gpu-alert-rules.yaml, run with
+# vmalert-tool by hack/test-alert-rules.sh and with promtool by
+# hack/check-rules.sh. One silent node is an alert for that node; the whole
+# path falling silent, the controller's own series included, is none: that is
+# the Collector, not the nodes. Each case runs in every form a store may give
+# the pushed names: VictoriaMetrics keeps the dots or writes underscores,
+# Prometheus writes service.name to job, service.instance.id to instance and
+# the rest to target_info, unless it is told to promote them. Agents from
+# before service.instance.id share one series there.
 rule_files:
   - gpu-alert-rules.yaml
 
 evaluation_interval: 30s
 
 tests:
-  - name: one silent node opens agent-down and exporter-down for it only
+  - name: "one silent node opens agent-down and exporter-down for it only: names with dots"
     interval: 30s
     input_series:
       - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}'
@@ -19,40 +24,88 @@ tests:
         values: "0x20"
       - series: 'up{"service.name"="dcgm-exporter",node="n1"}'
         values: "1x60"
-      - series: 'up{"service.name"="dcgm-exporter",node="n2"}'
-        values: "1x20"
       - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
         values: "40x60"
+      - series: 'up{"service.name"="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GpuExporterDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: &agent "No data from the node's agent for 5m: KubeNeuron records it and runs no step on that node. If spec.agent.nodeSelector no longer selects the node, KubeNeuron opens no incident for it once the controller has loaded the new selector. If the agent still reports to the controller, KubeNeuron opens no incident for it: check that the agent's metrics reach the metrics store."
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: &exporter "No GPU metrics for 5m: a monitoring gap, not a GPU fault. KubeNeuron records it and runs no step; check the exporter and the node."
+
+  - name: "all nodes silent opens one alert for each: names with dots"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"="n1"}'
+        values: "0x20"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"="n2"}'
+        values: "0x20"
+      - series: 'up{"service.name"="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{"service.name"="dcgm-exporter",node="n2"}'
+        values: "1x20"
       - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
         values: "40x20"
     alert_rule_test:
       - eval_time: 25m
-        groupname: gpu-liveness-alerts
         alertname: KubeNeuronAgentDown
         exp_alerts:
           - exp_labels:
-              alertname: KubeNeuronAgentDown
-              alertgroup: gpu-liveness-alerts
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "kubeneuron-agent down on n1"
+              description: *agent
+          - exp_labels:
               severity: warning
               node: n2
-              k8s.node.name: n2
             exp_annotations:
-              summary: kubeneuron-agent down on n2
-              description: "No data from the node's agent for 5m: KubeNeuron records it and runs no step on that node. If spec.agent.nodeSelector no longer selects the node, KubeNeuron opens no incident for it once the controller has loaded the new selector. If the agent still reports to the controller, KubeNeuron opens no incident for it: check that the agent's metrics reach the metrics store."
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
       - eval_time: 25m
-        groupname: gpu-liveness-alerts
         alertname: GpuExporterDown
         exp_alerts:
           - exp_labels:
-              alertname: GpuExporterDown
-              alertgroup: gpu-liveness-alerts
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "dcgm-exporter down on n1"
+              description: *exporter
+          - exp_labels:
               severity: warning
               node: n2
             exp_annotations:
-              summary: dcgm-exporter down on n2
-              description: "No GPU metrics for 5m: a monitoring gap, not a GPU fault. KubeNeuron records it and runs no step; check the exporter and the node."
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
 
-  - name: the whole path falling silent opens nothing
+  - name: "the whole path falling silent opens nothing: names with dots"
     interval: 30s
     input_series:
       - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}'
@@ -63,18 +116,1137 @@ tests:
         values: "0x20"
       - series: 'up{"service.name"="dcgm-exporter",node="n1"}'
         values: "1x20"
-      - series: 'up{"service.name"="dcgm-exporter",node="n2"}'
-        values: "1x20"
       - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
         values: "40x20"
+      - series: 'up{"service.name"="dcgm-exporter",node="n2"}'
+        values: "1x20"
       - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
         values: "40x20"
     alert_rule_test:
       - eval_time: 25m
-        groupname: gpu-liveness-alerts
         alertname: KubeNeuronAgentDown
         exp_alerts: []
       - eval_time: 25m
-        groupname: gpu-liveness-alerts
         alertname: GpuExporterDown
         exp_alerts: []
+
+  - name: "one silent node opens agent-down and exporter-down for it only: names with underscores"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x60"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{service_name="dcgm-exporter",node="n1"}'
+        values: "1x60"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x60"
+      - series: 'up{service_name="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GpuExporterDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "all nodes silent opens one alert for each: names with underscores"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x20"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{service_name="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{service_name="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "kubeneuron-agent down on n1"
+              description: *agent
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "dcgm-exporter down on n1"
+              description: *exporter
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "the whole path falling silent opens nothing: names with underscores"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}'
+        values: "1+1x20"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x20"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{service_name="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{service_name="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts: []
+
+  - name: "one silent node opens agent-down and exporter-down for it only: job, agents without an instance"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent"}'
+        values: "0x60"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x60"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter",node="n1"}'
+        values: "1x60"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x60"
+      - series: 'up{job="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GpuExporterDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "all nodes silent opens one alert for each: job, agents without an instance"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{job="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "kubeneuron-agent down on n1"
+              description: *agent
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "dcgm-exporter down on n1"
+              description: *exporter
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "the whole path falling silent opens nothing: job, agents without an instance"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}'
+        values: "1+1x20"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{job="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts: []
+
+  - name: "one silent node opens agent-down and exporter-down for it only: job, agents with an instance"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n1"}'
+        values: "0x60"
+      - series: 'target_info{job="kubeneuron-agent",instance="n1",k8s_node_name="n1"}'
+        values: "0x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n2"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n2",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter",node="n1"}'
+        values: "1x60"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x60"
+      - series: 'up{job="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GpuExporterDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "all nodes silent opens one alert for each: job, agents with an instance"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n1"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n1",k8s_node_name="n1"}'
+        values: "0x20"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n2"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n2",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{job="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "kubeneuron-agent down on n1"
+              description: *agent
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "dcgm-exporter down on n1"
+              description: *exporter
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "the whole path falling silent opens nothing: job, agents with an instance"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}'
+        values: "1+1x20"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n1"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n1",k8s_node_name="n1"}'
+        values: "0x20"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n2"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n2",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{job="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts: []
+
+  - name: "one silent node opens agent-down and exporter-down for it only: job and service_name alone promoted"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller",service_name="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",service_name="kubeneuron-agent"}'
+        values: "0x60"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x60"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter",service_name="dcgm-exporter",node="n1"}'
+        values: "1x60"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x60"
+      - series: 'up{job="dcgm-exporter",service_name="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GpuExporterDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "all nodes silent opens one alert for each: job and service_name alone promoted"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller",service_name="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",service_name="kubeneuron-agent"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter",service_name="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{job="dcgm-exporter",service_name="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "kubeneuron-agent down on n1"
+              description: *agent
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "dcgm-exporter down on n1"
+              description: *exporter
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "the whole path falling silent opens nothing: job and service_name alone promoted"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller",service_name="kubeneuron-controller"}'
+        values: "1+1x20"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",service_name="kubeneuron-agent"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter",service_name="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{job="dcgm-exporter",service_name="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts: []
+
+  - name: "one silent node opens agent-down and exporter-down for it only: job and both names promoted"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller",service_name="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n1",service_name="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x60"
+      - series: 'target_info{job="kubeneuron-agent",instance="n1",k8s_node_name="n1"}'
+        values: "0x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n2",service_name="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n2",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter",service_name="dcgm-exporter",node="n1"}'
+        values: "1x60"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x60"
+      - series: 'up{job="dcgm-exporter",service_name="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GpuExporterDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "all nodes silent opens one alert for each: job and both names promoted"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller",service_name="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n1",service_name="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n1",k8s_node_name="n1"}'
+        values: "0x20"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n2",service_name="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n2",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter",service_name="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{job="dcgm-exporter",service_name="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "kubeneuron-agent down on n1"
+              description: *agent
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "dcgm-exporter down on n1"
+              description: *exporter
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "the whole path falling silent opens nothing: job and both names promoted"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller",service_name="kubeneuron-controller"}'
+        values: "1+1x20"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n1",service_name="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n1",k8s_node_name="n1"}'
+        values: "0x20"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n2",service_name="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n2",k8s_node_name="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter",service_name="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{job="dcgm-exporter",service_name="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts: []
+
+  - name: "one silent node opens agent-down and exporter-down for it only: job and service.name alone promoted with dots"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller","service.name"="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent","service.name"="kubeneuron-agent"}'
+        values: "0x60"
+      - series: 'target_info{job="kubeneuron-agent","k8s.node.name"="n1"}'
+        values: "0x60"
+      - series: 'target_info{job="kubeneuron-agent","k8s.node.name"="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter","service.name"="dcgm-exporter",node="n1"}'
+        values: "1x60"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x60"
+      - series: 'up{job="dcgm-exporter","service.name"="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GpuExporterDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "all nodes silent opens one alert for each: job and service.name alone promoted with dots"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller","service.name"="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent","service.name"="kubeneuron-agent"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent","k8s.node.name"="n1"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent","k8s.node.name"="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter","service.name"="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{job="dcgm-exporter","service.name"="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "kubeneuron-agent down on n1"
+              description: *agent
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "dcgm-exporter down on n1"
+              description: *exporter
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "the whole path falling silent opens nothing: job and service.name alone promoted with dots"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller","service.name"="kubeneuron-controller"}'
+        values: "1+1x20"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent","service.name"="kubeneuron-agent"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent","k8s.node.name"="n1"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent","k8s.node.name"="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter","service.name"="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{job="dcgm-exporter","service.name"="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts: []
+
+  - name: "one silent node opens agent-down and exporter-down for it only: job and both names promoted with dots"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller","service.name"="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n1","service.name"="kubeneuron-agent","k8s.node.name"="n1"}'
+        values: "0x60"
+      - series: 'target_info{job="kubeneuron-agent",instance="n1","k8s.node.name"="n1"}'
+        values: "0x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n2","service.name"="kubeneuron-agent","k8s.node.name"="n2"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n2","k8s.node.name"="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter","service.name"="dcgm-exporter",node="n1"}'
+        values: "1x60"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x60"
+      - series: 'up{job="dcgm-exporter","service.name"="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GpuExporterDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "all nodes silent opens one alert for each: job and both names promoted with dots"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller","service.name"="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n1","service.name"="kubeneuron-agent","k8s.node.name"="n1"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n1","k8s.node.name"="n1"}'
+        values: "0x20"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n2","service.name"="kubeneuron-agent","k8s.node.name"="n2"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n2","k8s.node.name"="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter","service.name"="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{job="dcgm-exporter","service.name"="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "kubeneuron-agent down on n1"
+              description: *agent
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+            exp_annotations:
+              summary: "dcgm-exporter down on n1"
+              description: *exporter
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "the whole path falling silent opens nothing: job and both names promoted with dots"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller","service.name"="kubeneuron-controller"}'
+        values: "1+1x20"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n1","service.name"="kubeneuron-agent","k8s.node.name"="n1"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n1","k8s.node.name"="n1"}'
+        values: "0x20"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n2","service.name"="kubeneuron-agent","k8s.node.name"="n2"}'
+        values: "0x20"
+      - series: 'target_info{job="kubeneuron-agent",instance="n2","k8s.node.name"="n2"}'
+        values: "0x20"
+      - series: 'up{job="dcgm-exporter","service.name"="dcgm-exporter",node="n1"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n1",gpu="0",UUID="GPU-1"}'
+        values: "40x20"
+      - series: 'up{job="dcgm-exporter","service.name"="dcgm-exporter",node="n2"}'
+        values: "1x20"
+      - series: 'DCGM_FI_DEV_GPU_TEMP{node="n2",gpu="0",UUID="GPU-2"}'
+        values: "40x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts: []
+
+  # The first series of n1 and n2 end when their agents are replaced by ones
+  # that send service.instance.id.
+  - name: "an upgraded agent is not down, and one alert opens when it falls silent: names with dots"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}'
+        values: "1+1x120"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"="n1"}'
+        values: "0x40"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"="n1","service.instance.id"="n1"}'
+        values: "_x42 0x77"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"="n2"}'
+        values: "0x40"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"="n2","service.instance.id"="n2"}'
+        values: "_x42 0x37"
+    alert_rule_test:
+      - eval_time: 24m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 47m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+
+  - name: "an upgraded agent is not down, and one alert opens when it falls silent: job"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}'
+        values: "1+1x120"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent"}'
+        values: "0x40"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x40"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n1",instance="n1"}'
+        values: "_x42 0x77"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n1"}'
+        values: "_x42 0x77"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x40"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n2",instance="n2"}'
+        values: "_x42 0x37"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n2"}'
+        values: "_x42 0x37"
+    alert_rule_test:
+      - eval_time: 24m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 47m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+
+  - name: "an agent that sends no node name is not lost"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"="n1"}'
+        values: "0x60"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "kubeneuron-agent down on a node the store does not name"
+              description: *agent
+
+  - name: "an agent that sends no node name is not lost, names with underscores"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x60"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "kubeneuron-agent down on a node the store does not name"
+              description: *agent
+
+  - name: "an agent that sends an instance and no node name is named by it"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",instance="n1"}'
+        values: "0x60"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",instance="n2"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "kubeneuron-agent down on n2"
+              description: *agent
+
+  - name: "two agents that send no node name are one alert without a node"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","service.version"="1"}'
+        values: "0x20"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","service.version"="2"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "kubeneuron-agent down on a node the store does not name"
+              description: *agent
+
+  - name: "two exporters without a node label are one alert without a node"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'up{"service.name"="dcgm-exporter","service.instance.id"="10.0.0.1:9400"}'
+        values: "1x20 0x40"
+      - series: 'up{"service.name"="dcgm-exporter","service.instance.id"="10.0.0.2:9400"}'
+        values: "1x20 0x40"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GpuExporterDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "dcgm-exporter down on a node the store does not name"
+              description: *exporter
+
+  - name: "an exporter that never answered opens exporter-down: names with dots"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'up{"service.name"="dcgm-exporter",node="n1"}'
+        values: "1x60"
+      - series: 'up{"service.name"="dcgm-exporter",node="n2"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GpuExporterDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "an exporter that never answered opens exporter-down: names with underscores"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'up{service_name="dcgm-exporter",node="n1"}'
+        values: "1x60"
+      - series: 'up{service_name="dcgm-exporter",node="n2"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GpuExporterDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
+
+  - name: "an exporter that never answered opens exporter-down: job, agents without an instance"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'up{job="dcgm-exporter",node="n1"}'
+        values: "1x60"
+      - series: 'up{job="dcgm-exporter",node="n2"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GpuExporterDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: GpuExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n2
+            exp_annotations:
+              summary: "dcgm-exporter down on n2"
+              description: *exporter
