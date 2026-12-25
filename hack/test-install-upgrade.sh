@@ -10,8 +10,10 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
+export STAND_IN=$PWD/hack/install-stand-in.sh
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+source "$STAND_IN"
 # The kind and name of a manifest in a file, and a digest of its spec on stdin
 # or in a file.
 ref() { awk '/^kind: / { k=tolower($2) } /^  name: / && !n { n=$2 } END { print k ".kubeneuron.io/" n }' "$1"; }
@@ -34,8 +36,6 @@ case " $* " in
 " get --raw=/version ")
 	printf '{"gitVersion":"v1.%s.0%s"}\n' "${SERVER_MINOR:-33}" "${SERVER_SUFFIX:-}"
 	exit "${SERVER_VERSION_RC:-0}" ;;
-*" get kubeneuron kubeneuron --ignore-not-found -o name "*) echo kubeneuron.kubeneuron.io/kubeneuron ;;
-*" get kubeneuron.kubeneuron.io/kubeneuron -o jsonpath={.metadata.labels.kubeneuron\.io/policy-pack} "*) echo cloud ;;
 *" get nodes -o name "*) printf 'node/a\nnode/b\n' ;;
 *" get nodes -l "*) echo node/b ;;
 *" create --dry-run=client -f "*" -o name "*)
@@ -53,21 +53,30 @@ case " $* " in
 	if [[ $n == "${CHANGED:-}" ]]; then echo edited; else echo "$(cat "$T/spec-$n") defaults"; fi ;;
 *" get "*".kubeneuron.io/"*"policy-pack-version"*) echo 1 ;;
 *" apply -f - "*) cat >/dev/null ;;
+*" patch kubeneuron "*) touch "$T/patched" ;;
 *" rollout status "*) ;;
 *"range \$i,\$c := "*) printf 0 ;;
-*'(@.type=="Ready")'*)
-	# The replaced operator's Ready, then the new operator's.
-	polls=$(($(cat "$T/polls" 2>/dev/null || echo 0) + 1))
-	echo "$polls" >"$T/polls"
-	if ((polls < 2)) && [[ -z ${SAME_GENERATION:-} ]]; then echo "2 1 True"; else echo "2 2 True"; fi ;;
-*" get deployment kubeneuron-controller "*"{.status.availableReplicas}"*)
+" get kubeneuron kubeneuron -o json ")
+	# Before the update, then the replaced operator's Ready, then the new
+	# operator's; not counted once the controller's rollout is read.
+	polls=$(cat "$T/polls" 2>/dev/null || echo 0)
+	if [[ -e $T/patched && ! -e $T/rollouts ]]; then
+		polls=$((polls + 1))
+		echo "$polls" >"$T/polls"
+	fi
+	seen=2
+	((polls >= 2)) || [[ -n ${SAME_GENERATION:-} ]] || seen=1
+	root '.metadata.labels = {"kubeneuron.io/policy-pack": "cloud"} |
+		.metadata.annotations = {"kubeneuron.io/policy-pack-revision": "2"} |
+		.status.conditions[0].observedGeneration = $seen' --argjson seen "$seen" ;;
+*" get deployment kubeneuron-controller -o json ")
 	# A new operator that changed only the controller's Deployment: its
 	# rollout, then the rolled-out Deployment.
 	rollouts=$(($(cat "$T/rollouts" 2>/dev/null || echo 0) + 1))
 	echo "$rollouts" >"$T/rollouts"
-	if ((rollouts < 2)) && [[ -n ${SAME_GENERATION:-} ]]; then echo "3 3 1 2 1 1"; else echo "3 3 1 1 1 1"; fi ;;
-*" get deployment kubeneuron-operator "*"{.status.availableReplicas}"*) echo "2 2 1 1 1 1" ;;
+	if ((rollouts < 2)) && [[ -n ${SAME_GENERATION:-} ]]; then deployment "$5" "$2" '.status.replicas = 2'; else deployment "$5" "$2"; fi ;;
 *" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
+*) cluster_answer "$@" ;;
 esac
 exit 0
 MOCK
@@ -75,7 +84,7 @@ chmod +x "$tmp/bin/kubectl"
 export T=$tmp
 
 upgrade() {
-	rm -f "$tmp/crds" "$tmp/polls" "$tmp/rollouts" "$tmp/applied"
+	rm -f "$tmp/crds" "$tmp/polls" "$tmp/rollouts" "$tmp/applied" "$tmp/patched"
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh >"$tmp/out" 2>&1
 }
 fail() { echo "$1" >&2; cat "$tmp/out" >&2; exit 1; }

@@ -12,13 +12,13 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
+export STAND_IN=$PWD/hack/install-stand-in.sh
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+source "$STAND_IN"
 case " $* " in
 " get crd/"*".kubeneuron.io "*) echo True ;;
 *" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
-*" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${EXISTING:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
-*" get kubeneuron.kubeneuron.io/kubeneuron -o jsonpath={.metadata.labels.kubeneuron\.io/policy-pack} "*) echo cloud ;;
 # The installation's node-level actions: EXISTING's, or what the installer
 # applied.
 *" get kubeneuron kubeneuron -o jsonpath={.spec.safety.nodeLevelActions} "*)
@@ -30,22 +30,22 @@ case " $* " in
 *" get kubeneuron kubeneuron -o jsonpath={.spec.safety.executionMode} "*) echo DryRun ;;
 # The operator's arguments: OPERATOR_ARGS until install.sh applies its
 # Deployment, then the node-level actions flag of what it applied or added.
-*" get deployment kubeneuron-operator --ignore-not-found "*)
+*" get deployment kubeneuron-operator -o json ")
 	if grep -q '^  name: kubeneuron-operator$' "$T/applied.yaml"; then
 		cat "$T/applied.yaml" "$T/operator-patches" | grep -o -- '--allow-node-level-actions[=a-z]*' || true
 	else
 		printf '%s\n' "${OPERATOR_ARGS:-}"
-	fi ;;
+	fi | jq -Rs . >"$T/operator-args"
+	deployment kubeneuron-operator kube-neuron '.spec.template.spec.containers[0].args = ($args[0] | split("\n"))' --slurpfile args "$T/operator-args" ;;
 *" patch deployment kubeneuron-operator "*) echo "$*" >>"$T/operator-patches" ;;
 *" patch kubeneuron "*) echo "$*" >>"$T/patches" ;;
 *" get nodes -o name "*) printf 'node/a\nnode/b\n' ;;
 *" get nodes -l "*) echo node/b ;;
-*" apply -f - "*) { cat; echo ---; } >>"$T/applied.yaml" ;;
+*" apply -f - "*) { read_apply; echo ---; } >>"$T/applied.yaml" ;;
 *" apply -f "*) { cat "$3"; echo ---; } >>"$T/applied.yaml" ;;
 *"range \$i,\$c := "*) printf 0 ;;
 *" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
-*'(@.type=="Ready")'*) echo '1 1 True' ;;
-*"{.status.availableReplicas}"*) echo '1 1 1 1 1 1' ;;
+*) cluster_answer "$@" ;;
 esac
 exit 0
 MOCK
@@ -53,7 +53,7 @@ chmod +x "$tmp/bin/kubectl"
 export T=$tmp
 
 install() { # $@ = flags; the environment sets the cluster
-	rm -f "$tmp/applied.yaml" "$tmp/patches" "$tmp/operator-patches"
+	rm -f "$tmp/applied.yaml" "$tmp/patches" "$tmp/operator-patches" "$tmp/root"
 	touch "$tmp/applied.yaml" "$tmp/patches" "$tmp/operator-patches"
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh --admin "" "$@" >"$tmp/out" 2>&1
 }

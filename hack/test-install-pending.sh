@@ -19,8 +19,10 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
+export STAND_IN=$PWD/hack/install-stand-in.sh
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+source "$STAND_IN"
 # The installation is at generation 2. MODES: the modes of the Collector, the
 # store and Grafana, |-separated. NOT_RUNNING: the observability components,
 # by the label app.kubernetes.io/component of their Pods, that are not
@@ -29,45 +31,61 @@ cat >"$tmp/bin/kubectl" <<'MOCK'
 # that are not available. UNSCHEDULED: the Pods that the scheduler cannot
 # place, a line each as the installer's query prints them. NOT_READY: the
 # installation is not Ready. DELIVERY: the status, generation and reason of
-# ObservabilityStoreReady for the installer's read of an External store,
-# |-separated; none without it. A message is printed as urlquery, the test's
-# function, writes it.
-condition() { # $1 = type, $2 = component, $3 = what the operator calls it
+# ObservabilityStoreReady of an External store, |-separated; none without it.
+condition() { # $1 = type, $2 = status, $3 = generation, $4 = reason, $5 = message: a condition in the status
+	jq -n '{type: $ARGS.positional[0], status: $ARGS.positional[1], observedGeneration: ($ARGS.positional[2] | tonumber),
+		reason: $ARGS.positional[3], message: $ARGS.positional[4]}' --args "$1" "$2" "$3" "$4" "$5"
+}
+component() { # $1 = type, $2 = component, $3 = what the operator calls it
 	if [[ " ${EARLIER:-} " == *" $2 "* ]]; then
-		echo "$1|True|1|$(urlquery "the $3 is available")"
+		condition "$1" True 1 Available "the $3 is available"
 	elif [[ " ${NOT_RUNNING:-} " == *" $2 "* ]] && ((polls < ${RUNNING_AT:-1000})); then
-		echo "$1|False|2|$(urlquery "${MESSAGE:-the $3 deployment is not available at its current generation}")"
+		condition "$1" False 2 Unavailable "${MESSAGE:-the $3 deployment is not available at its current generation}"
 	else
-		echo "$1|True|2|$(urlquery "the $3 is available")"
+		condition "$1" True 2 Available "the $3 is available"
 	fi
 }
 modes=${MODES-Managed|Managed|Managed}
 case " $* " in
 " get crd/"*".kubeneuron.io "*) if [[ -z ${CRD_PENDING:-} ]]; then echo True; fi ;;
 *" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
-*" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${EXISTING:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
 *" get nodes -o name "*) echo node/a ;;
 *" get nodes -l "*" -o name "*) echo node/a ;;
-*" apply -f - "*) cat >/dev/null ;;
+*" apply -f - "*) read_apply >/dev/null ;;
 *" rollout status "*) ;;
 *"range \$i,\$c := "*) printf 0 ;;
 *" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
-*'(@.type=="Ready")'*) if [[ -n ${NOT_READY:-} ]]; then echo "2 2 False"; else echo "2 2 True"; fi ;;
-*"{.status.availableReplicas}"*) echo '1 1 1 1 1 1' ;;
-*" get kubeneuron kubeneuron -o go-template={{.metadata.generation}}|{{.spec.observability.collector.mode}}|{{.spec.observability.store.mode}}|"*)
-	polls=$(($(cat "$T/polls" 2>/dev/null || echo 0) + 1))
-	echo "$polls" >"$T/polls"
-	echo "2|$modes"
-	echo "Ready|True|2|"
-	condition ObservabilityStoreReady metrics-store "metrics store"
-	condition ObservabilityRulesReady metrics-rules "recording rules evaluator"
-	condition ObservabilityCollectorReady otel-collector collector
-	condition ObservabilityGrafanaReady grafana grafana
-	echo "AlertDetectionConfigured|True|2|$(urlquery "the managed vmalert evaluates the alerting rules and sends them to the controller")" ;;
-*" get kubeneuron kubeneuron -o go-template={{.metadata.generation}}|{{.spec.observability.collector.mode}}|{{.spec.observability.store.mode}}{{\"\\n\"}}"*)
-	echo "2|${modes%|*}"
-	echo "Ready|True|2|Ready"
-	[[ -z ${DELIVERY:-} ]] || echo "ObservabilityStoreReady|$DELIVERY" ;;
+" -n kube-neuron get deployment kubeneuron-controller -o json ")
+	# The last read before the installation counts as Ready. After it comes
+	# the read of its uid, then the polls for observability.
+	[[ -e $T/polls ]] || echo -1 >"$T/polls"
+	deployment kubeneuron-controller kube-neuron ;;
+" get kubeneuron kubeneuron -o json ")
+	[[ -n ${EXISTING:-} || -e $T/root ]] || not_found kubeneurons.kubeneuron.io kubeneuron
+	polls=0
+	if [[ -e $T/polls ]]; then
+		polls=$(($(cat "$T/polls") + 1))
+		echo "$polls" >"$T/polls"
+	fi
+	[[ " ${UNREAD_POLLS:-} " != *" $polls "* || ! -e $T/polls ]] || { echo "raw API failure" >&2; exit 1; }
+	ready=True
+	[[ -z ${NOT_READY:-} ]] || ready=False
+	{
+		condition Ready "$ready" 2 "" ""
+		if [[ $modes != *"|External|"* ]]; then
+			component ObservabilityStoreReady metrics-store "metrics store"
+		elif [[ -n ${DELIVERY:-} ]]; then
+			IFS='|' read -r status generation reason <<<"$DELIVERY"
+			condition ObservabilityStoreReady "$status" "$generation" "$reason" "what the operator saw"
+		fi
+		component ObservabilityRulesReady metrics-rules "recording rules evaluator"
+		component ObservabilityCollectorReady otel-collector collector
+		component ObservabilityGrafanaReady grafana grafana
+		condition AlertDetectionConfigured True 2 Configured "the managed vmalert evaluates the alerting rules and sends them to the controller"
+	} >"$T/conditions"
+	root '.status.conditions = $conditions | ($modes | split("|")) as [$collector, $store, $grafana] |
+		.spec.observability = {collector: {mode: $collector}, store: {mode: $store}, grafana: {mode: $grafana}}' \
+		--slurpfile conditions "$T/conditions" --arg modes "$modes" ;;
 *" get kubeneuron kubeneuron -o jsonpath={.spec.observability.grafana.mode} "*) echo "${modes##*|}" ;;
 *'{{if ne .status "True"}}'*)
 	if [[ -n ${NOT_READY:-} ]]; then
@@ -77,6 +95,7 @@ case " $* " in
 	fi ;;
 *" -n kube-neuron get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/instance=kubeneuron "*)
 	[[ -z ${UNSCHEDULED:-} ]] || echo "$UNSCHEDULED" ;;
+*) cluster_answer "$@" ;;
 esac
 exit 0
 MOCK
@@ -109,16 +128,18 @@ urlquery() {
 export -f urlquery
 
 # The installer's sleep moves its clock on instead of waiting: a wait runs its
-# whole course at once, and each pause is counted.
+# whole course at once, and each pause is counted. Once unset, SECONDS no longer
+# counts by itself, so a slow machine does not shorten a wait.
 sleep() {
 	echo "$1" >>"$T/sleeps"
-	local seconds=${1%%.*}
-	SECONDS=$((SECONDS + (seconds > 0 ? seconds : 1)))
+	local seconds=${1%%.*} now=$SECONDS
+	unset SECONDS
+	SECONDS=$((now + (seconds > 0 ? seconds : 1)))
 }
 export -f sleep
 
 install() { # the environment sets the cluster
-	rm -f "$tmp/polls" "$tmp/sleeps"
+	rm -f "$tmp/polls" "$tmp/sleeps" "$tmp/root"
 	touch "$tmp/sleeps"
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh >"$tmp/out" 2>&1
 }
@@ -300,6 +321,45 @@ for modes in "External|External|Disabled" "Managed|Managed|Managed"; do
 	grep -Fqx "✓ KubeNeuron is Ready." <(plain) || fail "no Ready with observability $modes"
 	[[ -z $(lines) ]] || fail "a line about an External store with observability $modes"
 done
+
+# A read of the installation that fails in the wait for observability shows
+# nothing: neither that all runs nor that what did not run now does. The wait
+# goes on, and what the last read showed is not forgotten.
+UNREAD_POLLS="1 2" install || fail "a poll that failed for a while ended the install"
+grep -Fq "waiting up to 120 seconds for: a read of the state of the observability components (the first read failed)" "$tmp/out" ||
+	fail "the wait does not say that the first read failed"
+grep -Fqx "✓ KubeNeuron is Ready." <(plain) || fail "no Ready after a poll that failed for a while"
+[[ $(pauses) == 2 ]] || fail "the installer paused $(pauses) times, not twice, for two polls that failed"
+if grep -Fq WARNING "$tmp/out"; then fail "a warning for a poll that failed for a while"; fi
+NOT_RUNNING=grafana RUNNING_AT=4 UNREAD_POLLS="2 3" install || fail "a later poll that failed for a while ended the install"
+grep -Fqx "✓ KubeNeuron is Ready." <(plain) || fail "no Ready after a later poll that failed for a while"
+[[ $(pauses) == 3 ]] || fail "the installer paused $(pauses) times, not three times, for Grafana that runs at the fourth poll"
+unread="KubeNeuron is Ready; the state of the observability components was not confirmed."
+all_polls=$(seq -s ' ' 1 40)
+UNREAD_POLLS=$all_polls install || fail "polls that failed to the end ended the install"
+grep -Fqx "$unread" <(plain) || fail "the headline does not say that the state is not confirmed"
+if grep -Fq -e "✓" -e "are not running yet" "$tmp/out"; then fail "a claim about components that no read showed"; fi
+[[ $(pauses) == 24 ]] || fail "the installer paused $(pauses) times, not 24, for polls that failed to the end"
+block="WARNING: could not read the state of the observability components of KubeNeuron kubeneuron, so this run does not know whether they run.
+$check_later"
+[[ $(plain | tail -n 2) == "$block" ]] || fail "the last block for polls that failed to the end is not, as it should be:
+$block"
+NOT_RUNNING="grafana metrics-store" UNREAD_POLLS=${all_polls#1 } install || fail "polls that failed after the first ended the install"
+grep -Fqx "$unread" <(plain) || fail "the headline does not say that the state is not confirmed after a poll that showed it"
+block="WARNING: could not confirm the current state of the observability components: the last read of KubeNeuron kubeneuron failed. At the last read that succeeded, these were not running yet: Grafana, metrics store.
+$check_later"
+[[ $(plain | tail -n 2) == "$block" ]] || fail "the last block for polls that failed after the first is not, as it should be:
+$block"
+# The same for the condition of an External store: no line says what it was.
+MODES="Managed|External|Disabled" DELIVERY="True|2|Delivering" UNREAD_POLLS=$all_polls install ||
+	fail "polls that failed to the end ended the install with an External store"
+grep -Fqx "$unread" <(plain) || fail "the headline does not say that the state is not confirmed beside an External store"
+[[ -z $(lines) ]] || fail "a line about the condition of an External store that was not read"
+block="WARNING: could not read the state of the observability components of KubeNeuron kubeneuron, so this run does not know whether they run.
+WARNING: could not read condition ObservabilityStoreReady of KubeNeuron kubeneuron, so this run does not know whether the store accepts the metrics.
+$check_later"
+[[ $(plain | tail -n 3) == "$block" ]] || fail "the last block for an External store that was not read is not, as it should be:
+$block"
 
 # The installation does not become Ready in 5 minutes because an agent Pod
 # cannot be scheduled: the installer names the Pods, fails, and ends with the

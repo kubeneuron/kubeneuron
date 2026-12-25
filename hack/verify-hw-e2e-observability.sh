@@ -666,7 +666,7 @@ in_fn copy_webhook_token "copy is read back and compared" '\[ "\$dst_b64" = "\$s
 has "ROOT_NAME is the install.sh --name" '^readonly ROOT_NAME=kubeneuron$'
 grep -Eq '^[[:space:]]*- kubeneuron-alertmanager-webhook-token$' "$profile_dir/vmalertmanager.yaml" ||
 	bad "vmalertmanager.yaml no longer mounts kubeneuron-alertmanager-webhook-token"
-grep -Eq '\| write_generic_secret "\$NAME-webhook-token" token$' deploy/install.sh ||
+grep -Eq '^write_token_secret "\$NAME-webhook-token"$' deploy/install.sh ||
 	bad "deploy/install.sh no longer generates <name>-webhook-token; the copy source moved"
 in_fn cmd_test_observability "prerequisite message names the installing phase" 'hack/hw-e2e\.sh deploy-observability installs'
 
