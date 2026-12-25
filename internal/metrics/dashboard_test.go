@@ -392,8 +392,11 @@ func TestDashboardQueriesUseRealLabels(t *testing.T) {
 	for _, v := range gpucatalog.DashboardVariables {
 		infra[v] = true
 	}
-	// "Agents down" copies k8s.node.name to it.
-	infra["from_node"] = true
+	// The same two in a store that writes no dots, and the label
+	// "Agents down" copies the node name to.
+	for _, l := range []string{"service_name", "k8s_node_name", "from_node"} {
+		infra[l] = true
+	}
 
 	var bad []string
 	for _, d := range loadAll(t) {
