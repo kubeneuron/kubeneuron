@@ -37,6 +37,7 @@ import (
 	"strings"
 
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -2029,6 +2030,30 @@ func (p *Platform) Uncordon(ctx context.Context, node string) error {
 	return err
 }
 
+// A refused Drain names at most this many pods, and stops earlier at this many
+// bytes of names.
+const (
+	refusedDrainPods  = 10
+	refusedDrainBytes = 1024
+)
+
+// refusedDrain is the refusal to drain a node with pods that have no
+// controller. Its text goes into the incident's history, so it is KubeNeuron's
+// own and has the namespace and name of the pods, and nothing else of them.
+func refusedDrain(pods []string) error {
+	shown, size := 0, 0
+	for shown < len(pods) && shown < refusedDrainPods && (shown == 0 || size+len(pods[shown]) <= refusedDrainBytes) {
+		size += len(pods[shown])
+		shown++
+	}
+	names := strings.Join(pods[:shown], ", ")
+	if more := len(pods) - shown; more > 0 {
+		names += fmt.Sprintf(" and %d more", more)
+	}
+	return owntext.Errorf("%d pod(s) on the node have no controller and cannot be evicted (%s); "+
+		"nothing would reschedule them, so this node cannot be drained — nothing was evicted", len(pods), names)
+}
+
 // Drain evicts all evictable pods from the node via the Eviction API,
 // respecting PodDisruptionBudgets, then waits for them to terminate.
 func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOptions) error {
@@ -2074,9 +2099,7 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 	sort.Strings(unmanaged)
 	if len(unmanaged) > 0 {
 		if !opts.Force {
-			return fmt.Errorf("drain of %s: %d pod(s) have no controller and cannot be evicted (%s); "+
-				"nothing would reschedule them, so this node cannot be drained — nothing was evicted",
-				node, len(unmanaged), strings.Join(unmanaged, ", "))
+			return refusedDrain(unmanaged)
 		}
 		slog.Warn("forced drain is destroying pods that nothing will recreate",
 			"node", node, "count", len(unmanaged), "pods", strings.Join(unmanaged, ", "))

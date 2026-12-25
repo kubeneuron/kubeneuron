@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 )
 
@@ -217,8 +219,8 @@ func TestDrainEvictsOnlyEvictablePods(t *testing.T) {
 		t.Fatal("Drain reported success while a pod with no controller was left running; " +
 			"nothing reschedules that pod, and the ladder's next rung reboots the node")
 	}
-	if !strings.Contains(err.Error(), "default/bare") {
-		t.Fatalf("the refusal does not name the pod a human has to deal with: %v", err)
+	if !strings.Contains(err.Error(), "default/bare") || !owntext.Is(err) {
+		t.Fatalf("the refusal does not name the pod a human has to deal with, or a reader does not get it: %v", err)
 	}
 	// And NOTHING was evicted. The refusal is a pre-flight, like kubectl's:
 	// the first version collected the names inside the eviction loop, so it
@@ -233,6 +235,38 @@ func TestDrainEvictsOnlyEvictablePods(t *testing.T) {
 		if _, err := client.CoreV1().Pods("default").Get(context.Background(), name, metav1.GetOptions{}); err != nil {
 			t.Fatalf("pod %s must survive drain: %v", name, err)
 		}
+	}
+}
+
+// The refusal goes into the incident's history, so a node full of such pods
+// does not make it longer than its limits.
+func TestRefusedDrainNamesALimitedNumberOfPods(t *testing.T) {
+	names := func(n, length int) (out []string) {
+		for i := range n {
+			out = append(out, fmt.Sprintf("team/%0*d", length-len("team/"), i))
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		pods  []string
+		shown int
+	}{
+		"one":                      {names(1, 20), 1},
+		"at the limit":             {names(refusedDrainPods, 20), refusedDrainPods},
+		"over the limit":           {names(refusedDrainPods+1, 20), refusedDrainPods},
+		"long names":               {names(200, 317), refusedDrainBytes / 317},
+		"one name over the length": {names(2, refusedDrainBytes+1), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			want := fmt.Sprintf("%d pod(s) on the node have no controller and cannot be evicted (%s", len(tc.pods), strings.Join(tc.pods[:tc.shown], ", "))
+			if more := len(tc.pods) - tc.shown; more > 0 {
+				want += fmt.Sprintf(" and %d more", more)
+			}
+			want += "); nothing would reschedule them, so this node cannot be drained — nothing was evicted"
+			if err := refusedDrain(tc.pods); err.Error() != want || !owntext.Is(err) {
+				t.Errorf("got %q\nwant %q", err, want)
+			}
+		})
 	}
 }
 
