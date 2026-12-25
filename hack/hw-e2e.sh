@@ -1258,8 +1258,9 @@ EOF
 		die "the drain did not refuse a node carrying a pod with no controller"
 
 	# The refusal must NAME the pod, so an operator knows what to do about it.
-	api GET "/api/v1/incidents/$incident" |
-		jq -e 'any(.audit[]; .action=="Drain" and (.result|test("default/e2e-bare")))' >/dev/null ||
+	# The diagnostics route has the names as the row's kubeneuron.detail.
+	api GET "/api/v1/incidents/$incident/diagnostics" |
+		jq -e 'any(.audit[]; .action=="Drain" and (.params["kubeneuron.detail"] // "" | test("default/e2e-bare")))' >/dev/null ||
 		die "the drain refused without naming the pod that blocked it"
 
 	# And — the assertion this phase exists for — it refused having evicted
@@ -1438,10 +1439,10 @@ EOF
 	# path, taken only when the node disappears before the ladder finishes —
 	# so asserting it here would fail exactly when everything worked.
 	wait_for 900 \
-		'api GET "/api/v1/incidents/'"$incident"'" \
+		'api GET "/api/v1/incidents/'"$incident"'/diagnostics" \
 			 | jq -e ".incident.state==\"RESOLVED\"
 				and any(.audit[]; .action==\"ReplaceNode\" and .actor==\"token:hw-e2e-approver\")
-				and any(.audit[]; .action==\"ReplaceNode\" and (.result|test(\"terminated\")))" >/dev/null'
+				and any(.audit[]; .action==\"ReplaceNode\" and (.params[\"kubeneuron.detail\"] // \"\" | test(\"terminated\")))" >/dev/null'
 	log "test-destructive: PASS (confined ReplaceNode terminated the node, approver audited, resolved)"
 }
 
@@ -2363,17 +2364,18 @@ cmd_test_checkpoint() {
 		jq -e ".incident.state==\"VERIFYING\" or .incident.state==\"RESOLVED\"" >/dev/null'
 	# The approver signs the approval row and the cordon's step-start; the
 	# drain rows themselves are the controller's (actor system), and the row
-	# that matters is "drained <node>". A row with no result (open, evaluate)
-	# is null, and jq's test() refuses null: the first hardware run had the
-	# whole protocol in the audit and failed on exactly that.
-	api GET "/api/v1/incidents/${incident}" |
+	# that matters is "drained <node>". That is the step's own answer, which
+	# the diagnostics route has as the row's kubeneuron.detail. A row with no
+	# result (open, evaluate) is null, and jq's test() refuses null: the first
+	# hardware run had the whole protocol in the audit and failed on that.
+	api GET "/api/v1/incidents/${incident}/diagnostics" |
 		jq -e --arg ns "$WS_NAMESPACE" --arg pod "$pod" --arg node "$node" --arg inc "$incident" '
 			any(.audit[]; .action == "checkpoint-advisory" and ((.result // "") | test("round 1: advised 1 of [0-9]+ workload\\(s\\) " + $ns + "/" + $pod + " before platform.drain"))) and
 			any(.audit[]; .action == "impact-preview-computed") and
 			any(.audit[]; (.result // "") | test("checkpoint: complete after .*" + $ns + "/" + $pod + "=exited")) and
 			any(.audit[]; .action == "approval-approved" and .actor == "token:hw-e2e-approver") and
-			any(.audit[]; .action == "drain" and (.result // "") == "drained " + $node)' >/dev/null ||
-		{ api GET "/api/v1/incidents/${incident}" | jq -r '.audit[] | "\(.action)\t\(.actor)\t\(.result)"' >&2
+			any(.audit[]; .action == "drain" and (.params["kubeneuron.detail"] // "") == "drained " + $node)' >/dev/null ||
+		{ api GET "/api/v1/incidents/${incident}/diagnostics" | jq -r '.audit[] | "\(.action)\t\(.actor)\t\(.result)\t\(.params["kubeneuron.detail"])"' >&2
 			die "the audit does not show the advisory naming the Pod, the preview, the Pod recorded as exited, the approval under the approver, and the node drained"; }
 	# The settled wait in the audit row is under the 3m grant: the controller
 	# did not wait out the window and the Pod did not leave after it.
