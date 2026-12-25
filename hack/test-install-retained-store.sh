@@ -123,9 +123,8 @@ case " $* " in
 " get gpuplaybooks "*" -o json "|" get gpuremediationpolicies "*" -o json ") echo '{"items":[]}' ;;
 *" get nodes -o name "*) echo node/a ;;
 *" get nodes -l "*" -o name "*) echo node/a ;;
-*" apply -f - "*) read_apply >>"$T/calls" ;;
+*" apply -f - "*|*" create --save-config -f - "*) read_apply >>"$T/calls" ;;
 *"range \$i,\$c := "*) printf 0 ;;
-*" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
 *) cluster_answer "$@" ;;
 esac
 exit 0

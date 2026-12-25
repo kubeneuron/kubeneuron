@@ -86,6 +86,8 @@ mkdir "$tmp/bin"
 # Every write is appended to $STATE/mutations.
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+T=$STATE
+source "$STAND_IN"
 s=$STATE
 not_found() {
 	printf 'Error from server (NotFound): %s "%s" not found\n' "$1" "$2" >&2
@@ -406,6 +408,7 @@ chmod +x "$tmp/bin/kubectl"
 # The waits count SECONDS; a stubbed sleep moves it on instead of waiting.
 sleep() { SECONDS=$((SECONDS + $1)); }
 export -f sleep
+export STAND_IN="$PWD/hack/install-stand-in.sh"
 
 fail() { echo "uninstall stop lines FAIL: $*" >&2; exit 1; }
 
@@ -909,6 +912,16 @@ expect_mutations controller-stays "annotate pvc" "delete /apis/kubeneuron.io/v1a
 ROOT='' PVC='' CONTROLLER_STAYS=1 run controller-stays-root-gone
 expect_stop controller-stays-root-gone "$controller_stays"
 expect_mutations controller-stays-root-gone
+
+# The reads of a wait have a limit of 5 seconds, the others one of 30 seconds:
+# kubectl waits without end for a server that does not answer.
+limited() { # $1 = run, $2 = limit, $3 = arguments of the read
+	grep -Fxq -- "$2 $3 -o json" "$tmp/$1/limits" || { cat "$tmp/$1/limits" >&2; fail "$1: no read with the limit $2: $3"; }
+}
+for read in "get kubeneuron kubeneuron" "-n kube-neuron get deployment kubeneuron-controller" \
+	"-n kube-neuron get pvc kubeneuron-controller-state"; do limited controller-stays 5s "$read"; done
+limited root-stays 5s "get kubeneuron kubeneuron"
+limited root-stays 30s "get kubeneuron kubeneuron"
 
 # A missing Deployment does not prove its Pods have stopped. Even a
 # complete empty list is inconclusive when kubectl failed.

@@ -20,7 +20,6 @@ cat >"$work/bin/kubectl" <<'FAKE'
 source "$STAND_IN"
 case "$*" in
 "get --raw=/version") echo '{"gitVersion":"v1.33.0"}' ;;
-"get storageclass -o json") echo '{"storageclass.kubernetes.io/is-default-class": "true"}' ;;
 *) cluster_answer "$@" ;;
 esac
 FAKE

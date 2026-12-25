@@ -12,10 +12,13 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
+export STAND_IN="$PWD/hack/install-stand-in.sh"
 
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
+T=$STATE
+source "$STAND_IN"
 not_found() {
 	printf 'Error from server (NotFound): %s "%s" not found\n' "$1" "$2" >&2
 	exit 1

@@ -46,7 +46,12 @@ case " $* " in
 	done <<<"$listed" | list ;;
 " get kubeneuron kubeneuron -o json ")
 	[[ -n ${ALLOWED:-} || -e $T/root ]] || not_found kubeneurons.kubeneuron.io kubeneuron
-	root '.spec.namespace = $installed' --arg installed "${INSTALLED_NS:-kube-neuron}" ;;
+	# API_SPEC: the installation's API token Secret, its key and its public
+	# server Secret, as name|key|name. MODE: its execution mode.
+	root '.spec.namespace = $installed | .spec.safety.executionMode = $mode | ($api | split("|")) as $api |
+		if $api == [] then . else .spec.notifications.operatorAPIToken = {name: $api[0], key: $api[1]} |
+			.spec.tls.publicServerSecretRef.name = $api[2] end' \
+		--arg installed "${INSTALLED_NS:-kube-neuron}" --arg mode "${MODE:-DryRun}" --arg api "${API_SPEC:-}" ;;
 # INSTALLED_NS: the namespace of the installation kubeneuron, as install.sh
 # compares it with its own; INSTALLED_NS_RC fails the read.
 *" get kubeneuron kubeneuron --ignore-not-found -o jsonpath={.spec.namespace} "*)
@@ -72,11 +77,6 @@ case " $* " in
 	deployment kubeneuron-operator kube-neuron '.spec.template.spec |= (.containers[0].args = ($args | split("\n")) |
 		if $affinity == "" then . else .affinity = {($affinity): {}} end)' \
 		--arg args "$args" --arg affinity "${OPERATOR_AFFINITY-nodeAffinity}" ;;
-# API_SPEC: the installation's API token Secret, its key and its public
-# server Secret, as name|key|name.
-*" get kubeneuron kubeneuron -o jsonpath={.spec.notifications.operatorAPIToken.name}|{.spec.notifications.operatorAPIToken.key}|{.spec.tls.publicServerSecretRef.name} "*)
-	printf '%s' "${API_SPEC:-}" ;;
-*" get kubeneuron kubeneuron -o jsonpath={.spec.safety.executionMode} "*) printf '%s' "${MODE:-}" ;;
 # PROVIDER_IDS_RC fails the read of the nodes' provider IDs; CLOUD_PROVIDER is
 # the installation's spec.cloud.provider, CLOUD_PROVIDER_RC fails its read.
 *" get nodes -o jsonpath={.items[*].spec.providerID} "*)
@@ -149,7 +149,7 @@ case " $* " in
 		*) echo "node/${node%%:*}" ;;
 		esac
 	done ;;
-*" apply -f - "*) { read_apply; echo ---; } >>"$T/applied.yaml" ;;
+*" apply -f - "*|*" create --save-config -f - "*) { read_apply; echo ---; } >>"$T/applied.yaml" ;;
 *" apply -f "*) { cat "$3"; echo ---; } >>"$T/applied.yaml" ;;
 *" apply "*) ;;
 *" rollout status "*) exit "${ROLLOUT_RC:-0}" ;;
@@ -158,7 +158,6 @@ case " $* " in
 *" get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator "*)
 	[[ -z ${SCHEDULING:-} ]] || printf '%s\n' "$(urlquery "$SCHEDULING")" ;;
 *"range \$i,\$c := "*) printf 0 ;;
-*" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
 *" patch kubeneuron "*) echo "$*" >>"$T/patches" ;;
 *) cluster_answer "$@" ;;
 esac
@@ -652,6 +651,13 @@ default_lines="  API token     stored in Secret kubeneuron-operator-api-token; t
 while IFS= read -r line; do
 	grep -Fxq -- "$line" <(plain) || fail "a new installation does not print: $line"
 done <<<"$default_lines"
+# The mode is the one the installation has, and only DryRun gets the command
+# that opens an incident.
+grep -Fxq "  Mode          DryRun — detection, workflows, approvals, audit; no node action is performed." <(plain) ||
+	fail "an installation in DryRun does not say its mode"
+MODE=Paused NODES="a:kubernetes.io/os=linux" install || fail "install in Paused failed"
+grep -Fxq "  Mode          Paused (kept from the existing installation)" <(plain) || fail "an installation in Paused does not say its mode"
+! grep -Fq -e DryRun -e ' remediate ' <(plain) || fail "an installation in Paused names DryRun or prints the command that opens an incident"
 # An installation whose spec names another token Secret and key, and a
 # public server Secret: the commands name those, and https with its CA.
 API_SPEC='ops-token|api.key|ops-tls' MODE=DryRun NODES="a:kubernetes.io/os=linux" install || fail "install with another token Secret failed"

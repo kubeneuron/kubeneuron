@@ -9,6 +9,8 @@ trap 'rm -rf "$tmp"' EXIT
 cat >"$tmp/kubectl" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
+T=$run
+source "$STAND_IN"
 missing() {
 	printf 'Error from server (NotFound): %s "%s" not found\n' "$1" "$2" >&2
 	exit 1
@@ -106,7 +108,7 @@ cat >"$tmp/clock" <<'CLOCK'
 sleep() { echo wait >>"$run/waits"; SECONDS=$((SECONDS + 30)); }
 CLOCK
 
-export test_case run
+export test_case run STAND_IN="$PWD/hack/install-stand-in.sh"
 for test_case in root-wait controller-wait agent-wait journal nodes objects pvc-wait ok recover create-two create-other-node create-error create-many no-image delete-error mount-object mount-error mount-blank mount-null mount-truncated conflict other-pod other-node; do
 	run=$tmp/$test_case
 	mkdir "$run"
@@ -162,6 +164,12 @@ for test_case in root-wait controller-wait agent-wait journal nodes objects pvc-
 		if grep -Fq "Check for remaining cleanup Pods" "$run/out"; then fail; fi
 		[[ $status == 0 && -e $run/cleared && -e $run/pod-deleted ]] || fail
 		grep -Fq 'Emptied /var/lib/kube-neuron on 1 node.' "$run/out" || fail
+		# A read inside a wait has the shorter limit.
+		for read in 'get kubeneuron kubeneuron' 'get deployment kubeneuron-controller' 'get pods -l .*component=controller,.*' \
+			'get pods -l .*agent-detect.*' 'get pod kubeneuron-agent-cleanup-a'; do
+			grep -Eq "^5s (-n kube-neuron )?$read -o json\$" "$run/limits" || { cat "$run/limits" >&2; echo "no limit of 5 seconds: $read" >&2; fail; }
+		done
+		if grep -E '^30s .*(component=controller,|cleanup-a)' "$run/limits" >&2; then fail; fi
 		if [[ $test_case == recover ]]; then
 			[[ -e $run/retry && -s $run/waits ]] || fail
 			[[ $(grep -c 'get pod kubeneuron-agent-cleanup-a' "$run/calls") == 3 ]] || fail

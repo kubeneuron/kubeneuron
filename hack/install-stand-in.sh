@@ -6,6 +6,20 @@
 # of its own cases and passes the rest to cluster_answer. $T is the suite's
 # directory; $T/root exists once the installation does.
 
+# install.sh gives the reads as JSON a limit. The last one counts, as with
+# kubectl: REQUEST_TIMEOUT holds it, $T/limits lists it with the arguments, and
+# the stand-in goes on without it. Sourced without arguments of its own, this
+# file changes those of the stand-in.
+REQUEST_TIMEOUT=""
+if [[ $# -gt 2 && ${*: -2} == "-o json" ]]; then
+	other_arguments=()
+	for argument; do
+		if [[ $argument == --request-timeout=* ]]; then REQUEST_TIMEOUT=${argument#*=}; else other_arguments+=("$argument"); fi
+	done
+	set -- "${other_arguments[@]}"
+	printf '%s %s\n' "${REQUEST_TIMEOUT:-none}" "$*" >>"$T/limits"
+fi
+
 # object prints an object with a name, a uid and a resourceVersion.
 object() { # $1 = name, $2 = namespace or "", $3 = jq filter that completes it, then jq arguments
 	jq -n --arg name "$1" --arg namespace "$2" "${@:4}" '
@@ -20,7 +34,7 @@ not_found() { # $1 = the resource as kubectl names it, $2 = name
 # root prints the installation, Ready for its generation 2.
 # shellcheck disable=SC2119,SC2120 # the stand-ins pass the arguments
 root() { # $1 = jq filter that changes it, then jq arguments
-	object kubeneuron "" '.metadata.generation = 2 | .spec.namespace = "kube-neuron" |
+	object kubeneuron "" '.metadata.generation = 2 | .spec = {namespace: "kube-neuron", safety: {executionMode: "DryRun"}} |
 		.status.conditions = [{type: "Ready", status: "True", observedGeneration: 2}] | '"${1:-.}" "${@:2}"
 }
 # deployment prints a Deployment that has rolled out its generation 3.
@@ -37,7 +51,8 @@ read_apply() {
 }
 # cluster_answer answers kubectl's arguments if they are a read as JSON: the
 # namespaces of NAMESPACES exist, the Deployments have rolled out, the
-# installation exists with EXISTING or $T/root, and there is nothing else.
+# installation exists with EXISTING or $T/root, one StorageClass is the default,
+# and there is nothing else.
 # While $T/no-namespace exists, the namespace of the installation does not, and
 # the API server names that namespace for every object in it. The apply of a
 # file with a Namespace ends that.
@@ -50,6 +65,7 @@ cluster_answer() {
 	case "$2 $3" in
 	"namespaces -o") for name in ${NAMESPACES:-kube-neuron}; do object "$name" ""; done | list ;;
 	"kubeneurons -o") if [[ -n ${EXISTING:-} ]]; then root; fi | list ;;
+	"storageclasses -o") object standard "" '.metadata.annotations["storageclass.kubernetes.io/is-default-class"] = "true"' | list ;;
 	"services "*) echo '{"items":[]}' ;;
 	"namespace "*) object "$3" "" ;;
 	"deployment "*) deployment "$3" "$namespace" ;;

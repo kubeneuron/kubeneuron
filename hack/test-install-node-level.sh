@@ -21,16 +21,24 @@ case " $* " in
 *" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
 # The installation's node-level actions: EXISTING's, or what the installer
 # applied.
-*" get kubeneuron kubeneuron -o jsonpath={.spec.safety.nodeLevelActions} "*)
-	if [[ -n ${EXISTING:-} ]]; then
-		printf '%s' "$EXISTING"
-	else
-		grep -q '^    nodeLevelActions: true$' "$T/applied.yaml" && printf true || printf false
-	fi ;;
-*" get kubeneuron kubeneuron -o jsonpath={.spec.safety.executionMode} "*) echo DryRun ;;
+" get kubeneuron kubeneuron -o json ")
+	[[ -n ${EXISTING:-} || -e $T/root ]] || not_found kubeneurons.kubeneuron.io kubeneuron
+	asked=${EXISTING:-false}
+	! grep -q '^    nodeLevelActions: true$' "$T/applied.yaml" || asked=true
+	root '.spec.safety.nodeLevelActions = $asked' --argjson asked "$asked" ;;
 # The operator's arguments: OPERATOR_ARGS until install.sh applies its
 # Deployment, then the node-level actions flag of what it applied or added.
+# OPERATOR_UNREAD: the read of them for the summary, after the API token's
+# check of the installation, fails; HOW as refused, blank or cut.
 *" get deployment kubeneuron-operator -o json ")
+	echo read >>"$T/operator-reads"
+	if [[ $(wc -l <"$T/operator-reads" | tr -d ' ') == "${OPERATOR_UNREAD:-}" ]]; then
+		case $HOW in
+		refused) echo "raw API failure" >&2; exit 1 ;;
+		blank) exit 0 ;;
+		cut) printf '{"metadata":{"name":"'; exit 0 ;;
+		esac
+	fi
 	if grep -q '^  name: kubeneuron-operator$' "$T/applied.yaml"; then
 		cat "$T/applied.yaml" "$T/operator-patches" | grep -o -- '--allow-node-level-actions[=a-z]*' || true
 	else
@@ -41,10 +49,9 @@ case " $* " in
 *" patch kubeneuron "*) echo "$*" >>"$T/patches" ;;
 *" get nodes -o name "*) printf 'node/a\nnode/b\n' ;;
 *" get nodes -l "*) echo node/b ;;
-*" apply -f - "*) { read_apply; echo ---; } >>"$T/applied.yaml" ;;
+*" apply -f - "*|*" create --save-config -f - "*) { read_apply; echo ---; } >>"$T/applied.yaml" ;;
 *" apply -f "*) { cat "$3"; echo ---; } >>"$T/applied.yaml" ;;
 *"range \$i,\$c := "*) printf 0 ;;
-*" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
 *) cluster_answer "$@" ;;
 esac
 exit 0
@@ -53,7 +60,7 @@ chmod +x "$tmp/bin/kubectl"
 export T=$tmp
 
 install() { # $@ = flags; the environment sets the cluster
-	rm -f "$tmp/applied.yaml" "$tmp/patches" "$tmp/operator-patches" "$tmp/root"
+	rm -f "$tmp/applied.yaml" "$tmp/patches" "$tmp/operator-patches" "$tmp/operator-reads" "$tmp/root"
 	touch "$tmp/applied.yaml" "$tmp/patches" "$tmp/operator-patches"
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh --admin "" "$@" >"$tmp/out" 2>&1
 }
@@ -101,6 +108,22 @@ allowed || fail "a re-run without the flag took the operator's permission away"
 EXISTING=true install || fail "a re-run on an installation that asks for node-level actions failed"
 [[ $(summary) == "  Node-level actions  not allowed by the operator; this installation asks for them (spec.safety.nodeLevelActions): $docs" ]] ||
 	fail "wrong summary when only the installation asks: $(summary)"
+
+# The operator's arguments are read again for the summary. When that read
+# fails, the summary says so, and what the installation asks for: it does not
+# say what the operator allows.
+for asked in false true; do
+	EXISTING=$asked install --allow-node-level-actions || fail "the flag on an existing installation failed"
+	last=$(wc -l <"$tmp/operator-reads" | tr -d ' ')
+	turned="turned on"
+	[[ $asked == true ]] || turned="not turned on"
+	for how in refused blank cut; do
+		EXISTING=$asked OPERATOR_UNREAD=$last HOW=$how install --allow-node-level-actions || fail "the summary's read of the operator ($how) ended the installer"
+		[[ $(summary) == "  Node-level actions  $turned for this installation (spec.safety.nodeLevelActions); this run could not read whether the operator allows them: $docs" ]] ||
+			fail "wrong summary when the operator could not be read ($how, $asked): $(summary)"
+		if grep -Fq "raw API failure" "$tmp/out"; then fail "kubectl's error is printed ($how)"; fi
+	done
+done
 
 # =false and any other value stop the installer before it applies anything.
 if install --allow-node-level-actions=false; then fail "--allow-node-level-actions=false was accepted"; fi
