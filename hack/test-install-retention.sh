@@ -420,7 +420,7 @@ mkdir "$work/racing-bin"
 cat >"$work/racing-bin/kubectl" <<SH
 #!/usr/bin/env bash
 kubectl=$(printf '%q' "$(command -v "$KUBECTL_BIN")")
-if [[ "\${1-} \${2-} \${3-} \${4-}" == "get nodes -l kubeneuron.io/journal-dir" ]]; then
+if [[ "\${1-} \${2-}" == "get nodes" && " \$* " == *" -l kubeneuron.io/journal-dir "* ]]; then
 	"\$kubectl" label nodes --all kubeneuron.io/journal-dir=run --overwrite >/dev/null
 fi
 case "\${1-} \${2-} \${3-}" in
@@ -594,12 +594,19 @@ not_printed() {
 mkdir "$work/failing-bin"
 cat >"$work/failing-bin/kubectl" <<SH
 #!/usr/bin/env bash
-# The panel account is not written, as when the API connection drops.
-if [[ " \$* " == *" create secret generic $name-panel-users "* ]]; then
-	echo "simulated failure: $name-panel-users not written" >&2
-	exit 1
+# The panel account is not written, as when the API connection drops. The
+# installer sends the Secret on stdin, so its name is read there.
+kubectl=$(printf '%q' "$(command -v "$KUBECTL_BIN")")
+if [[ " \$* " == *" create -f - "* ]]; then
+	manifest=\$(cat)
+	if printf '%s' "\$manifest" | jq -e '.kind == "Secret" and .metadata.name == "$name-panel-users"' >/dev/null 2>&1; then
+		echo "simulated failure: $name-panel-users not written" >&2
+		exit 1
+	fi
+	printf '%s\n' "\$manifest" | "\$kubectl" "\$@"
+	exit
 fi
-exec $(printf '%q' "$(command -v "$KUBECTL_BIN")") "\$@"
+exec "\$kubectl" "\$@"
 SH
 chmod +x "$work/failing-bin/kubectl"
 # Every command the installer starts by name writes its command line to a
@@ -627,7 +634,8 @@ panel_password
 not_printed "when the installation failed"
 cp "$work/panel-password" "$work/failed-panel-password"
 # The Secret as an earlier installer left it, with a copy of its data in the
-# annotation kubectl apply writes: rewriting the Secret drops that copy.
+# annotation kubectl apply writes: the next run keeps the Secret and drops
+# that copy.
 "$KUBECTL_BIN" -n "$namespace" get secret "$name-panel-admin" -o json |
 	jq '{metadata: {annotations: {"kubectl.kubernetes.io/last-applied-configuration": ({apiVersion, kind, data, metadata: {name: .metadata.name, namespace: .metadata.namespace}} | tojson)}}}' |
 	"$KUBECTL_BIN" -n "$namespace" patch secret "$name-panel-admin" --type=merge --patch-file=/dev/stdin >/dev/null

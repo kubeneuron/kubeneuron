@@ -24,7 +24,7 @@ import (
 func TestPrintedKubeneuronctlCommandsExist(t *testing.T) {
 	printed := regexp.MustCompile(`kubeneuronctl((?: [a-z][a-z-]*)+)`)
 	// Sentences that name the binary itself, not a command.
-	prose := map[string]bool{"against": true, "and": true, "binary": true, "command": true, "found": true, "here": true, "is": true, "of": true, "runs": true, "says": true, "uses": true}
+	prose := map[string]bool{"against": true, "and": true, "binary": true, "command": true, "found": true, "here": true, "is": true, "of": true, "on": true, "runs": true, "says": true, "uses": true, "was": true}
 	root := newRootCommand()
 	seen := 0
 	check := func(path, text string) {
