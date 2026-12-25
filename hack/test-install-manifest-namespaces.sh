@@ -209,7 +209,7 @@ case " $* " in
 	fi
 	jq -n --argjson selector "${AGENT_SELECTOR:-null}" --argjson tolerations "${AGENT_TOLERATIONS:-null}" --arg fail "${FAIL_AT:-}" '
 		{metadata:{name:"kubeneuron",uid:"uid-1",resourceVersion:"1"},
-			spec:{namespace:"kube-neuron",agent:{image:"example/agent:test",nodeSelector:$selector,tolerations:$tolerations}}}
+			spec:{namespace:"kube-neuron",agent:{image:"kubeneuron-agent:test",nodeSelector:$selector,tolerations:$tolerations}}}
 		| if $fail == "token" then . else .spec.notifications.operatorAPIToken.name = "operator-test" end' ;;
 *" get deployments --all-namespaces "*)
 	case ${FAIL_AT:-} in
@@ -424,7 +424,7 @@ for node in ready timeout left; do
 	jq -e '.spec | .automountServiceAccountToken == false and
 		.volumes == [{name:"state",hostPath:{path:"/var/lib/kube-neuron",type:"Directory"}}] and
 		(.containers | length == 1) and
-		(.containers[0] | .image == "example/agent:test" and .args == ["--clean-agent-data"] and
+		(.containers[0] | .image == "kubeneuron-agent:test" and .args == ["--clean-agent-data"] and
 			.securityContext.capabilities.drop == ["ALL"])' "$CLEANUP_DIR/$node.json" >/dev/null
 done
 # The mark goes from the nodes emptied only; the one on busy stays with its

@@ -87,7 +87,7 @@ case " $* " in
 	if [[ -e $s/annotated ]]; then ROOT=${ROOT_AFTER_MARK:-$ROOT}; fi
 	jq -n --arg root "$ROOT" '{metadata:({name:"kubeneuron",uid:"uid-1",resourceVersion:"1"}
 		+ (if $root == "deleting" then {deletionTimestamp:"2026-01-01T00:00:00Z"} else {} end)),
-		spec:{namespace:(if $root == "moved" then "other" else "kube-neuron" end),agent:{image:"example/agent:test"}}}' ;;
+		spec:{namespace:(if $root == "moved" then "other" else "kube-neuron" end),agent:{image:"kubeneuron-agent:test"}}}' ;;
 *" get kubeneuron -"*|*" get kubeneurons -o json "*)
 	joined=""
 	if [[ $2 == kubeneurons ]]; then
