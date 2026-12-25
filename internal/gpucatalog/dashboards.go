@@ -57,11 +57,12 @@ var DashboardVariables = []string{"cluster", "node_pool", "gpu_model", "node", "
 //     and the derived series that keep their input labels carry the
 //     identity and placement labels of the exporter sample.
 //   - DeviceScopeVariables: node, gpu_uuid, gpu_model only. The fail-slow
-//     peer score deduplicates its inputs to exactly these three (the rule
-//     drops cluster, node_pool, namespace and pod on purpose), and a shadow
-//     alert built on it carries nothing more. Reading ALERTS by a label the
-//     rule removed would hide every firing alert as soon as a variable is
-//     narrowed, so the score and shadow panels filter by this scope only.
+//     peer score deduplicates its inputs to these three and cluster (the
+//     rule drops node_pool, namespace and pod on purpose), and a shadow
+//     alert built on it carries no other label of the device. Reading ALERTS
+//     by a label the rule removed would hide every firing alert as soon as a
+//     variable is narrowed. The score and shadow panels filter by the three
+//     only; the cluster variable does not narrow them.
 //   - ControlScopeVariables: cluster only. Tier T4 control-plane series
 //     are controller counters labelled by class, state, outcome and the
 //     like; they carry no gpu_uuid, gpu_model, node_pool, node or workload
@@ -261,7 +262,7 @@ func DashboardSpecs() []DashboardSpec {
 					Description: "Largest fail-slow peer score in the selection. Filtered by model, node and GPU UUID only.",
 					Targets:     []TargetSpec{{Expr: "max(" + peerScore + ")", Legend: "max", Instant: true}}},
 				{Title: "Model/node/UUID · peer scores", Type: "timeseries", Unit: "percentunit", Width: 12, Height: 9,
-					Description: "1 - own SM clock ratio / gpu_model peer median; present only while the device is also throttled and has at least 3 peers. Filtered by model, node and GPU UUID only.",
+					Description: "1 - own SM clock ratio / median of the peers, the devices with the same gpu_model and cluster label; present only while the device is also throttled and has at least 3 peers. Filtered by model, node and GPU UUID only.",
 					Targets:     []TargetSpec{{Expr: peerScore, Legend: "{{node}} {{gpu_uuid}} ({{gpu_model}})"}}},
 				{Title: "Model/node/UUID · shadow alerts", Type: "state-timeline", Unit: "none", Width: 12, Height: 9, PerPage: 3,
 					Description: "vmalert ALERTS state for shadow rules (kubeneuron_shadow=\"true\"), by alert name and device. Filtered by model, node and GPU UUID only. Shows three rows per page; further rows are on the next pages.",

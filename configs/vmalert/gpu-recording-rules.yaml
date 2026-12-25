@@ -297,10 +297,12 @@ groups:
   # zero divisor is excluded by `> 0` rather than turned into Inf or NaN.
   # label_replace(x, "l", "", "l", ".*") removes a fixed catalog label that selected the input so it
   # does not leak onto the result; identity and placement labels (node,
-  # gpu_uuid, cluster, node_pool, ...) flow through untouched and are never
-  # grouped on. Components only: no aggregate health or error score; the one
-  # score here, the experimental fail-slow peer score, is recording-only and
-  # compares a device to its peers without summing components.
+  # gpu_uuid, cluster, node_pool, ...) flow through untouched and are not
+  # grouped on, except in the fail-slow peer score, which groups by cluster,
+  # node, gpu_uuid and gpu_model and keeps no other label. Components only: no
+  # aggregate health or error score; the one score here, the experimental
+  # fail-slow peer score, is recording-only and compares a device to its peers
+  # without summing components.
   # Not here: alerts, GPU presence (intentionally
   # No data: kube-state-metrics is not an established dependency).
 
@@ -400,16 +402,17 @@ groups:
       - record: kubeneuron_gpu_recovered_capacity_hours_total
         expr: label_replace(kubeneuron_degraded_gpu_seconds_total{outcome="resolved"}, "outcome", "", "outcome", ".*") / 3600
 
-  # Experimental fail-slow shadow score (recording only; nothing consumes it).
-  # Reads the derived clock and throttle ratios. Absent unless the device's SM
-  # clock ratio is at least 15% below the median of its gpu_model peers, its
-  # maximum throttle share over 5m is at least 0.05, and the gpu_model has at
-  # least 3 distinct devices. Inputs are deduplicated to (node, gpu_uuid,
-  # gpu_model) before the median and the count, so workload labels cannot
-  # inflate the peer group. The value is the degradation score
-  # 1 - own/peer_median, not a boolean.
+  # Experimental fail-slow shadow score (recording only; no remediation reads
+  # it). Reads the derived clock and throttle ratios. Absent unless the device's SM
+  # clock ratio is at least 15% below the median of its peers, its maximum
+  # throttle share over 5m is at least 0.05, and the peer group has at least 3
+  # distinct devices. Peers are the devices with the same gpu_model and the
+  # same cluster label: one cluster may run at another clock than the next.
+  # Inputs are deduplicated to (cluster, node, gpu_uuid, gpu_model) before the
+  # median and the count, so workload labels cannot inflate the peer group. The
+  # value is the degradation score 1 - own/peer_median, not a boolean.
   - name: gpu-derived-fail-slow
     interval: 30s
     rules:
       - record: kubeneuron_gpu_fail_slow_score_ratio
-        expr: (1 - max by (node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"}) / on (gpu_model) group_left() (quantile by (gpu_model) (0.5, max by (node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"})) > 0)) >= 0.15 and on (node, gpu_uuid, gpu_model) (max by (node, gpu_uuid, gpu_model) (kubeneuron_gpu_throttle_share_ratio) >= 0.05) and on (gpu_model) (count by (gpu_model) (max by (node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"})) >= 3)
+        expr: (1 - max by (cluster, node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"}) / on (cluster, gpu_model) group_left() (quantile by (cluster, gpu_model) (0.5, max by (cluster, node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"})) > 0)) >= 0.15 and on (cluster, node, gpu_uuid, gpu_model) (max by (cluster, node, gpu_uuid, gpu_model) (kubeneuron_gpu_throttle_share_ratio) >= 0.05) and on (cluster, gpu_model) (count by (cluster, gpu_model) (max by (cluster, node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"})) >= 3)

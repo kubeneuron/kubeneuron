@@ -88,16 +88,20 @@ const (
 
 // The fail-slow shadow signal (DerivedGroupFailSlow, experimental, recording
 // only) scores 1 - own SM clock ratio / median SM clock ratio of the
-// gpu_model peer group. A sample is recorded only when the score is at
-// least 0.15, the device's maximum throttle share over 5m is at least 0.05
-// and the peer group has at least 3 distinct devices. Input series are
-// deduplicated to (node, gpu_uuid, gpu_model) first, so workload labels
+// peer group: the devices with the same gpu_model and cluster label. A
+// sample is recorded only when the score is at least 0.15, the device's
+// maximum throttle share over 5m is at least 0.05 and the peer group has at
+// least 3 distinct devices. Input series are deduplicated to
+// (cluster, node, gpu_uuid, gpu_model) first, so workload labels
 // (pod, namespace, container) can neither inflate the peer count nor weight
 // the median. The thresholds live in the formula and the no_data text only.
 
 // DerivedRateWindow is the range every derived rate() uses; it must exceed
 // the 30s canonical interval by a margin that survives a missed scrape.
 const DerivedRateWindow = "5m"
+
+// groupsByCluster finds cluster as the first label of a by or on clause.
+var groupsByCluster = regexp.MustCompile(`\b(?:by|on) \(cluster, `)
 
 // DerivedSignals is the shipped derived-signal table.
 // A row may read a derived series declared earlier in this table (the
@@ -259,10 +263,10 @@ var DerivedSignals = []DerivedSignal{
 	},
 	{
 		Series: "kubeneuron_gpu_fail_slow_score_ratio", Kind: KindGauge, Unit: UnitRatio, Group: DerivedGroupFailSlow, Experimental: true,
-		Formula: `(1 - max by (node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"}) / on (gpu_model) group_left() (quantile by (gpu_model) (0.5, max by (node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"})) > 0)) >= 0.15 and on (node, gpu_uuid, gpu_model) (max by (node, gpu_uuid, gpu_model) (kubeneuron_gpu_throttle_share_ratio) >= 0.05) and on (gpu_model) (count by (gpu_model) (max by (node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"})) >= 3)`,
+		Formula: `(1 - max by (cluster, node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"}) / on (cluster, gpu_model) group_left() (quantile by (cluster, gpu_model) (0.5, max by (cluster, node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"})) > 0)) >= 0.15 and on (cluster, node, gpu_uuid, gpu_model) (max by (cluster, node, gpu_uuid, gpu_model) (kubeneuron_gpu_throttle_share_ratio) >= 0.05) and on (cluster, gpu_model) (count by (cluster, gpu_model) (max by (cluster, node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"})) >= 3)`,
 		Inputs:  []string{"kubeneuron_gpu_clock_ratio", "kubeneuron_gpu_throttle_share_ratio"},
-		NoData:  "shadow only: read by the Fail-slow Radar board and the shadow-only ShadowGpuFailSlow alert, which route to humans and trigger no remediation; no controller path consumes it. Absent unless all three gates hold at the sample instant: score = 1 - own SM clock ratio / median SM clock ratio of the gpu_model peer group is at least 0.15 (own clock at least 15% below the peer median); the device's maximum throttle share over 5m across reasons is at least 0.05; and the gpu_model has at least 3 distinct devices (node, gpu_uuid, gpu_model) reporting an SM clock ratio. Inputs are deduplicated to (node, gpu_uuid, gpu_model) before the median and the count, so pod, namespace and container labels do not appear on the result and cannot weight the peer group. Also absent when the peer median is 0 or either input is missing. A healthy, idle or singleton device has no sample, not 0.",
-		Help:    "Fail-slow degradation score: how far the SM clock ratio sits below its gpu_model peer median (1 - own/peer_median), recorded only when the device is also throttled and has at least 3 peers.",
+		NoData:  "shadow only: read by the Fail-slow Radar board and the shadow-only ShadowGpuFailSlow alert, which route to humans and trigger no remediation; no controller path consumes it. Absent unless all three gates hold at the sample instant: score = 1 - own SM clock ratio / median SM clock ratio of the peer group is at least 0.15 (own clock at least 15% below the peer median); the device's maximum throttle share over 5m across reasons is at least 0.05; and the peer group has at least 3 distinct devices (cluster, node, gpu_uuid, gpu_model) reporting an SM clock ratio. The peer group is the devices with the same gpu_model and the same cluster label; without that label on any series it is the gpu_model. Inputs are deduplicated to (cluster, node, gpu_uuid, gpu_model) before the median and the count, so pod, namespace and container labels do not appear on the result and cannot weight the peer group. Also absent when the peer median is 0 or either input is missing. A healthy, idle or singleton device has no sample, not 0.",
+		Help:    "Fail-slow degradation score: how far the SM clock ratio sits below the median of its peers, the devices with the same gpu_model and cluster label (1 - own/peer_median), recorded only when the device is also throttled and has at least 3 peers.",
 	},
 	{
 		Series: "kubeneuron_gpu_present", Kind: KindGauge, Unit: UnitBool,
@@ -425,8 +429,12 @@ func validateDerived(c Catalog, reserved map[string]bool) []error {
 				errs = append(errs, fmt.Errorf("%s: formula contains %q; derived rules read canonical series only and never synthesise a sample", where, bad))
 			}
 		}
+		// Grouping by cluster keeps the series that lack the label: by and on
+		// read a missing label as an empty one. Every other use, and every
+		// other optional label, would tie a rule to a label a store may not have.
+		formula := groupsByCluster.ReplaceAllString(d.Formula, "(")
 		for _, opt := range []string{"cluster", "node_pool", "driver"} {
-			if strings.Contains(d.Formula, opt) {
+			if strings.Contains(formula, opt) {
 				errs = append(errs, fmt.Errorf("%s: formula mentions optional label %s", where, opt))
 			}
 		}

@@ -216,6 +216,58 @@ tests:
           - labels: 'kubeneuron_gpu_fail_slow_score_ratio{node="b2",gpu_uuid="GPU-B2",gpu_model="B"}'
             value: 0.5
 
+  # East runs at its full clock and west at 0.7 of it: a device of west is not
+  # slow for that, although it would score 0.18 against the median of all the
+  # devices. The one at 0.35 scores 0.5 in its own cluster. North has two
+  # devices: those of the other clusters do not fill its peer group.
+  # GPU-W5 is as slow as GPU-W1 and not throttled in west: the throttle series
+  # left from its time in east gives it no score.
+  - name: the fail-slow score compares a device only to peers with the same cluster label
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="east",node="n1",gpu_uuid="GPU-E1",gpu_model="A",domain="sm"}'
+        values: "1x30"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="east",node="n2",gpu_uuid="GPU-E2",gpu_model="A",domain="sm"}'
+        values: "1x30"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="east",node="n3",gpu_uuid="GPU-E3",gpu_model="A",domain="sm"}'
+        values: "1x30"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="east",node="n4",gpu_uuid="GPU-E4",gpu_model="A",domain="sm"}'
+        values: "1x30"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="west",node="n1",gpu_uuid="GPU-W1",gpu_model="A",domain="sm"}'
+        values: "0.35x30"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="west",node="n2",gpu_uuid="GPU-W2",gpu_model="A",domain="sm"}'
+        values: "0.7x30"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="west",node="n3",gpu_uuid="GPU-W3",gpu_model="A",domain="sm"}'
+        values: "0.7x30"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="west",node="n4",gpu_uuid="GPU-W4",gpu_model="A",domain="sm"}'
+        values: "0.7x30"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="west",node="n5",gpu_uuid="GPU-W5",gpu_model="A",domain="sm"}'
+        values: "0.35x30"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="north",node="n1",gpu_uuid="GPU-N1",gpu_model="A",domain="sm"}'
+        values: "1x30"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="north",node="n2",gpu_uuid="GPU-N2",gpu_model="A",domain="sm"}'
+        values: "0.25x30"
+      - series: 'kubeneuron_gpu_throttle_share_ratio{cluster="east",node="n5",gpu_uuid="GPU-W5",gpu_model="A",reason="sw_thermal"}'
+        values: "0.25x30"
+      - series: 'kubeneuron_gpu_throttle_share_ratio{cluster="west",node="n1",gpu_uuid="GPU-W1",gpu_model="A",reason="sw_thermal"}'
+        values: "0.25x30"
+      - series: 'kubeneuron_gpu_throttle_share_ratio{cluster="west",node="n2",gpu_uuid="GPU-W2",gpu_model="A",reason="sw_thermal"}'
+        values: "0.25x30"
+      - series: 'kubeneuron_gpu_throttle_share_ratio{cluster="west",node="n3",gpu_uuid="GPU-W3",gpu_model="A",reason="sw_thermal"}'
+        values: "0.25x30"
+      - series: 'kubeneuron_gpu_throttle_share_ratio{cluster="west",node="n4",gpu_uuid="GPU-W4",gpu_model="A",reason="sw_thermal"}'
+        values: "0.25x30"
+      - series: 'kubeneuron_gpu_throttle_share_ratio{cluster="north",node="n1",gpu_uuid="GPU-N1",gpu_model="A",reason="sw_thermal"}'
+        values: "0.25x30"
+      - series: 'kubeneuron_gpu_throttle_share_ratio{cluster="north",node="n2",gpu_uuid="GPU-N2",gpu_model="A",reason="sw_thermal"}'
+        values: "0.25x30"
+    promql_expr_test:
+      - expr: kubeneuron_gpu_fail_slow_score_ratio
+        eval_time: 10m
+        exp_samples:
+          - labels: 'kubeneuron_gpu_fail_slow_score_ratio{cluster="west",node="n1",gpu_uuid="GPU-W1",gpu_model="A"}'
+            value: 0.5
+
   # A process that pushes over OTLP ends without a staleness marker. The old
   # controller and the old agent on n1 stop at 5m, the new ones start at
   # 5m30s. Both are readable until 10m. The old ones count until the new ones

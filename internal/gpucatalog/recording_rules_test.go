@@ -405,8 +405,14 @@ func TestCanonicalRulesRejectForbiddenShapes(t *testing.T) {
 			}
 			for _, m := range groupingRE.FindAllStringSubmatch(r.Expr, -1) {
 				for _, lbl := range strings.Split(m[2], ",") {
+					// The peer score compares devices of one cluster. by and on
+					// read a missing label as an empty one, so a store without
+					// cluster labels keeps every series.
+					if strings.TrimSpace(lbl) == "cluster" && (m[1] == "by" || m[1] == "on") && r.Record == "kubeneuron_gpu_fail_slow_score_ratio" {
+						continue
+					}
 					if optional[strings.TrimSpace(lbl)] {
-						t.Errorf("%s: groups by %s via %s(...); that label is optional in the label contract and the rule would drop series without it", where, strings.TrimSpace(lbl), m[1])
+						t.Errorf("%s: groups by %s via %s(...); that label is optional in the label contract", where, strings.TrimSpace(lbl), m[1])
 					}
 				}
 			}

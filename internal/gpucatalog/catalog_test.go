@@ -1557,6 +1557,22 @@ func TestValidateDerivedInputs(t *testing.T) {
 			i := derivedIndex(t, *c, power, "")
 			c.Derived[i].Inputs = append(c.Derived[i].Inputs, "kubeneuron_gpu_temperature_celsius")
 		},
+		"selects an optional label": func(c *Catalog) {
+			i := derivedIndex(t, *c, power, "")
+			c.Derived[i].Formula += ` and on (gpu_uuid) ` + clock + `{cluster="east"}`
+		},
+		"groups by node_pool": func(c *Catalog) {
+			i := derivedIndex(t, *c, power, "")
+			c.Derived[i].Formula = "max by (node_pool, gpu_uuid) (" + c.Derived[i].Formula + ")"
+		},
+		"groups by driver": func(c *Catalog) {
+			i := derivedIndex(t, *c, power, "")
+			c.Derived[i].Formula = "max by (cluster, driver) (" + c.Derived[i].Formula + ")"
+		},
+		"drops cluster": func(c *Catalog) {
+			i := derivedIndex(t, *c, power, "")
+			c.Derived[i].Formula = "max without (cluster, pod) (" + c.Derived[i].Formula + ")"
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1733,7 +1749,7 @@ func hardFaultComponentDefects(formula, input, selector string) []string {
 
 // The fail-slow shadow signal's contract, checked field by field: one
 // experimental derived row, gated and deduplicated as stated, reading the
-// derived clock and throttle ratios, touching no optional label and
+// derived clock and throttle ratios, comparing within one cluster label and
 // synthesising nothing. The no_data text names every case of absence.
 func TestFailSlowContract(t *testing.T) {
 	c := Default()
@@ -1750,16 +1766,16 @@ func TestFailSlowContract(t *testing.T) {
 		t.Errorf("inputs %v", d.Inputs)
 	}
 	for _, want := range []string{
-		`quantile by (gpu_model) (0.5, max by (node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"}))`,
+		`quantile by (cluster, gpu_model) (0.5, max by (cluster, node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"}))`,
 		`>= 0.15`, `>= 0.05`, `>= 3`,
-		`max by (node, gpu_uuid, gpu_model) (kubeneuron_gpu_throttle_share_ratio)`,
-		`count by (gpu_model) (max by (node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"}))`,
+		`max by (cluster, node, gpu_uuid, gpu_model) (kubeneuron_gpu_throttle_share_ratio)`,
+		`count by (cluster, gpu_model) (max by (cluster, node, gpu_uuid, gpu_model) (kubeneuron_gpu_clock_ratio{domain="sm"}))`,
 	} {
 		if !strings.Contains(d.Formula, want) {
 			t.Errorf("formula lacks %q", want)
 		}
 	}
-	for _, bad := range []string{"cluster", "node_pool", "driver", "or vector(0)", "default", "absent("} {
+	for _, bad := range []string{"(gpu_model)", "(node, ", "cluster=", "cluster!", "node_pool", "driver", "or vector(0)", "default", "absent("} {
 		if strings.Contains(d.Formula, bad) {
 			t.Errorf("formula contains %q", bad)
 		}

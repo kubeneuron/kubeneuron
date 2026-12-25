@@ -332,7 +332,7 @@
       "id": 4,
       "title": "Model/node/UUID · peer scores",
       "type": "timeseries",
-      "description": "1 - own SM clock ratio / gpu_model peer median; present only while the device is also throttled and has at least 3 peers. Filtered by model, node and GPU UUID only.",
+      "description": "1 - own SM clock ratio / median of the peers, the devices with the same gpu_model and cluster label; present only while the device is also throttled and has at least 3 peers. Filtered by model, node and GPU UUID only.",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
