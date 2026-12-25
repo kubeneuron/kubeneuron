@@ -89,6 +89,11 @@ const electionLost = "leader election lost"
 // The manager itself stops the work of a leader that could not renew the
 // Lease only when client-go tells it, which can be after another replica took
 // the Lease.
+//
+// When ctx ends, the manager first waits for what runs without leadership, the
+// namespace check among it, and then ends the work of the leader. So the work
+// ends early only if those return soon. If they do not, Halt still ends the
+// process before another replica can take the Lease.
 func followLease(ctx context.Context, stop context.CancelCauseFunc, mgr ctrl.Manager, late *lateLock, lock resourcelock.Interface, exit func(code int)) (*leaderexport.Export, error) {
 	log := ctrl.Log.WithName("leader-election")
 	// giving ends when the manager stops while it still holds the Lease.
