@@ -326,6 +326,63 @@ func TestLeadershipEndsWhenTheCreatedLeaseNamesAnother(t *testing.T) {
 	await(t, "the end of the process", halted)
 }
 
+// A Lease that was deleted between the win and the callback of client-go gives
+// the leadership no time: it ends at once, and the process ends with it. That
+// client-go creates the Lease again later does not change it.
+func TestLeadershipOfADeletedLeaseDoesNotBegin(t *testing.T) {
+	script := &scriptedLock{}
+	halted := make(chan struct{})
+	lock := &watchedLock{Lock: leaderexport.NewLock(script, time.Hour, func() {}), halt: sync.OnceFunc(func() { close(halted) })}
+	record := resourcelock.LeaderElectionRecord{HolderIdentity: "this"}
+	if err := lock.Update(t.Context(), record); err != nil {
+		t.Fatal(err)
+	}
+	script.err = apierrors.NewNotFound(schema.GroupResource{Resource: "leases"}, rigLease)
+	_, _, _ = lock.Get(t.Context())
+	script.err = nil
+	var ended atomic.Int32
+	lost := make(chan struct{})
+	ctx := lock.lead(t.Context(), func() { ended.Add(1) }, func() { close(lost) })
+	await(t, "the end of the leadership", ctx.Done())
+	await(t, "the report", lost)
+	if err := lock.Create(t.Context(), record); err != nil {
+		t.Fatal(err)
+	}
+	await(t, "the end of the process", halted)
+	if ctx.Err() == nil || ended.Load() != 1 {
+		t.Fatalf("context error %v, ended %d times; want an ended leadership", ctx.Err(), ended.Load())
+	}
+}
+
+// A Lease that was deleted later, and that client-go could not create again,
+// leaves the leadership the time of its last renewal and no more.
+func TestLeadershipOfADeletedLeaseEndsInTime(t *testing.T) {
+	script := &scriptedLock{}
+	halted := make(chan struct{})
+	held := leadMargin + time.Second
+	lock := &watchedLock{Lock: leaderexport.NewLock(script, held, func() {}), halt: sync.OnceFunc(func() { close(halted) })}
+	if err := lock.Update(t.Context(), resourcelock.LeaderElectionRecord{HolderIdentity: "this"}); err != nil {
+		t.Fatal(err)
+	}
+	until := lock.HeldUntil()
+	lost := make(chan struct{})
+	ctx := lock.lead(t.Context(), func() {}, func() { close(lost) })
+	if ctx.Err() != nil {
+		t.Fatal("the leadership ended while the Lease was held")
+	}
+	script.err = apierrors.NewNotFound(schema.GroupResource{Resource: "leases"}, rigLease)
+	_, _, _ = lock.Get(t.Context())
+	await(t, "the end of the leadership", ctx.Done())
+	if left := time.Until(until); left <= 0 {
+		t.Errorf("the leadership ended %v after another replica could take the Lease", -left)
+	}
+	await(t, "the report", lost)
+	await(t, "the end of the process", halted)
+	if left := time.Until(until); left <= 0 {
+		t.Errorf("the process ended %v after another replica could take the Lease", -left)
+	}
+}
+
 // A leadership that ended before the callback of client-go ran stays ended.
 func TestLeadershipThatEndedDoesNotBegin(t *testing.T) {
 	var l leadership

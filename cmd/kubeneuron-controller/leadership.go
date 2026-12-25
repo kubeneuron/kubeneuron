@@ -110,7 +110,8 @@ func (l *leadership) end() {
 
 // lead returns the context of the leadership that client-go started with
 // leadCtx. It ends with leadCtx, and also
-//   - leadMargin before another replica can take the Lease,
+//   - leadMargin before another replica can take the Lease, or at once when
+//     this replica does not hold it any more,
 //   - when the Lease names another replica,
 //   - before client-go gives the Lease up.
 //
@@ -121,7 +122,11 @@ func (l *leadership) end() {
 func (l *watchedLock) lead(leadCtx context.Context, ended, lost func()) context.Context {
 	ctx := l.leadership.begin(leadCtx, ended)
 	go func() {
-		until := l.HeldUntil()
+		// Without a time of its own the Lease can be taken at once: it was
+		// deleted after this replica won it. That is the end of the
+		// leadership, and the process gets no more time than any other
+		// leader that lost the Lease.
+		until := time.Now().Add(leadMargin)
 		for {
 			if t := l.HeldUntil(); !t.IsZero() {
 				until = t
@@ -140,9 +145,7 @@ func (l *watchedLock) lead(leadCtx context.Context, ended, lost func()) context.
 			}
 			break
 		}
-		if !until.IsZero() {
-			l.haltBefore(until)
-		}
+		l.haltBefore(until)
 		if leadCtx.Err() == nil && !l.releasing.Load() {
 			lost()
 		}
