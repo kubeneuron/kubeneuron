@@ -405,6 +405,150 @@ tests:
               summary: "No KubeNeuron controller reports that it leads"
               description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."
 
+  - name: a leader in another cluster does not hide the one without
+    interval: 30s
+    input_series:
+      # One store with two clusters: the installation has the same name in both.
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron",cluster="east"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron",cluster="west"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron",cluster="east"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron",cluster="west"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: kube-neuron
+              cluster: west
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollernoleader"
+              summary: "No KubeNeuron controller reports that it leads"
+              description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."
+
+  - name: an earlier release in another cluster does not hide the one without a leader
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron",cluster="east"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron",cluster="west"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron",cluster="west"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: kube-neuron
+              cluster: west
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollernoleader"
+              summary: "No KubeNeuron controller reports that it leads"
+              description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."
+
+  - name: without the cluster label a leader in any cluster keeps the alert quiet
+    interval: 30s
+    input_series:
+      # The rule cannot tell which controller runs in which cluster.
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x20 0x19"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+      # Once none leads, one alert opens for both.
+      - eval_time: 16m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollernoleader"
+              summary: "No KubeNeuron controller reports that it leads"
+              description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."
+
+  - name: an upgrade opens nothing when a controller in another cluster has the address of the earlier release
+    interval: 30s
+    input_series:
+      # Pod networks of two clusters can use the same addresses. In west the
+      # earlier release still answers and does not have the series.
+      - series: 'up{job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="east"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="west"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="192.0.2.11:8080",installation="kube-neuron",cluster="west"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="east"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="192.0.2.11:8080",installation="kube-neuron",cluster="west"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+
+  - name: an upgrade opens nothing when another installation has a controller at the address of the earlier release
+    interval: 30s
+    input_series:
+      # Two clusters without the cluster label.
+      - series: 'up{job="kubeneuron-controller",instance="192.0.2.10:8080",installation="other"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="192.0.2.11:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="192.0.2.10:8080",installation="other"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="192.0.2.11:8080",installation="kube-neuron"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+
+  - name: a leader in another cluster at the same address does not hide the one without
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="east"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="west"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="east"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="west"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: kube-neuron
+              cluster: west
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollernoleader"
+              summary: "No KubeNeuron controller reports that it leads"
+              description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."
+
   - name: without the installation label a leader of any installation keeps the alert quiet
     interval: 30s
     input_series:

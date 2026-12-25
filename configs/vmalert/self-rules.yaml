@@ -40,9 +40,10 @@ groups:
       # that runs without leader election always reads 1. The second part
       # keeps the alert quiet while a controller answers that does not have
       # the series, as one of an earlier release during an upgrade: whether
-      # it leads is not known.
+      # it leads is not known. Several clusters in one store are told apart by
+      # the label cluster, where the series carry it.
       - alert: KubeNeuronControllerNoLeader
-        expr: max by (installation) (kubeneuron_controller_leading) == 0 unless on (installation) (up{job="kubeneuron-controller"} == 1 unless on (job, instance) kubeneuron_controller_leading)
+        expr: max by (installation, cluster) (kubeneuron_controller_leading) == 0 unless on (installation, cluster) (up{job="kubeneuron-controller"} == 1 unless on (job, instance, installation, cluster) kubeneuron_controller_leading)
         for: 5m
         labels:
           severity: critical

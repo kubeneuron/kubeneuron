@@ -299,13 +299,20 @@ vmagent sets from the Pod label `app.kubernetes.io/instance`: where a scrape
 set-up of your own does not set it and one store holds the controllers of more
 than one installation, a controller that leads in any of them, or a controller
 of an earlier release that answers the scrape in any of them, keeps the alert
-quiet for all. The alert is also quiet while a controller that does not serve
-the series answers the scrape, as one of an earlier release during an upgrade.
-The rule reads only what the answering controllers report: it also fires when
-a controller leads and the scrape does not reach it while a standby answers. A
-store that only receives the push does not have the series, so the rule has
-nothing to read there; the Managed store is such a store and does not load
-this group.
+quiet for all. When one store holds the controllers of more than one cluster,
+the rule tells the clusters apart by the label `cluster`, which the profile
+does not set by default: set it on the series of every cluster, as
+["Setting `cluster`"](https://github.com/kubeneuron/kubeneuron/blob/main/deploy/kubernetes/dependencies/README.md#setting-cluster)
+in the dependency profile's README describes. Where it is not set, a
+controller that leads in one cluster, or a controller of an earlier release
+that answers the scrape there, keeps the alert quiet for an installation of
+the same name in another cluster. The alert is also quiet while a controller
+that does not serve the series answers the scrape, as one of an earlier
+release during an upgrade. The rule reads only what the answering controllers
+report: it also fires when a controller leads and the scrape does not reach it
+while a standby answers. A store that only receives the push does not have the
+series, so the rule has nothing to read there; the Managed store is such a
+store and does not load this group.
 `KubeNeuronAgentDown` is not a self-health alert: it is in the
 `gpu-liveness` group and goes to the controller webhook, like the GPU-signal
 alerts (`Gpu*`) of the `gpu-*` groups.
