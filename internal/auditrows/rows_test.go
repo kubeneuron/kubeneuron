@@ -65,6 +65,10 @@ func TestTheRowsOfAStepAreNotTheControllersOwn(t *testing.T) {
 			{"end of the playbook", types.StateExecuting, types.StateVerifying, types.PlaybookCompleteNote, []string{"exit"}},
 			{"hold", types.StateExecuting, types.StateEvaluating, "cloud recovery unavailable: the pool is updated (attempt 1)", []string{"exit", "hold"}},
 			{"request for approval", types.StateEvaluating, types.StateAwaitingApproval, "step requires human approval", nil},
+			{"end in the words of an escalation, no attempt", types.StateExecuting, types.StateEvaluating, "drain failed; escalating soft -> hard", []string{"exit"}},
+			{"handover in the words of an escalation", types.StateExecuting, types.StateNeedsHuman, "drain failed; escalating soft -> hard (attempt 1)", []string{"exit"}},
+			{"end in the words of a return to quiesce", types.StateExecuting, types.StateEvaluating, auditrows.QuiesceAgainResult + " (attempt 1)", []string{"exit"}},
+			{"handover in the words of a hold", types.StateExecuting, types.StateNeedsHuman, "cloud recovery unavailable: the pool is updated (attempt 1)", []string{"exit"}},
 		} {
 			checkRow(t, "a step named "+name+", "+tc.row, tc.from, tc.to, name, tc.result, tc.want...)
 		}
