@@ -478,6 +478,14 @@ scrape does not reach it while the standby answers.
    the Lease. `taking the lead failed; releasing leadership` is a Pod that
    got the Lease and gave it up again before it led; the process ends after
    that line, so look for it in `kubectl -n <ns> logs <pod> --previous`.
+   `another replica leads or can soon take the leader Lease; exiting at
+   once` is a Pod that had led and whose process still ran when its time as
+   the leader was up; where `the leader Lease was not renewed in time or
+   names another replica; no longer acting as the leader` comes before it,
+   that line gives the reason. `leadership lost; exiting for a clean
+   restart` is a Pod whose part in the election ended, also in a normal stop
+   and also for a standby, so this line alone shows neither a fault nor that
+   the Pod led. Look for these lines in the previous log as well.
 4. A standby is not ready while it cannot reach PostgreSQL, and its log says
    so. While the Lease names a leader, a standby is also not ready while it
    cannot reach that leader. With one controller Pod ready, the `Ready`

@@ -2526,11 +2526,14 @@ Setting `spec.workflowStore.type: Postgres` with a DSN Secret
 (`secretRef`, key `dsn`, e.g.
 `postgres://user:pass@host:5432/kubeneuron?sslmode=require`) makes the
 controller stateless: no state PVC, **two replicas** with Lease-based
-leader election and the Recreate update strategy. A deposed leader exits
-immediately and rejoins as a standby; the new leader reloads persisted
-cooldowns, flap history, and the leader-owned `GPUNodeConfig` pause set before
-its first reconcile pass. Standbys reload local policies and playbooks but
-never write the shared pause set.
+leader election and the Recreate update strategy. A leader that finds another
+holder in the Lease exits at once; one that cannot renew the Lease starts to
+end its work as the leader at least two seconds before another replica can
+take the Lease, and its process exits half a second before that time at the
+latest. Kubernetes starts the container again. The new leader reloads
+persisted cooldowns, flap history, and the leader-owned `GPUNodeConfig` pause
+set before its first reconcile pass. Standbys reload local policies and
+playbooks but never write the shared pause set.
 
 A controller keeps the workflow store in one schema: the current schema of its
 connection when it starts, which is `public` with PostgreSQL's default search
@@ -2628,9 +2631,10 @@ leader takes; requests then go to the leader only. Until the standby stops
 being ready, which takes more than a minute, requests that the Service sends
 to it fail. If you set `spec.controller.resources.limits.memory`, leave
 room for the connections a standby passes on: up to about 256 MiB at its
-maximum of 4096 connections. When the leader shuts down normally, it
-releases its lease and the standby takes over without waiting for the lease
-to expire. When the leader stops without
+maximum of 4096 connections. When the leader shuts down normally, it leaves
+its name in the Lease for two more seconds and its process ends within them;
+the standby takes over after that, at one of its next looks at the Lease,
+without waiting for the full Lease time. When the leader stops without
 shutting down, for example when its node fails, the standby takes over after
 the leader's lease expires; requests fail until then. To see which Pod leads,
 check the Lease `<name>-controller` in the installation namespace. Draining

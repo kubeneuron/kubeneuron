@@ -722,10 +722,18 @@ These are the rules the controller's correctness rests on.
   the election, so in a rolling upgrade the new replica migrates while the
   previous release still leads; a migration therefore only adds. The pair
   still does not have exactly one writer: the election does no fencing and
-  no store write carries a leadership term, so a leader that stalls longer
-  than its Lease can still write until it notices the loss. Incident updates
-  are version-checked, so two writers of one incident conflict instead of
-  overwriting each other. A controller that loses the Lease exits.
+  no store write carries a leadership term. A leader that runs and cannot
+  renew its Lease starts to end its work as the leader at least two seconds
+  before another replica can take the Lease, by its own clock, counted from
+  the start of its last successful renewal; requests that do not end with
+  that work end with the process, which exits half a second before that time
+  at the latest. A process that is frozen as a whole for longer than its
+  Lease cannot stop itself and can still write when it wakes, a Lease that a
+  person deletes or edits can be taken at once, and a request that was
+  already sent when the process ends can still be carried out. Incident
+  updates are version-checked, so two writers of one incident conflict
+  instead of overwriting each other. A controller that loses the Lease
+  exits.
 - The shared store tests (claims after a lease, action leases, agent
   registration, impact previews, operational resources and their
   transactions, accelerator reports, the event outbox, pause, decision,
