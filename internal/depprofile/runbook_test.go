@@ -3,7 +3,9 @@
 package depprofile
 
 import (
+	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -133,6 +135,53 @@ func TestAlertmanagerMutesOnlyWhatNoControllerCanHandle(t *testing.T) {
 			t.Errorf("%s is muted by %s", down, source)
 		}
 	}
+}
+
+// An exporter that is down mutes the per-GPU alerts of its own node, and none
+// of a node with the same name in another cluster. A cluster label on one of
+// the two alerts only mutes nothing.
+func TestAlertmanagerMutesPerGPUAlertsOfTheSameNodeOnly(t *testing.T) {
+	type labels = map[string]string
+	cfg := loadAlertmanagerConfig(t)
+	for _, tc := range []struct {
+		name           string
+		source, target labels
+		muted          bool
+	}{
+		{"the same node in a store without cluster labels", labels{"node": "n1"}, labels{"node": "n1"}, true},
+		{"the same node of the same cluster", labels{"node": "n1", "cluster": "east"}, labels{"node": "n1", "cluster": "east"}, true},
+		{"another node", labels{"node": "n2"}, labels{"node": "n1"}, false},
+		{"another node of the same cluster", labels{"node": "n2", "cluster": "east"}, labels{"node": "n1", "cluster": "east"}, false},
+		{"a node of the same name in another cluster", labels{"node": "n1", "cluster": "west"}, labels{"node": "n1", "cluster": "east"}, false},
+		{"only the exporter alert names a cluster", labels{"node": "n1", "cluster": "east"}, labels{"node": "n1"}, false},
+		{"only the GPU alert names a cluster", labels{"node": "n1"}, labels{"node": "n1", "cluster": "east"}, false},
+	} {
+		tc.source["alertname"] = "GpuExporterDown"
+		tc.target["gpu"], tc.target["UUID"] = "0", "GPU-1"
+		for _, name := range []string{"GpuRemappedRowsHigh", "GpuPcieReplayHigh", "GpuThermalThrottle", "GpuTempCritical", "GpuPowerBrake"} {
+			tc.target["alertname"] = name
+			if got := cfg.mutedBy(t, tc.target, tc.source); got != tc.muted {
+				t.Errorf("%s: %s muted = %v, want %v", tc.name, name, got, tc.muted)
+			}
+		}
+	}
+}
+
+// One notification never mixes two installations, two clusters or two nodes.
+func TestAlertmanagerGroupsByInstallationAndCluster(t *testing.T) {
+	want := []string{"alertname", "installation", "cluster", "node", "UUID"}
+	var walk func(where string, r amRoute)
+	walk = func(where string, r amRoute) {
+		if len(r.GroupBy) != 0 || where == "route" {
+			if !slices.Equal(r.GroupBy, want) {
+				t.Errorf("%s: group_by = %v, want %v", where, r.GroupBy, want)
+			}
+		}
+		for i, child := range r.Routes {
+			walk(fmt.Sprintf("%s.routes[%d]", where, i), child)
+		}
+	}
+	walk("route", loadAlertmanagerConfig(t).Route)
 }
 
 // The ControllersAllDown entry names exactly the alerts the shipped

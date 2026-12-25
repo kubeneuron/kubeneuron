@@ -37,12 +37,12 @@ groups:
 
       # One of two controllers that does not answer fires
       # KubeNeuronControllerDown while the other can still lead. This alert
-      # says that none does: every controller target of the installation has
-      # failed its scrape for 3m. The dependency profile's Alertmanager mutes
-      # the alerts that need a controller with it, and mutes it while
-      # KubeNeuronControllerDown of the same installation fires. So it reaches
-      # you only when no target failed for 3m by itself, as when the Pods are
-      # replaced again and again and none ever answers.
+      # says that none does: every controller target with the same installation
+      # and cluster labels has failed its scrape for 3m. The dependency
+      # profile's Alertmanager mutes the alerts that need a controller with it,
+      # and mutes it while KubeNeuronControllerDown with the same labels fires.
+      # So it reaches you only when no target failed for 3m by itself, as when
+      # the Pods are replaced again and again and none ever answers.
       - alert: KubeNeuronControllersAllDown
         expr: max by (installation, cluster) (up{job="kubeneuron-controller"}) == 0
         for: 3m

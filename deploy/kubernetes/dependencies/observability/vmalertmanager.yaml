@@ -30,7 +30,7 @@ spec:
       # Safe default: anything unmatched goes to humans, never silently to
       # the remediation webhook.
       receiver: human-default
-      group_by: [alertname, node, UUID]
+      group_by: [alertname, installation, cluster, node, UUID]
       group_wait: 15s
       group_interval: 1m
       repeat_interval: 4h
@@ -57,12 +57,13 @@ spec:
           matchers:
             - alertname =~ "KubeNeuron.*"
     inhibit_rules:
-      # While no controller of an installation answers, nothing ingests or
-      # notifies there: mute the downstream symptoms and page on the cause
-      # only. One controller of two that does not answer mutes nothing, and
-      # neither does an outage of another installation or cluster. A label that
-      # neither alert has counts as equal; one that only one of them has does
-      # not, and mutes nothing.
+      # While no controller with the same installation and cluster labels
+      # answers, nothing ingests or notifies for them: mute the downstream
+      # symptoms and page on the cause only. One controller of two that does not
+      # answer mutes nothing, and neither does an outage with another value in
+      # one of the two labels. In every rule below, a label that neither alert
+      # has counts as equal; one that only one of them has does not, and mutes
+      # nothing.
       - source_matchers: ['alertname = "KubeNeuronControllersAllDown"']
         target_matchers:
           - alertname =~ "KubeNeuron(AgentDown|SignalsDropped|NotificationsDropped|AgentSpoolBacklog|IncidentNeedsHuman)"
@@ -81,11 +82,13 @@ spec:
         target_matchers: ['alertname = "KubeNeuronControllersAllDown"']
         equal: [installation, cluster]
       # A dead exporter on a node makes its per-GPU series absent/stale:
-      # keep the exporter-down page, mute that node's per-GPU alerts.
+      # keep the exporter-down page, mute the per-GPU alerts with the same
+      # node and cluster labels. A node of the same name in another cluster
+      # is another node.
       - source_matchers: ['alertname = "GpuExporterDown"']
         target_matchers:
           - alertname =~ "Gpu(DoubleBitEcc|RowRemap|RemappedRows|NvlinkCrc|PcieReplay|ThermalThrottle|TempCritical|PowerBrake).*"
-        equal: [node]
+        equal: [node, cluster]
     receivers:
       - name: kubeneuron
         webhook_configs:
