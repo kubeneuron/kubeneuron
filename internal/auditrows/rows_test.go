@@ -137,6 +137,8 @@ func TestStepRecordsAndVotes(t *testing.T) {
 		{"start of a step named like a vote by the person who approved", wait, types.StateExecuting, "Pat", "approval-approved", "step-start: platform.drain", nil, true, false, true, false},
 		{"repeated request with other parameters", wait, wait, "system", "drain", "re-parking: wait", conditions, false, false, true, true},
 		{"vote without a name", wait, wait, "", "approval-approved", "yes", nil, false, false, false, false},
+		{"hand-over by a person, no approval asked", observing, types.StateNeedsHuman, "Pat", "drain", "no", nil, false, false, false, false},
+		{"the same with a rejection in its parameters", observing, types.StateNeedsHuman, "system", "drain", "no", no, false, false, false, false},
 	} {
 		row := auditrows.Row{From: string(tc.from), To: string(tc.to), Actor: tc.actor, Action: tc.action, Result: tc.result, Params: tc.params}
 		vote := row.ApprovalVote("approved")
