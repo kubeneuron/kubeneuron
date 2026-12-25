@@ -32,6 +32,8 @@ source "$STAND_IN"
 # place, a line each as the installer's query prints them. NOT_READY: the
 # installation is not Ready. DELIVERY: the status, generation and reason of
 # ObservabilityStoreReady of an External store, |-separated; none without it.
+# NOT_ROLLED: the controller's Deployment has not rolled out. BEHIND: the
+# installation has a change that the operator has not reconciled.
 condition() { # $1 = type, $2 = status, $3 = generation, $4 = reason, $5 = message: a condition in the status
 	jq -n '{type: $ARGS.positional[0], status: $ARGS.positional[1], observedGeneration: ($ARGS.positional[2] | tonumber),
 		reason: $ARGS.positional[3], message: $ARGS.positional[4]}' --args "$1" "$2" "$3" "$4" "$5"
@@ -51,15 +53,15 @@ case " $* " in
 *" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
 *" get nodes -o name "*) echo node/a ;;
 *" get nodes -l "*" -o name "*) echo node/a ;;
-*" apply -f - "*) read_apply >/dev/null ;;
+*" apply -f - "*|*" create --save-config -f - "*) read_apply >/dev/null ;;
 *" rollout status "*) ;;
 *"range \$i,\$c := "*) printf 0 ;;
-*" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
 " -n kube-neuron get deployment kubeneuron-controller -o json ")
 	# The last read before the installation counts as Ready. After it comes
 	# the read of its uid, then the polls for observability.
 	[[ -e $T/polls ]] || echo -1 >"$T/polls"
-	deployment kubeneuron-controller kube-neuron ;;
+	deployment kubeneuron-controller kube-neuron 'if $not_rolled == "" then . else .status.updatedReplicas = 0 end' \
+		--arg not_rolled "${NOT_ROLLED:-}" ;;
 " get kubeneuron kubeneuron -o json ")
 	[[ -n ${EXISTING:-} || -e $T/root ]] || not_found kubeneurons.kubeneuron.io kubeneuron
 	polls=0
@@ -68,10 +70,26 @@ case " $* " in
 		echo "$polls" >"$T/polls"
 	fi
 	[[ " ${UNREAD_POLLS:-} " != *" $polls "* || ! -e $T/polls ]] || { echo "raw API failure" >&2; exit 1; }
-	ready=True
-	[[ -z ${NOT_READY:-} ]] || ready=False
+	# CONDITIONS: how the read of the conditions ends that comes after the wait
+	# and after the read of the Pods: refused, blank, cut, or absent for an
+	# installation that is gone; none for one that has no conditions.
+	if [[ -n ${CONDITIONS:-} && -e $T/pods-read ]]; then
+		case $CONDITIONS in
+		refused) echo "raw API failure" >&2; exit 1 ;;
+		blank) exit 0 ;;
+		cut) printf '{"metadata":{"name":"'; exit 0 ;;
+		absent) not_found kubeneurons.kubeneuron.io kubeneuron ;;
+		none) root 'del(.status)'; exit 0 ;;
+		esac
+	fi
 	{
-		condition Ready "$ready" 2 "" ""
+		if [[ -z ${NOT_READY:-} ]]; then
+			condition Ready True 2 "" ""
+		else
+			condition Ready False 2 "" "${READY_MESSAGE:-the agent on node a keeps restarting. To see why: kubectl -n kube-neuron logs kubeneuron-agent-x7k2p --previous}"
+			condition GPUVisibility False 2 "" $'Agents report zero GPUs.\n  See docs/quickstart.md#check-gpu-visibility.'
+			condition NotificationChannelsConfigured False 2 "" ""
+		fi
 		if [[ $modes != *"|External|"* ]]; then
 			component ObservabilityStoreReady metrics-store "metrics store"
 		elif [[ -n ${DELIVERY:-} ]]; then
@@ -83,17 +101,12 @@ case " $* " in
 		component ObservabilityGrafanaReady grafana grafana
 		condition AlertDetectionConfigured True 2 Configured "the managed vmalert evaluates the alerting rules and sends them to the controller"
 	} >"$T/conditions"
-	root '.status.conditions = $conditions | ($modes | split("|")) as [$collector, $store, $grafana] |
+	root 'if $behind == "" then . else .metadata.generation = 3 end | .status.conditions = $conditions | ($modes | split("|")) as [$collector, $store, $grafana] |
 		.spec.observability = {collector: {mode: $collector}, store: {mode: $store}, grafana: {mode: $grafana}}' \
-		--slurpfile conditions "$T/conditions" --arg modes "$modes" ;;
-*" get kubeneuron kubeneuron -o jsonpath={.spec.observability.grafana.mode} "*) echo "${modes##*|}" ;;
-*'{{if ne .status "True"}}'*)
-	if [[ -n ${NOT_READY:-} ]]; then
-		echo "Ready|$(urlquery "${READY_MESSAGE:-the agent on node a keeps restarting. To see why: kubectl -n kube-neuron logs kubeneuron-agent-x7k2p --previous}")"
-		echo "GPUVisibility|$(urlquery $'Agents report zero GPUs.\n  See docs/quickstart.md#check-gpu-visibility.')"
-		echo "NotificationChannelsConfigured|"
-	fi ;;
+		--slurpfile conditions "$T/conditions" --arg modes "$modes" --arg behind "${BEHIND:-}" ;;
 *" -n kube-neuron get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/instance=kubeneuron "*)
+	[[ " $* " == *" --request-timeout=30s "* ]] || { echo "the read of the Pods has no limit" >>"$T/no-limit"; exit 1; }
+	touch "$T/pods-read"
 	[[ -z ${UNSCHEDULED:-} ]] || echo "$UNSCHEDULED" ;;
 *) cluster_answer "$@" ;;
 esac
@@ -139,9 +152,12 @@ sleep() {
 export -f sleep
 
 install() { # the environment sets the cluster
-	rm -f "$tmp/polls" "$tmp/sleeps" "$tmp/root"
+	local status=0
+	rm -f "$tmp/polls" "$tmp/sleeps" "$tmp/root" "$tmp/pods-read"
 	touch "$tmp/sleeps"
-	PATH="$tmp/bin:$PATH" bash deploy/install.sh >"$tmp/out" 2>&1
+	PATH="$tmp/bin:$PATH" bash deploy/install.sh >"$tmp/out" 2>&1 || status=$?
+	[[ ! -e $tmp/no-limit ]] || { cat "$tmp/no-limit" >&2; exit 1; }
+	return "$status"
 }
 fail() { echo "$1" >&2; cat "$tmp/out" >&2; exit 1; }
 # The checks read plain's output with grep ... <(plain): in a pipeline,
@@ -510,6 +526,51 @@ $meaning
 $check_later"
 	[[ $(plain | tail -n 7) == "$block" ]] || fail "the long messages outside ASCII in the locale $locale are not cut at the end of a character with …"
 done
+
+# The four ends of the wait say that conditions are printed above only when they
+# are. The read of them that fails, or finds the installation gone, is named as
+# that, and an installation whose conditions are all True, or that has none yet,
+# as that; what kubectl says of a failed read is not printed.
+ended_at() { # $1 = case, $2 = the last line of the output, or the last two
+	[[ $(plain | tail -n "$(printf '%s\n' "$2" | wc -l | tr -d ' ')") == "$2" ]] || fail "$1: the output does not end with: $2"
+	if grep -Fq "raw API failure" "$tmp/out"; then fail "$1: kubectl's error is printed"; fi
+	if grep -q -e "^Not Ready because:" -e "^Other conditions" "$tmp/out"; then fail "$1: conditions are printed that were not read"; fi
+	if grep -Fq "Its conditions and" "$tmp/out"; then fail "$1: says that conditions are printed"; fi
+}
+see_rollout="To see what the rollout waits for, run kubectl -n kube-neuron rollout status deployment/kubeneuron-controller"
+see_operator="To see what the operator is doing, run kubectl -n kube-neuron logs deployment/kubeneuron-operator --tail=50"
+not_rolled="ERROR: The installation is Ready, but deployment/kubeneuron-controller has not finished rolling out in 5 minutes."
+behind="ERROR: The operator has not reconciled the latest change to the installation in 5 minutes: its Ready condition is for generation 2, and the installation is at generation 3."
+pod=$(unscheduled "$scheduler" agent-detect:kubeneuron-agent-detect-x7k2p)
+for how in refused blank cut absent none; do
+	said="The conditions of the installation could not be read."
+	[[ $how != none ]] || said="The installation reports no condition that is not True."
+	if NOT_READY=1 CONDITIONS=$how install; then fail "conditions $how: the installer went on with an installation that is not Ready"; fi
+	ended_at "not Ready, conditions $how" "ERROR: KubeNeuron did not become Ready in 5 minutes.
+$said To see the installation's conditions, run kubectl get kubeneuron kubeneuron -o yaml"
+	if NOT_READY=1 CONDITIONS=$how UNSCHEDULED=$pod install; then fail "conditions $how: the installer went on with a Pod that cannot be scheduled"; fi
+	ended_at "a Pod not scheduled, conditions $how" "ERROR: The installation did not become Ready in 5 minutes. The Pods that cannot be scheduled are printed above. $said To see why a Pod waits, run kubectl -n kube-neuron describe pod kubeneuron-agent-detect-x7k2p"
+	grep -Fqx "Pods of KubeNeuron kubeneuron that cannot be scheduled:" <(plain) || fail "conditions $how: the Pods are not printed"
+	if NOT_ROLLED=1 CONDITIONS=$how install; then fail "conditions $how: the installer went on with a pending rollout"; fi
+	ended_at "a pending rollout, conditions $how" "$not_rolled $said $see_rollout"
+	if BEHIND=1 CONDITIONS=$how install; then fail "conditions $how: the installer went on with a change that is not reconciled"; fi
+	ended_at "a change not reconciled, conditions $how" "$behind $said $see_operator"
+done
+
+# Ready is True for both of the last two: with every condition True there is
+# nothing to print, and with one that is not True it is printed.
+if NOT_ROLLED=1 install; then fail "the installer went on with a pending rollout"; fi
+ended_at "a pending rollout" "$not_rolled The installation reports no condition that is not True. $see_rollout"
+if BEHIND=1 install; then fail "the installer went on with a change that is not reconciled"; fi
+ended_at "a change not reconciled" "$behind The installation reports no condition that is not True. $see_operator"
+printed="Other conditions that are not True (they do not block Ready):
+  ObservabilityGrafanaReady: the grafana deployment is not available at its current generation"
+if NOT_ROLLED=1 NOT_RUNNING=grafana install; then fail "the installer went on with a pending rollout"; fi
+[[ $(plain | tail -n 3) == "$printed
+$not_rolled The conditions of the installation that are not True are printed above. $see_rollout" ]] || fail "wrong end for a pending rollout with a condition that is not True"
+if BEHIND=1 NOT_RUNNING=grafana install; then fail "the installer went on with a change that is not reconciled"; fi
+[[ $(plain | tail -n 3) == "$printed
+$behind The conditions of the installation that are not True are printed above. $see_operator" ]] || fail "wrong end for a change that is not reconciled with a condition that is not True"
 
 # In bash 3.2, the bash of macOS, printf -v leaves the variable unset or with
 # an older value when the result is empty, as for a condition without a message.

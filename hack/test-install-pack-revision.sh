@@ -30,7 +30,7 @@ case " $* " in
 		--arg pack "${PACK:-}" --arg revision "$(cat "$T/revision")" ;;
 " get gpuplaybooks "*" -o json "|" get gpuremediationpolicies "*" -o json ")
 	! grep -Fxq "$3" "$T/absent" || not_found "$2.kubeneuron.io" "$3"
-	object "$3" "" '.spec.kubeNeuronRef = $owner' --arg owner "${OWNER:-kubeneuron}" ;;
+	object "$3" "" '.spec.kubeNeuronRef = $owner | .metadata.labels["kubeneuron.io/policy-pack-version"] = "1"' --arg owner "${OWNER:-kubeneuron}" ;;
 *" get gpuplaybooks,gpuremediationpolicies -o go-template="*) cat "$T/ownership" ;;
 *" annotate kubeneuron kubeneuron --overwrite kubeneuron.io/policy-pack-revision="*) echo "${@: -1}" | cut -d= -f2 >"$T/revision" ;;
 *" create --dry-run=client -f "*" -o name "*) ref "$4" ;;
@@ -46,13 +46,11 @@ case " $* " in
 *" get "*".kubeneuron.io/"*" --ignore-not-found -o "*)
 	n=${2##*/}
 	grep -Fxq "$n" "$T/absent" || { [[ $5 == name ]] && echo "$2" || echo spec; } ;;
-*" get "*".kubeneuron.io/"*"policy-pack-version"*) echo 1 ;;
-*" apply -f - "*) read_apply >/dev/null ;;
+*" apply -f - "*|*" create --save-config -f - "*) read_apply >/dev/null ;;
 *" rollout status "*) ;;
 *"range \$i,\$c := "*) printf 0 ;;
 *" get nodes -o name "*) printf 'node/a\nnode/b\n' ;;
 *" get nodes -l "*) echo node/b ;;
-*" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
 *) cluster_answer "$@" ;;
 esac
 exit 0

@@ -26,14 +26,16 @@ case " $* " in
 esac
 # FAIL: the reads that fail, as a pattern for the arguments. FROM and TO: the
 # first and the last of them that do. HOW: refused; blank, an empty answer
-# with status 0; cut, half of the answer with status 0; or words, refused with
-# the text of WORDS.
+# with status 0; cut, half of the answer with status 0; hang, a server that did
+# not answer within the limit of the read; or words, refused with the text of
+# WORDS.
 if [[ -n ${FAIL:-} && " $* " == $FAIL ]]; then
 	echo read >>"$T/matched"
 	matched=$(wc -l <"$T/matched" | tr -d ' ')
 	if ((matched >= ${FROM:-1} && matched <= ${TO:-1000})); then
 		case ${HOW:-refused} in
 		refused) echo "Error from server (Forbidden): stand-in refuses this read" >&2; exit 1 ;;
+		hang) echo "Unable to connect to the server: stand-in refuses this read (Client.Timeout exceeded while awaiting headers)" >&2; exit 1 ;;
 		words) printf '%s\n' "$WORDS" >&2; exit 1 ;;
 		blank) exit 0 ;;
 		cut) printf '{"metadata":{"name":"'; exit 0 ;;
@@ -47,8 +49,19 @@ case " $* " in
 *" get nodes -o name "*) echo node/a ;;
 *" get nodes -l "*" -o name "*) echo node/a ;;
 *"range \$i,\$c := "*) printf 0 ;;
-*" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
+# CREATE_FAILS: the server's answer to the create of the installation, which
+# somebody else created since the installer looked for it, or which the
+# server refuses.
+*" create --save-config -f - "*)
+	if [[ -n ${CREATE_FAILS:-} ]]; then cat >/dev/null; echo "$CREATE_FAILS" >&2; exit 1; fi
+	read_apply >/dev/null ;;
 *" apply -f - "*) read_apply >/dev/null ;;
+# CLASS: the one StorageClass has this value in the annotation that makes it
+# the default, or none has with "none".
+" get storageclasses -o json ")
+	if [[ -z ${CLASS:-} ]]; then cluster_answer "$@"; exit 0; fi
+	object standard "" 'if $class == "none" then . else .metadata.annotations["storageclass.kubernetes.io/is-default-class"] = $class end' \
+		--arg class "$CLASS" | list ;;
 " -n kube-neuron get secret "*" -o json ")
 	[[ -e $T/secrets/$5 ]] || not_found secrets "$5"
 	cat "$T/secrets/$5"
@@ -107,7 +120,6 @@ case " $* " in
 " get gpuplaybooks "*" -o json "|" get gpuremediationpolicies "*" -o json ")
 	[[ ${HAS_MEMBER:-} == "$3" ]] || not_found "$2.kubeneuron.io" "$3"
 	object "$3" "" '.spec.kubeNeuronRef = "kubeneuron"' ;;
-*" jsonpath={.spec.safety.executionMode} "*) echo DryRun ;;
 *) cluster_answer "$@" ;;
 esac
 exit 0
@@ -147,8 +159,11 @@ run() { # installs; the environment sets the cluster, which keeps its Secrets
 	rm -f "$tmp/root" "$tmp/matched" "$tmp/refused" "$tmp"/reads-* "$tmp"/deleted-*
 	: >"$tmp/writes"
 	: >"$tmp/commands"
+	: >"$tmp/limits"
 	# shellcheck disable=SC2086 # BASH_OPTIONS is one option or none
 	PATH="$tmp/bin:$PATH" bash ${BASH_OPTIONS:-} "${INSTALLER:-deploy/install.sh}" --manifest "$tmp/operator.yaml" "$@" >"$tmp/out" 2>&1 || status=$?
+	# kubectl waits without end for a server that does not answer.
+	if grep '^none ' "$tmp/limits" >&2; then fail "a read as JSON has no limit"; fi
 	# No generated value, no hash and no base64 of either is printed or is
 	# on a command line.
 	if grep -Eq 'generated-secret|hash-[0-9]' "$tmp/out" "$tmp/commands"; then fail "a generated value is printed or on a command line"; fi
@@ -247,7 +262,7 @@ done
 # names it, and the write that depends on it does not happen.
 could_not_read() { # $1 = pattern of the read, $2 = which one of them, $3 = what the run names, $4 = the write that must not happen
 	local how
-	for how in refused blank cut; do
+	for how in refused blank cut hang; do
 		no_secrets
 		FAIL=$1 FROM=$2 TO=$2 HOW=$how stops "$3, $how" "Install stopped: could not read $3. $kept, and it did not run this step or the steps after it. Check that kubectl can read it, then run the same command again."
 		silent "stand-in refuses" "$3, $how"
@@ -267,6 +282,40 @@ could_not_read " -n kube-neuron get secret $admin -o json " 1 "Secret kube-neuro
 absent "$users" "an unread panel password"
 could_not_read " get kubeneuron kubeneuron -o json " 2 "KubeNeuron kubeneuron" "create -f /|annotate kubeneuron"
 [[ ! -e $tmp/root ]] || fail "the installation was applied although it could not be read"
+
+# An installation that somebody else created after the installer looked for it
+# stays as it is: the installer creates, and never applies over it. The same
+# stop for a create that the server refuses for another reason.
+for answer in 'Error from server (AlreadyExists): error when creating "STDIN": kubeneurons.kubeneuron.io "kubeneuron" already exists' \
+	'Error from server (Forbidden): error when creating "STDIN": kubeneurons.kubeneuron.io is forbidden'; do
+	no_secrets
+	CREATE_FAILS=$answer stops "$answer" "Install stopped: could not create KubeNeuron kubeneuron; the error of kubectl is above. If it says that kubeneuron already exists, it was created after this run looked for it, and this run did not change it. $kept, and it did not run the steps after this one. Check with: kubectl get kubeneuron kubeneuron. If it is there, run the same command again. For any other error, correct what the error names before you run the command again."
+	says "$answer" "$answer"
+	[[ $(tail -n 1 "$tmp/writes") == "create --save-config -f -" ]] || fail "the installer wrote after a create that failed: $(tail -n 1 "$tmp/writes")"
+	EXISTING=1 run || fail "the run after a create that failed ended with an error"
+	if grep -F 'create --save-config' "$tmp/writes" >&2; then fail "an installation that is there was created"; fi
+done
+
+# The StorageClasses are read for a warning only. The run goes on without that
+# read, and says that it does not know.
+unread_classes="WARNING: could not read the StorageClasses, so this run does not know whether there is a default one. Without a default StorageClass the SQLite and metrics store PVCs stay Pending. Check with: kubectl get storageclass"
+for how in refused blank cut hang; do
+	no_secrets
+	FAIL=" get storageclasses -o json " HOW=$how run || fail "an unread list of StorageClasses ($how) ended the install"
+	says "$unread_classes" "unread StorageClasses, $how"
+	silent "no default StorageClass" "unread StorageClasses, $how"
+	silent "stand-in refuses" "unread StorageClasses, $how"
+done
+for class in true none false; do
+	no_secrets
+	CLASS=$class run || fail "the install with the StorageClass annotation $class failed"
+	silent "could not read the StorageClasses" "the StorageClass annotation $class"
+	if [[ $class == true ]]; then
+		silent "no default StorageClass" "a default StorageClass"
+	else
+		says "WARNING: no default StorageClass — the SQLite and metrics store PVCs will stay Pending until one exists" "the StorageClass annotation $class"
+	fi
+done
 
 # The members of the policy pack: of one that an interrupted run left in part,
 # and the one that a later release added to it.
@@ -413,7 +462,7 @@ grep -Fxq "      name: $users" "$tmp/root" || fail "the installation does not na
 # The wait for Ready goes on over a read that fails, and says so only if the
 # last one did.
 run_reads() { no_secrets; run; }
-for how in refused blank cut; do
+for how in refused blank cut hang; do
 	FAIL=" get kubeneuron kubeneuron -o json " FROM=3 TO=5 HOW=$how run_reads || fail "a read of the installation that failed for a while ($how) ended the install"
 	FAIL=" -n kube-neuron get deployment kubeneuron-controller -o json " TO=3 HOW=$how run_reads || fail "a read of the controller that failed for a while ($how) ended the install"
 	no_secrets
@@ -440,8 +489,23 @@ for kind in clusterrolebinding clusterrole; do
 	says "deleted $kind/kubeneuron-controller, which an earlier release of the operator made for the controller" "the cluster roles of an earlier release"
 	[[ $(cat "$tmp/deleted-$kind") == "uid-kubeneuron-controller 7" ]] || fail "the delete of $kind is not for the object that was read"
 done
+# The reads of a wait have a limit of 5 seconds, so that a server that does not
+# answer holds up the end of the wait by seconds; every other read has one of 30.
+limits_are() { # $1 = arguments of the read, then the limits of these reads in their order
+	local read=$1
+	shift
+	[[ $(sed -n "s/^\([^ ]*\) $read -o json\$/\1/p" "$tmp/limits" | tr '\n' ' ') == "$* " ]] ||
+		{ cat "$tmp/limits" >&2; fail "the limits of \"$read\" are not $*"; }
+}
+# Whether it is there, twice; the wait for Ready; its uid; LegacyControllerRole;
+# observability.
+limits_are "get kubeneuron kubeneuron" 30s 30s 5s 30s 5s 5s
+# Its arguments, before each step that needs them; its rollout; the summary.
+limits_are "-n kube-neuron get deployment kubeneuron-operator" 30s 30s 30s 5s 30s
+limits_are "-n kube-neuron get deployment kubeneuron-controller" 5s
+limits_are "-n kube-neuron get secret $users" 30s
 grants_stay() { if grep -F 'delete --raw' "$tmp/writes" >&2; then fail "$1: a cluster role of an earlier release was deleted"; fi; }
-for how in refused blank cut; do
+for how in refused blank cut hang; do
 	# The read of the reason fails to the end: they stay, and the run goes on.
 	# Before the wait the installation is read four times.
 	GRANTS=1 LEGACY=EarlierReleaseBinding FAIL=" get kubeneuron kubeneuron -o json " FROM=5 TO=28 HOW=$how run ||

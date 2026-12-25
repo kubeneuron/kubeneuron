@@ -50,8 +50,10 @@ echo "docs patches of the operator flags: OK"
 
 # Exercise the actual uninstall output without connecting to a cluster.
 mkdir "$tmp/bin"
+export T=$tmp STAND_IN="$PWD/hack/install-stand-in.sh"
 cat >"$tmp/bin/kubectl" <<'MOCK'
-#!/bin/sh
+#!/usr/bin/env bash
+source "$STAND_IN"
 not_found() {
 	printf 'Error from server (NotFound): %s "%s" not found\n' "$1" "$2" >&2
 	exit 1
@@ -139,6 +141,7 @@ if grep -Eq 'left in place: the operator|delete deployment/kubeneuron-operator' 
 mv "$tmp/bin/kubectl" "$tmp/bin/kubectl-empty"
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+source "$STAND_IN"
 nodes() {
 	if [[ -z ${NODE_LIST:-} ]]; then echo '{"items":[]}'; return; fi
 	jq '.items[] |= (.metadata.uid //= ("uid-" + .metadata.name) | .metadata.resourceVersion //= "1" | .spec //= {})' "$NODE_LIST"
@@ -153,7 +156,7 @@ case " $* " in
 *" get daemonsets -l "*)
 	echo '{"items":[{"metadata":{"name":"kubeneuron-agent","namespace":"kube-neuron","uid":"agent-ds","resourceVersion":"1","ownerReferences":[{"controller":true,"uid":"uid-1"}]}}]}' ;;
 *" get pods -l "*"component in "*" -o json "*)
-	if [[ $* == *--request-timeout=* ]]; then
+	if [[ $REQUEST_TIMEOUT == 5s ]]; then
 		if [[ ! -e $CLEANUP_DIR/terminating ]]; then
 			touch "$CLEANUP_DIR/terminating"
 			echo '{"items":[{"metadata":{"name":"terminating-agent","namespace":"kube-neuron","uid":"agent-1","resourceVersion":"1","deletionTimestamp":"2026-01-01T00:00:00Z"},"spec":{"nodeName":"ready"}}]}'
@@ -553,7 +556,6 @@ case " $* " in
 " get crd/"*".kubeneuron.io "*) echo True ;;
 " get --raw=/version ") printf '{"gitVersion":"%s"}\n' "${SERVER_VERSION:-v1.33.0}" ;;
 *" get crd kubeneurons.kubeneuron.io "*) echo kubeneurons.kubeneuron.io/v1 ;;
-*" get storageclass -o json "*) echo '{"metadata": {"annotations": {"storageclass.kubernetes.io/is-default-class": "true"}}}' ;;
 *"{.spec.controller.allowGPUNodes}"*) ;;
 " get nodes -o name "|" get nodes -l "*) echo node/system ;;
 # The operator has its affinity.
@@ -563,7 +565,7 @@ case " $* " in
 	deployment kubeneuron-operator kube-neuron '.spec.template.spec |= (.affinity.nodeAffinity = {} |
 		.containers[0].args = ($args | rtrimstr("\n") | split("\n")))' --rawfile args "$args" ;;
 *" get deployment kubeneuron-operator "*'range $i,$c'*) echo 0 ;;
-*" apply -f - "*)
+*" apply -f - "*|*" create --save-config -f - "*)
 	object=$(cat)
 	if [[ $object == *"kind: ValidatingAdmissionPolicy"* ]]; then
 		refused policy
@@ -578,12 +580,12 @@ case " $* " in
 " create namespace "*) echo "$3" >>"$s/namespaces" ;;
 " wait "*) ;;
 " get kubeneuron kubeneuron -o json ") root '.spec.namespace = $own' --rawfile own "$s/own-namespace" ;;
-# While empty-namespaces exists the list holds nothing.
+# While empty-namespaces exists the list holds what that file has.
 " get namespaces -o json ")
 	refused namespaces
-	if [[ ! -e $s/empty-namespaces ]]; then
-		while IFS= read -r name; do object "$name" ""; done <"$s/namespaces"
-	fi | list ;;
+	listed=$s/namespaces
+	[[ ! -e $s/empty-namespaces ]] || listed=$s/empty-namespaces
+	while IFS= read -r name; do object "$name" ""; done <"$listed" | list ;;
 # The installation this run updates, in the run's own namespace.
 " get kubeneuron kubeneuron --ignore-not-found -o jsonpath={.spec.namespace} ") cat "$s/own-namespace" ;;
 # Every KubeNeuron, a line of the three cr-* files each. The first read, for
@@ -617,10 +619,11 @@ case " $* " in
 *" patch deployment kubeneuron-operator "*) printf '%s\n' "${*: -1}" >>"$s/patches" ;;
 *" rollout status "*) ;;
 *" get secret "*) exit 3 ;;
+" get storageclasses "*) cluster_answer "$@" ;;
 *) echo "unexpected: kubectl $*" >&2; exit 9 ;;
 esac
 MOCK
-export NS_STATE="$tmp/namespaces-state" STAND_IN="$PWD/hack/install-stand-in.sh"
+export NS_STATE="$tmp/namespaces-state"
 manifest_args=$'--health-probe-bind-address=:8081\n--installation-namespaces=kube-neuron\n--dcgm-exporter-namespaces=gpu-operator'
 # install_with PREVIOUS_ARGS [install.sh flags]: the patch, then the
 # RoleBindings, as "namespace name" lines.
@@ -693,13 +696,19 @@ refuse_and_expect() { # $1 = read the mock refuses, $2 = the installer's line
 }
 refuse_and_expect namespaces 'could not list the namespaces of the cluster. This step needs a kubectl account that may list namespaces'
 # A list without the run's own namespace is not the list of a cluster: it must
-# not take the other namespaces from the operator.
-touch "$NS_STATE/empty-namespaces"
-got=$(install_with "$merged_args" --namespace training)
-rm "$NS_STATE/empty-namespaces"
-[[ -z $got ]] || { echo "the installer went on with an empty namespace list: $got" >&2; exit 1; }
-grep -Fq 'could not list the namespaces of the cluster. This step needs a kubectl account that may list namespaces' "$tmp/install.err" ||
-	{ echo "an empty namespace list is not named" >&2; cat "$tmp/install.err" >&2; exit 1; }
+# not take the other namespaces from the operator. It was read, so the line does
+# not call it a failed read.
+for listed in "" $'default\ngpu-operator'; do
+	touch "$NS_STATE/empty-namespaces"
+	[[ -z $listed ]] || printf '%s\n' "$listed" >"$NS_STATE/empty-namespaces"
+	got=$(install_with "$merged_args" --namespace training)
+	rm "$NS_STATE/empty-namespaces"
+	[[ -z $got ]] || { echo "the installer went on with a namespace list without its own ($listed): $got" >&2; exit 1; }
+	grep -Fxq "ERROR: Install stopped: the list of namespaces that kubectl returned does not contain training, the namespace of this installation, so this run did not use the list. This run does not undo the steps it had already done, and it did not run the steps after this one. Check with: kubectl get namespace training. If the namespace is there, run the same command again. If it is not, it was removed while this run was going; the same command creates it again." \
+		<(sed $'s/\033\\[[0-9;]*m//g' "$tmp/install.err") ||
+		{ echo "a namespace list without the installation's own ($listed) is not named" >&2; cat "$tmp/install.err" >&2; exit 1; }
+	if grep -F 'could not list the namespaces' "$tmp/install.err" >&2; then echo "a namespace list that was read ($listed) is called a failed read" >&2; exit 1; fi
+done
 refuse_and_expect cr-namespaces 'could not read the namespaces of the KubeNeuron installations. This step needs a kubectl account that may list kubeneurons'
 refuse_and_expect cr-services 'could not read the dcgm-exporter Service names of the KubeNeuron installations. This step needs a kubectl account that may list kubeneurons'
 services_line='could not look for dcgm-exporter Services. This step needs a kubectl account that may list kubeneurons and may list services in all namespaces'

@@ -38,12 +38,15 @@ RUN
 
 # A stand-in value, not a credential.
 token=stand-in-operator-token-value
+export STAND_IN="$PWD/hack/install-stand-in.sh"
 
 # The cluster is described by these variables:
 #   ST_TLS   the installation serves its API over TLS with a CA in a Secret
 # Every call is appended to $ST_STATE/calls, one argument per line.
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+T=$ST_STATE
+source "$STAND_IN"
 { echo "kubectl"; printf '%s\n' "$@"; echo; } >>"$ST_STATE/calls"
 case " $* " in
 *" port-forward "*)

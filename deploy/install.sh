@@ -240,8 +240,11 @@ fetch_manifest() { # $1=version $2=dest
 # a list. Success prints a single object or list. Only the API's NotFound for
 # this object or for NAMESPACE (or the unserved advisory policy kind) succeeds
 # without output.
-# All other failures return nonzero without output. Do not use
-# --ignore-not-found because it also hides empty replies.
+# All other failures return nonzero without output, and so does a request that
+# the server has not answered in 30 seconds. A read inside a wait passes a
+# shorter limit, so that a server that hangs does not stretch the wait: the
+# last one counts. Do not use --ignore-not-found because it also hides empty
+# replies.
 cluster_read() (
 	{ set +x; } 2>/dev/null
 	local resource=$1 name=$2 namespace=$3 plural dir reply last_error status=0
@@ -253,7 +256,7 @@ cluster_read() (
 	umask 077
 	dir=$(mktemp -d) || return 1
 	trap 'rm -rf "$dir"' EXIT
-	reply=$(kubectl "${args[@]}" "$@" -o json 2>"$dir/error") || status=$?
+	reply=$(kubectl "${args[@]}" --request-timeout=30s "$@" -o json 2>"$dir/error") || status=$?
 	if ((status != 0)); then
 		[[ $status == 1 && -n $name && -z $reply ]] || return "$status"
 		# A plugin may print a note before kubectl reports the error.
@@ -788,7 +791,7 @@ wait_gone() { # $1 = uid, $2 = message if it is not, the rest = cluster_read arg
 	local uid=$1 message=$2 deadline=$((SECONDS + 120)) current
 	shift 2
 	while :; do
-		if current=$(cluster_read "$@" | jq -r '.metadata.uid'); then
+		if current=$(cluster_read "$@" --request-timeout=5s | jq -r '.metadata.uid'); then
 			[[ $current == "$uid" ]] || return 0
 			((SECONDS < deadline)) || die "$message"
 		elif ((SECONDS >= deadline)); then
@@ -980,7 +983,7 @@ if ((UNINSTALL)); then
 		deadline=$((SECONDS + 120))
 		owners=pending
 		while ((SECONDS < deadline)); do
-			if ! observed=$(cluster_read pvc "$claim" "$NS"); then
+			if ! observed=$(cluster_read pvc "$claim" "$NS" --request-timeout=5s); then
 				owners=unknown
 			elif [[ -n $observed ]] && jq -e --arg uid "$claim_uid" --arg root "$root_uid" --arg name "$NAME" '
 				.metadata | .uid == $uid and .deletionTimestamp == null and (.ownerReferences | length == 0) and
@@ -1062,8 +1065,8 @@ if ((UNINSTALL)); then
 	controller_selector="app.kubernetes.io/instance=$NAME,app.kubernetes.io/component=controller,app.kubernetes.io/managed-by=kubeneuron-operator"
 	deadline=$((SECONDS + 120))
 	while :; do
-		if controller_deployment=$(cluster_read deployment "$NAME-controller" "$NS") &&
-			controller_pods=$(pod_names -l "$controller_selector"); then
+		if controller_deployment=$(cluster_read deployment "$NAME-controller" "$NS" --request-timeout=5s) &&
+			controller_pods=$(pod_names -l "$controller_selector" --request-timeout=5s); then
 			[[ -z $controller_deployment && -z $controller_pods ]] && break
 		elif ((SECONDS >= deadline)); then
 			uninstall_read_failed "the controller Deployment and Pods in namespace $NS"
@@ -1433,7 +1436,10 @@ case "$release_line" in
 	""|kubeneurons.kubeneuron.io/v1) ;;
 	*) die "Upgrading from 0.x releases is not supported. Uninstall the 0.x installation, then install v1.0." ;;
 esac
-if ! grep -q '"storageclass.kubernetes.io/is-default-class": *"true"' <(kubectl get storageclass -o json); then
+if ! default_class=$(cluster_read storageclasses "" "" |
+	jq 'any(.items[]; .metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true")'); then
+	echo "  WARNING: could not read the StorageClasses, so this run does not know whether there is a default one. Without a default StorageClass the SQLite and metrics store PVCs stay Pending. Check with: kubectl get storageclass" >&2
+elif [[ $default_class != true ]]; then
 	echo "  WARNING: no default StorageClass — the SQLite and metrics store PVCs will stay Pending until one exists" >&2
 fi
 
@@ -1806,10 +1812,11 @@ operator_rolebinding() { # $1 = name of the ClusterRole and of the RoleBinding, 
 }
 if grep -q -- '^--installation-namespaces=' <<<"$current_args"; then
  # A list without this installation's own namespace is not the whole list.
- if ! cluster_namespaces=$(cluster_read namespaces "" "" | jq -r '.items[].metadata.name') ||
-   ! grep -Fxq -- "$NS" <<<"$cluster_namespaces"; then
+ if ! cluster_namespaces=$(cluster_read namespaces "" "" | jq -r '.items[].metadata.name'); then
    die "could not list the namespaces of the cluster. This step needs a kubectl account that may list namespaces"
  fi
+ grep -Fxq -- "$NS" <<<"$cluster_namespaces" ||
+   die "Install stopped: the list of namespaces that kubectl returned does not contain $NS, the namespace of this installation, so this run did not use the list. This run does not undo the steps it had already done, and it did not run the steps after this one. Check with: kubectl get namespace $NS. If the namespace is there, run the same command again. If it is not, it was removed while this run was going; the same command creates it again."
  installation_namespaces=$({
    flag_values --installation-namespaces <<<"$previous_args"
    flag_values --installation-namespaces <<<"$current_args"
@@ -2354,7 +2361,8 @@ EOF
   done
 }
 
-# Compare only pack-owned fields. kubectl serializes spec maps in key order.
+# Compare only pack-owned fields, with the keys of a spec in order. A member
+# that could not be read is named as such: it is neither missing nor changed.
 # The bundled spec is read back from a server-side dry run, under a name no
 # object has, so it carries the defaults the API server added to the installed
 # one. Without a dry run only the version label is compared: a client-side
@@ -2369,14 +2377,19 @@ report_cloud_pack_changes() {
   '
   for file in "$dir"/*.yaml; do
     ref=$(kubectl create --dry-run=client -f "$file" -o name)
-    observed=$(kubectl get "$ref" --ignore-not-found -o jsonpath='{.spec}')
+    if ! observed=$(pack_member "$ref"); then
+      say "Could not read $ref, so this run does not know whether it was changed or deleted. This run did not change it and goes on with the rest of the pack. Check with: kubectl get $ref"
+      continue
+    fi
     if [[ -z $observed ]]; then
       say "Missing $ref (pack version 1); preserving deletion."
       continue
     fi
     expected=$(awk '!done && /^  name: / { print "  name: kubeneuron-install-review"; done=1; next } { print }' "$file" |
-      kubectl create --dry-run=server -f - -o jsonpath='{.spec}' 2>/dev/null) || expected=$observed
-    version=$(kubectl get "$ref" -o jsonpath='{.metadata.labels.kubeneuron\.io/policy-pack-version}')
+      kubectl create --dry-run=server -f - -o json 2>/dev/null | jq -ceS '.spec | objects') || expected=""
+    version=$(jq -r '.metadata.labels["kubeneuron.io/policy-pack-version"] // ""' <<<"$observed")
+    observed=$(jq -cS .spec <<<"$observed")
+    [[ -n $expected ]] || expected=$observed
     if [[ $expected != "$observed" || $version != 1 ]]; then
       say "Preserving changed $ref (installed label: ${version:-missing}; bundled version: 1)."
     fi
@@ -2977,7 +2990,10 @@ retained_claim=$(kubectl -n "$NS" get pvc "$NAME-controller-state" --ignore-not-
 	-o jsonpath='{.metadata.uid}|{.metadata.annotations.kubeneuron\.io/retain-state-for}|{.metadata.annotations.kubeneuron\.io/retain-state-uid}|{.metadata.ownerReferences[*].uid}' 2>/dev/null) || retained_claim=""
 IFS='|' read -r claim_uid_read retained_for retained_from claim_owners <<<"$retained_claim" || :
 [[ -z $claim_uid_read || $retained_for != "$NAME" || -z $retained_from || -n $claim_owners ]] || retained_claim_uid=$claim_uid_read
-kubectl apply -f - >/dev/null <<EOF
+# A create, which the server refuses if the installation exists by now: an
+# apply would write over one that somebody made after this run looked for it.
+# --save-config records the same annotation as an apply.
+kubectl create --save-config -f - >/dev/null <<EOF ||
 apiVersion: kubeneuron.io/v1alpha1
 kind: KubeNeuron
 metadata:
@@ -3013,6 +3029,7 @@ $observability_yaml
     clientSecretRef: {name: $NAME-agent-tls}
     clientCASecretRef: {name: $NAME-agent-client-ca}
 EOF
+	die "Install stopped: could not create KubeNeuron $NAME; the error of kubectl is above. If it says that $NAME already exists, it was created after this run looked for it, and this run did not change it. This run does not undo the steps it had already done, and it did not run the steps after this one. Check with: kubectl get kubeneuron $NAME. If it is there, run the same command again. For any other error, correct what the error names before you run the command again."
 fi
 
 # TLS material is issued by the operator, not here.
@@ -3031,7 +3048,7 @@ fi
 # it has not or does not exist, 2 if it could not be read.
 rolled_out() { # $1 = namespace, $2 = name
 	local state
-	state=$(cluster_read deployment "$2" "$1" | jq -r '
+	state=$(cluster_read deployment "$2" "$1" --request-timeout=5s | jq -r '
 		if (.metadata.generation | type) != "number" or (.spec.replicas | type) != "number" then error("incomplete") else
 			.spec.replicas as $want | .metadata.generation == .status.observedGeneration and
 			([.status.replicas, .status.updatedReplicas, .status.availableReplicas] | all(. == $want)) end' 2>/dev/null) || return 2
@@ -3058,7 +3075,7 @@ component_name() {
 unscheduled_pods() {
 	local pods
 	# shellcheck disable=SC2016 # $pod is a variable of the template
-	pods=$(kubectl -n "$NS" get pods -l "app.kubernetes.io/name=kube-neuron,app.kubernetes.io/instance=$NAME" \
+	pods=$(kubectl -n "$NS" get pods -l "app.kubernetes.io/name=kube-neuron,app.kubernetes.io/instance=$NAME" --request-timeout=30s \
 		-o 'go-template={{range .items}}{{$pod := .}}{{range .status.conditions}}{{if and (eq .reason "Unschedulable") .message}}{{index $pod.metadata.labels "app.kubernetes.io/component"}}|{{$pod.metadata.name}}|{{urlquery .message}}{{"\n"}}{{end}}{{end}}{{end}}' 2>/dev/null) ||
 		return 0
 	printf '%s\n' "$pods"
@@ -3084,11 +3101,12 @@ pod_limit_hint='"Too many pods" means that a node the scheduler considered has r
 # Ready. The operator sets Ready from the controller, its volume, the agents and
 # errors in the spec, never from another condition, so the others do not block
 # it. Ready's message ends with the command to run, so the command ends the
-# output.
+# output. It fails, and prints nothing, if they could not be read.
 conditions_not_true() {
 	local conditions type message ready="" others=()
-	conditions=$(kubectl get kubeneuron "$NAME" \
-		-o 'go-template={{range .status.conditions}}{{if ne .status "True"}}{{.type}}|{{with .message}}{{urlquery .}}{{end}}{{"\n"}}{{end}}{{end}}' 2>/dev/null) || return 0
+	conditions=$(cluster_read kubeneuron "$NAME" "" | jq -ser '
+		if length != 1 then error("absent") else .[0].status.conditions // [] |
+			map(select(.status != "True") | "\(.type)|\(.message // "" | @uri | gsub("%20"; "+"))") | join("\n") end' 2>/dev/null) || return 1
 	while IFS='|' read -r type message; do
 		[[ -n $type ]] || continue
 		message=$(plain_message "$message")
@@ -3108,12 +3126,28 @@ conditions_not_true() {
 	fi
 }
 
+# print_conditions prints them and leaves in conditions_said what a message
+# after them may say. With nothing printed, conditions_printed is 0.
+print_conditions() {
+	local printed
+	conditions_printed=0
+	if ! printed=$(conditions_not_true); then
+		conditions_said="The conditions of the installation could not be read."
+	elif [[ -z $printed ]]; then
+		conditions_said="The installation reports no condition that is not True."
+	else
+		conditions_printed=1
+		conditions_said="The conditions of the installation that are not True are printed above."
+		printf '%s\n' "$printed"
+	fi
+}
+
 say "waiting for the installation to become Ready"
 deadline=$((SECONDS + 300))
 ready="" generation="" observed="" pending="" unread=""
 while ((SECONDS < deadline)); do
 	pending="" unread=""
-	if state=$(cluster_read kubeneuron "$NAME" "" | jq -r '
+	if state=$(cluster_read kubeneuron "$NAME" "" --request-timeout=5s | jq -r '
 		([.status.conditions[]? | select(.type == "Ready")][0] // {}) as $ready |
 		"\(.metadata.generation // "") \($ready.observedGeneration // "none") \($ready.status // "")"' 2>/dev/null); then
 		read -r generation observed ready <<<"$state"
@@ -3142,10 +3176,11 @@ if [[ $ready != True || -z $generation || $observed != "$generation" || -n $pend
 	unscheduled=$(unscheduled_pods)
 	if [[ -z $pending && $ready != True && -z $unscheduled ]]; then
 		printf '\033[1;31mERROR:\033[0m %s\n' "KubeNeuron did not become Ready in 5 minutes." >&2
-		conditions_not_true >&2
+		print_conditions >&2
+		((conditions_printed)) || echo "$conditions_said To see the installation's conditions, run kubectl get kubeneuron $NAME -o yaml" >&2
 		exit 1
 	fi
-	conditions_not_true >&2
+	print_conditions >&2
 	if [[ -n $unscheduled ]]; then
 		echo "Pods of KubeNeuron $NAME that cannot be scheduled:"
 		shown=0 reasons=""
@@ -3159,13 +3194,15 @@ if [[ $ready != True || -z $generation || $observed != "$generation" || -n $pend
 		[[ $reasons != *"Too many pods"* ]] || echo "$pod_limit_hint"
 	fi >&2
 	if [[ -n $pending ]]; then
-		die "The installation is Ready, but ${pending#* } has not finished rolling out in 5 minutes. The conditions of the installation are printed above. To see what the rollout waits for, run kubectl -n ${pending%% *} rollout status ${pending#* }"
+		die "The installation is Ready, but ${pending#* } has not finished rolling out in 5 minutes. $conditions_said To see what the rollout waits for, run kubectl -n ${pending%% *} rollout status ${pending#* }"
 	fi
 	if [[ $ready == True ]]; then
-		die "The operator has not reconciled the latest change to the installation in 5 minutes: its Ready condition is for generation ${observed:-unknown}, and the installation is at generation ${generation:-unknown}. The conditions are printed above. To see what the operator is doing, run kubectl -n kube-neuron logs deployment/kubeneuron-operator --tail=50"
+		die "The operator has not reconciled the latest change to the installation in 5 minutes: its Ready condition is for generation ${observed:-unknown}, and the installation is at generation ${generation:-unknown}. $conditions_said To see what the operator is doing, run kubectl -n kube-neuron logs deployment/kubeneuron-operator --tail=50"
 	fi
+	above="Its conditions and the Pods that cannot be scheduled are printed above."
+	((conditions_printed)) || above="The Pods that cannot be scheduled are printed above. $conditions_said"
 	[[ -z $unscheduled ]] ||
-		die "The installation did not become Ready in 5 minutes. Its conditions and the Pods that cannot be scheduled are printed above. To see why a Pod waits, run kubectl -n $NS describe pod $(first_pod "$unscheduled")"
+		die "The installation did not become Ready in 5 minutes. $above To see why a Pod waits, run kubectl -n $NS describe pod $(first_pod "$unscheduled")"
 fi
 
 # The installation's uid, for the claim and the earlier cluster roles below.
@@ -3211,7 +3248,7 @@ if ((${#earlier[@]} > 0)); then
 	legacy="" unread=0
 	while ((SECONDS < deadline)); do
 		unread=0
-		legacy=$(cluster_read kubeneuron "$NAME" "" | jq -r '
+		legacy=$(cluster_read kubeneuron "$NAME" "" --request-timeout=5s | jq -r '
 			[.status.conditions[]? | select(.type == "LegacyControllerRole") | .reason][0] // ""' 2>/dev/null) || unread=1
 		((unread == 0)) || legacy=""
 		[[ $legacy != EarlierReleaseBinding ]] || break
@@ -3289,7 +3326,7 @@ observability="" observability_root=$ready_root observability_unread=0
 read_observability() {
 	local root now
 	observability_unread=1
-	root=$(cluster_read kubeneuron "$NAME" "") && [[ -n $root ]] || return 0
+	root=$(cluster_read kubeneuron "$NAME" "" --request-timeout=5s) && [[ -n $root ]] || return 0
 	now=$(observability_pending <<<"$root" 2>/dev/null) || return 0
 	observability=$now observability_root=$root observability_unread=0
 }
@@ -3337,9 +3374,15 @@ fi
 
 # The API token and the controller's https, as the installation names them:
 # a re-run keeps the spec of an existing installation, which may name others
-# than a new one. Only the names are read, never what the Secrets hold.
-IFS='|' read -r api_token_secret api_token_key api_tls_secret < <(kubectl get kubeneuron "$NAME" \
-	-o jsonpath='{.spec.notifications.operatorAPIToken.name}|{.spec.notifications.operatorAPIToken.key}|{.spec.tls.publicServerSecretRef.name}') || :
+# than a new one. Only the names are read, never what the Secrets hold. This
+# and what follows about the spec is from the last read of the installation
+# that succeeded, not from another one that can fail.
+spec_field() { # $1 = path in the spec, separated by dots; nothing if it is not set
+	jq -r --arg path "$1" '.spec | getpath($path | split(".")) // "" | tostring' <<<"$observability_root"
+}
+api_token_secret=$(spec_field notifications.operatorAPIToken.name)
+api_token_key=$(spec_field notifications.operatorAPIToken.key)
+api_tls_secret=$(spec_field tls.publicServerSecretRef.name)
 api_token_secret=${api_token_secret:-$NAME-operator-api-token}
 api_token_key=${api_token_key:-token}
 api_server="--server http://127.0.0.1:8080"
@@ -3370,7 +3413,7 @@ if [[ $api_token_key == token ]]; then
 else
 	printf '  API token     stored in Secret %s, key %s; the status command below loads it.\n' "$api_token_secret" "$api_token_key"
 fi
-execution_mode=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.safety.executionMode}')
+execution_mode=$(spec_field safety.executionMode)
 if [[ $execution_mode == DryRun ]]; then
 	echo "  Mode          DryRun — detection, workflows, approvals, audit; no node action is performed."
 else
@@ -3378,8 +3421,12 @@ else
 fi
 # Node-level actions need both permissions: the operator's and the installation's.
 node_level_docs="see docs/install.md#allow-node-level-actions-on-a-cloud-cluster"
-node_level_asked=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.safety.nodeLevelActions}')
-if [[ $(operator_permission <<<"$(operator_args)") == true ]]; then
+node_level_asked=$(spec_field safety.nodeLevelActions)
+if ! final_args=$(operator_args); then
+	node_level_said="not turned on"
+	[[ $node_level_asked != true ]] || node_level_said="turned on"
+	echo "  Node-level actions  $node_level_said for this installation (spec.safety.nodeLevelActions); this run could not read whether the operator allows them: $node_level_docs"
+elif [[ $(operator_permission <<<"$final_args") == true ]]; then
 	if [[ $node_level_asked == true ]]; then
 		echo "  Node-level actions  allowed by the operator and turned on for this installation"
 	else
@@ -3390,7 +3437,7 @@ elif [[ $node_level_asked == true ]]; then
 else
 	echo "  Node-level actions  not allowed by the operator"
 fi
-if [[ $(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.observability.grafana.mode}') == Managed ]]; then
+if [[ $(spec_field observability.grafana.mode) == Managed ]]; then
 	cat <<EOF
   Dashboards    kubectl -n $NS port-forward service/$NAME-grafana 3000:3000
                 → http://127.0.0.1:3000 (user admin; password:
