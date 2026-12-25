@@ -384,7 +384,8 @@ check_open_incidents() (
 	jq -e --arg uid "$root_uid" '.metadata.uid == $uid' <<<"$root" >/dev/null || return 1
 	auth=$(jq -r '.spec.notifications.operatorAPIToken.name // empty' <<<"$root") || return 1
 	[[ -n $auth ]] || return 20
-	key=$(jq -r '.spec.notifications.operatorAPIToken.key // "token"' <<<"$root") || return 1
+	key=$(jq -r '.spec.notifications.operatorAPIToken.key // ""' <<<"$root") || return 1
+	key=${key:-token}
 	bearer=$(cluster_read secret "$auth" "$NS" | jq -er --arg k "$key" '.data[$k] | strings | @base64d' 2>/dev/null) || { printf '%s' "$auth"; return 21; }
 	[[ -n $bearer && $bearer != *[[:cntrl:]]* ]] || { printf '%s' "$auth"; return 21; }
 	tls=$(jq -r '.spec.tls.publicServerSecretRef.name // empty' <<<"$root") || return 1
@@ -1742,7 +1743,9 @@ done
 # and the Alertmanager or vmalert holding them keep working), its panel
 # users and its KubeNeuron, of which only the images and an explicit
 # --observability are updated.
-existing_cr=$(cluster_read kubeneuron "$NAME" "" | jq -r '"kubeneuron.kubeneuron.io/" + .metadata.name') || install_read_failed "KubeNeuron $NAME"
+existing_root=$(cluster_read kubeneuron "$NAME" "") || install_read_failed "KubeNeuron $NAME"
+existing_cr=""
+[[ -z $existing_root ]] || existing_cr=kubeneuron.kubeneuron.io/$NAME
 if [[ -z $existing_cr && $REQUESTED_PACK == bare-metal-alpha ]]; then
  say "--policy-pack bare-metal-alpha enables node-level actions on the operator and on this installation (Alpha, not validated on real hardware). These actions can reboot hosts and reset GPUs."
  previous_permission=true
@@ -1978,17 +1981,28 @@ secret_state() {
 		.metadata.uid, .metadata.resourceVersion] | join("|")' 2>/dev/null
 }
 
-# Keeps the token in Secret $1, fills an empty one, or creates the Secret.
+# Keeps the token in Secret $1, fills an empty one, or creates the Secret. An
+# installation that is there can name another key of it in the reference $2 of
+# spec.notifications, or another Secret: this one is then not its token, and
+# stays as it is if it is there.
 write_token_secret() {
-	local secret=$1 state token_key foreign_label secret_uid secret_version patch error value
-	state=$(cluster_read secret "$secret" "$NS" | secret_state token) || install_read_failed "Secret $NS/$secret"
+	local secret=$1 used key state token_key foreign_label secret_uid secret_version patch error value
+	if ! used=$(jq -r --arg reference "$2" '.spec.notifications[$reference].name // ""' <<<"$existing_root") ||
+		! key=$(jq -r --arg reference "$2" '.spec.notifications[$reference].key // ""' <<<"$existing_root"); then
+		install_read_failed "KubeNeuron $NAME"
+	fi
+	used=${used:-$secret}
+	[[ $used == "$secret" ]] || key=""
+	key=${key:-token}
+	state=$(cluster_read secret "$secret" "$NS" | secret_state "$key") || install_read_failed "Secret $NS/$secret"
+	[[ -z $state || $used == "$secret" ]] || return 0
 	IFS='|' read -r token_key foreign_label secret_uid secret_version <<<"$state"
 	if [[ $token_key == blank && -z $foreign_label ]]; then
 		# An interrupted run of an earlier installer can leave the token empty.
 		# Only that key is filled, and only in the Secret that was read.
-		patch=$(openssl rand -hex 32 | jq -Rse --arg uid "$secret_uid" --arg version "$secret_version" '
+		patch=$(openssl rand -hex 32 | jq -Rse --arg uid "$secret_uid" --arg version "$secret_version" --arg key "$key" '
 			sub("\n$"; "") | if test("\\S") then
-				{metadata: {uid: $uid, resourceVersion: $version}, data: {token: @base64}}
+				{metadata: {uid: $uid, resourceVersion: $version}, data: {($key): @base64}}
 			else error("blank") end' 2>/dev/null) || secret_value_failed "$secret"
 		if ! error=$(printf '%s' "$patch" | kubectl -n "$NS" patch secret "$secret" --type merge --patch-file /dev/stdin 2>&1 >/dev/null); then
 			print_without_values "$patch" "$error"
@@ -1998,14 +2012,14 @@ write_token_secret() {
 			die "Install stopped: could not confirm that the empty token in Secret $NS/$secret was filled: the update call failed, and the token can be there all the same. $secret_steps_kept Check with: kubectl -n $NS get secret $secret. Then run the same command again: it reads the Secret again."
 		fi
 	elif [[ -n $state && $token_key != filled ]]; then
-		die "Install stopped: Secret $NS/$secret is there, but its key \"token\" is empty or missing. This run did not change it and does not undo the steps it had already done. If nothing uses this Secret, delete it and run the same command again, which then creates a new token: kubectl -n $NS delete secret $secret. Otherwise put the token into that key first."
+		die "Install stopped: Secret $NS/$secret is there, but its key \"$key\" is empty or missing. This run did not change it and does not undo the steps it had already done. If nothing uses this Secret, delete it and run the same command again, which then creates a new token: kubectl -n $NS delete secret $secret. Otherwise put the token into that key first."
 	elif [[ -z $state ]]; then
 		value=$(openssl rand -hex 32) || secret_value_failed "$secret"
-		printf '%s' "$value" | write_generic_secret "$secret" token
+		printf '%s' "$value" | write_generic_secret "$secret" "$key"
 	fi
 }
-write_token_secret "$NAME-operator-api-token"
-write_token_secret "$NAME-webhook-token"
+write_token_secret "$NAME-operator-api-token" operatorAPIToken
+write_token_secret "$NAME-webhook-token" webhookToken
 
 auth_block=""
 panel_users_kept=0
@@ -3269,9 +3283,11 @@ if ((${#earlier[@]} > 0)); then
 					break
 				fi
 				status=0
-				delete_if_unchanged "/apis/rbac.authorization.k8s.io/v1/${ref%%/*}s/${ref#*/}" "${grant% *}" "${grant#* }" "$ref" "could not delete $ref" || status=$?
+				delete_if_unchanged "/apis/rbac.authorization.k8s.io/v1/${ref%%/*}s/${ref#*/}" "${grant% *}" "${grant#* }" "$ref" \
+					"Install stopped: could not confirm that $ref was deleted: the delete call failed, and the error of kubectl is above. $secret_steps_kept Check with: kubectl get ${ref/\// }. Correct what the error names, then run the same command again." || status=$?
 			done
-			((status != 1)) || die "could not delete $ref"
+			((status != 1)) ||
+				die "Install stopped: $ref was changed between this run's read of it and its delete, 3 times in a row, so this run did not delete it. $secret_steps_kept Run the same command again. If it stops here again, see what keeps changing it: kubectl get ${ref/\// } -o yaml --show-managed-fields"
 			((status != 0)) || say "deleted $ref, which an earlier release of the operator made for the controller"
 		done
 	elif ((unread)); then

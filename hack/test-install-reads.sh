@@ -98,6 +98,8 @@ case " $* " in
 # GRANTS: the cluster role and the binding of an earlier release exist, with
 # the installation as their owner; OTHER_FROM: from this read of the binding
 # on, somebody else is. LEGACY: the reason of LegacyControllerRole.
+# DELETE_ANSWER: what the server says to the first DELETE_REFUSED deletes of the
+# binding; with a NotFound it is gone.
 " get clusterrole"*" kubeneuron-controller -o json ")
 	[[ -n ${GRANTS:-} && ! -e $T/deleted-$2 ]] || not_found "$2s.rbac.authorization.k8s.io" "$3"
 	echo read >>"$T/reads-$2"
@@ -106,12 +108,21 @@ case " $* " in
 	object "$3" "" '.metadata.ownerReferences = [{controller: true, uid: $owner}]' --arg owner "$owner" ;;
 " delete --raw /apis/rbac.authorization.k8s.io/v1/clusterrole"*)
 	kind=${3#/apis/rbac.authorization.k8s.io/v1/}
+	if [[ -n ${DELETE_ANSWER:-} && $kind == clusterrolebindings/* ]]; then
+		echo delete >>"$T/reads-delete"
+		if (($(wc -l <"$T/reads-delete") <= DELETE_REFUSED)); then
+			cat >/dev/null
+			[[ $DELETE_ANSWER != *"(NotFound)"* ]] || : >"$T/deleted-clusterrolebinding"
+			echo "$DELETE_ANSWER" >&2; exit 1
+		fi
+	fi
 	jq -r '.preconditions | "\(.uid) \(.resourceVersion)"' >"$T/deleted-${kind%s/*}" ;;
 " get kubeneuron kubeneuron -o json ")
 	[[ -n ${EXISTING:-} || -e $T/root ]] || not_found kubeneurons.kubeneuron.io kubeneuron
 	root '(if $pack == "" then . else .metadata.labels["kubeneuron.io/policy-pack"] = $pack end) |
-		if $legacy == "" then . else .status.conditions += [{type: "LegacyControllerRole", status: "True", reason: $legacy}] end' \
-		--arg pack "${PACK:-}" --arg legacy "${LEGACY:-}" ;;
+		if $legacy == "" then . else .status.conditions += [{type: "LegacyControllerRole", status: "True", reason: $legacy}] end |
+		if $notifications == "" then . else .spec.notifications = ($notifications | fromjson) end' \
+		--arg pack "${PACK:-}" --arg legacy "${LEGACY:-}" --arg notifications "${NOTIFICATIONS:-}" ;;
 # Playbooks and policies: HAS_MEMBER is one that an interrupted run made.
 *" get gpuplaybooks,gpuremediationpolicies "*)
 	[[ -z ${HAS_MEMBER:-} ]] || echo "GPUPlaybook/$HAS_MEMBER install-sh kubeneuron cloud" ;;
@@ -406,6 +417,52 @@ for name in "$operator" "$webhook"; do
 	done
 done
 
+# An installation can name another key of the Secret: that one counts, whatever
+# is under "token". An empty key in the reference is "token".
+for name in "$operator operatorAPIToken" "$webhook webhookToken"; do
+	reference=${name#* }
+	name=${name% *}
+	for spec_key in bearer api.token ""; do
+		export NOTIFICATIONS="{\"$reference\":{\"name\":\"$name\",\"key\":\"$spec_key\"}}"
+		used=${spec_key:-token}
+		no_secrets
+		secret "$name" "$used" kept-token all
+		before
+		EXISTING=1 run || fail "the upgrade with the token of $name under \"$used\" failed"
+		unchanged "a token under \"$used\"" "$name"
+		no_secrets
+		secret "$name" "$used" ""
+		EXISTING=1 run || fail "an empty \"$used\" in $name was not repaired"
+		[[ $(key "$name" "$used") == generated-secret-* && $(jq -c '.data | keys' "$tmp/secrets/$name") == "[\"$used\"]" ]] ||
+			fail "an empty \"$used\" in $name was not filled, or another key was"
+		for content in "$used|" "other|value"; do
+			no_secrets
+			secret "$name" "${content%|*}" "${content#*|}" all
+			before
+			EXISTING=1 stops "no token under \"$used\" ($content)" "Install stopped: Secret kube-neuron/$name is there, but its key \"$used\" is empty or missing."
+			unchanged "no token under \"$used\" ($content)" "$name"
+			rm -f "$tmp/secrets/$name"
+			EXISTING=1 run || fail "the run after $name without \"$used\" was deleted failed"
+			[[ $(key "$name" "$used") == generated-secret-* && $(jq -c '.data | keys' "$tmp/secrets/$name") == "[\"$used\"]" ]] ||
+				fail "the run after $name without \"$used\" was deleted made no token under that key"
+		done
+	done
+	# It can name another Secret: the default one is not its token, and stays
+	# as it is, with whatever is in it.
+	NOTIFICATIONS="{\"$reference\":{\"name\":\"their-own\",\"key\":\"bearer\"}}"
+	for content in "token|" "bearer|" "other|value" "|"; do
+		no_secrets
+		secret "$name" "${content%|*}" "${content#*|}"
+		before
+		EXISTING=1 run || fail "the upgrade of an installation that names another Secret than $name failed ($content)"
+		unchanged "an installation that names another Secret ($content)" "$name"
+	done
+	no_secrets
+	EXISTING=1 run || fail "the upgrade of an installation that names another Secret than $name failed without $name"
+	[[ $(key "$name" token) == generated-secret-* ]] || fail "$name was not made for an installation that names another Secret"
+done
+unset NOTIFICATIONS
+
 # A run that stopped between the panel's two Secrets: the next one makes the
 # account from the password that is there, and leaves that password as it is.
 no_secrets
@@ -526,6 +583,33 @@ done
 GRANTS=1 LEGACY=EarlierReleaseBinding OTHER_FROM=2 run || fail "a binding with a new owner ended the install"
 says "kept clusterrolebinding/kubeneuron-controller: its owner changed after this run read it" "a binding with a new owner"
 [[ ! -e $tmp/deleted-clusterrolebinding ]] || fail "a binding with a new owner was deleted"
+# What the server says to the delete. A binding that changed since its read is
+# read again and deleted as that read shows it, three times at most; one that is
+# gone is done; anything else stops the run, before the cluster role.
+conflict='Error from server (Conflict): Operation cannot be fulfilled on clusterrolebindings.rbac.authorization.k8s.io "kubeneuron-controller": the object has been modified'
+deletes() { [[ $(grep -c "^delete --raw .*/$1s/kubeneuron-controller " "$tmp/writes") == "$2" ]] || fail "$3: not $2 deletes of the $1"; }
+export GRANTS=1 LEGACY=EarlierReleaseBinding
+for refused in 1 2; do
+	DELETE_ANSWER=$conflict DELETE_REFUSED=$refused run || fail "a binding that changed $refused times ended the install"
+	deletes clusterrolebinding $((refused + 1)) "a binding that changed $refused times"
+	says "deleted clusterrolebinding/kubeneuron-controller, which" "a binding that changed $refused times"
+	says "deleted clusterrole/kubeneuron-controller, which" "a binding that changed $refused times"
+done
+DELETE_ANSWER=$conflict DELETE_REFUSED=3 stops "a binding that changed 3 times" "Install stopped: clusterrolebinding/kubeneuron-controller was changed between this run's read of it and its delete, 3 times in a row, so this run did not delete it. $kept. Run the same command again. If it stops here again, see what keeps changing it: kubectl get clusterrolebinding kubeneuron-controller -o yaml --show-managed-fields"
+deletes clusterrolebinding 3 "a binding that changed 3 times"
+deletes clusterrole 0 "a binding that changed 3 times"
+DELETE_ANSWER='Error from server (NotFound): clusterrolebindings.rbac.authorization.k8s.io "kubeneuron-controller" not found' DELETE_REFUSED=1 run ||
+	fail "a binding that was gone by its delete ended the install"
+deletes clusterrolebinding 1 "a binding that was gone by its delete"
+silent "deleted clusterrolebinding" "a binding that was gone by its delete"
+says "deleted clusterrole/kubeneuron-controller, which" "a binding that was gone by its delete"
+for answer in 'Error from server (Forbidden): clusterrolebindings.rbac.authorization.k8s.io "kubeneuron-controller" is forbidden' 'error: the connection was lost'; do
+	DELETE_ANSWER=$answer DELETE_REFUSED=1 stops "$answer" "Install stopped: could not confirm that clusterrolebinding/kubeneuron-controller was deleted: the delete call failed, and the error of kubectl is above. $kept. Check with: kubectl get clusterrolebinding kubeneuron-controller. Correct what the error names, then run the same command again."
+	says "$answer" "$answer"
+	deletes clusterrolebinding 1 "$answer"
+	deletes clusterrole 0 "$answer"
+done
+unset GRANTS LEGACY
 GRANTS=1 LEGACY=Other run || fail "another reason of LegacyControllerRole ended the install"
 says "the operator has not bound the controller to the cluster roles of this release yet" "another reason of LegacyControllerRole"
 grants_stay "another reason of LegacyControllerRole"
