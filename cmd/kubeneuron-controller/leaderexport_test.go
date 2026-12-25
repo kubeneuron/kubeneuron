@@ -81,7 +81,7 @@ func newExportRig(t *testing.T, interval string, silent bool, objects ...runtime
 			return true, nil, errors.New("the API server does not answer")
 		}
 		if update, ok := action.(k8stesting.UpdateAction); ok {
-			if seconds := update.GetObject().(*coordinationv1.Lease).Spec.LeaseDurationSeconds; *seconds == int32(handOver/time.Second) {
+			if seconds := update.GetObject().(*coordinationv1.Lease).Spec.LeaseDurationSeconds; *seconds == int32(leaderexport.HandOver/time.Second) {
 				r.note("release")
 			}
 		}

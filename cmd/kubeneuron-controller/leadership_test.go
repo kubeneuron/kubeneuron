@@ -10,9 +10,7 @@ import (
 	"testing"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/leaderelection"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
@@ -40,7 +38,7 @@ func (l *cutLock) Get(ctx context.Context) (*resourcelock.LeaderElectionRecord, 
 
 func (l *cutLock) Update(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
 	if l.cut.Load() {
-		if l.lands && record.LeaseDurationSeconds == int(handOver/time.Second) {
+		if l.lands && record.LeaseDurationSeconds == int(leaderexport.HandOver/time.Second) {
 			_ = l.Interface.Update(ctx, record)
 		}
 		if l.update {
@@ -53,7 +51,7 @@ func (l *cutLock) Update(ctx context.Context, record resourcelock.LeaderElection
 
 // elected is one replica in an election with short times.
 type elected struct {
-	lock    *watchedLock
+	lock    *leaderexport.WatchedLock
 	hold    *leaseHold
 	leading atomic.Bool
 	// lost is closed when the replica lost the lead, halted when its process
@@ -80,12 +78,12 @@ func elect(ctx context.Context, lock resourcelock.Interface) *elected {
 	const duration = 4 * time.Second
 	r := &elected{hold: newLeaseHold(true), lost: make(chan struct{}), halted: make(chan struct{})}
 	halt := sync.OnceFunc(func() { close(r.halted) })
-	r.lock = &watchedLock{Lock: leaderexport.NewLock(lock, duration, func() {}), halt: halt}
+	r.lock = &leaderexport.WatchedLock{Lock: leaderexport.NewLock(lock, duration, func() {}), Halt: halt}
 	go leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
 		Lock: r.lock, LeaseDuration: duration, RenewDeadline: 3 * time.Second, RetryPeriod: 200 * time.Millisecond, ReleaseOnCancel: true,
 		Callbacks: leaderelection.LeaderCallbacks{
 			OnStartedLeading: func(leadCtx context.Context) {
-				leadCtx = r.lock.lead(leadCtx, func() {
+				leadCtx = r.lock.Lead(leadCtx, func() {
 					r.hold.drop()
 					r.leading.Store(false)
 				}, func() { close(r.lost) })
@@ -215,185 +213,6 @@ func TestLeadershipLastsWhileTheLeaseIsRenewed(t *testing.T) {
 		if !r.leads() || isClosed(r.halted) {
 			t.Fatal("the leadership ended while the Lease was renewed")
 		}
-	}
-}
-
-// ledLock returns a lock that holds the Lease, its leadership, and counters
-// of the calls to ended and lost. A halt closes the last channel.
-func ledLock(t *testing.T, beforeRelease func()) (*watchedLock, *scriptedLock, context.Context, *atomic.Int32, *atomic.Int32, chan struct{}) {
-	t.Helper()
-	script := &scriptedLock{}
-	lock := &watchedLock{Lock: leaderexport.NewLock(script, time.Hour, beforeRelease)}
-	halted := make(chan struct{})
-	lock.halt = sync.OnceFunc(func() { close(halted) })
-	if err := lock.Update(context.Background(), resourcelock.LeaderElectionRecord{HolderIdentity: "this"}); err != nil {
-		t.Fatal(err)
-	}
-	var ended, lost atomic.Int32
-	leadCtx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	return lock, script, lock.lead(leadCtx, func() { ended.Add(1) }, func() { lost.Add(1) }), &ended, &lost, halted
-}
-
-// The leadership is over before the request that gives the Lease up is sent,
-// and the last export comes first. The Lease keeps its holder for handOver.
-func TestLeadershipEndsBeforeTheRelease(t *testing.T) {
-	exported := false
-	var ctx context.Context
-	lock, _, leadCtx, ended, lost, _ := ledLock(t, func() { exported = ctx.Err() == nil })
-	ctx = leadCtx
-	sent := false
-	var record resourcelock.LeaderElectionRecord
-	lock.Interface = updateFunc{lock.Interface, func(r resourcelock.LeaderElectionRecord) {
-		sent, record = ctx.Err() != nil && ended.Load() == 1, r
-	}}
-	if err := lock.Update(context.Background(), resourcelock.LeaderElectionRecord{LeaderTransitions: 7}); err != nil {
-		t.Fatal(err)
-	}
-	if !exported || !sent {
-		t.Fatalf("last export before the end = %v, end before the release = %v, want both", exported, sent)
-	}
-	if want := (resourcelock.LeaderElectionRecord{HolderIdentity: "this", LeaseDurationSeconds: 2, LeaderTransitions: 7}); record != want {
-		t.Fatalf("the Lease was given up with %+v, want %+v", record, want)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if ended.Load() != 1 || lost.Load() != 0 {
-		t.Fatalf("ended %d times and lost %d times, want 1 and 0", ended.Load(), lost.Load())
-	}
-}
-
-type updateFunc struct {
-	resourcelock.Interface
-	before func(resourcelock.LeaderElectionRecord)
-}
-
-func (l updateFunc) Update(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
-	l.before(record)
-	return l.Interface.Update(ctx, record)
-}
-
-// A Lease that is given up shortly before others could take it anyway does not
-// let the process run any longer than that.
-func TestReleaseDoesNotOutlastTheLease(t *testing.T) {
-	halted := make(chan struct{})
-	lock := &watchedLock{Lock: leaderexport.NewLock(&scriptedLock{}, time.Second, func() {}), halt: sync.OnceFunc(func() { close(halted) })}
-	if err := lock.Update(context.Background(), resourcelock.LeaderElectionRecord{HolderIdentity: "this"}); err != nil {
-		t.Fatal(err)
-	}
-	held := lock.HeldUntil()
-	if err := lock.Update(context.Background(), resourcelock.LeaderElectionRecord{}); err != nil {
-		t.Fatal(err)
-	}
-	await(t, "the end of the process", halted)
-	if !time.Now().Before(held) {
-		t.Fatal("the process outlasted the Lease")
-	}
-}
-
-// A Lease that names another replica ends the leadership at once, also when
-// the Lease was deleted before; a deleted Lease alone does not, because
-// client-go creates it again.
-func TestLeadershipEndsWhenTheLeaseNamesAnother(t *testing.T) {
-	lock, script, ctx, ended, lost, halted := ledLock(t, func() {})
-	script.err = apierrors.NewNotFound(schema.GroupResource{Resource: "leases"}, rigLease)
-	_, _, _ = lock.Get(context.Background())
-	if ctx.Err() != nil || isClosed(halted) {
-		t.Fatal("a deleted Lease ended the leadership")
-	}
-	script.err, script.holder = nil, "other"
-	_, _, _ = lock.Get(context.Background())
-	if ctx.Err() == nil || ended.Load() != 1 {
-		t.Fatalf("context error %v, ended %d times; want an ended leadership", ctx.Err(), ended.Load())
-	}
-	waitUntil(t, "the report", 5*time.Second, func() bool { return lost.Load() == 1 })
-	await(t, "the end of the process", halted)
-}
-
-// A replica that made the Lease has taken it, before any renewal.
-func TestLeadershipEndsWhenTheCreatedLeaseNamesAnother(t *testing.T) {
-	script := &scriptedLock{holder: "other"}
-	lock := &watchedLock{Lock: leaderexport.NewLock(script, time.Hour, func() {})}
-	halted := make(chan struct{})
-	lock.halt = sync.OnceFunc(func() { close(halted) })
-	if err := lock.Create(context.Background(), resourcelock.LeaderElectionRecord{HolderIdentity: "this"}); err != nil {
-		t.Fatal(err)
-	}
-	ctx := lock.lead(t.Context(), func() {}, func() {})
-	_, _, _ = lock.Get(context.Background())
-	if ctx.Err() == nil {
-		t.Fatal("the leadership goes on")
-	}
-	await(t, "the end of the process", halted)
-}
-
-// A Lease that was deleted between the win and the callback of client-go gives
-// the leadership no time: it ends at once, and the process ends with it. That
-// client-go creates the Lease again later does not change it.
-func TestLeadershipOfADeletedLeaseDoesNotBegin(t *testing.T) {
-	script := &scriptedLock{}
-	halted := make(chan struct{})
-	lock := &watchedLock{Lock: leaderexport.NewLock(script, time.Hour, func() {}), halt: sync.OnceFunc(func() { close(halted) })}
-	record := resourcelock.LeaderElectionRecord{HolderIdentity: "this"}
-	if err := lock.Update(t.Context(), record); err != nil {
-		t.Fatal(err)
-	}
-	script.err = apierrors.NewNotFound(schema.GroupResource{Resource: "leases"}, rigLease)
-	_, _, _ = lock.Get(t.Context())
-	script.err = nil
-	var ended atomic.Int32
-	lost := make(chan struct{})
-	ctx := lock.lead(t.Context(), func() { ended.Add(1) }, func() { close(lost) })
-	await(t, "the end of the leadership", ctx.Done())
-	await(t, "the report", lost)
-	if err := lock.Create(t.Context(), record); err != nil {
-		t.Fatal(err)
-	}
-	await(t, "the end of the process", halted)
-	if ctx.Err() == nil || ended.Load() != 1 {
-		t.Fatalf("context error %v, ended %d times; want an ended leadership", ctx.Err(), ended.Load())
-	}
-}
-
-// A Lease that was deleted later, and that client-go could not create again,
-// leaves the leadership the time of its last renewal and no more.
-func TestLeadershipOfADeletedLeaseEndsInTime(t *testing.T) {
-	script := &scriptedLock{}
-	halted := make(chan struct{})
-	held := leadMargin + time.Second
-	lock := &watchedLock{Lock: leaderexport.NewLock(script, held, func() {}), halt: sync.OnceFunc(func() { close(halted) })}
-	if err := lock.Update(t.Context(), resourcelock.LeaderElectionRecord{HolderIdentity: "this"}); err != nil {
-		t.Fatal(err)
-	}
-	until := lock.HeldUntil()
-	lost := make(chan struct{})
-	ctx := lock.lead(t.Context(), func() {}, func() { close(lost) })
-	if ctx.Err() != nil {
-		t.Fatal("the leadership ended while the Lease was held")
-	}
-	script.err = apierrors.NewNotFound(schema.GroupResource{Resource: "leases"}, rigLease)
-	_, _, _ = lock.Get(t.Context())
-	await(t, "the end of the leadership", ctx.Done())
-	if left := time.Until(until); left <= 0 {
-		t.Errorf("the leadership ended %v after another replica could take the Lease", -left)
-	}
-	await(t, "the report", lost)
-	await(t, "the end of the process", halted)
-	if left := time.Until(until); left <= 0 {
-		t.Errorf("the process ended %v after another replica could take the Lease", -left)
-	}
-}
-
-// A leadership that ended before the callback of client-go ran stays ended.
-func TestLeadershipThatEndedDoesNotBegin(t *testing.T) {
-	var l leadership
-	l.end()
-	calls := 0
-	if ctx := l.begin(context.Background(), func() { calls++ }); ctx.Err() == nil || calls != 1 {
-		t.Fatalf("context error %v, ended %d times; want an ended leadership", ctx.Err(), calls)
-	}
-	l.end()
-	if calls != 1 {
-		t.Fatalf("ended %d times, want once", calls)
 	}
 }
 

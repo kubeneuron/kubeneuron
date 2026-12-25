@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package leaderexport lets only the replica that leads export its metrics
-// over OTLP.
+// Package leaderexport ends what only a leader does before another replica can
+// lead: its work, its process and the export of its metrics over OTLP.
 package leaderexport
 
 import (

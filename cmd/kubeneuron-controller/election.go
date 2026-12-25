@@ -68,7 +68,7 @@ func (s *serving) collectContext(budget time.Duration) (context.Context, context
 // serves as the leader and runs walk; an error of either ends its term, and
 // so does the end of the leadership. exit ends the process at once.
 func (s *serving) election(lock resourcelock.Interface, exit func(int), takeLead, walk func(leadCtx context.Context) error, newLeader func(holder string)) leaderelection.LeaderElectionConfig {
-	watched := &watchedLock{Lock: s.export.Watch(lock), halt: func() { s.term.exitAtOnce(s.log, exit) }}
+	watched := &leaderexport.WatchedLock{Lock: s.export.Watch(lock), Halt: func() { s.term.exitAtOnce(s.log, exit) }}
 	drop := func() {
 		s.lease.drop()
 		s.leading.Store(false)
@@ -81,7 +81,7 @@ func (s *serving) election(lock resourcelock.Interface, exit func(int), takeLead
 		ReleaseOnCancel: true,
 		Callbacks: leaderelection.LeaderCallbacks{
 			OnStartedLeading: func(leadCtx context.Context) {
-				leadCtx = watched.lead(leadCtx, drop, func() {
+				leadCtx = watched.Lead(leadCtx, drop, func() {
 					s.log.Error("the leader Lease was not renewed in time or names another replica; no longer acting as the leader")
 					s.term.stop()
 				})

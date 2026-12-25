@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-package main
+package leaderexport
 
 import (
 	"context"
@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
-
-	"github.com/kubeneuron/kubeneuron/internal/leaderexport"
 )
 
 const (
@@ -21,24 +19,25 @@ const (
 	// runs. Some requests do not end with the leadership on purpose, such as
 	// the record of a change that was already sent to the cloud.
 	haltMargin = 500 * time.Millisecond
-	// handOver is how long the Lease stays with a leader that gives it up.
+	// HandOver is how long the Lease stays with a leader that gives it up.
 	// Its process ends within that time, less haltMargin.
-	handOver = 2 * time.Second
+	HandOver = 2 * time.Second
 )
 
-// watchedLock is the Lease lock of the election. It ends the leadership, and
+// WatchedLock is the Lease lock of an election. It ends the leadership, and
 // then the process, before another replica can take the Lease.
-type watchedLock struct {
-	*leaderexport.Lock
-	// halt ends the process at once.
-	halt func()
+type WatchedLock struct {
+	*Lock
+	// Halt ends the process at once.
+	Halt func()
 	// taken is set once this process took the Lease, releasing once it
 	// gives the Lease up.
 	taken, releasing atomic.Bool
 	leadership       leadership
 }
 
-func (l *watchedLock) Get(ctx context.Context) (*resourcelock.LeaderElectionRecord, []byte, error) {
+// Get reads the Lease. A leadership ends when the Lease names another replica.
+func (l *WatchedLock) Get(ctx context.Context) (*resourcelock.LeaderElectionRecord, []byte, error) {
 	record, raw, err := l.Lock.Get(ctx)
 	if err == nil && record.HolderIdentity != l.Identity() && l.taken.Load() {
 		l.leadership.end()
@@ -47,7 +46,8 @@ func (l *watchedLock) Get(ctx context.Context) (*resourcelock.LeaderElectionReco
 	return record, raw, err
 }
 
-func (l *watchedLock) Create(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
+// Create takes a Lease that does not exist yet.
+func (l *WatchedLock) Create(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
 	err := l.Lock.Create(ctx, record)
 	if err == nil {
 		l.taken.Store(true)
@@ -55,7 +55,9 @@ func (l *watchedLock) Create(ctx context.Context, record resourcelock.LeaderElec
 	return err
 }
 
-func (l *watchedLock) Update(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
+// Update takes or renews the Lease, or gives it up when record does not name
+// this holder.
+func (l *WatchedLock) Update(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
 	if record.HolderIdentity != l.Identity() {
 		return l.giveUp(ctx, record)
 	}
@@ -108,7 +110,7 @@ func (l *leadership) end() {
 	}
 }
 
-// lead returns the context of the leadership that client-go started with
+// Lead returns the context of the leadership that client-go started with
 // leadCtx. It ends with leadCtx, and also
 //   - leadMargin before another replica can take the Lease, or at once when
 //     this replica does not hold it any more,
@@ -119,7 +121,7 @@ func (l *leadership) end() {
 // lost is called when the leadership ended while client-go still tries to
 // renew the Lease. However the leadership ended, the process does not outlast
 // the time for which it holds the Lease.
-func (l *watchedLock) lead(leadCtx context.Context, ended, lost func()) context.Context {
+func (l *WatchedLock) Lead(leadCtx context.Context, ended, lost func()) context.Context {
 	ctx := l.leadership.begin(leadCtx, ended)
 	go func() {
 		// Without a time of its own the Lease can be taken at once: it was
@@ -154,25 +156,25 @@ func (l *watchedLock) lead(leadCtx context.Context, ended, lost func()) context.
 }
 
 // haltBefore ends the process haltMargin before t, if it still runs then.
-func (l *watchedLock) haltBefore(t time.Time) {
-	time.AfterFunc(time.Until(t)-haltMargin, l.halt)
+func (l *WatchedLock) haltBefore(t time.Time) {
+	time.AfterFunc(time.Until(t)-haltMargin, l.Halt)
 }
 
 // giveUp hands the Lease over. Other replicas could take a Lease without a
 // holder at once, while requests of this process are still on their way. So
-// the record keeps this holder, for handOver only, and the process ends
+// the record keeps this holder, for HandOver only, and the process ends
 // before that time is over. Another replica counts it from when it sees the
 // record, which is later than the start of the request.
-func (l *watchedLock) giveUp(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
+func (l *WatchedLock) giveUp(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
 	l.releasing.Store(true)
 	l.PrepareRelease()
 	l.leadership.end()
-	end := time.Now().Add(handOver)
+	end := time.Now().Add(HandOver)
 	if until := l.HeldUntil(); !until.IsZero() && until.Before(end) {
 		end = until
 	}
 	l.haltBefore(end)
 	record.HolderIdentity = l.Identity()
-	record.LeaseDurationSeconds = int(handOver / time.Second)
+	record.LeaseDurationSeconds = int(HandOver / time.Second)
 	return l.Release(ctx, record)
 }
