@@ -423,6 +423,44 @@ it. When the store holds the controllers of more than one installation or
 cluster, the alert for a controller that is gone fires only when none of
 them has a target left.
 
+### KubeNeuronControllerNoLeader
+
+At least one controller answers the scrape, and none that answers has
+reported that it leads for 5m. While no controller leads there is no
+ingestion, no remediation walk and there are no notifications. The alert is
+for an installation with two controller replicas (PostgreSQL store); a
+controller that runs without leader election always reports that it leads.
+`KubeNeuronControllerDown` stays quiet in this state, because a standby
+answers the scrape. The alert also fires when a controller leads and the
+scrape does not reach it while the standby answers.
+
+1. See which Pod holds the Lease:
+   `kubectl -n <ns> get lease <name>-controller -o jsonpath='{.spec.holderIdentity}'`.
+2. If the holder is a Pod that runs, read its log
+   (`kubectl -n <ns> logs <pod>`). If it has
+   `leadership acquired; starting the remediation walk`, that Pod leads and
+   the scrape does not reach it. If not, it holds the Lease and has not taken
+   up the leader's work. After its start, the other Pod logs nothing about
+   the Lease while the holder renews it.
+3. If the Lease names no holder, or a Pod that is gone, read the log of each
+   controller Pod. `Error retrieving lease lock`,
+   `Error initially creating lease lock` and a repeated
+   `Failed to update lease` are a Pod that could not read, create or write
+   the Lease. `taking the lead failed; releasing leadership` is a Pod that
+   got the Lease and gave it up again before it led; the process ends after
+   that line, so look for it in `kubectl -n <ns> logs <pod> --previous`.
+4. A standby is not ready while it cannot reach PostgreSQL, and its log says
+   so. While the Lease names a leader, a standby is also not ready while it
+   cannot reach that leader. With one controller Pod ready, the `Ready`
+   condition of the KubeNeuron resource can name the Pod that is not. While
+   the Deployment replaces its Pods, with a problem of the store's schema
+   version, or with no controller Pod ready
+   (`no controller pod is ready, so no replica is the leader yet`), it says
+   that instead and names no Pod.
+
+In a store that only receives the push, as the Managed store, this alert
+does not exist: see [When telemetry is lost](observability.md#when-telemetry-is-lost).
+
 ### KubeNeuronIncidentNeedsHuman
 
 Automation deliberately stopped: quarantine after flapping, a rejected

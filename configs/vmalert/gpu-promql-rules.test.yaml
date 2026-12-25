@@ -516,6 +516,275 @@ tests:
           - labels: '{}'
             value: 0
 
+  # Only the leader pushes. n1 leads and pushes for the last time at 60m, n2
+  # leads from 60m30s and stops at 80m, after which nobody leads. Where the
+  # store tells the two apart, the queue counts twice until the last push of n1
+  # is three minutes old, as after every restart. Where it does not, n2 goes on
+  # with the series of n1, and its lower count is no dropped signal.
+  - name: "a change of leader, names with dots, two nodes"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller","k8s.node.name"="n1"}'
+        values: "100+1x120"
+      - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller","k8s.node.name"="n2"}'
+        values: "_x121 1+1x39"
+      - series: 'kubeneuron_actions_pending{"service.name"="kubeneuron-controller","k8s.node.name"="n1"}'
+        values: "7x120"
+      - series: 'kubeneuron_actions_pending{"service.name"="kubeneuron-controller","k8s.node.name"="n2"}'
+        values: "_x121 7x39"
+      - series: 'kubeneuron_signals_dropped_total{"service.name"="kubeneuron-controller","k8s.node.name"="n1"}'
+        values: "1000x120"
+      - series: 'kubeneuron_signals_dropped_total{"service.name"="kubeneuron-controller","k8s.node.name"="n2"}'
+        values: "_x121 0x39"
+    promql_expr_test:
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 61m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 81m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 82m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 62m30s
+        exp_samples:
+          - labels: '{}'
+            value: 14
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(increase(kubeneuron_signals_dropped_total[1h]))'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: "a change of leader, names with dots, one node"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller","k8s.node.name"="n1"}'
+        values: "100+1x120 1+1x39"
+      - series: 'kubeneuron_actions_pending{"service.name"="kubeneuron-controller","k8s.node.name"="n1"}'
+        values: "7x120 7x39"
+      - series: 'kubeneuron_signals_dropped_total{"service.name"="kubeneuron-controller","k8s.node.name"="n1"}'
+        values: "1000x120 0x39"
+    promql_expr_test:
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 61m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 81m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 82m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 62m30s
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(increase(kubeneuron_signals_dropped_total[1h]))'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: "a change of leader, names with underscores, two nodes"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "100+1x120"
+      - series: 'kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller",k8s_node_name="n2"}'
+        values: "_x121 1+1x39"
+      - series: 'kubeneuron_actions_pending{service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "7x120"
+      - series: 'kubeneuron_actions_pending{service_name="kubeneuron-controller",k8s_node_name="n2"}'
+        values: "_x121 7x39"
+      - series: 'kubeneuron_signals_dropped_total{service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "1000x120"
+      - series: 'kubeneuron_signals_dropped_total{service_name="kubeneuron-controller",k8s_node_name="n2"}'
+        values: "_x121 0x39"
+    promql_expr_test:
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 61m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 81m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 82m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 62m30s
+        exp_samples:
+          - labels: '{}'
+            value: 14
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(increase(kubeneuron_signals_dropped_total[1h]))'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: "a change of leader, names with underscores, one node"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "100+1x120 1+1x39"
+      - series: 'kubeneuron_actions_pending{service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "7x120 7x39"
+      - series: 'kubeneuron_signals_dropped_total{service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "1000x120 0x39"
+    promql_expr_test:
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 61m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 81m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 82m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 62m30s
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(increase(kubeneuron_signals_dropped_total[1h]))'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: "a change of leader, job alone, one node or two"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}'
+        values: "100+1x120 1+1x39"
+      - series: 'kubeneuron_actions_pending{job="kubeneuron-controller"}'
+        values: "7x120 7x39"
+      - series: 'kubeneuron_signals_dropped_total{job="kubeneuron-controller"}'
+        values: "1000x120 0x39"
+    promql_expr_test:
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 61m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 81m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 82m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 62m30s
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(increase(kubeneuron_signals_dropped_total[1h]))'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: "a change of leader, job and both names promoted, two nodes"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller",service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "100+1x120"
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller",service_name="kubeneuron-controller",k8s_node_name="n2"}'
+        values: "_x121 1+1x39"
+      - series: 'kubeneuron_actions_pending{job="kubeneuron-controller",service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "7x120"
+      - series: 'kubeneuron_actions_pending{job="kubeneuron-controller",service_name="kubeneuron-controller",k8s_node_name="n2"}'
+        values: "_x121 7x39"
+      - series: 'kubeneuron_signals_dropped_total{job="kubeneuron-controller",service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "1000x120"
+      - series: 'kubeneuron_signals_dropped_total{job="kubeneuron-controller",service_name="kubeneuron-controller",k8s_node_name="n2"}'
+        values: "_x121 0x39"
+    promql_expr_test:
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 61m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 81m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 82m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 62m30s
+        exp_samples:
+          - labels: '{}'
+            value: 14
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(increase(kubeneuron_signals_dropped_total[1h]))'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
   # The names a store gives service.name and k8s.node.name: as they are, with
   # underscores, or service.name in job and the node in target_info alone,
   # which is what Prometheus does unless it is told to promote them. Without
@@ -533,17 +802,17 @@ tests:
       - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller","k8s.node.name"="n1"}'
         values: "0x100"
     promql_expr_test:
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 24m
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 55m
         exp_samples:
           - labels: '{}'
             value: 1
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 65m
         exp_samples:
           - labels: '{}'
@@ -571,17 +840,17 @@ tests:
       - series: 'kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller",k8s_node_name="n1"}'
         values: "0x100"
     promql_expr_test:
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 24m
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 55m
         exp_samples:
           - labels: '{}'
             value: 1
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 65m
         exp_samples:
           - labels: '{}'
@@ -613,17 +882,17 @@ tests:
       - series: 'target_info{job="kubeneuron-controller",k8s_node_name="n1"}'
         values: "0x100"
     promql_expr_test:
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 24m
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 55m
         exp_samples:
           - labels: '{}'
             value: 1
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 65m
         exp_samples:
           - labels: '{}'
@@ -655,17 +924,17 @@ tests:
       - series: 'target_info{job="kubeneuron-controller",k8s_node_name="n1"}'
         values: "0x100"
     promql_expr_test:
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 24m
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 55m
         exp_samples:
           - labels: '{}'
             value: 1
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 65m
         exp_samples:
           - labels: '{}'
@@ -701,17 +970,17 @@ tests:
       - series: 'target_info{job="kubeneuron-controller",k8s_node_name="n1"}'
         values: "0x100"
     promql_expr_test:
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 24m
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 55m
         exp_samples:
           - labels: '{}'
             value: 1
-      - expr: 'count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
         eval_time: 65m
         exp_samples:
           - labels: '{}'
@@ -723,6 +992,299 @@ tests:
             value: 1
       - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
         eval_time: 55m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  # "Agents down" counts every silent agent once, whichever way its series
+  # arrive.
+  - name: "agents down, agents with an instance in a store with job and target_info"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n1"}'
+        values: "0x120"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="n2"}'
+        values: "0x50"
+      - series: 'target_info{job="kubeneuron-agent",instance="n1",k8s_node_name="n1"}'
+        values: "0x120"
+      - series: 'target_info{job="kubeneuron-agent",instance="n2",k8s_node_name="n2"}'
+        values: "0x50"
+    promql_expr_test:
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 24m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 35m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 65m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+
+  - name: "agents down, service.name alone promoted with dots, all agents silent"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent",job="kubeneuron-agent"}'
+        values: "0x50"
+      - series: 'target_info{job="kubeneuron-agent","k8s.node.name"="n1"}'
+        values: "0x50"
+      - series: 'target_info{job="kubeneuron-agent","k8s.node.name"="n2"}'
+        values: "0x50"
+    promql_expr_test:
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 45m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+
+  - name: "agents down, an agent that sends no node name is counted"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"="n1"}'
+        values: "0x120"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}'
+        values: "0x50"
+    promql_expr_test:
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 45m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  - name: "agents down, an agent that sends no node name is counted, names with underscores"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x120"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent"}'
+        values: "0x50"
+    promql_expr_test:
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 45m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  - name: "agents down, agents that send an instance and no node name"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",instance="n1"}'
+        values: "0x120"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",instance="n2"}'
+        values: "0x50"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",instance="n3"}'
+        values: "0x50"
+    promql_expr_test:
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 45m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+
+  - name: "agents down, scraped without a node label"
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-agent",instance="10.0.0.1:9402"}'
+        values: "1x120"
+      - series: 'up{job="kubeneuron-agent",instance="10.0.0.2:9402"}'
+        values: "1x50 0x70"
+      - series: 'up{job="kubeneuron-agent",instance="10.0.0.3:9402"}'
+        values: "1x50 0x70"
+    promql_expr_test:
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 45m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+
+  # Not counted on purpose. The last samples of such an agent carry an address
+  # and no node, and the address of a pod that was only replaced looks the
+  # same: counting it would show a node as down after every restart.
+  - name: "agents down, scraped without a node label: an agent gone from the targets counts as 0"
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-agent",instance="10.0.0.1:9402"}'
+        values: "1x120"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="10.0.0.1:9402"}'
+        values: "0x120"
+      - series: 'up{job="kubeneuron-agent",instance="10.0.0.2:9402"}'
+        values: "1x50 stale"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",instance="10.0.0.2:9402"}'
+        values: "0x50 stale"
+    promql_expr_test:
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 26m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 45m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: "agents down, two agents that send no node name count as one"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"="n1"}'
+        values: "0x120"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","service.version"="1"}'
+        values: "0x50"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","service.version"="2"}'
+        values: "0x50"
+    promql_expr_test:
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 45m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  - name: "agents down, agents replaced by ones that send an instance"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent"}'
+        values: "0x40"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x40"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x40"
+      - series: 'target_info{job="kubeneuron-agent",instance="n1",k8s_node_name="n1"}'
+        values: "_x42 0x100"
+      - series: 'target_info{job="kubeneuron-agent",instance="n2",k8s_node_name="n2"}'
+        values: "_x42 0x40"
+    promql_expr_test:
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 22m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 24m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 30m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 50m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  - name: "agents down, scraped: a replaced pod, one down and one gone from the targets"
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-agent",node="n1",instance="10.0.0.1:9402"}'
+        values: "1x40 stale"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",node="n1",instance="10.0.0.1:9402"}'
+        values: "0x40 stale"
+      - series: 'up{job="kubeneuron-agent",node="n1",instance="10.0.0.9:9402"}'
+        values: "_x42 1x100"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",node="n1",instance="10.0.0.9:9402"}'
+        values: "_x42 0x100"
+      - series: 'up{job="kubeneuron-agent",node="n2",instance="10.0.0.2:9402"}'
+        values: "1x60 0x80"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",node="n2",instance="10.0.0.2:9402"}'
+        values: "0x60 stale"
+      - series: 'up{job="kubeneuron-agent",node="n3",instance="10.0.0.3:9402"}'
+        values: "1x80 stale"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron-agent",node="n3",instance="10.0.0.3:9402"}'
+        values: "0x80 stale"
+    promql_expr_test:
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 25m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 31m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 35m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 45m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+
+  - name: "agents down, silent for more than an hour"
+    interval: 30s
+    input_series:
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x40"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n2"}'
+        values: "0x240"
+    promql_expr_test:
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 50m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)'
+        eval_time: 100m
         exp_samples:
           - labels: '{}'
             value: 0

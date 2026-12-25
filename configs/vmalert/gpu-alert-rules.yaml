@@ -73,32 +73,70 @@ groups:
     interval: 30s
     rules:
       - alert: GpuExporterDown
-        expr: >-
+        expr: |-
           (
-            max by (node) (up{"service.name"="dcgm-exporter"}) == 0
+            max by (node) (
+              up{"service.name"="dcgm-exporter"}
+              or up{service_name="dcgm-exporter"}
+              or up{job="dcgm-exporter"}
+            ) == 0
             or (
               max by (node) (present_over_time(DCGM_FI_DEV_GPU_TEMP[1h]))
               unless max by (node) (present_over_time(DCGM_FI_DEV_GPU_TEMP[2m]))
             )
           )
-          and on () count(present_over_time(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}[2m])) > 0
+          and on () count(
+            present_over_time(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}[2m])
+            or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[2m])
+            or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[2m])
+          ) > 0
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "dcgm-exporter down on {{ $labels.node }}"
+          summary: "dcgm-exporter down on {{ with $labels.node }}{{ . }}{{ else }}a node the store does not name{{ end }}"
           description: "No GPU metrics for 5m: a monitoring gap, not a GPU fault. KubeNeuron records it and runs no step; check the exporter and the node."
       - alert: KubeNeuronAgentDown
-        expr: >-
-          label_replace(
-            max by ("k8s.node.name") (present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}[1h]))
-            unless max by ("k8s.node.name") (present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}[2m])),
-            "node", "$1", "k8s.node.name", "(.+)"
+        expr: |-
+          (
+            max by (node) (label_replace(label_replace(label_replace(
+              present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}[1h])
+              or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}[1h])
+              or present_over_time(target_info{job="kubeneuron-agent"}[1h])
+              or (
+                (
+                  present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}[1h])
+                  or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""}[1h])
+                )
+                unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])
+              ),
+              "node", "$1", "instance", "(.+)"),
+              "node", "$1", "k8s.node.name", "(.+)"),
+              "node", "$1", "k8s_node_name", "(.+)"))
+            unless
+            max by (node) (label_replace(label_replace(label_replace(
+              present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}[2m])
+              or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}[2m])
+              or present_over_time(target_info{job="kubeneuron-agent"}[2m])
+              or (
+                (
+                  present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}[2m])
+                  or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""}[2m])
+                )
+                unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])
+              ),
+              "node", "$1", "instance", "(.+)"),
+              "node", "$1", "k8s.node.name", "(.+)"),
+              "node", "$1", "k8s_node_name", "(.+)"))
           )
-          and on () count(present_over_time(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}[2m])) > 0
+          and on () count(
+            present_over_time(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}[2m])
+            or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[2m])
+            or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[2m])
+          ) > 0
         for: 3m
         labels:
           severity: warning
         annotations:
-          summary: "kubeneuron-agent down on {{ $labels.node }}"
+          summary: "kubeneuron-agent down on {{ with $labels.node }}{{ . }}{{ else }}a node the store does not name{{ end }}"
           description: "No data from the node's agent for 5m: KubeNeuron records it and runs no step on that node. If spec.agent.nodeSelector no longer selects the node, KubeNeuron opens no incident for it once the controller has loaded the new selector. If the agent still reports to the controller, KubeNeuron opens no incident for it: check that the agent's metrics reach the metrics store."

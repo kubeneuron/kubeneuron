@@ -160,6 +160,22 @@ spec:
             summary: "KubeNeuron controller down"
             description: "Controller metrics endpoint unreachable, or no target in the scrape job kubeneuron-controller, for 3m — no ingestion, no remediation walk."
 
+        # A standby answers the scrape and does nothing, so
+        # KubeNeuronControllerDown stays quiet while nobody leads. A controller
+        # that runs without leader election always reads 1. The second part
+        # keeps the alert quiet while a controller answers that does not have
+        # the series, as one of an earlier release during an upgrade: whether
+        # it leads is not known.
+        - alert: KubeNeuronControllerNoLeader
+          expr: max by (installation) (kubeneuron_controller_leading) == 0 unless on (installation) (up{job="kubeneuron-controller"} == 1 unless on (job, instance) kubeneuron_controller_leading)
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollernoleader"
+            summary: "No KubeNeuron controller reports that it leads"
+            description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."
+
         - alert: KubeNeuronIncidentNeedsHuman
           expr: kubeneuron_incidents{state="NEEDS_HUMAN"} > 0
           labels:

@@ -10,4 +10,4 @@ REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 # deploy/kubernetes/dependencies/versions.lock.yaml (victoriaMetricsAlertTool).
 IMAGE=${VMALERT_TOOL_IMAGE:-victoriametrics/vmalert-tool:v1.157.0@sha256:37b1f648479ce1e5cec1f808cd37e2e9f94db420adca4e55a31252e62d7d3a1b}
 docker run --rm --network none -v "$REPO_ROOT/configs/vmalert:/rules:ro" -w /rules "$IMAGE" \
-	unittest --files=/rules/gpu-alert-rules.test.yaml
+	unittest -disableAlertgroupLabel --files=/rules/gpu-alert-rules.test.yaml

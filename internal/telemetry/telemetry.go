@@ -70,6 +70,8 @@ type Options struct {
 	// Registerer receives kubeneuron_telemetry_export_failures_total when
 	// export is enabled. Usually the registry behind Gatherer.
 	Registerer prometheus.Registerer
+	// Gate says when the component may export. Without one it always may.
+	Gate *Gate
 	// Log receives configuration warnings and rate-limited export errors.
 	Log *slog.Logger
 	// Getenv reads the environment; nil means os.Getenv. Tests set it.
@@ -217,9 +219,15 @@ func start(ctx context.Context, o Options) (Shutdown, error) {
 		logger.warn("OpenTelemetry error", err)
 	}))
 
+	gatherer := o.Gatherer
+	var exporter sdkmetric.Exporter = &countingExporter{Exporter: exp, failures: failures, log: logger}
+	if o.Gate != nil {
+		gatherer = &gatedGatherer{Gatherer: gatherer, gate: o.Gate}
+		exporter = &gatedExporter{Exporter: exporter, gate: o.Gate}
+	}
 	readerOpts := []sdkmetric.PeriodicReaderOption{
 		sdkmetric.WithProducer(prometheusbridge.NewMetricProducer(
-			prometheusbridge.WithGatherer(o.Gatherer))),
+			prometheusbridge.WithGatherer(gatherer))),
 	}
 	// Explicit options override the environment in the SDK, so pass our
 	// defaults only when the standard variables are unset.
@@ -229,13 +237,14 @@ func start(ctx context.Context, o Options) (Shutdown, error) {
 	if o.Getenv("OTEL_METRIC_EXPORT_TIMEOUT") == "" {
 		readerOpts = append(readerOpts, sdkmetric.WithTimeout(DefaultTimeout))
 	}
-	reader := sdkmetric.NewPeriodicReader(
-		&countingExporter{Exporter: exp, failures: failures, log: logger},
-		readerOpts...)
+	reader := sdkmetric.NewPeriodicReader(exporter, readerOpts...)
 	provider := sdkmetric.NewMeterProvider(
 		sdkmetric.WithResource(res),
 		sdkmetric.WithReader(reader),
 	)
+	if o.Gate != nil {
+		o.Gate.setFlush(reader.ForceFlush)
+	}
 
 	var once sync.Once
 	return func(ctx context.Context) error {

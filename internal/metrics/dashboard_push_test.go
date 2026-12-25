@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/kubeneuron/kubeneuron/internal/gpucatalog"
 )
 
@@ -48,7 +50,7 @@ func processGauges(expr string) [][]int {
 // oneNumber lists the panel queries that read a gauge outside the Current
 // form. None of them adds: a maximum, a minimum or the time of the last push.
 var oneNumber = map[string]bool{
-	`count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}))[1h:1m]),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)`: true,
+	`count(max by (from_node) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120) or on() vector(0)`: true,
 	`(min(kubeneuron_tls_certificate_not_after_seconds) - time()) / 86400`: true,
 	`max(kubeneuron_cordon_state_unreadable_nodes)`:                        true,
 }
@@ -187,7 +189,8 @@ func TestUpgradeCasesUseTheBoardQueries(t *testing.T) {
 func oneSpelling(expr string) []string {
 	var bad []string
 	for _, m := range serviceRe.FindAllStringSubmatch(expr, -1) {
-		if !strings.Contains(expr, m[1]+`{service_name="`+m[2]+`"`) ||
+		if !strings.Contains(expr, m[1]+`{"service.name"="`+m[2]+`"`) ||
+			!strings.Contains(expr, m[1]+`{service_name="`+m[2]+`"`) ||
 			!strings.Contains(expr, m[1]+`{job="`+m[2]+`"`) && !strings.Contains(expr, `target_info{job="`+m[2]+`"`) {
 			bad = append(bad, m[2])
 		}
@@ -199,7 +202,10 @@ func oneSpelling(expr string) []string {
 	return bad
 }
 
-var serviceRe = regexp.MustCompile(`([a-z_]+)\{"service\.name"="([a-z-]+)"`)
+var serviceRe = regexp.MustCompile(`([a-z_]+)\{(?:"service\.name"|service_name)="([a-z-]+)"`)
+
+// jobRe finds a process looked up by job, the name Prometheus gives.
+var jobRe = regexp.MustCompile(`([a-z_]+)\{job="([a-z-]+)"`)
 
 // A query that knows one spelling selects nothing in the other stores, and
 // "or on() vector(0)" then shows 0 as if it had been counted.
@@ -216,10 +222,51 @@ func TestQueriesFindAProcessInEveryStore(t *testing.T) {
 	if seen < 2 {
 		t.Fatalf("found %d queries by service.name, want at least 2", seen)
 	}
+	paths, err := filepath.Glob(filepath.Join(repoRoot, "configs/vmalert/*rules.yaml"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("finding alert and recording rules: %v", err)
+	}
+	inRules := 0
+	for _, path := range append(paths, filepath.Join(repoRoot, "deploy/kubernetes/dependencies/observability/rules.yaml")) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var file struct {
+			Groups []struct {
+				Rules []struct{ Alert, Record, Expr string }
+			}
+		}
+		if err := yaml.Unmarshal(raw, &file); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		for _, g := range file.Groups {
+			for _, r := range g.Rules {
+				bad := oneSpelling(r.Expr)
+				// The other files are for a store that scrapes /metrics,
+				// where job is the only name. This one is for pushed series.
+				if filepath.Base(path) == "gpu-alert-rules.yaml" {
+					inRules += len(serviceRe.FindAllString(r.Expr, -1))
+					for _, m := range jobRe.FindAllStringSubmatch(r.Expr, -1) {
+						if !strings.Contains(r.Expr, `{"service.name"="`+m[2]+`"`) {
+							bad = append(bad, m[2])
+						}
+					}
+				}
+				for _, name := range bad {
+					t.Errorf("%s: %s%s: %s is looked up in one spelling only", path, r.Alert, r.Record, name)
+				}
+			}
+		}
+	}
+	if inRules < 6 {
+		t.Fatalf("found %d lookups by service name in gpu-alert-rules.yaml, want at least 6", inRules)
+	}
 	for expr, bad := range map[string]bool{
 		`x{"service.name"="a"}`:                                                true,
 		`x{"service.name"="a"} or x{service_name="a"}`:                         true,
 		`x{"service.name"="a"} or x{job="a"}`:                                  true,
+		`x{service_name="a"} or x{job="a"}`:                                    true,
 		`x{"service.name"="a"} or x{service_name="b"} or x{job="a"}`:           true,
 		`x{"service.name"="a"} or x{service_name="a"} or x{job="a"}`:           false,
 		`x{"service.name"="a"} or x{service_name="a"} or target_info{job="a"}`: false,

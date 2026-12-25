@@ -1,13 +1,15 @@
-# Unit tests for KubeNeuronControllerDown in self-rules.yaml, which the
-# kubeneuron-self group of the deployed profile mirrors rule for rule.
-# hack/check-rules.sh runs these tests with both promtool and vmalert-tool:
-# self-rules.yaml is for your own Prometheus, and the profile evaluates the
-# rule in vmalert. A controller target that does not answer for 3m, a job
+# Unit tests for KubeNeuronControllerDown and KubeNeuronControllerNoLeader in
+# self-rules.yaml, which the kubeneuron-self group of the deployed profile
+# mirrors rule for rule. hack/check-rules.sh runs these tests with both
+# promtool and vmalert-tool: self-rules.yaml is for your own Prometheus, and
+# the profile evaluates the rules in vmalert. A controller target that does not answer for 3m, a job
 # left with no controller target for 3m, and a scrape job for the
 # controller under another name, are alerts; one of two controller Pods
 # gone, and a Recreate rollout that leaves no target for less than 3m, are
-# none. The series of a target that leaves discovery end with a staleness
-# marker.
+# none. Controllers that answer and none of which has led for 5m are an alert;
+# an ordinary change of leader, a controller without leader election and an
+# upgrade from a release without the series are none. The series of a target
+# that leaves discovery end with a staleness marker.
 rule_files:
   - self-rules.yaml
 
@@ -120,3 +122,313 @@ tests:
       - eval_time: 15m
         alertname: KubeNeuronControllerDown
         exp_alerts: []
+
+  - name: a pair with a leader opens nothing
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: KubeNeuronControllerDown
+        exp_alerts: []
+
+  - name: a controller without leader election opens nothing
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+
+  - name: a pair that nobody leads for 5m opens the alert until one leads
+    interval: 30s
+    input_series:
+      # Leads until 2m; the other one leads from 10m.
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x4 0x35"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "0x19 1x20"
+    alert_rule_test:
+      # Pending since 2m30s: it fires at 7m30s.
+      - eval_time: 7m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollernoleader"
+              summary: "No KubeNeuron controller reports that it leads"
+              description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."
+      - eval_time: 8m
+        alertname: KubeNeuronControllerDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+
+  - name: an ordinary change of leader opens nothing
+    interval: 30s
+    input_series:
+      # Nobody leads from 2m30s to 6m30s.
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x4 0x35"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "0x12 1x27"
+    alert_rule_test:
+      - eval_time: 6m30s
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+      - eval_time: 7m30s
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+
+  - name: a standby whose peer is gone and that does not lead for 5m opens the alert
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x10 stale"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x10 stale"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "0x40"
+    alert_rule_test:
+      # Pending since 5m30s: it fires at 10m30s.
+      - eval_time: 10m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollernoleader"
+              summary: "No KubeNeuron controller reports that it leads"
+              description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."
+      - eval_time: 11m
+        alertname: KubeNeuronControllerDown
+        exp_alerts: []
+
+  - name: a standby whose peer does not answer opens both alerts
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x10 0x30"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x10 stale"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollernoleader"
+              summary: "No KubeNeuron controller reports that it leads"
+              description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."
+      - eval_time: 11m
+        alertname: KubeNeuronControllerDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: kubeneuron-controller
+              instance: controller-a:8080
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollerdown"
+              summary: "KubeNeuron controller down"
+              description: "Controller metrics endpoint unreachable, or no target in the scrape job kubeneuron-controller, for 3m — no ingestion, no remediation walk."
+
+  - name: a controller that is gone altogether opens only the alert for that
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x10 stale"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "1x10 stale"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x10 stale"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "0x10 stale"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: KubeNeuronControllerDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: kubeneuron-controller
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollerdown"
+              summary: "KubeNeuron controller down"
+              description: "Controller metrics endpoint unreachable, or no target in the scrape job kubeneuron-controller, for 3m — no ingestion, no remediation walk."
+
+  - name: controllers of an earlier release open nothing
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+
+  - name: an upgrade from an earlier release opens nothing
+    interval: 30s
+    input_series:
+      # The earlier release answers until 10m and does not have the series; the
+      # upgraded controller stands by from 2m and leads from 12m.
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x20 stale"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "_x4 1x36"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "_x4 0x19 1x16"
+    alert_rule_test:
+      - eval_time: 9m30s
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+      - eval_time: 11m30s
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+
+  - name: an upgraded controller that does not lead for 5m after the earlier release is gone opens the alert
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x20 stale"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "_x4 1x36"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "_x4 0x36"
+    alert_rule_test:
+      # Pending since 10m30s: it fires at 15m30s.
+      - eval_time: 15m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollernoleader"
+              summary: "No KubeNeuron controller reports that it leads"
+              description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."
+
+  - name: a leader of another installation does not hide the one without
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="other"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080",installation="other"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: other
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollernoleader"
+              summary: "No KubeNeuron controller reports that it leads"
+              description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."
+
+  - name: an earlier release of another installation does not hide the one without a leader
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="other"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080",installation="other"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: other
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollernoleader"
+              summary: "No KubeNeuron controller reports that it leads"
+              description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."
+
+  - name: without the installation label a leader of any installation keeps the alert quiet
+    interval: 30s
+    input_series:
+      # A scrape set-up of the user's own that does not set the label: the
+      # rule cannot tell which controller belongs to which installation.
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080"}'
+        values: "1x40"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-a:8080"}'
+        values: "1x20 0x19"
+      - series: 'kubeneuron_controller_leading{job="kubeneuron-controller",instance="controller-b:8080"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts: []
+      # Once none leads, the alert opens without the label.
+      - eval_time: 16m
+        alertname: KubeNeuronControllerNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollernoleader"
+              summary: "No KubeNeuron controller reports that it leads"
+              description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."

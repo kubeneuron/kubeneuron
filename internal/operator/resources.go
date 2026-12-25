@@ -894,7 +894,7 @@ func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot 
 	default:
 		return nil, fmt.Errorf("unsupported workflow store %q", installation.Spec.WorkflowStore.Type)
 	}
-	container.Env = append(container.Env, telemetryEnv(installation)...)
+	container.Env = append(container.Env, telemetryEnv(installation, false)...)
 
 	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1282,7 +1282,7 @@ func agentVariantDaemonSet(installation *kubeneuronv1alpha1.KubeNeuron, snapshot
 								APIVersion: "v1",
 								FieldPath:  "spec.nodeName",
 							}},
-						}}, toolingEnv...), telemetryEnv(installation)...),
+						}}, toolingEnv...), telemetryEnv(installation, true)...),
 						SecurityContext:          security,
 						Ports:                    []corev1.ContainerPort{{Name: "health", ContainerPort: agentPort, Protocol: corev1.ProtocolTCP}},
 						ReadinessProbe:           defaultReadinessHTTPProbe("/readyz", "health"),

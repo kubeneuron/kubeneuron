@@ -392,9 +392,9 @@ func TestDashboardQueriesUseRealLabels(t *testing.T) {
 	for _, v := range gpucatalog.DashboardVariables {
 		infra[v] = true
 	}
-	// The same two in a store that writes no dots, and the label
-	// "Agents down" copies the node name to.
-	for _, l := range []string{"service_name", "k8s_node_name", "from_node"} {
+	// The same two in a store that writes no dots, the label "Agents down"
+	// copies the node name to, and the node our scrape configuration adds.
+	for _, l := range []string{"service_name", "k8s_node_name", "from_node", "node"} {
 		infra[l] = true
 	}
 
@@ -485,6 +485,7 @@ func TestDashboardQueriesUseRealLabels(t *testing.T) {
 // question at the console, not for watching. Adding a line is fine; adding one
 // without a reason is not.
 var notCharted = map[string]string{
+	"kubeneuron_controller_leading":                     "alert-only (KubeNeuronControllerNoLeader)",
 	"kubeneuron_successor_notice_resends_total":         "a notice no channel accepts is resent every 15 minutes; alert on its rate; a channel outage shows in kubeneuron_notifications_dropped_total, which is charted and alerted",
 	"kubeneuron_approval_request_redeliveries_total":    "each resend also logs a warning naming the incident; a channel outage shows in kubeneuron_notifications_dropped_total, which is charted and alerted",
 	"kubeneuron_agent_auth_live_gets_total":             "upgrade and RBAC troubleshooting by resource after a cache sync warning; see reference-metrics.md",
