@@ -175,7 +175,10 @@ esac
 
 command -v kubectl >/dev/null || die "kubectl is required"
 command -v openssl >/dev/null || die "openssl is required"
-command -v jq >/dev/null || die "jq is required"
+command -v jq >/dev/null || die "jq 1.6 or newer is required"
+# jq 1.5 has no @base64d, which the checks of the Secrets need.
+[[ $(jq -rn '"b2s=" | @base64d' 2>/dev/null) == ok ]] ||
+	die "jq 1.6 or newer is required: a filter that needs it failed with the jq on this machine ($(jq --version 2>/dev/null || echo "version unknown"))"
 if ((UNINSTALL)); then
 	kubectl version >/dev/null 2>&1 || die "no reachable Kubernetes cluster (check KUBECONFIG)"
 else
@@ -1977,7 +1980,7 @@ secret_state() {
 		[(if $data | has($key) | not then "missing"
 			elif $data[$key] | @base64d | test("\\S") then "filled" else "blank" end),
 		([("kubeneuron.io/installed-by=install-sh", "kubeneuron.io/installation=\($installation)") |
-			select(split("=") as [$label, $value] | $labels[$label] != $value)][0] // ""),
+			select(split("=") as [$name, $value] | $labels[$name] != $value)][0] // ""),
 		.metadata.uid, .metadata.resourceVersion] | join("|")' 2>/dev/null
 }
 
