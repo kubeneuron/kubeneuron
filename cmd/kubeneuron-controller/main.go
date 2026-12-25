@@ -39,7 +39,6 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/controller"
 	"github.com/kubeneuron/kubeneuron/internal/httpapi"
-	"github.com/kubeneuron/kubeneuron/internal/leaderexport"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/notify/pagerduty"
@@ -389,15 +388,10 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		kubePlatform.StartNodeCache(ctx)
 	}
 
-	// leading is true when this replica serves as the leader: readiness, the
-	// routes fenced to the leader and the walk. Always without leader
-	// election; with it, once the state restored on taking the Lease is in
-	// place, until the Lease is lost.
-	var leading atomic.Bool
 	if !election.enabled {
 		normalizeTimestamps(ctx, st, log)
 	}
-	leading.Store(!election.enabled)
+	self := newServing(ctx, stop, lease, log)
 
 	notifier := notify.Multi{&notify.Log{Logger: log}}
 	// Each external channel gets its own async worker with retry/backoff and
@@ -450,7 +444,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		go func() {
 			tick := time.NewTicker(time.Hour)
 			defer tick.Stop()
-			runRetention(ctx, ctrl.FirstJanitorPass(), ctrl.JanitorGaps, tick.C, leading.Load, pass.run, log)
+			runRetention(ctx, ctrl.FirstJanitorPass(), ctrl.JanitorGaps, tick.C, self.leading.Load, pass.run, log)
 		}()
 	}
 
@@ -469,33 +463,20 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	// Install the leader fence before either listener starts.  A standby may be
 	// addressed directly even though it is unready, so readiness alone cannot
 	// protect the short startup interval before leader election begins.
-	api.SetReadyCheck(leading.Load)
+	api.SetReadyCheck(self.leading.Load)
 	// Install the full runtime configuration in place, and keep it current by
 	// watching the mounted files rather than by rolling the Deployment — see
 	// applyRuntimeConfig for why a rollout cannot work under leader election.
 	if err := applyRuntimeConfigWithNodePauses(ctx, ctrl, api, paths, log, !election.enabled); err != nil {
 		return err
 	}
-	go watchRuntimeConfig(ctx, ctrl, api, paths, log, !election.enabled, leading.Load)
-	metrics.RegisterLeading(leading.Load)
+	go watchRuntimeConfig(ctx, ctrl, api, paths, log, !election.enabled, self.leading.Load)
 	api.SetMetricsHandler(metrics.Handler())
-	var export *leaderexport.Export
-	var exportGate *telemetry.Gate
-	collectBase := ctx
-	term := newTermFailure(stop)
-	if election.enabled {
-		export = leaderexport.New(ctx, leading.Load)
-		exportGate = export.Gate
-		// The last export of a leader runs after ctx has ended, and reads the
-		// store for the values that come from it.
-		collectBase = context.WithoutCancel(ctx)
-	}
-	stopTelemetry := telemetry.Start(ctx, telemetry.Options{
+	stopTelemetry := self.startMetrics(ctx, metrics.RegisterLeading, telemetry.Options{
 		ServiceName: "kubeneuron-controller",
 		Version:     version,
 		Gatherer:    prometheus.DefaultGatherer,
 		Registerer:  prometheus.DefaultRegisterer,
-		Gate:        exportGate,
 		Log:         log,
 	})
 	defer func() { _ = stopTelemetry(context.Background()) }()
@@ -573,11 +554,11 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	// one.
 	const scrapeCollectBudget = 5 * time.Second
 	metrics.RegisterDegradedGPUs(func() map[metrics.DegradedKey]int {
-		if !leading.Load() {
+		collectCtx, cancel, leads := self.collectContext(scrapeCollectBudget)
+		defer cancel()
+		if !leads {
 			return nil
 		}
-		collectCtx, cancel := context.WithTimeout(collectBase, scrapeCollectBudget)
-		defer cancel()
 		degraded, err := ctrl.DegradedGPUs(collectCtx)
 		if err != nil {
 			log.Warn("degraded-GPU metric collection failed", "err", err)
@@ -589,7 +570,9 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	// store, so a standby would double them, and both queries ran unbounded on
 	// the scrape path.
 	metrics.RegisterIncidentStates(func() map[types.IncidentState]int {
-		if !leading.Load() {
+		collectCtx, cancel, leads := self.collectContext(scrapeCollectBudget)
+		defer cancel()
+		if !leads {
 			// Zero, not the last value this process happened to see: a plain
 			// gauge keeps whatever was last written, so a replica that loses
 			// leadership would otherwise publish a frozen queue depth. The
@@ -598,8 +581,6 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			metrics.ActionsPending.Set(0)
 			return nil
 		}
-		collectCtx, cancel := context.WithTimeout(collectBase, scrapeCollectBudget)
-		defer cancel()
 		counts, err := st.CountIncidentsByState(collectCtx)
 		if err != nil {
 			log.Warn("incident state metric collection failed", "err", err)
@@ -737,7 +718,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		}
 		mux := http.NewServeMux()
 		mux.HandleFunc("/v1/training/reports", func(w http.ResponseWriter, r *http.Request) {
-			if !leading.Load() {
+			if !self.leading.Load() {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
@@ -748,7 +729,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	var pairing *pairPorts
 	var leader *leaderAddress
 	if election.pair.enabled() {
-		pairing, leader, err = setupPairMode(log, election, agentServer, kubePlatform, authenticator, leading.Load)
+		pairing, leader, err = setupPairMode(log, election, agentServer, kubePlatform, authenticator, self.leading.Load)
 		if err != nil {
 			return err
 		}
@@ -833,7 +814,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	serverErr := make(chan error, 4)
 	served := func(err error) {
 		serverErr <- err
-		term.serverEnded(ctx, err)
+		self.term.serverEnded(ctx, err)
 	}
 	servePublic := func(name string, l net.Listener) {
 		if publicTLSCert != "" {
@@ -877,89 +858,50 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			leaseName = agentServer.InstallationName + "-controller"
 		}
 		identity := electionIdentity()
-		lock := &watchedLock{halt: func() { term.exitAtOnce(log, os.Exit) }}
-		lock.Lock = export.Watch(&resourcelock.LeaseLock{
+		lock := &resourcelock.LeaseLock{
 			LeaseMeta:  metav1.ObjectMeta{Name: leaseName, Namespace: election.namespace},
 			Client:     kubePlatform.Client().CoordinationV1(),
 			LockConfig: resourcelock.ResourceLockConfig{Identity: identity},
-		})
+		}
 		log.Info("waiting for leadership", "lease", leaseName, "identity", identity)
-		failed := term.fail
-		leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
-			Lock:            lock,
-			LeaseDuration:   leaderexport.LeaseDuration,
-			RenewDeadline:   10 * time.Second,
-			RetryPeriod:     2 * time.Second,
-			ReleaseOnCancel: true,
-			Callbacks: leaderelection.LeaderCallbacks{
-				OnStartedLeading: func(leadCtx context.Context) {
-					leadCtx = lock.lead(leadCtx, func() {
-						lease.drop()
-						leading.Store(false)
-					}, func() {
-						log.Error("the leader Lease was not renewed in time or names another replica; no longer acting as the leader")
-						stop()
-					})
-					if err := takeLead(leadCtx, lease, writes, gate, flap, startPaused, ctrl, api, paths, log); err != nil {
-						// A leadership that ended meanwhile is not a failure
-						// to report; fail only stops the replica then.
-						if leadCtx.Err() == nil {
-							log.Error("taking the lead failed; releasing leadership", "err", err)
-						}
-						failed(leadCtx, err)
-						return
-					}
-					if generation != nil {
-						if err := checkStoreGeneration(leadCtx, generation, ctrl, log); err != nil {
-							log.Error("check the workflow store generation on leadership", "err", err)
-							failed(leadCtx, fmt.Errorf("check the workflow store generation on leadership: %w", err))
-							return
-						}
-						go advanceStoreGeneration(leadCtx, generation, log, storeGenerationInterval)
-					}
-					watchStoreSchema(leadCtx, st, api, schemaLease, writes, func(err error) { failed(leadCtx, err) }, log)
-					leading.Store(true)
-					if leadCtx.Err() != nil {
-						// The leadership ended meanwhile, maybe before the
-						// line above.
-						leading.Store(false)
-						return
-					}
-					go publishInventory(leadCtx)
-					go watchNodeConfigPauses(leadCtx, ctrl, paths.nodeConfigs, log)
-					log.Info("leadership acquired; starting the remediation walk")
-					if err := ctrl.Run(leadCtx); err != nil {
-						// Release leadership, like a failure to take the lead
-						// above. client-go runs this callback in a goroutine
-						// and keeps renewing the Lease regardless, so simply
-						// logging would leave this replica holding the lock,
-						// reporting Ready, and doing no work — with no standby
-						// able to take over. Run returns nil on ctx.Done()
-						// today, so this is unreachable; the invariant is one
-						// edit away from being false and the cost is a line.
-						log.Error("controller run; releasing leadership", "err", err)
-						failed(leadCtx, fmt.Errorf("controller run: %w", err))
-					}
-				},
-				OnNewLeader: func(holder string) {
-					if leader != nil {
-						leader.observe(ctx, holder)
-					}
-				},
-				OnStoppedLeading: func() {
-					// Fail fast: a fresh process re-enters the election with
-					// clean in-memory state instead of risking a stale writer.
-					log.Error("leadership lost; exiting for a clean restart")
-					// client-go gives the Lease up before it calls this, but
-					// not when it could not read the Lease then.
-					export.End()
-					lease.drop()
-					leading.Store(false)
-					stop()
-				},
-			},
-		})
-		if err := term.err(); err != nil {
+		take := func(leadCtx context.Context) error {
+			if err := takeLead(leadCtx, lease, writes, gate, flap, startPaused, ctrl, api, paths, log); err != nil {
+				// A leadership that ended meanwhile is not a failure to
+				// report; it only stops the replica then.
+				if leadCtx.Err() == nil {
+					log.Error("taking the lead failed; releasing leadership", "err", err)
+				}
+				return err
+			}
+			if generation != nil {
+				if err := checkStoreGeneration(leadCtx, generation, ctrl, log); err != nil {
+					log.Error("check the workflow store generation on leadership", "err", err)
+					return fmt.Errorf("check the workflow store generation on leadership: %w", err)
+				}
+				go advanceStoreGeneration(leadCtx, generation, log, storeGenerationInterval)
+			}
+			watchStoreSchema(leadCtx, st, api, schemaLease, writes, func(err error) { self.term.fail(leadCtx, err) }, log)
+			return nil
+		}
+		walk := func(leadCtx context.Context) error {
+			go publishInventory(leadCtx)
+			go watchNodeConfigPauses(leadCtx, ctrl, paths.nodeConfigs, log)
+			log.Info("leadership acquired; starting the remediation walk")
+			if err := ctrl.Run(leadCtx); err != nil {
+				// Run returns nil on ctx.Done() today, so this is
+				// unreachable; the invariant is one edit away from being
+				// false and the cost is a line.
+				log.Error("controller run; releasing leadership", "err", err)
+				return fmt.Errorf("controller run: %w", err)
+			}
+			return nil
+		}
+		leaderelection.RunOrDie(ctx, self.election(lock, os.Exit, take, walk, func(holder string) {
+			if leader != nil {
+				leader.observe(ctx, holder)
+			}
+		}))
+		if err := self.term.err(); err != nil {
 			return err
 		}
 	} else {
@@ -969,12 +911,12 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			}
 			go advanceStoreGeneration(ctx, generation, log, storeGenerationInterval)
 		}
-		watchStoreSchema(ctx, st, api, schemaLease, writes, func(err error) { term.fail(ctx, err) }, log)
+		watchStoreSchema(ctx, st, api, schemaLease, writes, func(err error) { self.term.fail(ctx, err) }, log)
 		go publishInventory(ctx)
 		if err := ctrl.Run(ctx); err != nil {
 			return err
 		}
-		if err := term.err(); err != nil {
+		if err := self.term.err(); err != nil {
 			return err
 		}
 	}

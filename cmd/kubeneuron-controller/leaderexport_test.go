@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -30,18 +31,26 @@ import (
 // fake API server, and the export of its metrics to a local Collector.
 type exportRig struct {
 	leases  *fake.Clientset
-	leading atomic.Bool
-	export  *leaderexport.Export
+	self    *serving
 	stop    context.CancelFunc
 	led     chan struct{}
 	ended   chan struct{}
 	stopOTP telemetry.Shutdown
 	// broken makes every request to the API server fail.
 	broken atomic.Bool
+	// collected is what the last read of the metrics saw.
+	collected atomic.Pointer[collection]
 
 	mu     sync.Mutex
 	events []string
 	at     map[string]time.Time
+}
+
+// collection is one read of the metrics: whether the replica led, and whether
+// a read of the store could still answer.
+type collection struct {
+	leads bool
+	err   error
 }
 
 // note records the first time of an event, in order.
@@ -92,33 +101,32 @@ func newExportRig(t *testing.T, interval string, silent bool, objects ...runtime
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	r.stop = stop
-	r.export = leaderexport.New(ctx, r.leading.Load)
+	log := slog.New(slog.DiscardHandler)
+	r.self = newServing(ctx, stop, newLeaseHold(true), log)
 	reg := prometheus.NewRegistry()
-	reg.MustRegister(prometheus.NewCounter(prometheus.CounterOpts{Name: "test_total", Help: "test"}))
-	r.stopOTP = telemetry.Start(ctx, telemetry.Options{ServiceName: "kubeneuron-controller", Gatherer: reg, Registerer: reg, Gate: r.export.Gate})
+	r.stopOTP = r.self.startMetrics(ctx, func(leads func() bool) {
+		reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "test_leading", Help: "test"}, func() float64 {
+			ctx, cancel, _ := r.self.collectContext(time.Minute)
+			defer cancel()
+			r.collected.Store(&collection{leads: leads(), err: ctx.Err()})
+			return 0
+		}))
+	}, telemetry.Options{ServiceName: "kubeneuron-controller", Gatherer: reg, Registerer: reg})
+	election := r.self.election(&resourcelock.LeaseLock{
+		LeaseMeta:  metav1.ObjectMeta{Name: rigLease, Namespace: "kube-neuron"},
+		Client:     r.leases.CoordinationV1(),
+		LockConfig: resourcelock.ResourceLockConfig{Identity: "this"},
+	}, func(int) {}, func(leadCtx context.Context) error {
+		r.self.lease.take(leadCtx)
+		return nil
+	}, func(context.Context) error {
+		close(r.led)
+		return nil
+	}, nil)
+	election.RenewDeadline, election.RetryPeriod = time.Second, 100*time.Millisecond
 	go func() {
 		defer close(r.ended)
-		leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
-			Lock: &watchedLock{halt: func() {}, Lock: r.export.Watch(&resourcelock.LeaseLock{
-				LeaseMeta:  metav1.ObjectMeta{Name: rigLease, Namespace: "kube-neuron"},
-				Client:     r.leases.CoordinationV1(),
-				LockConfig: resourcelock.ResourceLockConfig{Identity: "this"},
-			})},
-			LeaseDuration:   leaderexport.LeaseDuration,
-			RenewDeadline:   time.Second,
-			RetryPeriod:     100 * time.Millisecond,
-			ReleaseOnCancel: true,
-			Callbacks: leaderelection.LeaderCallbacks{
-				OnStartedLeading: func(context.Context) {
-					r.leading.Store(true)
-					close(r.led)
-				},
-				OnStoppedLeading: func() {
-					r.export.End()
-					r.leading.Store(false)
-				},
-			},
-		})
+		leaderelection.RunOrDie(ctx, election)
 		_ = r.stopOTP(context.Background())
 	}()
 	return r
@@ -142,6 +150,11 @@ func TestStoppedLeaderPushesBeforeItReleases(t *testing.T) {
 	await(t, "the end of the election", r.ended)
 	if got := r.seen(); len(got) != 2 || got[0] != "push" || got[1] != "release" {
 		t.Fatalf("events = %v, want one push and then the release", got)
+	}
+	// The values are those of a leader, and the store still answers although
+	// the process was told to stop.
+	if got := r.collected.Load(); got == nil || !got.leads || got.err != nil {
+		t.Fatalf("the last read of the metrics = %+v, want a leader and a context that has not ended", got)
 	}
 }
 
@@ -213,7 +226,7 @@ func TestStandbyPushesNothing(t *testing.T) {
 		Spec:       coordinationv1.LeaseSpec{HolderIdentity: &other, LeaseDurationSeconds: &seconds, AcquireTime: &now, RenewTime: &now},
 	})
 	// A flag that came too early must not be enough.
-	r.leading.Store(true)
+	r.self.leading.Store(true)
 	time.Sleep(300 * time.Millisecond)
 	r.stop()
 	await(t, "the end of the election", r.ended)

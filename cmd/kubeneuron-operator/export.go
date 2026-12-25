@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/leaderelection"
@@ -22,6 +23,30 @@ import (
 // lock inside is set between NewManager and Start.
 type lateLock struct {
 	resourcelock.Interface
+}
+
+// newManager returns the manager of the operator and, with leader election, the
+// export that is tied to it. The export is nil without leader election: the
+// only replica always exports.
+func newManager(config *rest.Config, options ctrl.Options) (ctrl.Manager, *leaderexport.Export, error) {
+	late := &lateLock{}
+	options.LeaderElectionResourceLockInterface = late
+	mgr, err := ctrl.NewManager(config, options)
+	if err != nil {
+		return nil, nil, fmt.Errorf("creating manager: %w", err)
+	}
+	if !options.LeaderElection {
+		return mgr, nil, nil
+	}
+	lock, err := newLeaseLock(mgr, options)
+	if err != nil {
+		return nil, nil, fmt.Errorf("setting up leader election: %w", err)
+	}
+	export, err := exportWhileLeading(mgr, late, lock)
+	if err != nil {
+		return nil, nil, fmt.Errorf("setting up leader election: %w", err)
+	}
+	return mgr, export, nil
 }
 
 // newLeaseLock returns the lock that mgr would make for itself.
@@ -60,8 +85,8 @@ func exportWhileLeading(mgr ctrl.Manager, late *lateLock, lock resourcelock.Inte
 	return export, nil
 }
 
-// start runs mgr until it stops, and the OTLP export with it. export is nil
-// without leader election: the only replica always exports.
+// start runs mgr until it stops, and the OTLP export with it. export is what
+// newManager returned.
 func start(ctx context.Context, mgr ctrl.Manager, export *leaderexport.Export, options telemetry.Options) error {
 	if export != nil {
 		options.Gate = export.Gate

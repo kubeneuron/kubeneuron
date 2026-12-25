@@ -161,8 +161,6 @@ func main() {
 	}
 
 	options := leaderElection(*leaderElect, *leaderNamespace)
-	lock := &lateLock{}
-	options.LeaderElectionResourceLockInterface = lock
 	options.Scheme = scheme
 	options.Metrics = metricsserver.Options{BindAddress: *metricsAddr}
 	options.HealthProbeBindAddress = *probeAddr
@@ -170,21 +168,10 @@ func main() {
 	// namespaces it may work in, and no Secret.
 	options.Cache = operator.CacheOptions(access.CacheNamespaces(namespaces), access.GrantUsable)
 	options.Client = client.Options{Cache: &client.CacheOptions{DisableFor: operator.UncachedObjects()}}
-	mgr, err := ctrl.NewManager(config, options)
+	mgr, export, err := newManager(config, options)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "creating manager:", err)
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
-	}
-	var export *leaderexport.Export
-	if options.LeaderElection {
-		lease, err := newLeaseLock(mgr, options)
-		if err == nil {
-			export, err = exportWhileLeading(mgr, lock, lease)
-		}
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "setting up leader election:", err)
-			os.Exit(1)
-		}
 	}
 
 	agentAdapters, err := operator.ParseDefaultAgentAdapters(*defaultAdapters)
