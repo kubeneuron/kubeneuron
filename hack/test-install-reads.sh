@@ -99,13 +99,17 @@ case " $* " in
 # the installation as their owner; OTHER_FROM: from this read of the binding
 # on, somebody else is. LEGACY: the reason of LegacyControllerRole.
 # DELETE_ANSWER: what the server says to the first DELETE_REFUSED deletes of the
-# binding; with a NotFound it is gone.
+# binding; with a NotFound it is gone. Each of them finds it changed: its
+# resourceVersion is 7 and one more per refused delete.
 " get clusterrole"*" kubeneuron-controller -o json ")
 	[[ -n ${GRANTS:-} && ! -e $T/deleted-$2 ]] || not_found "$2s.rbac.authorization.k8s.io" "$3"
 	echo read >>"$T/reads-$2"
 	owner=uid-kubeneuron
 	[[ $2 != clusterrolebinding || $(wc -l <"$T/reads-$2" | tr -d ' ') -lt ${OTHER_FROM:-1000} ]] || owner=uid-somebody
-	object "$3" "" '.metadata.ownerReferences = [{controller: true, uid: $owner}]' --arg owner "$owner" ;;
+	version=7
+	[[ $2 != clusterrolebinding || ! -e $T/reads-delete ]] || version=$((7 + $(wc -l <"$T/reads-delete")))
+	object "$3" "" '.metadata.ownerReferences = [{controller: true, uid: $owner}] | .metadata.resourceVersion = $version' \
+		--arg owner "$owner" --arg version "$version" ;;
 " delete --raw /apis/rbac.authorization.k8s.io/v1/clusterrole"*)
 	kind=${3#/apis/rbac.authorization.k8s.io/v1/}
 	if [[ -n ${DELETE_ANSWER:-} && $kind == clusterrolebindings/* ]]; then
@@ -615,6 +619,8 @@ export GRANTS=1 LEGACY=EarlierReleaseBinding
 for refused in 1 2; do
 	DELETE_ANSWER=$conflict DELETE_REFUSED=$refused run || fail "a binding that changed $refused times ended the install"
 	deletes clusterrolebinding $((refused + 1)) "a binding that changed $refused times"
+	[[ $(cat "$tmp/deleted-clusterrolebinding") == "uid-kubeneuron-controller $((7 + refused))" ]] ||
+		fail "the last delete of a binding that changed $refused times is not for the object that was read last"
 	says "deleted clusterrolebinding/kubeneuron-controller, which" "a binding that changed $refused times"
 	says "deleted clusterrole/kubeneuron-controller, which" "a binding that changed $refused times"
 done
