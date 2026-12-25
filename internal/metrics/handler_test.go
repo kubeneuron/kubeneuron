@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -45,5 +46,39 @@ func TestHandlerKeepsACollectorErrorInTheLog(t *testing.T) {
 	}
 	if !strings.Contains(logged.String(), marker) {
 		t.Fatalf("log = %q, want the collector's error", logged.String())
+	}
+}
+
+// The scrape tells the leader from a standby; the OTLP export, which reads
+// the default registry, does not carry the series.
+func TestHandlerServesLeading(t *testing.T) {
+	registry := scrapeOnly
+	t.Cleanup(func() { scrapeOnly = registry })
+	scrapeOnly = prometheus.NewRegistry()
+	var leading atomic.Bool
+	RegisterLeading(leading.Load)
+	handler := Handler()
+	for _, tc := range []struct {
+		leading bool
+		want    string
+	}{{false, "\nkubeneuron_controller_leading 0\n"}, {true, "\nkubeneuron_controller_leading 1\n"}} {
+		leading.Store(tc.leading)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("leading %v: status %d, the scrape has no line %q", tc.leading, rec.Code, tc.want)
+		}
+		if !strings.Contains(rec.Body.String(), "\ngo_goroutines ") {
+			t.Fatal("the scrape lost the default registry")
+		}
+	}
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range families {
+		if f.GetName() == "kubeneuron_controller_leading" {
+			t.Fatal("the default registry has the series, so the OTLP export would carry it")
+		}
 	}
 }

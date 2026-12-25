@@ -31,3 +31,8 @@ spec.containers
 # matching kubectl patch body targets `vmagent/kubeneuron`, never a
 # KubeNeuron object.
 spec.externalLabels
+
+# A core Kubernetes Lease field inside a kubectl jsonpath expression: the
+# runbook reads which controller Pod holds the leader Lease. Not a KubeNeuron
+# field.
+spec.holderIdentity

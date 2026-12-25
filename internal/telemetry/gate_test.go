@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +18,12 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	colmetrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+
+	"github.com/kubeneuron/kubeneuron/internal/metrics"
 )
+
+// A process registers the gauge once, also when the tests run again.
+var registerLeading = sync.OnceFunc(func() { metrics.RegisterLeading(func() bool { return true }) })
 
 // slowExport leaves only the exports that the process asks for itself.
 func slowExport(t *testing.T, endpoint string) {
@@ -48,6 +55,48 @@ func sumOf(req *colmetrics.ExportMetricsServiceRequest, name string) float64 {
 		}
 	}
 	return -1
+}
+
+// The leader's push carries the default registry and not the gauge that tells
+// the leader from a standby, which only the scrape has.
+func TestLeaderPushLeavesOutLeading(t *testing.T) {
+	registerLeading()
+	rcv := newReceiver()
+	slowExport(t, rcv.serve(t))
+	gate := NewGate(always)
+	stop := Start(context.Background(), Options{
+		ServiceName: "kubeneuron-test",
+		Gatherer:    prometheus.DefaultGatherer,
+		Registerer:  prometheus.NewRegistry(),
+		Gate:        gate,
+	})
+	gate.Close(5 * time.Second)
+	if err := stop(context.Background()); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if n := rcv.count(); n != 1 {
+		t.Fatalf("exports = %d, want 1", n)
+	}
+	names := map[string]bool{}
+	for _, rm := range rcv.last().GetResourceMetrics() {
+		for _, sm := range rm.GetScopeMetrics() {
+			for _, m := range sm.GetMetrics() {
+				names[m.GetName()] = true
+			}
+		}
+	}
+	if !names["go_goroutines"] {
+		t.Fatalf("the push has %d metrics and not the default registry's go_goroutines", len(names))
+	}
+	const leading = "kubeneuron_controller_leading"
+	if names[leading] {
+		t.Fatalf("the push carries %s", leading)
+	}
+	rec := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(rec.Body.String(), "\n"+leading+" 1\n") {
+		t.Fatalf("the scrape has no %s", leading)
+	}
 }
 
 func always() time.Time { return time.Now().Add(time.Hour) }
