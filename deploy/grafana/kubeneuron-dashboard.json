@@ -139,7 +139,7 @@
       },
       "targets": [
         {
-          "expr": "sum(kubeneuron_incidents{state=\"NEEDS_HUMAN\"})",
+          "expr": "sum(kubeneuron_incidents{state=\"NEEDS_HUMAN\"} and timestamp(kubeneuron_incidents{state=\"NEEDS_HUMAN\"}) > scalar(max(timestamp(kubeneuron_incidents{state=\"NEEDS_HUMAN\"}))) - 180)",
           "legendFormat": "needs human"
         }
       ],
@@ -179,7 +179,7 @@
       },
       "targets": [
         {
-          "expr": "sum(kubeneuron_incidents{state=\"AWAITING_APPROVAL\"})",
+          "expr": "sum(kubeneuron_incidents{state=\"AWAITING_APPROVAL\"} and timestamp(kubeneuron_incidents{state=\"AWAITING_APPROVAL\"}) > scalar(max(timestamp(kubeneuron_incidents{state=\"AWAITING_APPROVAL\"}))) - 180)",
           "legendFormat": "awaiting"
         }
       ],
@@ -219,7 +219,7 @@
       },
       "targets": [
         {
-          "expr": "sum(kubeneuron_incidents{state!~\"RESOLVED|EXPIRED|SUPERSEDED\"})",
+          "expr": "sum(kubeneuron_incidents{state!~\"RESOLVED|EXPIRED|SUPERSEDED\"} and timestamp(kubeneuron_incidents{state!~\"RESOLVED|EXPIRED|SUPERSEDED\"}) > scalar(max(timestamp(kubeneuron_incidents{state!~\"RESOLVED|EXPIRED|SUPERSEDED\"}))) - 180)",
           "legendFormat": "active"
         }
       ]
@@ -317,7 +317,7 @@
       },
       "targets": [
         {
-          "expr": "kubeneuron_incidents",
+          "expr": "sum by (state) (kubeneuron_incidents and timestamp(kubeneuron_incidents) > scalar(max(timestamp(kubeneuron_incidents))) - 180)",
           "legendFormat": "{{state}}"
         }
       ]
@@ -463,7 +463,7 @@
       },
       "targets": [
         {
-          "expr": "count(up{job=\"kubeneuron-agent\"} == 0) or count((time() - max by (\"k8s.node.name\") (max_over_time(timestamp(kubeneuron_agent_spool_depth{\"service.name\"=\"kubeneuron-agent\"})[1h:1m]))) > 120) OR on() vector(0)",
+          "expr": "count(up{job=\"kubeneuron-agent\"} == 0) or count((time() - max by (from_node) (label_replace(max_over_time(timestamp(kubeneuron_agent_spool_depth{\"service.name\"=\"kubeneuron-agent\"})[1h:1m]),\"from_node\",\"$1\",\"k8s.node.name\",\"(.+)\"))) > 120) OR on() vector(0)",
           "legendFormat": "agents down"
         }
       ],
@@ -530,7 +530,7 @@
       },
       "targets": [
         {
-          "expr": "sum(kubeneuron_agent_spool_depth) OR on() vector(0)",
+          "expr": "sum(kubeneuron_agent_spool_depth and timestamp(kubeneuron_agent_spool_depth) > scalar(max(timestamp(kubeneuron_agent_spool_depth))) - 180) OR on() vector(0)",
           "legendFormat": "spooled"
         }
       ],
@@ -613,7 +613,7 @@
           "legendFormat": "spooled/s"
         },
         {
-          "expr": "sum(kubeneuron_agent_spool_depth)",
+          "expr": "sum(kubeneuron_agent_spool_depth and timestamp(kubeneuron_agent_spool_depth) > scalar(max(timestamp(kubeneuron_agent_spool_depth))) - 180)",
           "legendFormat": "spool depth"
         }
       ]
@@ -629,7 +629,7 @@
       },
       "targets": [
         {
-          "expr": "(kubeneuron_tls_certificate_not_after_seconds - time()) / 86400",
+          "expr": "((kubeneuron_tls_certificate_not_after_seconds and timestamp(kubeneuron_tls_certificate_not_after_seconds) > scalar(max(timestamp(kubeneuron_tls_certificate_not_after_seconds))) - 180) - time()) / 86400",
           "legendFormat": "{{certificate}}"
         }
       ],
@@ -665,7 +665,7 @@
           "legendFormat": "p99"
         },
         {
-          "expr": "kubeneuron_actions_pending",
+          "expr": "sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)",
           "legendFormat": "pending actions"
         }
       ]
@@ -685,7 +685,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (owner) (kubeneuron_degraded_gpus)",
+          "expr": "sum by (owner) (kubeneuron_degraded_gpus and timestamp(kubeneuron_degraded_gpus) > scalar(max(timestamp(kubeneuron_degraded_gpus))) - 180)",
           "legendFormat": "{{owner}}",
           "refId": "A",
           "datasource": {
@@ -819,7 +819,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (source) (kubeneuron_agent_health_source)",
+          "expr": "sum by (source) (kubeneuron_agent_health_source and timestamp(kubeneuron_agent_health_source) > scalar(max(timestamp(kubeneuron_agent_health_source))) - 180)",
           "legendFormat": "{{source}}",
           "refId": "A",
           "datasource": {

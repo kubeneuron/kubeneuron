@@ -1,9 +1,10 @@
 # Unit tests for the rules written in plain PromQL instead of MetricsQL:
 # the clock-event decode, the derived rules that drop a fixed label with
-# label_replace, the fail-slow peer median and the two throttle alerts of
-# gpu-rules.yaml. hack/check-rules.sh runs this one file with both promtool
-# and vmalert-tool, so the same inputs give the same results on Prometheus
-# and on vmalert.
+# label_replace, the fail-slow peer median, the two throttle alerts of
+# gpu-rules.yaml and the dashboard queries after an upgrade.
+# hack/check-rules.sh runs this one file with both promtool and
+# vmalert-tool, so the same inputs give the same results on Prometheus and
+# on vmalert.
 rule_files:
   - gpu-recording-rules.yaml
   - gpu-rules.yaml
@@ -213,3 +214,303 @@ tests:
             value: 0.75
           - labels: 'kubeneuron_gpu_fail_slow_score_ratio{node="b2",gpu_uuid="GPU-B2",gpu_model="B"}'
             value: 0.5
+
+  # A process that pushes over OTLP ends without a staleness marker. The old
+  # controller and the old agent on n1 stop at 5m, the new ones start at
+  # 5m30s. Both are readable until 10m. The old ones count until the new ones
+  # are 180s newer: still at 7m30s, no longer at 8m. A standby
+  # controller of the new version pushes no incidents and 0 pending actions.
+  - name: a panel drops the old process three minutes after its last push
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_incidents{"service.name"="kubeneuron-controller","service.version"="1","telemetry.sdk.version"="1","k8s.node.name"="n1",state="NEEDS_HUMAN"}'
+        values: "3x10"
+      - series: 'kubeneuron_incidents{"service.name"="kubeneuron-controller","service.version"="2","telemetry.sdk.version"="2","k8s.node.name"="n2",state="NEEDS_HUMAN"}'
+        values: "_x10 2x30"
+      - series: 'kubeneuron_incidents{"service.name"="kubeneuron-controller","service.version"="1","telemetry.sdk.version"="1","k8s.node.name"="n1",state="AWAITING_APPROVAL"}'
+        values: "1x10"
+      - series: 'kubeneuron_incidents{"service.name"="kubeneuron-controller","service.version"="2","telemetry.sdk.version"="2","k8s.node.name"="n2",state="AWAITING_APPROVAL"}'
+        values: "_x10 1x30"
+      - series: 'kubeneuron_incidents{"service.name"="kubeneuron-controller","service.version"="1","telemetry.sdk.version"="1","k8s.node.name"="n1",state="RESOLVED"}'
+        values: "5x10"
+      - series: 'kubeneuron_incidents{"service.name"="kubeneuron-controller","service.version"="2","telemetry.sdk.version"="2","k8s.node.name"="n2",state="RESOLVED"}'
+        values: "_x10 6x30"
+      - series: 'kubeneuron_degraded_gpus{"service.name"="kubeneuron-controller","service.version"="1","telemetry.sdk.version"="1","k8s.node.name"="n1",class="ecc",owner="human"}'
+        values: "3x10"
+      - series: 'kubeneuron_degraded_gpus{"service.name"="kubeneuron-controller","service.version"="2","telemetry.sdk.version"="2","k8s.node.name"="n2",class="ecc",owner="human"}'
+        values: "_x10 2x30"
+      - series: 'kubeneuron_degraded_gpus{"service.name"="kubeneuron-controller","service.version"="1","telemetry.sdk.version"="1","k8s.node.name"="n1",class="ecc",owner="automation"}'
+        values: "1x10"
+      - series: 'kubeneuron_degraded_gpus{"service.name"="kubeneuron-controller","service.version"="2","telemetry.sdk.version"="2","k8s.node.name"="n2",class="ecc",owner="automation"}'
+        values: "_x10 2x30"
+      - series: 'kubeneuron_actions_pending{"service.name"="kubeneuron-controller","service.version"="1","telemetry.sdk.version"="1","k8s.node.name"="n1"}'
+        values: "5x10"
+      - series: 'kubeneuron_actions_pending{"service.name"="kubeneuron-controller","service.version"="2","telemetry.sdk.version"="2","k8s.node.name"="n2"}'
+        values: "_x10 2x30"
+      - series: 'kubeneuron_actions_pending{"service.name"="kubeneuron-controller","service.version"="2","telemetry.sdk.version"="2","k8s.node.name"="n3"}'
+        values: "_x10 0x30"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","service.version"="1","telemetry.sdk.version"="1","k8s.node.name"="n1"}'
+        values: "7x10"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","service.version"="2","telemetry.sdk.version"="2","k8s.node.name"="n1"}'
+        values: "_x10 4x30"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","service.version"="1","telemetry.sdk.version"="1","k8s.node.name"="n2"}'
+        values: "2x40"
+      - series: 'kubeneuron_agent_health_source{"service.name"="kubeneuron-agent","service.version"="1","telemetry.sdk.version"="1","k8s.node.name"="n1",source="nvidia-smi"}'
+        values: "1x10"
+      - series: 'kubeneuron_agent_health_source{"service.name"="kubeneuron-agent","service.version"="2","telemetry.sdk.version"="2","k8s.node.name"="n1",source="dcgm"}'
+        values: "_x10 1x30"
+      - series: 'kubeneuron_agent_health_source{"service.name"="kubeneuron-agent","service.version"="1","telemetry.sdk.version"="1","k8s.node.name"="n2",source="dcgm"}'
+        values: "1x40"
+    promql_expr_test:
+      # Both controllers are readable here: the plain query counts twice.
+      - expr: 'sum(kubeneuron_incidents{state="NEEDS_HUMAN"})'
+        eval_time: 8m30s
+        exp_samples:
+          - labels: '{}'
+            value: 5
+      - expr: 'sum(kubeneuron_incidents{state="NEEDS_HUMAN"} and timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}) > scalar(max(timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}))) - 180)'
+        eval_time: 7m30s
+        exp_samples:
+          - labels: '{}'
+            value: 5
+      - expr: 'sum(kubeneuron_incidents{state="NEEDS_HUMAN"} and timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}) > scalar(max(timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}))) - 180)'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: 'sum(kubeneuron_incidents{state="NEEDS_HUMAN"} and timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}) > scalar(max(timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}))) - 180)'
+        eval_time: 8m30s
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: 'sum(kubeneuron_incidents{state!~"RESOLVED|EXPIRED|SUPERSEDED"} and timestamp(kubeneuron_incidents{state!~"RESOLVED|EXPIRED|SUPERSEDED"}) > scalar(max(timestamp(kubeneuron_incidents{state!~"RESOLVED|EXPIRED|SUPERSEDED"}))) - 180)'
+        eval_time: 8m30s
+        exp_samples:
+          - labels: '{}'
+            value: 3
+      - expr: 'sum by (state) (kubeneuron_incidents and timestamp(kubeneuron_incidents) > scalar(max(timestamp(kubeneuron_incidents))) - 180)'
+        eval_time: 8m30s
+        exp_samples:
+          - labels: '{state="NEEDS_HUMAN"}'
+            value: 2
+          - labels: '{state="AWAITING_APPROVAL"}'
+            value: 1
+          - labels: '{state="RESOLVED"}'
+            value: 6
+      - expr: 'sum by (owner) (kubeneuron_degraded_gpus and timestamp(kubeneuron_degraded_gpus) > scalar(max(timestamp(kubeneuron_degraded_gpus))) - 180)'
+        eval_time: 8m30s
+        exp_samples:
+          - labels: '{owner="human"}'
+            value: 2
+          - labels: '{owner="automation"}'
+            value: 2
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 8m30s
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: 'sum(kubeneuron_agent_spool_depth and timestamp(kubeneuron_agent_spool_depth) > scalar(max(timestamp(kubeneuron_agent_spool_depth))) - 180)'
+        eval_time: 8m30s
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'sum by (source) (kubeneuron_agent_health_source and timestamp(kubeneuron_agent_health_source) > scalar(max(timestamp(kubeneuron_agent_health_source))) - 180)'
+        eval_time: 8m30s
+        exp_samples:
+          - labels: '{source="dcgm"}'
+            value: 2
+      - expr: 'sum(kubeneuron_incidents{state="NEEDS_HUMAN"} and timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}) > scalar(max(timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}))) - 180)'
+        eval_time: 15m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: 'sum(kubeneuron_incidents{state!~"RESOLVED|EXPIRED|SUPERSEDED"} and timestamp(kubeneuron_incidents{state!~"RESOLVED|EXPIRED|SUPERSEDED"}) > scalar(max(timestamp(kubeneuron_incidents{state!~"RESOLVED|EXPIRED|SUPERSEDED"}))) - 180)'
+        eval_time: 15m
+        exp_samples:
+          - labels: '{}'
+            value: 3
+      - expr: 'sum by (state) (kubeneuron_incidents and timestamp(kubeneuron_incidents) > scalar(max(timestamp(kubeneuron_incidents))) - 180)'
+        eval_time: 15m
+        exp_samples:
+          - labels: '{state="NEEDS_HUMAN"}'
+            value: 2
+          - labels: '{state="AWAITING_APPROVAL"}'
+            value: 1
+          - labels: '{state="RESOLVED"}'
+            value: 6
+      - expr: 'sum by (owner) (kubeneuron_degraded_gpus and timestamp(kubeneuron_degraded_gpus) > scalar(max(timestamp(kubeneuron_degraded_gpus))) - 180)'
+        eval_time: 15m
+        exp_samples:
+          - labels: '{owner="human"}'
+            value: 2
+          - labels: '{owner="automation"}'
+            value: 2
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 15m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: 'sum(kubeneuron_agent_spool_depth and timestamp(kubeneuron_agent_spool_depth) > scalar(max(timestamp(kubeneuron_agent_spool_depth))) - 180)'
+        eval_time: 15m
+        exp_samples:
+          - labels: '{}'
+            value: 6
+      - expr: 'sum by (source) (kubeneuron_agent_health_source and timestamp(kubeneuron_agent_health_source) > scalar(max(timestamp(kubeneuron_agent_health_source))) - 180)'
+        eval_time: 15m
+        exp_samples:
+          - labels: '{source="dcgm"}'
+            value: 2
+
+  # Current sources that differ in one label. Every second one is 150s behind the
+  # query, as with a clock two minutes behind just before its next push.
+  # None may be dropped, also not where
+  # only the node (n1, n3) or a label of the user's own (region) differs, as
+  # with two clusters in one store.
+  - name: a panel adds the current processes of several installations and nodes
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_incidents{"kubeneuron.installation"="a","k8s.node.name"="n1",state="NEEDS_HUMAN"}'
+        values: "1x14"
+      - series: 'kubeneuron_incidents{"kubeneuron.installation"="b","k8s.node.name"="n1",state="NEEDS_HUMAN"}'
+        values: "2x9"
+      - series: 'kubeneuron_incidents{cluster="east","kubeneuron.installation"="a","k8s.node.name"="n1",state="NEEDS_HUMAN"}'
+        values: "4x14"
+      - series: 'kubeneuron_incidents{"k8s.cluster.name"="west","kubeneuron.installation"="a","k8s.node.name"="n1",state="NEEDS_HUMAN"}'
+        values: "8x9"
+      - series: 'kubeneuron_incidents{kubeneuron_installation="a",k8s_node_name="n1",state="NEEDS_HUMAN"}'
+        values: "16x14"
+      - series: 'kubeneuron_incidents{kubeneuron_installation="b",k8s_node_name="n1",state="NEEDS_HUMAN"}'
+        values: "32x9"
+      - series: 'kubeneuron_incidents{job="kubeneuron",namespace="k",instance="10.0.0.1:9090",pod="p1",state="NEEDS_HUMAN"}'
+        values: "64x14"
+      - series: 'kubeneuron_incidents{job="kubeneuron",namespace="k",instance="10.0.0.2:9090",pod="p2",state="NEEDS_HUMAN"}'
+        values: "128x9"
+      - series: 'kubeneuron_incidents{"kubeneuron.installation"="a","k8s.node.name"="n3",state="NEEDS_HUMAN"}'
+        values: "256x9"
+      - series: 'kubeneuron_incidents{region="x","kubeneuron.installation"="a","k8s.node.name"="n4",state="NEEDS_HUMAN"}'
+        values: "512x14"
+      - series: 'kubeneuron_incidents{region="y","kubeneuron.installation"="a","k8s.node.name"="n4",state="NEEDS_HUMAN"}'
+        values: "1024x9"
+      - series: 'kubeneuron_actions_pending{"kubeneuron.installation"="a","k8s.node.name"="n1"}'
+        values: "1x14"
+      - series: 'kubeneuron_actions_pending{"kubeneuron.installation"="b","k8s.node.name"="n1"}'
+        values: "2x9"
+      - series: 'kubeneuron_actions_pending{cluster="east","kubeneuron.installation"="a","k8s.node.name"="n1"}'
+        values: "4x14"
+      - series: 'kubeneuron_actions_pending{"k8s.cluster.name"="west","kubeneuron.installation"="a","k8s.node.name"="n1"}'
+        values: "8x9"
+      - series: 'kubeneuron_actions_pending{kubeneuron_installation="a",k8s_node_name="n1"}'
+        values: "16x14"
+      - series: 'kubeneuron_actions_pending{kubeneuron_installation="b",k8s_node_name="n1"}'
+        values: "32x9"
+      - series: 'kubeneuron_actions_pending{job="kubeneuron",namespace="k",instance="10.0.0.1:9090",pod="p1"}'
+        values: "64x14"
+      - series: 'kubeneuron_actions_pending{job="kubeneuron",namespace="k",instance="10.0.0.2:9090",pod="p2"}'
+        values: "128x9"
+      - series: 'kubeneuron_actions_pending{"kubeneuron.installation"="a","k8s.node.name"="n3"}'
+        values: "256x9"
+      - series: 'kubeneuron_actions_pending{region="x","kubeneuron.installation"="a","k8s.node.name"="n4"}'
+        values: "512x14"
+      - series: 'kubeneuron_actions_pending{region="y","kubeneuron.installation"="a","k8s.node.name"="n4"}'
+        values: "1024x9"
+      - series: 'kubeneuron_agent_spool_depth{"kubeneuron.installation"="a","k8s.node.name"="n1"}'
+        values: "1x14"
+      - series: 'kubeneuron_agent_spool_depth{"kubeneuron.installation"="b","k8s.node.name"="n1"}'
+        values: "2x9"
+      - series: 'kubeneuron_agent_spool_depth{cluster="east","kubeneuron.installation"="a","k8s.node.name"="n1"}'
+        values: "4x14"
+      - series: 'kubeneuron_agent_spool_depth{"k8s.cluster.name"="west","kubeneuron.installation"="a","k8s.node.name"="n1"}'
+        values: "8x9"
+      - series: 'kubeneuron_agent_spool_depth{kubeneuron_installation="a",k8s_node_name="n1"}'
+        values: "16x14"
+      - series: 'kubeneuron_agent_spool_depth{kubeneuron_installation="b",k8s_node_name="n1"}'
+        values: "32x9"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron",namespace="k",instance="10.0.0.1:9090",pod="p1"}'
+        values: "64x14"
+      - series: 'kubeneuron_agent_spool_depth{job="kubeneuron",namespace="k",instance="10.0.0.2:9090",pod="p2"}'
+        values: "128x9"
+      - series: 'kubeneuron_agent_spool_depth{"kubeneuron.installation"="a","k8s.node.name"="n2"}'
+        values: "256x14"
+      - series: 'kubeneuron_agent_spool_depth{kubeneuron_installation="a",k8s_node_name="n2"}'
+        values: "512x9"
+      - series: 'kubeneuron_agent_spool_depth{"kubeneuron.installation"="a","k8s.node.name"="n3"}'
+        values: "1024x9"
+      - series: 'kubeneuron_agent_spool_depth{region="x","kubeneuron.installation"="a","k8s.node.name"="n4"}'
+        values: "2048x14"
+      - series: 'kubeneuron_agent_spool_depth{region="y","kubeneuron.installation"="a","k8s.node.name"="n4"}'
+        values: "4096x9"
+    promql_expr_test:
+      - expr: 'sum(kubeneuron_incidents{state="NEEDS_HUMAN"} and timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}) > scalar(max(timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}))) - 180)'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 2047
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 2047
+      - expr: 'sum(kubeneuron_agent_spool_depth and timestamp(kubeneuron_agent_spool_depth) > scalar(max(timestamp(kubeneuron_agent_spool_depth))) - 180)'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 8191
+
+  # The controller on n1 has a clock four minutes ahead, so the store holds
+  # samples of it later than the query time. The others still count.
+  - name: a clock that is ahead hides no other process
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_incidents{"kubeneuron.installation"="a","k8s.node.name"="n1",state="NEEDS_HUMAN"}'
+        values: "8x24"
+      - series: 'kubeneuron_incidents{"kubeneuron.installation"="a","k8s.node.name"="n2",state="NEEDS_HUMAN"}'
+        values: "1x16"
+      - series: 'kubeneuron_incidents{"kubeneuron.installation"="a","k8s.node.name"="n3",state="NEEDS_HUMAN"}'
+        values: "2x15"
+    promql_expr_test:
+      - expr: 'sum(kubeneuron_incidents{state="NEEDS_HUMAN"} and timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}) > scalar(max(timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}))) - 180)'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 11
+
+  # n1 is scraped every 30s, n2 every two minutes and is due again at 8m.
+  - name: a panel keeps a process that is scraped every two minutes
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_incidents{"kubeneuron.installation"="a","k8s.node.name"="n1",state="NEEDS_HUMAN"}'
+        values: "4x16"
+      - series: 'kubeneuron_incidents{"kubeneuron.installation"="a","k8s.node.name"="n2",state="NEEDS_HUMAN"}'
+        values: "3 _x3 3 _x3 3 _x3 3 _x4"
+    promql_expr_test:
+      - expr: 'sum(kubeneuron_incidents{state="NEEDS_HUMAN"} and timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}) > scalar(max(timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}))) - 180)'
+        eval_time: 7m30s
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(kubeneuron_incidents{state="NEEDS_HUMAN"} and timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}) > scalar(max(timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}))) - 180)'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+
+  # The limit itself. n2 ends at 5m30s with one incident, n1 goes on with none:
+  # the panel shows 1 while n2 is 150s behind, and 0 once it is 180s behind.
+  - name: a panel leaves out a process that is three minutes behind
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_incidents{"kubeneuron.installation"="a","k8s.node.name"="n1",state="NEEDS_HUMAN"}'
+        values: "0x20"
+      - series: 'kubeneuron_incidents{"kubeneuron.installation"="a","k8s.node.name"="n2",state="NEEDS_HUMAN"}'
+        values: "1x11"
+    promql_expr_test:
+      - expr: 'sum(kubeneuron_incidents{state="NEEDS_HUMAN"} and timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}) > scalar(max(timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}))) - 180)'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(kubeneuron_incidents{state="NEEDS_HUMAN"} and timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}) > scalar(max(timestamp(kubeneuron_incidents{state="NEEDS_HUMAN"}))) - 180)'
+        eval_time: 8m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0

@@ -442,7 +442,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "kubeneuron_agent_signal_source_unavailable{cluster=~\"$cluster\",} == 1",
+          "expr": "(kubeneuron_agent_signal_source_unavailable{cluster=~\"$cluster\"} and timestamp(kubeneuron_agent_signal_source_unavailable{cluster=~\"$cluster\"}) > scalar(max(timestamp(kubeneuron_agent_signal_source_unavailable{cluster=~\"$cluster\"}))) - 180) == 1",
           "legendFormat": "{{instance}} {{source}} {{class}} {{reason}}",
           "instant": false,
           "range": true,

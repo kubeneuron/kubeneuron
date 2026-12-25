@@ -392,6 +392,8 @@ func TestDashboardQueriesUseRealLabels(t *testing.T) {
 	for _, v := range gpucatalog.DashboardVariables {
 		infra[v] = true
 	}
+	// "Agents down" copies k8s.node.name to it.
+	infra["from_node"] = true
 
 	var bad []string
 	for _, d := range loadAll(t) {
@@ -991,7 +993,7 @@ func TestActiveIncidentSelectors(t *testing.T) {
 			check(d.Path, tg.Expr)
 			if d.Path == legacyDashboardPath && p.Title == "Active incidents" {
 				found = true
-				if tg.Expr != "sum(kubeneuron_incidents{"+want+"})" {
+				if tg.Expr != "sum"+gpucatalog.Current("kubeneuron_incidents{"+want+"}") {
 					t.Errorf("Active incidents must sum all non-terminal states: %s", tg.Expr)
 				}
 			}

@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package metrics
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/kubeneuron/kubeneuron/internal/gpucatalog"
+)
+
+var (
+	// The start of the form gpucatalog.Current writes.
+	currentRe = regexp.MustCompile(`\((kubeneuron_[a-z0-9_]+(?:\{[^}]*\})?) and timestamp\(`)
+	// An aggregation or function name directly before its parenthesis.
+	beforeParenRe = regexp.MustCompile(`\b([a-z_]+)\s*(?:(?:by|without)\s*\([^)]*\)\s*)?$`)
+	addingRe      = regexp.MustCompile(`^(?:sum|count|avg|stddev|stdvar|quantile|topk|bottomk|group|count_values)$`)
+	// A quoted label name in a grouping or matching list.
+	quotedGroupingRe = regexp.MustCompile(`\b(?:by|without|on|ignoring|group_left|group_right)\s*\([^)]*["'][^)]*\)`)
+)
+
+// processGauges returns the index of every KubeNeuron gauge read in expr.
+// Counters and histogram series hold what one process counted, so adding
+// those of two processes counts nothing twice. kubeneuron_gpu_* comes from
+// the DCGM exporter, not from a controller or an agent.
+func processGauges(expr string) [][]int {
+	var out [][]int
+	for _, m := range dashboardMetricRe.FindAllStringIndex(expr, -1) {
+		name := expr[m[0]:m[1]]
+		// kubeneuron_shadow is a label.
+		if strings.HasPrefix(name, "kubeneuron_gpu_") || name == "kubeneuron_shadow" {
+			continue
+		}
+		counted := false
+		for _, suffix := range []string{"_total", "_bucket", "_sum", "_count"} {
+			counted = counted || strings.HasSuffix(name, suffix)
+		}
+		if !counted {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// oneNumber lists the panel queries that read a gauge outside the Current
+// form. None of them adds: a maximum, a minimum or the time of the last push.
+var oneNumber = map[string]bool{
+	`count(up{job="kubeneuron-agent"} == 0) or count((time() - max by (from_node) (label_replace(max_over_time(timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"})[1h:1m]),"from_node","$1","k8s.node.name","(.+)"))) > 120) OR on() vector(0)`: true,
+	`(min(kubeneuron_tls_certificate_not_after_seconds) - time()) / 86400`: true,
+	`max(kubeneuron_cordon_state_unreadable_nodes)`:                        true,
+}
+
+// adds reports whether an aggregation around the text at index i of expr adds
+// or counts series, however many parentheses and functions are in between.
+func adds(expr string, i int) bool {
+	depth := 0
+	for i--; i >= 0; i-- {
+		switch expr[i] {
+		case ')':
+			depth++
+		case '(':
+			if depth > 0 {
+				depth--
+				continue
+			}
+			if m := beforeParenRe.FindStringSubmatch(expr[:i]); m != nil && addingRe.MatchString(m[1]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// twoPushes returns the gauges in expr that can be read from a replaced
+// process and its successor at once. A panel (strict) must read a gauge in
+// the Current form or be listed in oneNumber; a rule may also compare the
+// plain series, but not add or count it.
+func twoPushes(expr string, strict bool) []string {
+	if strict && oneNumber[expr] {
+		return nil
+	}
+	for _, m := range currentRe.FindAllStringSubmatch(expr, -1) {
+		expr = strings.ReplaceAll(expr, gpucatalog.Current(m[1]), "(CURRENT)")
+	}
+	var bad []string
+	for _, m := range processGauges(expr) {
+		if strict || adds(expr, m[0]) {
+			bad = append(bad, expr[m[0]:m[1]])
+		}
+	}
+	return bad
+}
+
+// After an upgrade the pushed gauges of the replaced controller stay readable
+// for the store's look-back window. A panel that adds them to the new ones
+// shows a number that was never true.
+func TestQueriesReadOneProcessPerGauge(t *testing.T) {
+	seen := 0
+	for _, d := range loadAll(t) {
+		eachTarget(d, func(p panel, tg target) {
+			seen += len(processGauges(tg.Expr))
+			for _, name := range twoPushes(tg.Expr, true) {
+				t.Errorf("%s: %s: %s can be read from two versions at once: %s", d.Path, p.Title, name, tg.Expr)
+			}
+		})
+	}
+	if seen < 15 {
+		t.Fatalf("found only %d gauge reads on the boards; the probe no longer sees them", seen)
+	}
+	paths, err := filepath.Glob(filepath.Join(repoRoot, "configs/vmalert/*rules.yaml"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("finding alert and recording rules: %v", err)
+	}
+	for _, path := range append(paths, filepath.Join(repoRoot, "deploy/kubernetes/dependencies/observability/rules.yaml")) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range twoPushes(string(raw), false) {
+			t.Errorf("%s: adds or counts %s across versions", path, name)
+		}
+	}
+}
+
+// PromQL before Prometheus 3 refuses a quoted label name in a grouping, and
+// the panel then shows an error instead of a number.
+func TestQueriesGroupByPlainLabelNames(t *testing.T) {
+	for _, d := range loadAll(t) {
+		eachTarget(d, func(p panel, tg target) {
+			if bad := quotedGroupingRe.FindString(tg.Expr); bad != "" {
+				t.Errorf("%s: %s: Prometheus 2 refuses %s", d.Path, p.Title, bad)
+			}
+		})
+	}
+	for expr, bad := range map[string]bool{
+		`max by ("k8s.node.name") (x)`:                              true,
+		`max without (job, "service.version") (x)`:                  true,
+		`x == ignoring ('service.version') y`:                       true,
+		`x * on (node) group_left ("service.version") y`:            true,
+		`max by (from_node) (x{"service.name"="kubeneuron-agent"})`: false,
+		`label_replace(x,"from_node","$1","k8s.node.name","(.+)")`:  false,
+		`count(x) OR on() vector(0)`:                                false,
+	} {
+		if got := quotedGroupingRe.MatchString(expr); got != bad {
+			t.Errorf("quoted grouping in %s = %v, want %v", expr, got, bad)
+		}
+	}
+}
+
+// hack/check-rules.sh runs the filtered queries of the hand-maintained
+// board on promtool and vmalert-tool. The copies there must be the board's.
+func TestUpgradeCasesUseTheBoardQueries(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot, "configs/vmalert/gpu-promql-rules.test.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	board := map[string]bool{}
+	for _, d := range loadAll(t) {
+		if d.Path == legacyDashboardPath {
+			eachTarget(d, func(_ panel, tg target) { board[tg.Expr] = true })
+		}
+	}
+	cases := 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		expr, ok := strings.CutPrefix(strings.TrimSpace(line), "- expr: ")
+		if !ok || !strings.Contains(expr, "scalar(") {
+			continue
+		}
+		cases++
+		if !board[strings.Trim(expr, "'")] {
+			t.Errorf("no panel of %s has this query: %s", legacyDashboardPath, expr)
+		}
+	}
+	if cases < 6 {
+		t.Fatalf("found %d upgrade cases, want at least 6", cases)
+	}
+}
+
+func TestTwoPushesFindsTheForm(t *testing.T) {
+	good := "sum by (state) " + gpucatalog.Current("kubeneuron_incidents")
+	agent := "sum" + gpucatalog.Current("kubeneuron_agent_spool_depth")
+	for name, c := range map[string]struct {
+		expr   string
+		strict bool
+		bad    bool
+	}{
+		"current":                {good, true, false},
+		"current in a rule":      {good, false, false},
+		"current of an agent":    {agent, true, false},
+		"plain series":           {`kubeneuron_incidents`, true, true},
+		"plain series in a rule": {`kubeneuron_incidents{state="NEEDS_HUMAN"} > 0`, false, false},
+		"sum":                    {`sum(kubeneuron_incidents{state="NEEDS_HUMAN"})`, true, true},
+		"sum in a rule":          {`sum by (state) (kubeneuron_incidents) > 0`, false, true},
+		"grouped sum":            {`sum by (state) (kubeneuron_incidents)`, true, true},
+		"max":                    {`max(kubeneuron_incidents)`, true, true},
+		"sum of a max":           {`sum(max by (state) (kubeneuron_incidents))`, true, true},
+		"max in a rule":          {`max(kubeneuron_incidents) > 0`, false, false},
+		"sum of a max in a rule": {`sum(max by (state) (kubeneuron_incidents))`, false, true},
+		"sum in parentheses":     {`sum((kubeneuron_incidents))`, false, true},
+		"sum of a product":       {`sum(1 * kubeneuron_incidents)`, false, true},
+		"sum over time":          {`sum by (state) (last_over_time(kubeneuron_incidents[5m]))`, false, true},
+		"next to a sum":          {`sum(up) > 0 and kubeneuron_incidents > 0`, false, false},
+		"listed":                 {`max(kubeneuron_cordon_state_unreadable_nodes)`, true, false},
+		"counter":                {`sum(rate(kubeneuron_steps_total[5m]))`, true, false},
+		"exporter series":        {`count(kubeneuron_gpu_temperature_celsius)`, true, false},
+		"different series":       {strings.Replace(good, "(kubeneuron_incidents and", `(kubeneuron_incidents{state="X"} and`, 1), true, true},
+		"longer limit":           {strings.Replace(good, "- 180", "- 1800", 1), true, true},
+	} {
+		if got := twoPushes(c.expr, c.strict); (len(got) > 0) != c.bad {
+			t.Errorf("%s: twoPushes(%s) = %v, want a finding: %v", name, c.expr, got, c.bad)
+		}
+	}
+}

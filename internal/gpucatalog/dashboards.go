@@ -140,6 +140,22 @@ func gpuSel(extra ...string) string     { return "{" + scope(GPUScopeVariables, 
 func deviceSel(extra ...string) string  { return "{" + scope(DeviceScopeVariables, extra...) + "}" }
 func controlSel(extra ...string) string { return "{" + scope(ControlScopeVariables, extra...) + "}" }
 
+// Current keeps the series of a gauge that are less than three minutes older
+// than the newest one. A series pushed over OTLP ends without a staleness
+// marker, so after an upgrade the replaced process's gauges stay readable for
+// the store's look-back window next to the new ones, and a sum counts both.
+//
+// Processes push every 30 seconds, so one that runs stays in after a failed
+// push, also with a clock two minutes behind. The filter looks at the time
+// only: labels cannot tell a replaced controller from the one of a second
+// cluster in the same store, and that one has to be counted. The limit is
+// relative to the newest series and not to time(), so that a gauge stored less
+// often does not disappear. A clock that is ahead hides nothing: a query reads
+// no sample later than its own time.
+func Current(series string) string {
+	return "(" + series + " and timestamp(" + series + ") > scalar(max(timestamp(" + series + "))) - 180)"
+}
+
 // shadowAlerts is the only ALERTS selector the boards use: the shadow label
 // and any extra matchers (alertstate) sit inside the one brace pair with the
 // device scope.
@@ -169,7 +185,7 @@ func DashboardSpecs() []DashboardSpec {
 					Targets:     []TargetSpec{{Expr: "count(kubeneuron_gpu_temperature_celsius" + sel + ")", Legend: "reporting", Instant: true}}},
 				{Title: "Cluster: GPUs under incident", Type: "stat", Unit: "short", Width: 12, Height: 4,
 					Description: "kubeneuron_degraded_gpus summed over class and owner. Absent on a standby replica. Follows the cluster filter only.",
-					Targets:     []TargetSpec{{Expr: "sum(kubeneuron_degraded_gpus" + ctl + ")", Legend: "degraded", Instant: true}}},
+					Targets:     []TargetSpec{{Expr: "sum" + Current("kubeneuron_degraded_gpus"+ctl), Legend: "degraded", Instant: true}}},
 				{Title: "Cluster: capacity returned (24h)", Type: "stat", Unit: "h", Width: 12, Height: 4,
 					Description: "GPU-hours recovered from resolved incidents over the last day. Follows the cluster filter only.",
 					Targets:     []TargetSpec{{Expr: "sum(increase(kubeneuron_gpu_recovered_capacity_hours_total" + ctl + "[24h]))", Legend: "recovered", Instant: true}}},
@@ -178,7 +194,7 @@ func DashboardSpecs() []DashboardSpec {
 					Targets:     []TargetSpec{{Expr: "avg(kubeneuron_gpu_utilization_ratio" + sel + ")", Legend: "utilization", Instant: true}}},
 				{Title: "Cluster: degraded GPUs by class", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
 					Description: "Accelerators under a non-terminal incident, by problem class. Follows the cluster filter only.",
-					Targets:     []TargetSpec{{Expr: "sum by (class) (kubeneuron_degraded_gpus" + ctl + ")", Legend: "{{class}}"}}},
+					Targets:     []TargetSpec{{Expr: "sum by (class) " + Current("kubeneuron_degraded_gpus"+ctl), Legend: "{{class}}"}}},
 				{Title: "Cluster: recovered capacity by class", Type: "timeseries", Unit: "h", Width: 12, Height: 8,
 					Description: "Cumulative GPU-hours returned to service from resolved incidents. Follows the cluster filter only.",
 					Targets:     []TargetSpec{{Expr: "sum by (class) (kubeneuron_gpu_recovered_capacity_hours_total" + ctl + ")", Legend: "{{class}}"}}},
@@ -215,7 +231,7 @@ func DashboardSpecs() []DashboardSpec {
 					}},
 				{Title: "Cluster: unavailable signal sources", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
 					Description: "A value of 1 means the agent cannot read this source for the named fault class. Source availability alone does not establish device health. Follows the cluster filter only.",
-					Targets:     []TargetSpec{{Expr: "kubeneuron_agent_signal_source_unavailable" + controlSel("") + " == 1", Legend: "{{instance}} {{source}} {{class}} {{reason}}"}}},
+					Targets:     []TargetSpec{{Expr: Current("kubeneuron_agent_signal_source_unavailable"+ctl) + " == 1", Legend: "{{instance}} {{source}} {{class}} {{reason}}"}}},
 				{Title: "Cluster: XID incidents opened (1h)", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
 					Description: "Incidents the agent opened from kmsg/DCGM XID observations, by class. The catalog records no XID event counter, so no XID rate is derived. Follows the cluster filter only.",
 					Targets:     []TargetSpec{{Expr: "sum by (class) (increase(kubeneuron_incidents_opened_total" + controlSel(`class=~"xid-.*"`) + "[1h]))", Legend: "{{class}}"}}},
@@ -269,11 +285,11 @@ func DashboardSpecs() []DashboardSpec {
 					Targets: []TargetSpec{{Expr: "sum(increase(kubeneuron_incidents_recovered_total" + ctl + "[1h]))", Legend: "recovered", Instant: true}}},
 				{Title: "Cluster: actions pending", Type: "stat", Unit: "short", Width: 12, Height: 4,
 					Description: "Dispatched agent actions not yet claimed; sustained non-zero means an unreachable agent. Follows the cluster filter only.",
-					Targets:     []TargetSpec{{Expr: "sum(kubeneuron_actions_pending" + ctl + ")", Legend: "pending", Instant: true}}},
+					Targets:     []TargetSpec{{Expr: "sum" + Current("kubeneuron_actions_pending"+ctl), Legend: "pending", Instant: true}}},
 				{Title: "Cluster: capacity returned (24h)", Type: "stat", Unit: "h", Width: 12, Height: 4,
 					Targets: []TargetSpec{{Expr: "sum(increase(kubeneuron_gpu_recovered_capacity_hours_total" + ctl + "[24h]))", Legend: "recovered", Instant: true}}},
 				{Title: "Cluster: incidents by state", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
-					Targets: []TargetSpec{{Expr: "sum by (state) (kubeneuron_incidents" + ctl + ")", Legend: "{{state}}"}}},
+					Targets: []TargetSpec{{Expr: "sum by (state) " + Current("kubeneuron_incidents"+ctl), Legend: "{{state}}"}}},
 				{Title: "Cluster: playbook steps by outcome", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
 					Targets: []TargetSpec{{Expr: "sum by (outcome) (rate(kubeneuron_steps_total" + ctl + "[5m]))", Legend: "{{outcome}}"}}},
 				{Title: "Cluster: recovered vs needed a human", Type: "timeseries", Unit: "short", Width: 12, Height: 8,

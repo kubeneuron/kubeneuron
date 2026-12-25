@@ -316,7 +316,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(kubeneuron_actions_pending{cluster=~\"$cluster\"})",
+          "expr": "sum(kubeneuron_actions_pending{cluster=~\"$cluster\"} and timestamp(kubeneuron_actions_pending{cluster=~\"$cluster\"}) > scalar(max(timestamp(kubeneuron_actions_pending{cluster=~\"$cluster\"}))) - 180)",
           "legendFormat": "pending",
           "instant": true,
           "range": false,
@@ -388,7 +388,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (state) (kubeneuron_incidents{cluster=~\"$cluster\"})",
+          "expr": "sum by (state) (kubeneuron_incidents{cluster=~\"$cluster\"} and timestamp(kubeneuron_incidents{cluster=~\"$cluster\"}) > scalar(max(timestamp(kubeneuron_incidents{cluster=~\"$cluster\"}))) - 180)",
           "legendFormat": "{{state}}",
           "instant": false,
           "range": true,

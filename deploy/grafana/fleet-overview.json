@@ -282,7 +282,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(kubeneuron_degraded_gpus{cluster=~\"$cluster\"})",
+          "expr": "sum(kubeneuron_degraded_gpus{cluster=~\"$cluster\"} and timestamp(kubeneuron_degraded_gpus{cluster=~\"$cluster\"}) > scalar(max(timestamp(kubeneuron_degraded_gpus{cluster=~\"$cluster\"}))) - 180)",
           "legendFormat": "degraded",
           "instant": true,
           "range": false,
@@ -393,7 +393,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (class) (kubeneuron_degraded_gpus{cluster=~\"$cluster\"})",
+          "expr": "sum by (class) (kubeneuron_degraded_gpus{cluster=~\"$cluster\"} and timestamp(kubeneuron_degraded_gpus{cluster=~\"$cluster\"}) > scalar(max(timestamp(kubeneuron_degraded_gpus{cluster=~\"$cluster\"}))) - 180)",
           "legendFormat": "{{class}}",
           "instant": false,
           "range": true,
