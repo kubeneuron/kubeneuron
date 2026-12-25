@@ -516,6 +516,275 @@ tests:
           - labels: '{}'
             value: 0
 
+  # Only the leader pushes. n1 leads and pushes for the last time at 60m, n2
+  # leads from 60m30s and stops at 80m, after which nobody leads. Where the
+  # store tells the two apart, the queue counts twice until the last push of n1
+  # is three minutes old, as after every restart. Where it does not, n2 goes on
+  # with the series of n1, and its lower count is no dropped signal.
+  - name: "a change of leader, names with dots, two nodes"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller","k8s.node.name"="n1"}'
+        values: "100+1x120"
+      - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller","k8s.node.name"="n2"}'
+        values: "_x121 1+1x39"
+      - series: 'kubeneuron_actions_pending{"service.name"="kubeneuron-controller","k8s.node.name"="n1"}'
+        values: "7x120"
+      - series: 'kubeneuron_actions_pending{"service.name"="kubeneuron-controller","k8s.node.name"="n2"}'
+        values: "_x121 7x39"
+      - series: 'kubeneuron_signals_dropped_total{"service.name"="kubeneuron-controller","k8s.node.name"="n1"}'
+        values: "1000x120"
+      - series: 'kubeneuron_signals_dropped_total{"service.name"="kubeneuron-controller","k8s.node.name"="n2"}'
+        values: "_x121 0x39"
+    promql_expr_test:
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 61m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 81m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 82m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 62m30s
+        exp_samples:
+          - labels: '{}'
+            value: 14
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(increase(kubeneuron_signals_dropped_total[1h]))'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: "a change of leader, names with dots, one node"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller","k8s.node.name"="n1"}'
+        values: "100+1x120 1+1x39"
+      - series: 'kubeneuron_actions_pending{"service.name"="kubeneuron-controller","k8s.node.name"="n1"}'
+        values: "7x120 7x39"
+      - series: 'kubeneuron_signals_dropped_total{"service.name"="kubeneuron-controller","k8s.node.name"="n1"}'
+        values: "1000x120 0x39"
+    promql_expr_test:
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 61m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 81m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 82m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 62m30s
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(increase(kubeneuron_signals_dropped_total[1h]))'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: "a change of leader, names with underscores, two nodes"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "100+1x120"
+      - series: 'kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller",k8s_node_name="n2"}'
+        values: "_x121 1+1x39"
+      - series: 'kubeneuron_actions_pending{service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "7x120"
+      - series: 'kubeneuron_actions_pending{service_name="kubeneuron-controller",k8s_node_name="n2"}'
+        values: "_x121 7x39"
+      - series: 'kubeneuron_signals_dropped_total{service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "1000x120"
+      - series: 'kubeneuron_signals_dropped_total{service_name="kubeneuron-controller",k8s_node_name="n2"}'
+        values: "_x121 0x39"
+    promql_expr_test:
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 61m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 81m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 82m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 62m30s
+        exp_samples:
+          - labels: '{}'
+            value: 14
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(increase(kubeneuron_signals_dropped_total[1h]))'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: "a change of leader, names with underscores, one node"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "100+1x120 1+1x39"
+      - series: 'kubeneuron_actions_pending{service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "7x120 7x39"
+      - series: 'kubeneuron_signals_dropped_total{service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "1000x120 0x39"
+    promql_expr_test:
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 61m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 81m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 82m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 62m30s
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(increase(kubeneuron_signals_dropped_total[1h]))'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: "a change of leader, job alone, one node or two"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}'
+        values: "100+1x120 1+1x39"
+      - series: 'kubeneuron_actions_pending{job="kubeneuron-controller"}'
+        values: "7x120 7x39"
+      - series: 'kubeneuron_signals_dropped_total{job="kubeneuron-controller"}'
+        values: "1000x120 0x39"
+    promql_expr_test:
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 61m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 81m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 82m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 62m30s
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(increase(kubeneuron_signals_dropped_total[1h]))'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  - name: "a change of leader, job and both names promoted, two nodes"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller",service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "100+1x120"
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller",service_name="kubeneuron-controller",k8s_node_name="n2"}'
+        values: "_x121 1+1x39"
+      - series: 'kubeneuron_actions_pending{job="kubeneuron-controller",service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "7x120"
+      - series: 'kubeneuron_actions_pending{job="kubeneuron-controller",service_name="kubeneuron-controller",k8s_node_name="n2"}'
+        values: "_x121 7x39"
+      - series: 'kubeneuron_signals_dropped_total{job="kubeneuron-controller",service_name="kubeneuron-controller",k8s_node_name="n1"}'
+        values: "1000x120"
+      - series: 'kubeneuron_signals_dropped_total{job="kubeneuron-controller",service_name="kubeneuron-controller",k8s_node_name="n2"}'
+        values: "_x121 0x39"
+    promql_expr_test:
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 61m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 81m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'min(up{job="kubeneuron-controller"}) or ((time() - max(timestamp(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}) or timestamp(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}))) < bool 120) or on() vector(0)'
+        eval_time: 82m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 62m30s
+        exp_samples:
+          - labels: '{}'
+            value: 14
+      - expr: 'sum(kubeneuron_actions_pending and timestamp(kubeneuron_actions_pending) > scalar(max(timestamp(kubeneuron_actions_pending))) - 180)'
+        eval_time: 63m
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(increase(kubeneuron_signals_dropped_total[1h]))'
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
   # The names a store gives service.name and k8s.node.name: as they are, with
   # underscores, or service.name in job and the node in target_info alone,
   # which is what Prometheus does unless it is told to promote them. Without
