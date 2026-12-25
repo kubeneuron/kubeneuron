@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -181,6 +182,24 @@ func TestLeadershipOfADeletedLeaseEndsInTime(t *testing.T) {
 	if left := time.Until(until); left <= 0 {
 		t.Errorf("the process ended %v after another replica could take the Lease", -left)
 	}
+}
+
+// A leader that cannot renew the Lease stops acting two seconds before another
+// replica can take it. The documentation names that number, so it stands here
+// as a number too.
+func TestLeadershipEndsTwoSecondsBeforeTheLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lock := &WatchedLock{Lock: NewLock(&scriptedLock{}, 15*time.Second, func() {}), Halt: func() {}}
+		renewed := time.Now()
+		if err := lock.Update(t.Context(), resourcelock.LeaderElectionRecord{HolderIdentity: "this"}); err != nil {
+			t.Fatal(err)
+		}
+		ctx := lock.Lead(t.Context(), func() {}, func() {})
+		await(t, "the end of the leadership", ctx.Done())
+		if left := time.Until(renewed.Add(15 * time.Second)); left != 2*time.Second {
+			t.Fatalf("the leadership ended %v before another replica could take the Lease, want 2 s", left)
+		}
+	})
 }
 
 // A leadership that ended before the callback of client-go ran stays ended.

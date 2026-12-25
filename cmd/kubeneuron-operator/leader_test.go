@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -213,6 +214,34 @@ func TestOperatorWithoutAnswersStopsBeforeTheNextLeads(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An operator whose requests to the API server hang ends its work at least two
+// seconds before another replica can take the Lease. The documentation names
+// that number, so it stands here as a number too.
+func TestOperatorStopsTwoSecondsBeforeTheLeaseEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Runs last: the clock of the bubble goes on until the request that
+		// still hangs has timed out and the manager has returned.
+		t.Cleanup(func() { time.Sleep(time.Minute) })
+		leases := fake.NewClientset()
+		r := (&replica{leases: leases, id: "this", lock: &cutLock{get: true, update: true, hang: true}}).run(t)
+		await(t, "the work", r.working)
+		time.Sleep(3 * time.Second)
+		r.lock.cut.Store(true)
+		await(t, "the end of the work", r.stopped)
+		ended := time.Now()
+		lease, err := leases.CoordinationV1().Leases("kube-neuron").Get(t.Context(), "kubeneuron-operator.kubeneuron.io", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seconds := *lease.Spec.LeaseDurationSeconds; seconds != 15 {
+			t.Fatalf("the Lease is held for %d s, want 15 s", seconds)
+		}
+		if left := lease.Spec.RenewTime.Add(15 * time.Second).Sub(ended); left < 2*time.Second {
+			t.Fatalf("the work ended %v before another replica could take the Lease, want at least 2 s", left)
+		}
+	})
 }
 
 // An operator that is told to stop hands the Lease over: the next replica

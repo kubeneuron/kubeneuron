@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -124,6 +125,26 @@ func TestElectionTimes(t *testing.T) {
 		t.Fatalf("Lease %v, renewal within %v, retry after %v, release %v; want 15 s, 10 s, 2 s and true",
 			e.LeaseDuration, e.RenewDeadline, e.RetryPeriod, e.ReleaseOnCancel)
 	}
+}
+
+// A controller that cannot renew the Lease stops acting as the leader at least
+// two seconds before another replica can take it. The documentation names that
+// number, so it stands here as a number too.
+func TestReplicaStopsTwoSecondsBeforeTheLeaseEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		renewed := time.Now()
+		var ended time.Time
+		r := newTerm(t, nil, func(_ *term, leadCtx context.Context) error {
+			<-leadCtx.Done()
+			ended = time.Now()
+			return nil
+		})
+		await(t, "the end of the walk", r.start(t))
+		r.wantOver(t)
+		if left := renewed.Add(15 * time.Second).Sub(ended); left < 2*time.Second {
+			t.Fatalf("the walk ended %v before another replica could take the Lease, want at least 2 s", left)
+		}
+	})
 }
 
 // The replica serves as the leader from the end of takeLead on. When the
