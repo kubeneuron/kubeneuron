@@ -57,11 +57,29 @@ spec:
           matchers:
             - alertname =~ "KubeNeuron.*"
     inhibit_rules:
-      # A down controller cannot ingest or notify: mute its downstream
-      # symptoms and page on the cause only.
-      - source_matchers: ['alertname = "KubeNeuronControllerDown"']
+      # While no controller of an installation answers, nothing ingests or
+      # notifies there: mute the downstream symptoms and page on the cause
+      # only. One controller of two that does not answer mutes nothing, and
+      # neither does an outage of another installation or cluster. A label that
+      # neither alert has counts as equal; one that only one of them has does
+      # not, and mutes nothing.
+      - source_matchers: ['alertname = "KubeNeuronControllersAllDown"']
         target_matchers:
           - alertname =~ "KubeNeuron(AgentDown|SignalsDropped|NotificationsDropped|AgentSpoolBacklog|IncidentNeedsHuman)"
+        equal: [installation, cluster]
+      # The controllers are gone altogether: this alert is about the whole
+      # scrape job, and names no installation and no target.
+      - source_matchers:
+          - alertname = "KubeNeuronControllerDown"
+          - installation = ""
+          - instance = ""
+        target_matchers:
+          - alertname =~ "KubeNeuron(AgentDown|SignalsDropped|NotificationsDropped|AgentSpoolBacklog|IncidentNeedsHuman)"
+        equal: [cluster]
+      # One page for an outage of all controllers.
+      - source_matchers: ['alertname = "KubeNeuronControllerDown"']
+        target_matchers: ['alertname = "KubeNeuronControllersAllDown"']
+        equal: [installation, cluster]
       # A dead exporter on a node makes its per-GPU series absent/stale:
       # keep the exporter-down page, mute that node's per-GPU alerts.
       - source_matchers: ['alertname = "GpuExporterDown"']

@@ -15,7 +15,7 @@ import (
 
 // Names an on-call reader acts on in docs/runbooks.md are checked against
 // the files and constants that produce them: the alerts a firing
-// KubeNeuronControllerDown inhibits, and the reasons of an unavailable
+// KubeNeuronControllersAllDown inhibits, and the reasons of an unavailable
 // impact preview.
 
 const runbooksPath = "docs/runbooks.md"
@@ -55,35 +55,104 @@ func shippedAlertNames(t *testing.T) []string {
 	return names
 }
 
-// The ControllerDown entry names exactly the alerts the shipped
-// Alertmanager inhibits while it fires.
-func TestRunbookControllerDownInhibitedAlertsMatchAlertmanager(t *testing.T) {
+// mutedBy says whether the shipped Alertmanager mutes an alert with the labels
+// of target while one with the labels of source is active.
+func (cfg amConfig) mutedBy(t *testing.T, target, source map[string]string) bool {
+	t.Helper()
+	all := func(where string, matchers []string, labels map[string]string) bool {
+		for _, m := range matchers {
+			if !parseMatcher(t, where, m).matches(t, labels) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, rule := range cfg.InhibitRules {
+		equal := true
+		for _, name := range rule.Equal {
+			// Alertmanager takes a missing label for an empty one.
+			equal = equal && source[name] == target[name]
+		}
+		if equal && all("inhibit source", rule.SourceMatchers, source) && all("inhibit target", rule.TargetMatchers, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// The alerts that need a controller are muted while no controller of their own
+// installation and cluster answers, and not for one of two replicas or for an
+// outage elsewhere.
+func TestAlertmanagerMutesOnlyWhatNoControllerCanHandle(t *testing.T) {
+	type labels = map[string]string
+	const allDown, down = "KubeNeuronControllersAllDown", "KubeNeuronControllerDown"
+	target := func(name string, l labels) labels {
+		out := labels{"alertname": name, "job": "kubeneuron-controller", "instance": "192.0.2.9:8080", "node": "node-1"}
+		for k, v := range l {
+			out[k] = v
+		}
+		return out
+	}
 	cfg := loadAlertmanagerConfig(t)
-	var want []string
-	for _, name := range shippedAlertNames(t) {
-		target := map[string]string{"alertname": name}
-		for _, rule := range cfg.InhibitRules {
-			if len(rule.SourceMatchers) != 1 ||
-				!parseMatcher(t, "inhibit source", rule.SourceMatchers[0]).matches(t, map[string]string{"alertname": "KubeNeuronControllerDown"}) {
-				continue
-			}
-			all := true
-			for _, m := range rule.TargetMatchers {
-				all = all && parseMatcher(t, "inhibit target", m).matches(t, target)
-			}
-			if all {
-				want = append(want, name)
+	for _, tc := range []struct {
+		name   string
+		source labels
+		target labels
+		muted  bool
+	}{
+		{"all controllers of the installation are down", labels{"alertname": allDown, "installation": "a"}, labels{"installation": "a"}, true},
+		{"the same in one of several clusters", labels{"alertname": allDown, "installation": "a", "cluster": "east"}, labels{"installation": "a", "cluster": "east"}, true},
+		{"a scrape that sets neither label", labels{"alertname": allDown}, labels{}, true},
+		{"another installation is down", labels{"alertname": allDown, "installation": "b"}, labels{"installation": "a"}, false},
+		{"another cluster is down", labels{"alertname": allDown, "installation": "a", "cluster": "west"}, labels{"installation": "a", "cluster": "east"}, false},
+		{"only the outage names an installation", labels{"alertname": allDown, "installation": "a"}, labels{}, false},
+		{"only the outage names a cluster", labels{"alertname": allDown, "installation": "a", "cluster": "east"}, labels{"installation": "a"}, false},
+		{"one controller target is down", target(down, labels{"installation": "a"}), labels{"installation": "a"}, false},
+		{"one controller target is down in a scrape without the labels", target(down, nil), labels{}, false},
+		{"no controller target is left", labels{"alertname": down, "job": "kubeneuron-controller"}, labels{"installation": "a"}, true},
+		{"no controller target is left and only the alerts name a cluster", labels{"alertname": down, "job": "kubeneuron-controller"}, labels{"installation": "a", "cluster": "east"}, false},
+		{"nobody leads, or the scrape does not see who does", labels{"alertname": "KubeNeuronControllerNoLeader", "installation": "a"}, labels{"installation": "a"}, false},
+	} {
+		for _, name := range []string{"KubeNeuronAgentDown", "KubeNeuronSignalsDropped", "KubeNeuronNotificationsDropped", "KubeNeuronAgentSpoolBacklog", "KubeNeuronIncidentNeedsHuman"} {
+			if got := cfg.mutedBy(t, target(name, tc.target), tc.source); got != tc.muted {
+				t.Errorf("%s: %s muted = %v, want %v", tc.name, name, got, tc.muted)
 			}
 		}
 	}
+
+	// One page for the outage itself, and never none: the mute of the others
+	// comes with a page of the same installation.
+	if !cfg.mutedBy(t, labels{"alertname": allDown, "installation": "a"}, target(down, labels{"installation": "a"})) {
+		t.Errorf("%s is not muted while %s of the same installation fires", allDown, down)
+	}
+	if cfg.mutedBy(t, labels{"alertname": allDown, "installation": "a"}, target(down, labels{"installation": "b"})) {
+		t.Errorf("%s is muted by %s of another installation", allDown, down)
+	}
+	for _, source := range shippedAlertNames(t) {
+		if cfg.mutedBy(t, target(down, labels{"installation": "a"}), labels{"alertname": source, "installation": "a"}) {
+			t.Errorf("%s is muted by %s", down, source)
+		}
+	}
+}
+
+// The ControllersAllDown entry names exactly the alerts the shipped
+// Alertmanager inhibits while it fires.
+func TestRunbookControllersAllDownInhibitedAlertsMatchAlertmanager(t *testing.T) {
+	cfg := loadAlertmanagerConfig(t)
+	var want []string
+	for _, name := range shippedAlertNames(t) {
+		if cfg.mutedBy(t, map[string]string{"alertname": name}, map[string]string{"alertname": "KubeNeuronControllersAllDown"}) {
+			want = append(want, name)
+		}
+	}
 	if len(want) == 0 {
-		t.Fatal("no shipped alert is inhibited by KubeNeuronControllerDown; the harness is broken")
+		t.Fatal("no shipped alert is inhibited by KubeNeuronControllersAllDown; the harness is broken")
 	}
 
-	entry := squash(section(t, string(readFile(t, runbooksPath)), "### KubeNeuronControllerDown"))
+	entry := squash(section(t, string(readFile(t, runbooksPath)), "### KubeNeuronControllersAllDown"))
 	start := strings.Index(entry, " inhibits ")
 	if start < 0 {
-		t.Fatalf("%s: the KubeNeuronControllerDown entry does not say what it inhibits", runbooksPath)
+		t.Fatalf("%s: the KubeNeuronControllersAllDown entry does not say what it inhibits", runbooksPath)
 	}
 	sentence := entry[start:]
 	sentence = sentence[:strings.IndexAny(sentence, ";.")]
@@ -94,7 +163,7 @@ func TestRunbookControllerDownInhibitedAlertsMatchAlertmanager(t *testing.T) {
 	sort.Strings(want)
 	sort.Strings(got)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Errorf("%s: KubeNeuronControllerDown entry says it inhibits %v; the Alertmanager inhibits %v", runbooksPath, got, want)
+		t.Errorf("%s: KubeNeuronControllersAllDown entry says it inhibits %v; the Alertmanager inhibits %v", runbooksPath, got, want)
 	}
 }
 

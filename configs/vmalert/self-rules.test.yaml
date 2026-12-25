@@ -1,4 +1,5 @@
-# Unit tests for KubeNeuronControllerDown and KubeNeuronControllerNoLeader in
+# Unit tests for KubeNeuronControllerDown, KubeNeuronControllersAllDown,
+# KubeNeuronControllerNoLeader and KubeNeuronReconcileSlow in
 # self-rules.yaml, which the kubeneuron-self group of the deployed profile
 # mirrors rule for rule. hack/check-rules.sh runs these tests with both
 # promtool and vmalert-tool: self-rules.yaml is for your own Prometheus, and
@@ -8,8 +9,10 @@
 # gone, and a Recreate rollout that leaves no target for less than 3m, are
 # none. Controllers that answer and none of which has led for 5m are an alert;
 # an ordinary change of leader, a controller without leader election and an
-# upgrade from a release without the series are none. The series of a target
-# that leaves discovery end with a staleness marker.
+# upgrade from a release without the series are none. An outage of all
+# controllers and a slow controller are judged for each installation and
+# cluster by itself, as far as the labels of the series tell them apart. The
+# series of a target that leaves discovery end with a staleness marker.
 rule_files:
   - self-rules.yaml
 
@@ -576,3 +579,405 @@ tests:
               runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollernoleader"
               summary: "No KubeNeuron controller reports that it leads"
               description: "At least one controller answers the scrape, and none that answers has reported that it leads for 5m. While no controller leads: no ingestion, no remediation walk, no notifications."
+
+  - name: one of two controllers that does not answer is not an outage of all
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KubeNeuronControllersAllDown
+        exp_alerts: []
+
+  - name: the only controller is down, both alerts fire at the same evaluation
+    interval: 30s
+    input_series:
+      # Alertmanager then sends one page, for KubeNeuronControllerDown.
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x4 0x36"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: KubeNeuronControllerDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: KubeNeuronControllersAllDown
+        exp_alerts: []
+      - eval_time: 5m30s
+        alertname: KubeNeuronControllerDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: kubeneuron-controller
+              instance: controller-a:8080
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollerdown"
+              summary: "KubeNeuron controller down"
+              description: "Controller metrics endpoint unreachable, or no target in the scrape job kubeneuron-controller, for 3m — no ingestion, no remediation walk."
+      - eval_time: 5m30s
+        alertname: KubeNeuronControllersAllDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollersalldown"
+              summary: "No KubeNeuron controller answers the scrape"
+              description: "The scrape finds controller targets and none of them has answered for 3m. If no controller runs, there is no ingestion, no remediation walk and no notification. The rule cannot tell a controller that is down from one the scrape does not reach."
+
+  - name: no controller of an installation answers for 3m
+    interval: 30s
+    input_series:
+      # The standby fails first, the leader from 5m30s on.
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "1x10 0x30"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: KubeNeuronControllersAllDown
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: KubeNeuronControllersAllDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollersalldown"
+              summary: "No KubeNeuron controller answers the scrape"
+              description: "The scrape finds controller targets and none of them has answered for 3m. If no controller runs, there is no ingestion, no remediation walk and no notification. The rule cannot tell a controller that is down from one the scrape does not reach."
+
+  - name: an installation without a controller is named next to one that has them
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="a"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="b"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: KubeNeuronControllersAllDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: b
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollersalldown"
+              summary: "No KubeNeuron controller answers the scrape"
+              description: "The scrape finds controller targets and none of them has answered for 3m. If no controller runs, there is no ingestion, no remediation walk and no notification. The rule cannot tell a controller that is down from one the scrape does not reach."
+
+  - name: a cluster without a controller is named next to one that has them
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="192.0.2.10:8080",cluster="east",installation="kube-neuron"}'
+        values: "1x40"
+      - series: 'up{job="kubeneuron-controller",instance="192.0.2.10:8080",cluster="west",installation="kube-neuron"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: KubeNeuronControllersAllDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              cluster: west
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollersalldown"
+              summary: "No KubeNeuron controller answers the scrape"
+              description: "The scrape finds controller targets and none of them has answered for 3m. If no controller runs, there is no ingestion, no remediation walk and no notification. The rule cannot tell a controller that is down from one the scrape does not reach."
+
+  - name: a scrape that sets no installation label still shows an outage of all
+    interval: 30s
+    input_series:
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080"}'
+        values: "0x40"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: KubeNeuronControllersAllDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollersalldown"
+              summary: "No KubeNeuron controller answers the scrape"
+              description: "The scrape finds controller targets and none of them has answered for 3m. If no controller runs, there is no ingestion, no remediation walk and no notification. The rule cannot tell a controller that is down from one the scrape does not reach."
+
+  - name: Pods that are replaced before 3m and never answer are an outage of all
+    interval: 30s
+    input_series:
+      # No target fails for 3m, so KubeNeuronControllerDown stays quiet.
+      - series: 'up{job="kubeneuron-controller",instance="controller-a:8080",installation="kube-neuron"}'
+        values: "0x3 stale"
+      - series: 'up{job="kubeneuron-controller",instance="controller-b:8080",installation="kube-neuron"}'
+        values: "_x4 0x3 stale"
+      - series: 'up{job="kubeneuron-controller",instance="controller-c:8080",installation="kube-neuron"}'
+        values: "_x8 0x3 stale"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: KubeNeuronControllerDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: KubeNeuronControllersAllDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollersalldown"
+              summary: "No KubeNeuron controller answers the scrape"
+              description: "The scrape finds controller targets and none of them has answered for 3m. If no controller runs, there is no ingestion, no remediation walk and no notification. The rule cannot tell a controller that is down from one the scrape does not reach."
+
+  - name: a slow controller next to a busy fast one of another installation
+    interval: 30s
+    input_series:
+      # The slow one makes one pass of the hundreds in the store: over all
+      # of them together the 99th percentile is fast.
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="a:8080",node="n1",installation="a"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080",node="n1",installation="a"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080",node="n1",installation="a"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="a:8080",node="n1",installation="a"}'
+        values: "0+1x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="b:8080",node="n2",installation="b"}'
+        values: "0+300x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="b:8080",node="n2",installation="b"}'
+        values: "0+300x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="b:8080",node="n2",installation="b"}'
+        values: "0+300x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="b:8080",node="n2",installation="b"}'
+        values: "0+300x60"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: KubeNeuronReconcileSlow
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: KubeNeuronReconcileSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: kubeneuron-controller
+              installation: a
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronreconcileslow"
+              summary: "Reconcile p99 is 16.384s in installation a"
+              description: "The walk is falling behind: approvals resume late and verification windows stretch. Check open-incident count and store latency."
+
+  - name: a slow controller next to a busy fast one of another cluster
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="west"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="west"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="west"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="west"}'
+        values: "0+1x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="east"}'
+        values: "0+300x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="east"}'
+        values: "0+300x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="east"}'
+        values: "0+300x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="east"}'
+        values: "0+300x60"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: KubeNeuronReconcileSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: kubeneuron-controller
+              installation: kube-neuron
+              cluster: west
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronreconcileslow"
+              summary: "Reconcile p99 is 16.384s in installation kube-neuron, cluster west"
+              description: "The walk is falling behind: approvals resume late and verification windows stretch. Check open-incident count and store latency."
+
+  - name: a slow controller in a store whose series carry neither installation nor cluster
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="a:8080"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="a:8080"}'
+        values: "0+1x60"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: KubeNeuronReconcileSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: kubeneuron-controller
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronreconcileslow"
+              summary: "Reconcile p99 is 16.384s"
+              description: "The walk is falling behind: approvals resume late and verification windows stretch. Check open-incident count and store latency."
+
+  - name: a slow controller next to a busy fast one in a store that receives the push
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="a"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="a"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="a"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="a"}'
+        values: "0+1x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",service_name="kubeneuron-controller",service_instance_id="2",k8s_node_name="n2",kubeneuron_installation="b"}'
+        values: "0+300x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",service_name="kubeneuron-controller",service_instance_id="2",k8s_node_name="n2",kubeneuron_installation="b"}'
+        values: "0+300x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",service_name="kubeneuron-controller",service_instance_id="2",k8s_node_name="n2",kubeneuron_installation="b"}'
+        values: "0+300x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",service_name="kubeneuron-controller",service_instance_id="2",k8s_node_name="n2",kubeneuron_installation="b"}'
+        values: "0+300x60"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: KubeNeuronReconcileSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service_name: kubeneuron-controller
+              kubeneuron_installation: a
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronreconcileslow"
+              summary: "Reconcile p99 is 16.384s"
+              description: "The walk is falling behind: approvals resume late and verification windows stretch. Check open-incident count and store latency."
+
+  - name: a slow controller whose series carry a label the rule does not name
+    interval: 30s
+    input_series:
+      # The alert carries that label too.
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="a:8080",installation="kube-neuron",container="controller",endpoint="http"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080",installation="kube-neuron",container="controller",endpoint="http"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080",installation="kube-neuron",container="controller",endpoint="http"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="a:8080",installation="kube-neuron",container="controller",endpoint="http"}'
+        values: "0+1x60"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: KubeNeuronReconcileSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: kubeneuron-controller
+              installation: kube-neuron
+              container: controller
+              endpoint: http
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronreconcileslow"
+              summary: "Reconcile p99 is 16.384s in installation kube-neuron"
+              description: "The walk is falling behind: approvals resume late and verification windows stretch. Check open-incident count and store latency."
+
+  - name: a slow controller that is scraped and pushes into the same store
+    interval: 30s
+    input_series:
+      # One alert for each source.
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="a:8080",node="n1",installation="kube-neuron"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080",node="n1",installation="kube-neuron"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080",node="n1",installation="kube-neuron"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="a:8080",node="n1",installation="kube-neuron"}'
+        values: "0+1x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="kube-neuron"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="kube-neuron"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="kube-neuron"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="kube-neuron"}'
+        values: "0+1x60"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: KubeNeuronReconcileSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: kubeneuron-controller
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronreconcileslow"
+              summary: "Reconcile p99 is 16.384s in installation kube-neuron"
+              description: "The walk is falling behind: approvals resume late and verification windows stretch. Check open-incident count and store latency."
+          - exp_labels:
+              severity: warning
+              service_name: kubeneuron-controller
+              kubeneuron_installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronreconcileslow"
+              summary: "Reconcile p99 is 16.384s"
+              description: "The walk is falling behind: approvals resume late and verification windows stretch. Check open-incident count and store latency."
+
+  - name: a change of leader does not start the alert again
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="a:8080",node="n1",installation="kube-neuron"}'
+        values: "0+0x20"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080",node="n1",installation="kube-neuron"}'
+        values: "0+0x20"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080",node="n1",installation="kube-neuron"}'
+        values: "0+0x20"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="a:8080",node="n1",installation="kube-neuron"}'
+        values: "0+1x20"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="b:8080",node="n2",installation="kube-neuron"}'
+        values: "_x20 0+0x40"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="b:8080",node="n2",installation="kube-neuron"}'
+        values: "_x20 0+0x40"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="b:8080",node="n2",installation="kube-neuron"}'
+        values: "_x20 0+0x40"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="b:8080",node="n2",installation="kube-neuron"}'
+        values: "_x20 0+1x40"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: KubeNeuronReconcileSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: kubeneuron-controller
+              installation: kube-neuron
+            exp_annotations:
+              runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronreconcileslow"
+              summary: "Reconcile p99 is 16.384s in installation kube-neuron"
+              description: "The walk is falling behind: approvals resume late and verification windows stretch. Check open-incident count and store latency."
+
+  - name: controllers that are all fast open nothing
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+1x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+1x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+1x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+1x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="b:8080",installation="b"}'
+        values: "0+1x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="b:8080",installation="b"}'
+        values: "0+1x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="b:8080",installation="b"}'
+        values: "0+1x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="b:8080",installation="b"}'
+        values: "0+1x60"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronReconcileSlow
+        exp_alerts: []

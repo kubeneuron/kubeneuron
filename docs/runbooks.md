@@ -404,11 +404,11 @@ could not be listed.
 
 ### KubeNeuronControllerDown
 
-The controller is unreachable (3m): no ingestion, no reconcile walk, no
-notifications. While this fires, the dependency profile's Alertmanager
-inhibits `KubeNeuronAgentDown`, `KubeNeuronSignalsDropped`,
-`KubeNeuronNotificationsDropped`, `KubeNeuronAgentSpoolBacklog` and
-`KubeNeuronIncidentNeedsHuman`; the other alerts still fire.
+A controller is unreachable (3m). If it is the only one, there is no
+ingestion, no reconcile walk and there are no notifications; if there are
+two, the other can still lead. For a target that does not answer, this alert
+mutes none of the five alerts named under `KubeNeuronControllersAllDown`
+below: that alert does it when no controller answers.
 Check the Deployment (`Recreate` on SQLite and PostgreSQL HA installs — a
 rollout implies a short gap), the PVC, and controller logs. Signals are not
 lost: Alertmanager retries and agents spool events durably. The alert fires
@@ -421,7 +421,36 @@ scrapes the controller has another name: name it `kubeneuron-controller`. A
 rollout that leaves the job without a target for less than 3m does not fire
 it. When the store holds the controllers of more than one installation or
 cluster, the alert for a controller that is gone fires only when none of
-them has a target left.
+them has a target left. While the alert for a job without a target fires,
+the dependency profile's Alertmanager mutes those of the five alerts that
+carry no `cluster` label; where your series carry a `cluster` label, they
+are not muted.
+
+### KubeNeuronControllersAllDown
+
+The scrape finds controller targets and none of them has answered for 3m. If
+no controller runs, there is no ingestion, no remediation walk and no
+notification; the rule cannot tell a controller that is down from one the
+scrape does not reach. While this fires, the dependency profile's
+Alertmanager inhibits `KubeNeuronAgentDown`, `KubeNeuronSignalsDropped`,
+`KubeNeuronNotificationsDropped`, `KubeNeuronAgentSpoolBacklog` and
+`KubeNeuronIncidentNeedsHuman` that carry the same installation and cluster
+labels; the other alerts still fire. The same Alertmanager mutes this alert
+while `KubeNeuronControllerDown` with the same labels fires, so it reaches
+you only when no single target has failed for 3m by itself, as when the Pods
+are replaced again and again and none ever answers. Check as under
+`KubeNeuronControllerDown`: the Deployment, the PVC and the controller logs.
+
+The rule and the muting go by the labels `installation` and `cluster`. A
+label that neither alert carries counts as equal; an alert that carries one
+of them is not muted by a `KubeNeuronControllersAllDown` that lacks it, nor
+the reverse. The profile's vmagent sets `installation` on every series it
+scrapes from the controller and the agents. Series that you also push into
+the profile's store over OTLP do not carry it, so this alert does not mute
+an alert that fires on them while it mutes the scraped copy. Two
+installations of the same name in two clusters whose series carry no
+`cluster` label are one installation to the rule: it fires only when no
+controller answers in either.
 
 ### KubeNeuronControllerNoLeader
 
@@ -651,4 +680,11 @@ node: `kubectl -n <ns> logs <agent-pod> | grep "permanently rejected"`.
 The reconcile walk's p99 exceeded 5s for 15 minutes: approvals resume late
 and verification windows stretch. Check the open-incident count
 (`kubeneuron_incidents`) and store latency — SQLite on a slow PVC and a
-large open-incident backlog are the usual causes.
+large open-incident backlog are the usual causes. Controllers that a label
+other than those of the Pod and its node tells apart, such as `installation`
+or `cluster`, are judged each by itself, and the summary names the
+installation and the cluster where the series carry those labels. Where one
+store holds both the scraped and the pushed series of a controller, the
+alert fires once for each. In a store that keeps the dotted OTLP names
+`service.instance.id` or `k8s.node.name` as labels, each process is judged
+by itself, and a change of leader starts the 15 minutes again.

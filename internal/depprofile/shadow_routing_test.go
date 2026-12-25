@@ -284,7 +284,7 @@ func TestShadowAlertsRouteToHumansAndControllerAlertsStillRouteToController(t *t
 	}
 	// Self-monitoring still goes to humans, and an unknown alert falls back
 	// to the human root receiver, never to the webhook.
-	for _, name := range []string{"KubeNeuronControllerDown", "SomethingNobodyRoutes"} {
+	for _, name := range []string{"KubeNeuronControllerDown", "KubeNeuronControllersAllDown", "SomethingNobodyRoutes"} {
 		if got := resolve(t, cfg.Route, map[string]string{"alertname": name}); len(got) != 1 || got[0] != humanReceiver {
 			t.Errorf("%s routes to %v, want [%s]", name, got, humanReceiver)
 		}

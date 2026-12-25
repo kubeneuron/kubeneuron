@@ -271,7 +271,8 @@ Kubernetes API server.
 ## Shipped alerts
 
 The dependency profile's `kubeneuron-self` VMRule group covers:
-`KubeNeuronControllerDown`, `KubeNeuronControllerNoLeader`,
+`KubeNeuronControllerDown`, `KubeNeuronControllersAllDown`,
+`KubeNeuronControllerNoLeader`,
 `KubeNeuronIncidentNeedsHuman`,
 `KubeNeuronSignalsDropped`, `KubeNeuronNotificationsDropped`,
 `KubeNeuronAgentSpoolBacklog`, `KubeNeuronTLSCertExpiringSoon` (30 days
@@ -292,7 +293,15 @@ does not answer, and also when the job `kubeneuron-controller` has had no
 target for 3m: under another job name it fires until you rename the job.
 When the store holds the controllers of more than one installation or
 cluster, it fires for a controller that is gone only when none of them has a
-target left. `KubeNeuronControllerNoLeader` reads
+target left. `KubeNeuronControllersAllDown` fires when controller targets are
+listed and none with the same `installation` and `cluster` labels has answered
+for 3m. The profile's Alertmanager mutes five alerts that need a controller
+while it fires, and mutes it while `KubeNeuronControllerDown` fires with the
+same labels; the [runbook](runbooks.md#kubeneuroncontrollersalldown) names the
+five and the labels this goes by. An Alertmanager of your own has none of this
+unless you copy the `inhibit_rules` of the profile's `vmalertmanager.yaml`:
+without them every alert is delivered, and an outage of all controllers gives
+both critical alerts. `KubeNeuronControllerNoLeader` reads
 `kubeneuron_controller_leading` from the scrape of the controllers. It needs
 the label `installation` on the scraped controller series, which the profile's
 vmagent sets from the Pod label `app.kubernetes.io/instance`: where a scrape

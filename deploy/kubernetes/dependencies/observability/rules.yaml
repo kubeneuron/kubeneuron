@@ -160,6 +160,24 @@ spec:
             summary: "KubeNeuron controller down"
             description: "Controller metrics endpoint unreachable, or no target in the scrape job kubeneuron-controller, for 3m — no ingestion, no remediation walk."
 
+        # One of two controllers that does not answer fires
+        # KubeNeuronControllerDown while the other can still lead. This alert
+        # says that none does: every controller target of the installation has
+        # failed its scrape for 3m. The dependency profile's Alertmanager mutes
+        # the alerts that need a controller with it, and mutes it while
+        # KubeNeuronControllerDown of the same installation fires. So it reaches
+        # you only when no target failed for 3m by itself, as when the Pods are
+        # replaced again and again and none ever answers.
+        - alert: KubeNeuronControllersAllDown
+          expr: max by (installation, cluster) (up{job="kubeneuron-controller"}) == 0
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuroncontrollersalldown"
+            summary: "No KubeNeuron controller answers the scrape"
+            description: "The scrape finds controller targets and none of them has answered for 3m. If no controller runs, there is no ingestion, no remediation walk and no notification. The rule cannot tell a controller that is down from one the scrape does not reach."
+
         # A standby answers the scrape and does nothing, so
         # KubeNeuronControllerDown stays quiet while nobody leads. A controller
         # that runs without leader election always reads 1. The second part
@@ -282,14 +300,18 @@ spec:
             summary: "Agent on {{ $labels.node }} is running but never acknowledged by the controller"
             description: "mTLS identity, token, or CA problem. This node's faults are invisible and its remediation cannot execute, while the pod looks healthy."
 
+        # Controllers that any label tells apart, such as installation or
+        # cluster, are judged each by itself: a busy fast one must not hide a
+        # slow one. Only the labels that name a Pod or its node are summed over,
+        # so that a restart or a change of leader does not start the alert again.
         - alert: KubeNeuronReconcileSlow
-          expr: histogram_quantile(0.99, sum(rate(kubeneuron_reconcile_seconds_bucket[5m])) by (le)) > 5
+          expr: histogram_quantile(0.99, sum without (instance, node, pod, service_instance_id, k8s_node_name) (rate(kubeneuron_reconcile_seconds_bucket[5m]))) > 5
           for: 15m
           labels:
             severity: warning
           annotations:
             runbook_url: "https://github.com/kubeneuron/kubeneuron/blob/main/docs/runbooks.md#kubeneuronreconcileslow"
-            summary: "Reconcile p99 is {{ $value }}s"
+            summary: "Reconcile p99 is {{ $value }}s{{ if $labels.installation }} in installation {{ $labels.installation }}{{ end }}{{ if $labels.cluster }}, cluster {{ $labels.cluster }}{{ end }}"
             description: "The walk is falling behind: approvals resume late and verification windows stretch. Check open-incident count and store latency."
 
         - alert: KubeNeuronImpactPreviewUnavailable
