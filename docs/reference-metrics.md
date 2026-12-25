@@ -76,6 +76,7 @@ The panel and CLI compute period estimates from the incident store. See [how the
 | `kubeneuron_auth_failures_total` | counter | `api` (`operator`, `webhook`, `agent`) | rejected authentication attempts: a credential refused with `401` or `403`, including a refused sign-in (`operator`); for `operator`, also a request refused with `503` because too many authentications are in flight, and a known-bad credential sent again from a throttled source; for `webhook`, also every request while no webhook token is configured, and one per alert in an accepted request that names a node the controller does not know. Single sign-on refusals are not counted. Agent requests are never throttled; throttling of the other endpoints is described below the table. A request of an agent whose Pod has not started running yet is not counted here but in `kubeneuron_agent_auth_refusals_total` |
 | `kubeneuron_agent_auth_refusals_total` | counter | `reason` (`pod_pending`) | agent requests that the controller refused although they are not failed authentications: `pod_pending` when the token passes every check but its Pod has not started running yet, as for a moment after an agent starts. When its registration at start is refused this way, the agent registers again every second, up to five times, then leaves later tries to its registration interval; any other request refused this way waits for its own next try |
 | `kubeneuron_tls_certificate_not_after_seconds` | gauge | `certificate` | NotAfter (unix s) of the TLS certificates and CA bundles listed below; bundles report their earliest expiry. |
+| `kubeneuron_controller_leading` | gauge | — | `1` on the controller replica that leads, and on a controller that runs without leader election; `0` on a standby. Served only on `/metrics`; it is not in the OTLP export |
 
 Authentication throttling: after 20 authentication failures from one source
 address within a minute of its first failure, counted together across the
@@ -212,7 +213,9 @@ OpenTelemetry Collector over OTLP. The OpenTelemetry Prometheus bridge reads
 the same registry that serves `/metrics`, so each series arrives under its
 `kubeneuron_*` name with the same labels and the same values; there is one
 set of instruments, not two. Feed one backend from either OTLP or a scrape of
-`/metrics`, not both, or every series is stored twice.
+`/metrics`, not both, or every series is stored twice. With two controller
+replicas, only the one that leads pushes; a standby's series are only on its
+`/metrics`. `kubeneuron_controller_leading` is never pushed.
 
 Export is off until an endpoint is set. For the controller and the agents,
 the operator sets the endpoint from `spec.observability.collector`. `Managed`
@@ -265,7 +268,8 @@ Kubernetes API server.
 ## Shipped alerts
 
 The dependency profile's `kubeneuron-self` VMRule group covers:
-`KubeNeuronControllerDown`, `KubeNeuronIncidentNeedsHuman`,
+`KubeNeuronControllerDown`, `KubeNeuronControllerNoLeader`,
+`KubeNeuronIncidentNeedsHuman`,
 `KubeNeuronSignalsDropped`, `KubeNeuronNotificationsDropped`,
 `KubeNeuronAgentSpoolBacklog`, `KubeNeuronTLSCertExpiringSoon` (30 days
 before expiry), `KubeNeuronAuthFailureBurst`,
@@ -285,7 +289,21 @@ does not answer, and also when the job `kubeneuron-controller` has had no
 target for 3m: under another job name it fires until you rename the job.
 When the store holds the controllers of more than one installation or
 cluster, it fires for a controller that is gone only when none of them has a
-target left. `KubeNeuronAgentDown` is not a self-health alert: it is in the
+target left. `KubeNeuronControllerNoLeader` reads
+`kubeneuron_controller_leading` from the scrape of the controllers. It needs
+the label `installation` on the scraped controller series, which the profile's
+vmagent sets from the Pod label `app.kubernetes.io/instance`: where a scrape
+set-up of your own does not set it and one store holds the controllers of more
+than one installation, a controller that leads in any of them, or a controller
+of an earlier release that answers the scrape in any of them, keeps the alert
+quiet for all. The alert is also quiet while a controller that does not serve
+the series answers the scrape, as one of an earlier release during an upgrade.
+The rule reads only what the answering controllers report: it also fires when
+a controller leads and the scrape does not reach it while a standby answers. A
+store that only receives the push does not have the series, so the rule has
+nothing to read there; the Managed store is such a store and does not load
+this group.
+`KubeNeuronAgentDown` is not a self-health alert: it is in the
 `gpu-liveness` group and goes to the controller webhook, like the GPU-signal
 alerts (`Gpu*`) of the `gpu-*` groups.
 

@@ -476,6 +476,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 		return err
 	}
 	go watchRuntimeConfig(ctx, ctrl, api, paths, log, !election.enabled, leading.Load)
+	metrics.RegisterLeading(leading.Load)
 	api.SetMetricsHandler(metrics.Handler())
 	var export *leaderExport
 	var exportGate *telemetry.Gate

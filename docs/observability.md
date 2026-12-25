@@ -48,9 +48,11 @@ when you set the `OTEL_*` variables on its Deployment
 semantic conventions are still in development, and
 [Metrics](reference-metrics.md) lists every series. Feed one backend from
 OTLP or from a scrape of `/metrics`, never both, or every series is stored
-twice. Each series the controller and agents push carries
-`k8s.namespace.name`, `kubeneuron.installation` and `k8s.node.name`, never
-the names of your pods, jobs or namespaces. Read from the code.
+twice. With two controller replicas, only the one that leads pushes; a
+standby's series are only on its `/metrics`. Each series the controller and
+agents push carries `k8s.namespace.name`, `kubeneuron.installation` and
+`k8s.node.name`, never the names of your pods, jobs or namespaces. Read from
+the code.
 
 **2. The metrics store.** The Managed store is single-node VictoriaMetrics
 (Apache-2.0), by default on a 20Gi claim with 30 days of retention. It has no backup and
@@ -161,6 +163,22 @@ carries current values. `ObservabilityCollectorReady`,
 `ObservabilityGrafanaReady` report each Managed part. With a Managed
 Collector and an External store, `ObservabilityStoreReady` says instead
 whether the store accepts what the Collector sends, see the next section.
+
+With two controller replicas (PostgreSQL store), only the replica that
+leads pushes metrics. While no replica leads, nothing is pushed. In a store
+that only receives the push, as the Managed store, the "Controller up" tile
+then goes to 0 about two minutes after the last push. Panels of current
+values keep their last value for some minutes and then show none (in a test
+with constructed pushes: still there after four minutes, gone after ten),
+except "Notifications dropped (24h)", which goes to 0; panels that count
+over an hour or a day keep what is in that window. The alert rules that read
+the controller's series or wait for the controller's push go quiet, also one
+that was firing. The Managed store does not evaluate
+`KubeNeuronControllerNoLeader`, so there the tile is the only sign in that store; it also
+shows 0 when a controller leads and its push does not arrive. Where the
+controllers are scraped, "Controller up" stays 1 while every controller Pod
+answers, also when none leads; there `KubeNeuronControllerNoLeader` is the
+sign. Counts that the old leader did not get to push are not in the store.
 
 ## Whether an External store accepts the metrics
 

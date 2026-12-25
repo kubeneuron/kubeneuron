@@ -422,6 +422,7 @@
     {
       "type": "stat",
       "title": "Controller up",
+      "description": "Where the controllers are scraped: 1 while every controller target answers, a standby too, so it does not show whether one leads; the alert KubeNeuronControllerNoLeader does. In a store that only receives the push: 1 while a controller pushed in the last two minutes. With two replicas only the leader pushes, so 0 there can also mean that no controller leads.",
       "gridPos": {
         "h": 5,
         "w": 4,

@@ -645,12 +645,16 @@ func RecordCertBundleExpiry(name string, pemData []byte) {
 	}
 }
 
-// Handler serves the default registry. When a collector fails, the scrape
-// is a 500 that says so in a fixed sentence; the collector's error, which
-// can carry another system's text, goes to the log.
+// scrapeOnly holds what /metrics serves and the OTLP export, which reads the
+// default registry, leaves out.
+var scrapeOnly = prometheus.NewRegistry()
+
+// Handler serves the default registry and scrapeOnly. When a collector fails,
+// the scrape is a 500 that says so in a fixed sentence; the collector's error,
+// which can carry another system's text, goes to the log.
 func Handler() http.Handler {
 	return promhttp.InstrumentMetricHandler(prometheus.DefaultRegisterer,
-		promhttp.HandlerFor(loggedGatherer{prometheus.DefaultGatherer}, promhttp.HandlerOpts{}))
+		promhttp.HandlerFor(loggedGatherer{prometheus.Gatherers{prometheus.DefaultGatherer, scrapeOnly}}, promhttp.HandlerOpts{}))
 }
 
 // errGatherFailed is what a failed scrape answers in place of the cause.
@@ -666,6 +670,21 @@ func (g loggedGatherer) Gather() ([]*dto.MetricFamily, error) {
 		return families, errGatherFailed
 	}
 	return families, nil
+}
+
+// RegisterLeading installs the gauge that tells the leader from a standby;
+// leading is called on every scrape. Only the leader exports over OTLP, so
+// there the gauge could only read 1 and it is left out.
+func RegisterLeading(leading func() bool) {
+	scrapeOnly.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "kubeneuron_controller_leading",
+		Help: "1 on the controller replica that leads, and on a controller that runs without leader election; 0 on a standby. Only on /metrics, not exported over OTLP.",
+	}, func() float64 {
+		if leading() {
+			return 1
+		}
+		return 0
+	}))
 }
 
 // incidentStates is the fixed label set for the state gauge.
