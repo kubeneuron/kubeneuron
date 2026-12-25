@@ -87,7 +87,8 @@ type variable struct {
 
 type panel struct {
 	Options struct {
-		PerPage int `json:"perPage"`
+		PerPage     int    `json:"perPage"`
+		Orientation string `json:"orientation"`
 	} `json:"options"`
 	ID      int      `json:"id"`
 	Title   string   `json:"title"`
@@ -100,8 +101,9 @@ type panel struct {
 }
 
 type target struct {
-	Legend string `json:"legendFormat"`
-	Expr   string `json:"expr"`
+	Legend  string `json:"legendFormat"`
+	Expr    string `json:"expr"`
+	Instant bool   `json:"instant"`
 }
 
 type link struct {
@@ -125,6 +127,28 @@ func loadDashboard(t *testing.T, rel string) dashboard {
 
 // loadLegacy returns the hand-maintained overview board.
 func loadLegacy(t *testing.T) dashboard { return loadDashboard(t, legacyDashboardPath) }
+
+// "Controller up" can hold several values. Read over the whole time range it
+// would keep a value for every installation that ended in it, and with the
+// values side by side the names get too small to read.
+func TestControllerUpShowsSeveralValues(t *testing.T) {
+	found := 0
+	for _, p := range loadLegacy(t).Panels {
+		if p.Title != "Controller up" {
+			continue
+		}
+		found++
+		if len(p.Targets) != 1 || !p.Targets[0].Instant {
+			t.Errorf("%s: want one query, read at one moment", p.Title)
+		}
+		if p.Options.Orientation != "horizontal" {
+			t.Errorf("%s: orientation = %q, want horizontal", p.Title, p.Options.Orientation)
+		}
+	}
+	if found != 1 {
+		t.Errorf("found %d panels named Controller up, want 1", found)
+	}
+}
 
 // loadGenerated returns the five generated boards, in generator order.
 func loadGenerated(t *testing.T) []dashboard {
@@ -292,11 +316,12 @@ func shippedAlertNames(t *testing.T) map[string]bool {
 // metricNames returns the kubeneuron_* series names an expression reads. A
 // kubeneuron_* token followed by a matcher operator is a label name inside
 // a selector (ALERTS{kubeneuron_shadow="true"}), not a series.
+// kubeneuron_installation is a label too, one that label_replace copies.
 func metricNames(expr string) []string {
 	var out []string
 	for _, m := range dashboardMetricRe.FindAllStringIndex(expr, -1) {
 		rest := strings.TrimLeft(expr[m[1]:], " ")
-		if strings.HasPrefix(rest, "=") || strings.HasPrefix(rest, "!") {
+		if strings.HasPrefix(rest, "=") || strings.HasPrefix(rest, "!") || expr[m[0]:m[1]] == "kubeneuron_installation" {
 			continue
 		}
 		out = append(out, expr[m[0]:m[1]])
@@ -393,8 +418,9 @@ func TestDashboardQueriesUseRealLabels(t *testing.T) {
 		infra[v] = true
 	}
 	// The same two in a store that writes no dots, the label "Agents down"
-	// copies the node name to, and the node our scrape configuration adds.
-	for _, l := range []string{"service_name", "k8s_node_name", "from_node", "node"} {
+	// copies the node name to, and the node and the installation our scrape
+	// configuration adds.
+	for _, l := range []string{"service_name", "k8s_node_name", "from_node", "node", "installation"} {
 		infra[l] = true
 	}
 
