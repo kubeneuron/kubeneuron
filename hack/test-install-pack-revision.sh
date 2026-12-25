@@ -12,8 +12,10 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
+export STAND_IN=$PWD/hack/install-stand-in.sh
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+source "$STAND_IN"
 # The objects of the installation's pack exist unless named in $T/absent;
 # the root's pack is PACK and its revision is in $T/revision. With FRESH there
 # is no root, and $T/ownership lists the playbooks and policies that name it.
@@ -21,10 +23,15 @@ ref() { awk '/^---$/ { n="" } /^kind: / { k=tolower($2) } /^  name: / && !n { n=
 case " $* " in
 " get crd/"*".kubeneuron.io "*) echo True ;;
 *" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
-*" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -n ${FRESH:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
+" get kubeneuron kubeneuron -o json ")
+	[[ -z ${FRESH:-} || -e $T/root ]] || not_found kubeneurons.kubeneuron.io "$3"
+	root '.metadata.labels = {"kubeneuron.io/policy-pack": $pack} |
+		.metadata.annotations = {"kubeneuron.io/policy-pack-revision": $revision}' \
+		--arg pack "${PACK:-}" --arg revision "$(cat "$T/revision")" ;;
+" get gpuplaybooks "*" -o json "|" get gpuremediationpolicies "*" -o json ")
+	! grep -Fxq "$3" "$T/absent" || not_found "$2.kubeneuron.io" "$3"
+	object "$3" "" '.spec.kubeNeuronRef = $owner' --arg owner "${OWNER:-kubeneuron}" ;;
 *" get gpuplaybooks,gpuremediationpolicies -o go-template="*) cat "$T/ownership" ;;
-*" get kubeneuron.kubeneuron.io/kubeneuron -o jsonpath={.metadata.labels.kubeneuron\.io/policy-pack} "*) echo "${PACK:-}" ;;
-*" get kubeneuron kubeneuron -o jsonpath={.metadata.annotations.kubeneuron\.io/policy-pack-revision} "*) cat "$T/revision" ;;
 *" annotate kubeneuron kubeneuron --overwrite kubeneuron.io/policy-pack-revision="*) echo "${@: -1}" | cut -d= -f2 >"$T/revision" ;;
 *" create --dry-run=client -f "*" -o name "*) ref "$4" ;;
 *" create --dry-run=server "*) [[ -n ${FRESH:-} ]] || exit 1 ;;
@@ -39,16 +46,14 @@ case " $* " in
 *" get "*".kubeneuron.io/"*" --ignore-not-found -o "*)
 	n=${2##*/}
 	grep -Fxq "$n" "$T/absent" || { [[ $5 == name ]] && echo "$2" || echo spec; } ;;
-*" get "*".kubeneuron.io/"*" -o jsonpath={.spec.kubeNeuronRef} "*) echo "${OWNER:-kubeneuron}" ;;
 *" get "*".kubeneuron.io/"*"policy-pack-version"*) echo 1 ;;
-*" apply -f - "*) cat >/dev/null ;;
+*" apply -f - "*) read_apply >/dev/null ;;
 *" rollout status "*) ;;
 *"range \$i,\$c := "*) printf 0 ;;
-*'(@.type=="Ready")'*) echo "2 2 True" ;;
-*"{.status.availableReplicas}"*) echo "3 3 1 1 1 1" ;;
 *" get nodes -o name "*) printf 'node/a\nnode/b\n' ;;
 *" get nodes -l "*) echo node/b ;;
 *" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
+*) cluster_answer "$@" ;;
 esac
 exit 0
 MOCK
@@ -61,7 +66,7 @@ upgrade() {
 	printf '%s' "$1" >"$tmp/revision"
 	shift
 	printf '%s\n' "$@" >"$tmp/absent"
-	rm -f "$tmp/created"
+	rm -f "$tmp/created" "$tmp/root"
 	touch "$tmp/created"
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh >"$tmp/out" 2>&1
 }
@@ -128,7 +133,7 @@ fresh() {
 	shift
 	sed -E 's|^[^/]*/([^ ]*) .*|\1|' "$tmp/ownership" >"$tmp/there"
 	sed 's|.*/||' "$tmp/pack" | grep -Fxvf "$tmp/there" >"$tmp/absent" || true
-	rm -f "$tmp/created"
+	rm -f "$tmp/created" "$tmp/root"
 	touch "$tmp/created"
 	FRESH=1 PATH="$tmp/bin:$PATH" bash deploy/install.sh --admin "" "$@" >"$tmp/out" 2>&1
 }

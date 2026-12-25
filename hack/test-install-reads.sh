@@ -1,0 +1,469 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# The installer writes only after reads it can trust. A read that fails, that
+# comes back empty or that is cut off is not taken for an absent object: the
+# run stops, names what it could not read and does nothing after it, or waits
+# on where it is waiting anyway. A Secret is created, never replaced; the two
+# Secrets of the panel's account are completed after a run that stopped
+# between them; the cluster roles of an earlier release go only after a read
+# that shows whose they are. No generated value reaches the output or a
+# command line, also under bash -x. Runs the installer against a kubectl
+# stand-in that keeps Secrets, without a cluster.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+jq --version
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/bin" "$tmp/secrets" "$tmp/alone"
+export STAND_IN=$PWD/hack/install-stand-in.sh T=$tmp
+cat >"$tmp/bin/kubectl" <<'MOCK'
+#!/usr/bin/env bash
+source "$STAND_IN"
+printf 'kubectl %s\n' "${*//$'\n'/ }" >>"$T/commands"
+case " $* " in
+*" --dry-run="*|*" --local "*|*" get "*|*" version "*|*" rollout status "*) ;;
+*) printf '%s\n' "${*//$'\n'/ }" >>"$T/writes" ;;
+esac
+# FAIL: the reads that fail, as a pattern for the arguments. FROM and TO: the
+# first and the last of them that do. HOW: refused; blank, an empty answer
+# with status 0; cut, half of the answer with status 0; or words, refused with
+# the text of WORDS.
+if [[ -n ${FAIL:-} && " $* " == $FAIL ]]; then
+	echo read >>"$T/matched"
+	matched=$(wc -l <"$T/matched" | tr -d ' ')
+	if ((matched >= ${FROM:-1} && matched <= ${TO:-1000})); then
+		case ${HOW:-refused} in
+		refused) echo "Error from server (Forbidden): stand-in refuses this read" >&2; exit 1 ;;
+		words) printf '%s\n' "$WORDS" >&2; exit 1 ;;
+		blank) exit 0 ;;
+		cut) printf '{"metadata":{"name":"'; exit 0 ;;
+		esac
+	fi
+fi
+# The Secret NAME as the cluster has it is $T/secrets/NAME.
+case " $* " in
+" get crd/"*".kubeneuron.io "*) echo True ;;
+*" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
+*" get nodes -o name "*) echo node/a ;;
+*" get nodes -l "*" -o name "*) echo node/a ;;
+*"range \$i,\$c := "*) printf 0 ;;
+*" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
+*" apply -f - "*) read_apply >/dev/null ;;
+" -n kube-neuron get secret "*" -o json ")
+	[[ -e $T/secrets/$5 ]] || not_found secrets "$5"
+	cat "$T/secrets/$5"
+	# SOMEBODY: who writes this Secret right after the installer read it.
+	[[ ${SOMEBODY:-} != "$5" ]] || jq '.metadata.resourceVersion = "8"' "$T/secrets/$5" >"$T/changed"
+	[[ ! -e $T/changed ]] || mv "$T/changed" "$T/secrets/$5" ;;
+" -n kube-neuron create -f - ")
+	manifest=$(cat)
+	name=$(jq -r .metadata.name <<<"$manifest")
+	# LOST: the Secret whose create ends without an answer, NOTHING_MADE:
+	# and without the Secret. ECHO: the server repeats the request.
+	if [[ ${ECHO:-} == "$name" ]]; then
+		jq -r '.data[] | ., @base64d' <<<"$manifest" >"$T/refused"
+		echo "Error from server: the request $manifest with $(jq -r '.data[] | @base64d' <<<"$manifest") is refused" >&2; exit 1
+	fi
+	if [[ -e $T/secrets/$name || ${TAKEN:-} == "$name" ]]; then
+		echo "Error from server (AlreadyExists): error when creating \"STDIN\": secrets \"$name\" already exists" >&2; exit 1
+	fi
+	[[ ${LOST:-} == "$name" && -n ${NOTHING_MADE:-} ]] ||
+		jq --arg uid "uid-$name" '.metadata += {uid: $uid, resourceVersion: "7"}' <<<"$manifest" >"$T/secrets/$name"
+	[[ ${LOST:-} != "$name" ]] || { echo "error: the connection was lost" >&2; exit 1; } ;;
+" -n kube-neuron patch secret "*" --type merge --patch-file /dev/stdin ")
+	patch=$(cat)
+	if [[ ${ECHO:-} == "$5" ]]; then
+		jq -r '.data[] | ., @base64d' <<<"$patch" >"$T/refused"
+		echo "Error from server: the request $patch with $(jq -r '.data[] | @base64d' <<<"$patch") is refused" >&2; exit 1
+	fi
+	[[ -e $T/secrets/$5 ]] || not_found secrets "$5"
+	[[ $(jq -r '.metadata.uid + "/" + .metadata.resourceVersion' "$T/secrets/$5") == "$(jq -r '.metadata.uid + "/" + .metadata.resourceVersion' <<<"$patch")" ]] ||
+		{ echo "Error from server (Conflict): Operation cannot be fulfilled on secrets \"$5\": the object has been modified" >&2; exit 1; }
+	jq --argjson patch "$patch" '.data += $patch.data' "$T/secrets/$5" >"$T/patched"
+	mv "$T/patched" "$T/secrets/$5"
+	[[ ${LOST:-} != "$5" ]] || { echo "error: the connection was lost" >&2; exit 1; } ;;
+# GRANTS: the cluster role and the binding of an earlier release exist, with
+# the installation as their owner; OTHER_FROM: from this read of the binding
+# on, somebody else is. LEGACY: the reason of LegacyControllerRole.
+" get clusterrole"*" kubeneuron-controller -o json ")
+	[[ -n ${GRANTS:-} && ! -e $T/deleted-$2 ]] || not_found "$2s.rbac.authorization.k8s.io" "$3"
+	echo read >>"$T/reads-$2"
+	owner=uid-kubeneuron
+	[[ $2 != clusterrolebinding || $(wc -l <"$T/reads-$2" | tr -d ' ') -lt ${OTHER_FROM:-1000} ]] || owner=uid-somebody
+	object "$3" "" '.metadata.ownerReferences = [{controller: true, uid: $owner}]' --arg owner "$owner" ;;
+" delete --raw /apis/rbac.authorization.k8s.io/v1/clusterrole"*)
+	kind=${3#/apis/rbac.authorization.k8s.io/v1/}
+	jq -r '.preconditions | "\(.uid) \(.resourceVersion)"' >"$T/deleted-${kind%s/*}" ;;
+" get kubeneuron kubeneuron -o json ")
+	[[ -n ${EXISTING:-} || -e $T/root ]] || not_found kubeneurons.kubeneuron.io kubeneuron
+	root '(if $pack == "" then . else .metadata.labels["kubeneuron.io/policy-pack"] = $pack end) |
+		if $legacy == "" then . else .status.conditions += [{type: "LegacyControllerRole", status: "True", reason: $legacy}] end' \
+		--arg pack "${PACK:-}" --arg legacy "${LEGACY:-}" ;;
+# Playbooks and policies: HAS_MEMBER is one that an interrupted run made.
+*" get gpuplaybooks,gpuremediationpolicies "*)
+	[[ -z ${HAS_MEMBER:-} ]] || echo "GPUPlaybook/$HAS_MEMBER install-sh kubeneuron cloud" ;;
+*" create --dry-run=client -f "*" -o name ")
+	awk '/^kind: / { kind = tolower($2) } /^  name: / { print kind ".kubeneuron.io/" $2; exit }' "$4" ;;
+" get gpuplaybooks "*" -o json "|" get gpuremediationpolicies "*" -o json ")
+	[[ ${HAS_MEMBER:-} == "$3" ]] || not_found "$2.kubeneuron.io" "$3"
+	object "$3" "" '.spec.kubeNeuronRef = "kubeneuron"' ;;
+*" jsonpath={.spec.safety.executionMode} "*) echo DryRun ;;
+*) cluster_answer "$@" ;;
+esac
+exit 0
+MOCK
+real_openssl=$(command -v openssl)
+cat >"$tmp/bin/openssl" <<MOCK
+#!/usr/bin/env bash
+[[ \$1 != rand ]] || { [[ -z \${RAND_FAILS:-} ]] || exit 1; [[ -z \${RAND_BLANK:-} ]] || { echo; exit 0; }; echo "generated-secret-\$RANDOM\$RANDOM"; exit 0; }
+exec "$real_openssl" "\$@"
+MOCK
+cat >"$tmp/bin/htpasswd" <<'MOCK'
+#!/usr/bin/env bash
+printf 'htpasswd %s\n' "$*" >>"$T/commands"
+[[ -z ${HASH_FAILS:-} ]] || exit 1
+IFS= read -r password || [[ -n $password ]]
+echo ":hash-$(printf '%s' "$password" | cksum | tr ' ' -)"
+MOCK
+chmod +x "$tmp/bin/"*
+# In a directory of its own the installer has no checkout, so no kubeneuronctl
+# that was built there. Every run gets a manifest: with exported functions Bash
+# 3.2 does not tell the installer its own path, so it finds no checkout.
+cp deploy/install.sh "$tmp/alone/install.sh"
+{ cat config/default/namespace.yaml; echo ---; cat config/default/operator_deployment.yaml; } >"$tmp/operator.yaml"
+
+# MISSING: a command that this machine does not have.
+command() {
+	[[ -z ${MISSING:-} || $1 != -v || " $MISSING " != *" $2 "* ]] || return 1
+	builtin command "$@"
+}
+# The installer's sleep moves its clock on instead of waiting.
+sleep() { SECONDS=$((SECONDS + ${1%%.*})); }
+export -f command sleep
+
+fail() { echo "$1" >&2; cat "$tmp/out" >&2; exit 1; }
+run() { # installs; the environment sets the cluster, which keeps its Secrets
+	local status=0 name value
+	rm -f "$tmp/root" "$tmp/matched" "$tmp/refused" "$tmp"/reads-* "$tmp"/deleted-*
+	: >"$tmp/writes"
+	: >"$tmp/commands"
+	# shellcheck disable=SC2086 # BASH_OPTIONS is one option or none
+	PATH="$tmp/bin:$PATH" bash ${BASH_OPTIONS:-} "${INSTALLER:-deploy/install.sh}" --manifest "$tmp/operator.yaml" "$@" >"$tmp/out" 2>&1 || status=$?
+	# No generated value, no hash and no base64 of either is printed or is
+	# on a command line.
+	if grep -Eq 'generated-secret|hash-[0-9]' "$tmp/out" "$tmp/commands"; then fail "a generated value is printed or on a command line"; fi
+	for name in "$tmp"/secrets/*; do
+		[[ -e $name ]] || continue
+		while IFS= read -r value; do
+			[[ -n $value ]] || continue
+			if grep -Fq -e "$value" "$tmp/out" "$tmp/commands"; then fail "the content of Secret ${name##*/} is printed or on a command line"; fi
+		done < <(jq -r '.data[]?' "$name")
+	done
+	if [[ -e $tmp/refused ]] && grep -Fq -f "$tmp/refused" "$tmp/out" "$tmp/commands"; then fail "a value the server refused is printed or on a command line"; fi
+	return "$status"
+}
+no_secrets() { rm -rf "$tmp/secrets"; mkdir "$tmp/secrets"; }
+says() { grep -Fq -- "$1" <(sed $'s/\e\\[[0-9;]*m//g' "$tmp/out") || fail "$2: the output does not say: $1"; }
+silent() { if grep -Fq -- "$1" "$tmp/out"; then fail "$2: the output says: $1"; fi; }
+key() { jq -r --arg key "$2" '.data[$key] // "" | @base64d' "$tmp/secrets/$1"; }
+secret() { # $1 = name, $2 = key, $3 = value, $4 = the label that is missing, "all" for none of them
+	local missing=${4:-}
+	jq -n --arg name "$1" --arg key "$2" --arg value "$3" --arg missing "$missing" '
+		{metadata: {name: $name, namespace: "kube-neuron", uid: "uid-\($name)", resourceVersion: "7", labels: (
+			{"kubeneuron.io/installed-by": "install-sh", "kubeneuron.io/installation": "kubeneuron"} |
+			if $missing == "all" then {} else del(.[$missing]) end)},
+		data: (if $key == "" then {} else {($key): ($value | @base64)} end)}' >"$tmp/secrets/$1"
+}
+unchanged() { # $1 = case, then the Secrets that are as they were
+	local message=$1 name
+	shift
+	for name; do cmp -s "$tmp/before/$name" "$tmp/secrets/$name" || fail "$message: Secret $name changed"; done
+}
+before() { rm -rf "$tmp/before"; cp -R "$tmp/secrets" "$tmp/before"; }
+absent() { [[ ! -e $tmp/secrets/$1 ]] || fail "$2: Secret $1 was written"; }
+stops() { # $1 = case, $2 = what the run says, then the arguments of the run
+	local message=$1 text=$2
+	shift 2
+	if run "$@"; then fail "$message: the installer went on"; fi
+	says "$text" "$message"
+	silent "KubeNeuron is Ready" "$message"
+}
+kept="This run does not undo the steps it had already done"
+operator=kubeneuron-operator-api-token webhook=kubeneuron-webhook-token users=kubeneuron-panel-users admin=kubeneuron-panel-admin
+
+# Without a command it needs the installer stops before it asks the cluster.
+for name in kubectl openssl jq; do
+	MISSING=$name stops "without $name" "$name is required"
+	[[ ! -s $tmp/commands ]] || fail "the installer called kubectl without $name"
+done
+
+# A first install, also with bash -x, writes the four Secrets with its labels.
+for options in "" -x; do
+	no_secrets
+	BASH_OPTIONS=$options run || fail "the first install failed (bash $options)"
+	for name in "$operator token" "$webhook token" "$admin password"; do
+		[[ $(key "${name% *}" "${name#* }") == generated-secret-* ]] || fail "no generated value in Secret ${name% *}"
+	done
+	[[ $(key "$users" admin) == "hash-$(key "$admin" password | tr -d '\n' | cksum | tr ' ' -)" ]] || fail "the panel's account is not made from the password in $admin"
+	for name in "$operator" "$webhook" "$admin" "$users"; do
+		[[ $(jq -c .metadata.labels "$tmp/secrets/$name") == '{"kubeneuron.io/installed-by":"install-sh","kubeneuron.io/installation":"kubeneuron"}' ]] ||
+			fail "Secret $name does not carry the labels of install.sh"
+	done
+	[[ $(key "$operator" token) != "$(key "$webhook" token)" ]] || fail "the two tokens are the same"
+done
+# A re-run keeps all of them.
+before
+EXISTING=1 run || fail "the re-run failed"
+unchanged "a re-run" "$operator" "$webhook" "$admin" "$users"
+# A cluster without the namespace: the API server names the namespace, not the
+# object that was asked for. Another namespace in that answer says nothing.
+no_secrets
+touch "$tmp/no-namespace"
+run || fail "the first install into a cluster without the namespace failed"
+[[ -e $tmp/root && -e $tmp/secrets/$users ]] || fail "the first install into a cluster without the namespace left something out"
+no_secrets
+touch "$tmp/no-namespace"
+if MISSING_NAMESPACE=other run; then fail "the answer about another namespace was taken for an absent operator"; fi
+says "Install stopped: could not read Deployment kube-neuron/kubeneuron-operator. This run changed nothing." "the answer about another namespace"
+[[ ! -s $tmp/writes ]] || fail "the installer wrote after an answer about another namespace"
+rm "$tmp/no-namespace"
+# Only the whole last line reports an absence. One that contains the words, or
+# ends with them, is a failed read, and so is a report on another object.
+refusals=("Error from server (NotFound): secrets \"$users\" not found")
+for words in 'namespaces "kube-neuron" not found' "secrets \"$webhook\" not found"; do
+	refusals+=("Error from server (Forbidden): access denied: $words"
+		"Error from server (Forbidden): access denied: Error from server (NotFound): $words"
+		"Error from server (NotFound): $words, or access denied"
+		"Error from server (NotFound): $words"$'\nerror: the connection was lost')
+done
+for words in "${refusals[@]}"; do
+	no_secrets
+	FAIL=" -n kube-neuron get secret $webhook -o json " FROM=1 TO=1 HOW=words WORDS=$words \
+		stops "$words" "Install stopped: could not read Secret kube-neuron/$webhook. $kept"
+	absent "$webhook" "$words"
+done
+
+# Each read that the next step depends on: refused, empty and cut off. The run
+# names it, and the write that depends on it does not happen.
+could_not_read() { # $1 = pattern of the read, $2 = which one of them, $3 = what the run names, $4 = the write that must not happen
+	local how
+	for how in refused blank cut; do
+		no_secrets
+		FAIL=$1 FROM=$2 TO=$2 HOW=$how stops "$3, $how" "Install stopped: could not read $3. $kept, and it did not run this step or the steps after it. Check that kubectl can read it, then run the same command again."
+		silent "stand-in refuses" "$3, $how"
+		if grep -E -- "$4" "$tmp/writes" >&2; then fail "$3, $how: the installer wrote after it"; fi
+	done
+}
+could_not_read " get namespace kube-neuron -o json " 1 "namespace kube-neuron" "create|patch"
+could_not_read " get kubeneuron kubeneuron -o json " 1 "KubeNeuron kubeneuron" "create|patch"
+could_not_read " -n kube-neuron get deployment kubeneuron-operator -o json " 3 "Deployment kube-neuron/kubeneuron-operator" "create|patch"
+could_not_read " -n kube-neuron get secret $operator -o json " 1 "Secret kube-neuron/$operator" "create -f -|patch secret"
+could_not_read " -n kube-neuron get secret $webhook -o json " 1 "Secret kube-neuron/$webhook" "kubeneuron.io"
+absent "$webhook" "an unread webhook token"
+could_not_read " -n kube-neuron get secret $users -o json " 1 "Secret kube-neuron/$users" "kubeneuron.io"
+absent "$admin" "unread panel users"
+absent "$users" "unread panel users"
+could_not_read " -n kube-neuron get secret $admin -o json " 1 "Secret kube-neuron/$admin" "kubeneuron.io"
+absent "$users" "an unread panel password"
+could_not_read " get kubeneuron kubeneuron -o json " 2 "KubeNeuron kubeneuron" "create -f /|annotate kubeneuron"
+[[ ! -e $tmp/root ]] || fail "the installation was applied although it could not be read"
+
+# The members of the policy pack: of one that an interrupted run left in part,
+# and the one that a later release added to it.
+member=kubeneuron-cloud-replace
+HAS_MEMBER=$member run || fail "an interrupted policy pack was not completed"
+says "Resuming interrupted installation of cloud" "an interrupted policy pack"
+HAS_MEMBER=$member could_not_read " get gpuplaybooks $member -o json " 1 "gpuplaybook.kubeneuron.io/$member" "create -f /"
+[[ ! -e $tmp/root ]] || fail "the installation was applied although a member of its pack could not be read"
+member=kubeneuron-cloud-ecc-dbe-history
+EXISTING=1 PACK=cloud run || fail "a new policy of the pack was not added"
+says "Added gpuremediationpolicy.kubeneuron.io/$member" "a new policy of the pack"
+EXISTING=1 PACK=cloud could_not_read " get gpuremediationpolicies $member -o json " 1 "gpuremediationpolicy.kubeneuron.io/$member" "create -f /|annotate kubeneuron"
+
+# The namespace is created where the cluster does not have it, and only there.
+NAMESPACES=other run --namespace elsewhere >/dev/null || :
+if grep -Fxq 'create namespace elsewhere' "$tmp/writes"; then fail "a namespace that is there was created"; fi
+
+# A Secret that somebody else wrote since the read is not replaced.
+for name in "$operator" "$webhook" "$admin" "$users"; do
+	no_secrets
+	TAKEN=$name stops "$name made since the read" "Install stopped: Secret kube-neuron/$name was created or changed after this run read it, so this run did not write it. $kept."
+	absent "$name" "a Secret made since the read"
+	[[ ! -e $tmp/root ]] || fail "the installation was applied after a Secret that was made since the read"
+	# The outcome of the create is not known: the next run goes on from
+	# what is there.
+	for nothing in "" 1; do
+		no_secrets
+		LOST=$name NOTHING_MADE=$nothing stops "$name without an answer" "Install stopped: could not confirm that Secret kube-neuron/$name was created: the create call failed, and the Secret can be there all the same."
+		before
+		run || fail "the run after an unanswered create of $name failed"
+		for kept_secret in "$tmp"/before/*; do
+			[[ ! -e $kept_secret ]] || unchanged "the run after an unanswered create" "${kept_secret##*/}"
+		done
+		[[ -e $tmp/secrets/$users && -e $tmp/secrets/$admin ]] || fail "the run after an unanswered create of $name left out a Secret"
+	done
+	# A server that repeats the request in its error.
+	no_secrets
+	ECHO=$name stops "$name repeated by the server" "Install stopped: could not confirm that Secret kube-neuron/$name was created"
+	says "<value>" "$name repeated by the server"
+done
+
+# No value could be made: nothing is written, least of all an empty Secret.
+no_secrets
+RAND_FAILS=1 stops "no random value" "Install stopped: could not prepare the content of Secret kube-neuron/$operator, so this run did not write it. $kept."
+absent "$operator" "no random value"
+RAND_BLANK=1 stops "a blank random value" "Install stopped: could not prepare the content of Secret kube-neuron/$operator, so this run did not write it. $kept."
+absent "$operator" "a blank random value"
+
+# A token that an earlier installer left empty is filled, in the Secret that
+# was read and nowhere else.
+for name in "$operator" "$webhook"; do
+	no_secrets
+	secret "$name" token ""
+	EXISTING=1 run || fail "an empty token in $name was not repaired"
+	[[ $(key "$name" token) == generated-secret-* ]] || fail "an empty token in $name is still empty"
+	no_secrets
+	secret "$name" token $' \n'
+	SOMEBODY=$name EXISTING=1 stops "an empty token changed since the read" "Install stopped: Secret kube-neuron/$name was created or changed after this run read it"
+	[[ $(key "$name" token) != generated-secret-* ]] || fail "a Secret that changed since the read was filled"
+	no_secrets
+	secret "$name" token ""
+	LOST=$name EXISTING=1 stops "a repair without an answer" "Install stopped: could not confirm that the empty token in Secret kube-neuron/$name was filled: the update call failed, and the token can be there all the same."
+	before
+	EXISTING=1 run || fail "the run after an unanswered repair failed"
+	unchanged "the run after an unanswered repair" "$name"
+	no_secrets
+	secret "$name" token ""
+	ECHO=$name EXISTING=1 stops "a repair repeated by the server" "Install stopped: could not confirm that the empty token"
+	no_secrets
+	# The operator's token comes first; with one there, this is about $name.
+	secret "$operator" token kept-token
+	secret "$name" token ""
+	RAND_FAILS=1 EXISTING=1 stops "a repair without a value" "Install stopped: could not prepare the content of Secret kube-neuron/$name, so this run did not write it."
+	RAND_BLANK=1 EXISTING=1 stops "a repair with a blank value" "Install stopped: could not prepare the content of Secret kube-neuron/$name, so this run did not write it."
+	[[ -z $(key "$name" token) ]] || fail "a repair without a value wrote one"
+	# One that somebody else made, for all the installer knows, and one without
+	# the key are left alone.
+	for missing in all kubeneuron.io/installed-by kubeneuron.io/installation key; do
+		no_secrets
+		if [[ $missing == key ]]; then secret "$name" "" ""; else secret "$name" token "" "$missing"; fi
+		before
+		EXISTING=1 stops "an empty token ($missing)" "Install stopped: Secret kube-neuron/$name is there, but its key \"token\" is empty or missing."
+		unchanged "an empty token ($missing)" "$name"
+		# With that Secret deleted, as the line says, the same run completes.
+		rm -f "$tmp/secrets/$name"
+		EXISTING=1 run || fail "the run after the Secret with an empty token was deleted failed"
+		[[ $(key "$name" token) == generated-secret-* ]] || fail "the run after the Secret with an empty token was deleted made no token"
+	done
+done
+
+# A run that stopped between the panel's two Secrets: the next one makes the
+# account from the password that is there, and leaves that password as it is.
+no_secrets
+HASH_FAILS=1 stops "no hash" "Install stopped: could not make the password hash for Secret kube-neuron/$users: htpasswd failed. This run did not change Secret kube-neuron/$admin"
+absent "$users" "no hash"
+before
+run || fail "the run after one that stopped between the panel's Secrets failed"
+unchanged "the run after one that stopped between the panel's Secrets" "$admin" "$operator" "$webhook"
+[[ $(key "$users" admin) == "hash-$(key "$admin" password | tr -d '\n' | cksum | tr ' ' -)" ]] || fail "the panel's account is not made from the password that was there"
+says "Sign in       admin; the generated password is in Secret $admin" "the run after one that stopped between the panel's Secrets"
+# Somebody else's password, one without a value and one without a way to hash
+# it: both Secrets stay as they are.
+for missing in all kubeneuron.io/installed-by kubeneuron.io/installation; do
+	no_secrets
+	secret "$admin" password somebody-elses-password "$missing"
+	before
+	label=$missing
+	[[ $missing != all ]] || label=kubeneuron.io/installed-by
+	stops "somebody else's $admin ($missing)" "Install stopped: Secret kube-neuron/$admin is there without the label $label="
+	unchanged "somebody else's $admin ($missing)" "$admin"
+	absent "$users" "somebody else's $admin ($missing)"
+done
+for content in "password|" "other|value"; do
+	no_secrets
+	secret "$admin" "${content%|*}" "${content#*|}"
+	before
+	stops "no password in $admin" "Install stopped: Secret kube-neuron/$admin was made by install.sh, but its key \"password\" is empty or missing"
+	unchanged "no password in $admin" "$admin"
+	absent "$users" "no password in $admin"
+done
+no_secrets
+secret "$admin" password left-by-an-earlier-run
+before
+INSTALLER=$tmp/alone/install.sh MISSING="htpasswd kubeneuronctl" stops "$admin without a hasher" \
+	"Install stopped: Secret kube-neuron/$admin from an earlier run is there, but neither htpasswd nor kubeneuronctl was found"
+unchanged "$admin without a hasher" "$admin"
+absent "$users" "$admin without a hasher"
+# A first install without a way to hash a password goes on without the account.
+no_secrets
+INSTALLER=$tmp/alone/install.sh MISSING="htpasswd kubeneuronctl" run || fail "the first install without a hasher failed"
+says "NOTE: neither htpasswd nor kubeneuronctl found" "a first install without a hasher"
+absent "$admin" "a first install without a hasher"
+absent "$users" "a first install without a hasher"
+if grep -Fq "$users" "$tmp/root"; then fail "the installation names panel users that are not there"; fi
+# Users that are there stay, and the password is not looked for.
+no_secrets
+secret "$users" somebody "their-own-hash" all
+before
+run || fail "the install with the panel's users in place failed"
+unchanged "the panel's users in place" "$users"
+absent "$admin" "the panel's users in place"
+grep -Fxq "      name: $users" "$tmp/root" || fail "the installation does not name the panel's users that are in place"
+
+# The wait for Ready goes on over a read that fails, and says so only if the
+# last one did.
+run_reads() { no_secrets; run; }
+for how in refused blank cut; do
+	FAIL=" get kubeneuron kubeneuron -o json " FROM=3 TO=5 HOW=$how run_reads || fail "a read of the installation that failed for a while ($how) ended the install"
+	FAIL=" -n kube-neuron get deployment kubeneuron-controller -o json " TO=3 HOW=$how run_reads || fail "a read of the controller that failed for a while ($how) ended the install"
+	no_secrets
+	FAIL=" get kubeneuron kubeneuron -o json " FROM=3 HOW=$how stops "Ready, $how" "Could not confirm that KubeNeuron kubeneuron is Ready: the last read of KubeNeuron kubeneuron failed at the end of this run's 5-minute wait."
+	silent "did not become Ready" "Ready, $how"
+	# The read right after Ready, for the installation's uid.
+	no_secrets
+	FAIL=" get kubeneuron kubeneuron -o json " FROM=4 TO=4 HOW=$how stops "the read after Ready, $how" "Install stopped: could not read KubeNeuron kubeneuron after it became Ready: the read failed, or the object is no longer there. $kept, and it did not run the steps after this one."
+	for name in kubeneuron-operator kubeneuron-controller; do
+		# The operator is read three times before this wait.
+		from=1
+		[[ $name != kubeneuron-operator ]] || from=4
+		no_secrets
+		FAIL=" -n kube-neuron get deployment $name -o json " FROM=$from HOW=$how stops "$name, $how" "Could not confirm that deployment/$name in kube-neuron finished rolling out: the last read of Deployment kube-neuron/$name failed at the end of this run's 5-minute wait."
+		silent "has not finished rolling out" "$name, $how"
+	done
+done
+
+# The cluster role and the binding of an earlier release go once the operator
+# says that nothing needs them, each as the read right before showed it.
+no_secrets
+GRANTS=1 LEGACY=EarlierReleaseBinding run || fail "the install with the cluster roles of an earlier release failed"
+for kind in clusterrolebinding clusterrole; do
+	says "deleted $kind/kubeneuron-controller, which an earlier release of the operator made for the controller" "the cluster roles of an earlier release"
+	[[ $(cat "$tmp/deleted-$kind") == "uid-kubeneuron-controller 7" ]] || fail "the delete of $kind is not for the object that was read"
+done
+grants_stay() { if grep -F 'delete --raw' "$tmp/writes" >&2; then fail "$1: a cluster role of an earlier release was deleted"; fi; }
+for how in refused blank cut; do
+	# The read of the reason fails to the end: they stay, and the run goes on.
+	# Before the wait the installation is read four times.
+	GRANTS=1 LEGACY=EarlierReleaseBinding FAIL=" get kubeneuron kubeneuron -o json " FROM=5 TO=28 HOW=$how run ||
+		fail "an unread LegacyControllerRole ($how) ended the install"
+	says "kept clusterrolebinding/kubeneuron-controller clusterrole/kubeneuron-controller, which an earlier release of the operator made for the controller: the last read of the LegacyControllerRole condition of KubeNeuron kubeneuron failed" "an unread LegacyControllerRole ($how)"
+	grants_stay "an unread LegacyControllerRole ($how)"
+	# For a while only: they go.
+	GRANTS=1 LEGACY=EarlierReleaseBinding FAIL=" get kubeneuron kubeneuron -o json " FROM=5 TO=7 HOW=$how run ||
+		fail "a LegacyControllerRole that was unread for a while ($how) ended the install"
+	says "deleted clusterrole/kubeneuron-controller" "a LegacyControllerRole that was unread for a while ($how)"
+	# The first read of a grant and the one right before its delete.
+	for from in 1 2; do
+		GRANTS=1 LEGACY=EarlierReleaseBinding FAIL=" get clusterrolebinding kubeneuron-controller -o json " FROM=$from HOW=$how stops "an unread binding ($from, $how)" \
+			"Install stopped: could not read clusterrolebinding kubeneuron-controller, so this run did not delete it. $kept, and it did not run the steps after this one."
+		grants_stay "an unread binding ($from, $how)"
+	done
+done
+GRANTS=1 LEGACY=EarlierReleaseBinding OTHER_FROM=2 run || fail "a binding with a new owner ended the install"
+says "kept clusterrolebinding/kubeneuron-controller: its owner changed after this run read it" "a binding with a new owner"
+[[ ! -e $tmp/deleted-clusterrolebinding ]] || fail "a binding with a new owner was deleted"
+GRANTS=1 LEGACY=Other run || fail "another reason of LegacyControllerRole ended the install"
+says "the operator has not bound the controller to the cluster roles of this release yet" "another reason of LegacyControllerRole"
+grants_stay "another reason of LegacyControllerRole"
+
+echo "install.sh writes only after reads it can trust: OK"

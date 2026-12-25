@@ -541,6 +541,7 @@ grep -Fq 'Keep this list. A new run of the uninstall empties these nodes only wh
 # patch. A re-run with the same namespaces sets the same values.
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+source "$STAND_IN"
 s=$NS_STATE
 # refused READ: the read fails as the API server's refusal does while the
 # file refuse-READ exists.
@@ -554,11 +555,13 @@ case " $* " in
 *" get crd kubeneurons.kubeneuron.io "*) echo kubeneurons.kubeneuron.io/v1 ;;
 *" get storageclass -o json "*) echo '{"metadata": {"annotations": {"storageclass.kubernetes.io/is-default-class": "true"}}}' ;;
 *"{.spec.controller.allowGPUNodes}"*) ;;
-# The operator has its affinity.
-*" get deployment kubeneuron-operator --ignore-not-found -o jsonpath={.metadata.name}"*) printf 'kubeneuron-operator\tnodeAffinity' ;;
 " get nodes -o name "|" get nodes -l "*) echo node/system ;;
-*" get deployment kubeneuron-operator "*"range .args"*)
-	if [[ -e $s/applied ]]; then cat "$s/manifest-args"; else cat "$s/previous-args"; fi ;;
+# The operator has its affinity.
+" -n kube-neuron get deployment kubeneuron-operator -o json ")
+	args=$s/previous-args
+	[[ ! -e $s/applied ]] || args=$s/manifest-args
+	deployment kubeneuron-operator kube-neuron '.spec.template.spec |= (.affinity.nodeAffinity = {} |
+		.containers[0].args = ($args | rtrimstr("\n") | split("\n")))' --rawfile args "$args" ;;
 *" get deployment kubeneuron-operator "*'range $i,$c'*) echo 0 ;;
 *" apply -f - "*)
 	object=$(cat)
@@ -569,19 +572,46 @@ case " $* " in
 		printf '%s\n' "$object" >>"$s/rolebindings"
 	fi ;;
 *" apply -f "*) touch "$s/applied" ;;
-" get namespace "*) grep -Fxq -- "$3" "$s/namespaces" ;;
+" get namespace "*)
+	grep -Fxq -- "$3" "$s/namespaces" || not_found namespaces "$3"
+	object "$3" "" ;;
 " create namespace "*) echo "$3" >>"$s/namespaces" ;;
 " wait "*) ;;
-" get kubeneuron "*" -o name ") echo "kubeneuron.kubeneuron.io/$3" ;;
-" get namespaces -o "*) refused namespaces; cat "$s/namespaces" ;;
+" get kubeneuron kubeneuron -o json ") root '.spec.namespace = $own' --rawfile own "$s/own-namespace" ;;
+# While empty-namespaces exists the list holds nothing.
+" get namespaces -o json ")
+	refused namespaces
+	if [[ ! -e $s/empty-namespaces ]]; then
+		while IFS= read -r name; do object "$name" ""; done <"$s/namespaces"
+	fi | list ;;
 # The installation this run updates, in the run's own namespace.
 " get kubeneuron kubeneuron --ignore-not-found -o jsonpath={.spec.namespace} ") cat "$s/own-namespace" ;;
-*"{.spec.namespace}"*) refused cr-namespaces; cat "$s/cr-namespaces" ;;
-*"{.spec.observability.collector.dcgmExporter.serviceName}"*) refused cr-services; cat "$s/cr-services" ;;
-*"{.spec.observability.collector.dcgmExporter.namespace}"*) refused cr-dcgm-namespaces; cat "$s/cr-dcgm-namespaces" ;;
+# Every KubeNeuron, a line of the three cr-* files each. The first read, for
+# the GPU nodes, is before the operator is applied; the next three are for
+# the namespaces, the Service names and the Services' namespaces.
+" get kubeneurons -o json ")
+	if [[ -e $s/applied ]]; then
+		echo read >>"$s/cr-reads"
+		case $(wc -l <"$s/cr-reads" | tr -d ' ') in
+		1) refused cr-namespaces ;;
+		2) refused cr-services ;;
+		3) refused cr-dcgm-namespaces ;;
+		esac
+	fi
+	number=0
+	paste -d '|' "$s/cr-namespaces" "$s/cr-services" "$s/cr-dcgm-namespaces" | while IFS='|' read -r namespace service dcgm; do
+		number=$((number + 1))
+		object "installation-$number" "" '(if $own == "" then . else .spec.namespace = $own end) |
+			(if $service == "" then . else .spec.observability.collector.dcgmExporter.serviceName = $service end) |
+			if $dcgm == "" then . else .spec.observability.collector.dcgmExporter.namespace = $dcgm end' \
+			--arg own "$namespace" --arg service "$service" --arg dcgm "$dcgm"
+	done | list ;;
 " get services --all-namespaces --field-selector "*)
-	refused "services-${5#metadata.name=}"
-	cat "$s/services-${5#metadata.name=}" 2>/dev/null || true ;;
+	service=${5#metadata.name=}
+	refused "services-$service"
+	if [[ -e $s/services-$service ]]; then
+		while IFS= read -r namespace; do object "$service" "$namespace"; done <"$s/services-$service"
+	fi | list ;;
 *" create rolebinding "*) printf '%s %s\n' "$2" "$5" ;;
 " label --local "*) cat ;;
 *" patch deployment kubeneuron-operator "*) printf '%s\n' "${*: -1}" >>"$s/patches" ;;
@@ -590,14 +620,14 @@ case " $* " in
 *) echo "unexpected: kubectl $*" >&2; exit 9 ;;
 esac
 MOCK
-export NS_STATE="$tmp/namespaces-state"
+export NS_STATE="$tmp/namespaces-state" STAND_IN="$PWD/hack/install-stand-in.sh"
 manifest_args=$'--health-probe-bind-address=:8081\n--installation-namespaces=kube-neuron\n--dcgm-exporter-namespaces=gpu-operator'
 # install_with PREVIOUS_ARGS [install.sh flags]: the patch, then the
 # RoleBindings, as "namespace name" lines.
 install_with() {
 	local previous=$1
 	shift
-	rm -f "$NS_STATE/applied" "$NS_STATE/patches" "$NS_STATE/rolebindings" "$NS_STATE/policy"
+	rm -f "$NS_STATE/applied" "$NS_STATE/patches" "$NS_STATE/rolebindings" "$NS_STATE/policy" "$NS_STATE/cr-reads"
 	printf '%s\n' "$previous" >"$NS_STATE/previous-args"
 	printf '%s' "${2:-kube-neuron}" >"$NS_STATE/own-namespace" # $1 is --namespace, if given
 	if PATH="$tmp/bin:$PATH" bash deploy/install.sh --manifest "$tmp/manifest.yaml" "$@" >"$tmp/install.out" 2>"$tmp/install.err"; then
@@ -658,10 +688,18 @@ refuse_and_expect() { # $1 = read the mock refuses, $2 = the installer's line
 	got=$(install_with "$merged_args" --namespace training)
 	rm "$NS_STATE/refuse-$1"
 	[[ -z $got ]] || { echo "the installer went on after a failed read of $1: $got" >&2; exit 1; }
-	grep -Fq "Forbidden): $1" "$tmp/install.err" || { echo "kubectl's error for $1 is not printed" >&2; exit 1; }
+	if grep -F 'Error from server' "$tmp/install.err" >&2; then echo "kubectl's own error for $1 is printed" >&2; exit 1; fi
 	grep -Fq "$2" "$tmp/install.err" || { echo "a failed read of $1 does not say: $2" >&2; cat "$tmp/install.err" >&2; exit 1; }
 }
 refuse_and_expect namespaces 'could not list the namespaces of the cluster. This step needs a kubectl account that may list namespaces'
+# A list without the run's own namespace is not the list of a cluster: it must
+# not take the other namespaces from the operator.
+touch "$NS_STATE/empty-namespaces"
+got=$(install_with "$merged_args" --namespace training)
+rm "$NS_STATE/empty-namespaces"
+[[ -z $got ]] || { echo "the installer went on with an empty namespace list: $got" >&2; exit 1; }
+grep -Fq 'could not list the namespaces of the cluster. This step needs a kubectl account that may list namespaces' "$tmp/install.err" ||
+	{ echo "an empty namespace list is not named" >&2; cat "$tmp/install.err" >&2; exit 1; }
 refuse_and_expect cr-namespaces 'could not read the namespaces of the KubeNeuron installations. This step needs a kubectl account that may list kubeneurons'
 refuse_and_expect cr-services 'could not read the dcgm-exporter Service names of the KubeNeuron installations. This step needs a kubectl account that may list kubeneurons'
 services_line='could not look for dcgm-exporter Services. This step needs a kubectl account that may list kubeneurons and may list services in all namespaces'
