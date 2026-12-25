@@ -215,7 +215,10 @@ the same registry that serves `/metrics`, so each series arrives under its
 set of instruments, not two. Feed one backend from either OTLP or a scrape of
 `/metrics`, not both, or every series is stored twice. With two controller
 replicas, only the one that leads pushes; a standby's series are only on its
-`/metrics`. `kubeneuron_controller_leading` is never pushed.
+`/metrics`. The operator does the same when it pushes: with leader election
+(the default) only the operator replica that leads pushes, and with
+`--leader-elect=false` every replica does. `kubeneuron_controller_leading` is
+never pushed.
 
 Export is off until an endpoint is set. For the controller and the agents,
 the operator sets the endpoint from `spec.observability.collector`. `Managed`

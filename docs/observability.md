@@ -49,10 +49,12 @@ semantic conventions are still in development, and
 [Metrics](reference-metrics.md) lists every series. Feed one backend from
 OTLP or from a scrape of `/metrics`, never both, or every series is stored
 twice. With two controller replicas, only the one that leads pushes; a
-standby's series are only on its `/metrics`. Each series the controller and
-agents push carries `k8s.namespace.name`, `kubeneuron.installation` and
-`k8s.node.name`, never the names of your pods, jobs or namespaces. Read from
-the code.
+standby's series are only on its `/metrics`. The operator does the same when
+it pushes: with leader election (the default) only the operator replica that
+leads pushes, and with `--leader-elect=false` every replica does. Each series
+the controller and agents push carries `k8s.namespace.name`,
+`kubeneuron.installation` and `k8s.node.name`, never the names of your pods,
+jobs or namespaces. Read from the code.
 
 **2. The metrics store.** The Managed store is single-node VictoriaMetrics
 (Apache-2.0), by default on a 20Gi claim with 30 days of retention. It has no backup and
