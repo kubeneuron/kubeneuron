@@ -313,7 +313,7 @@ func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Inciden
 				return nil
 			}
 			for _, e := range trail {
-				if action, ok := strings.CutPrefix(e.Result, auditStepStartPrefix); ok && takesNodeOutOfService(action) {
+				if action, ok := strings.CutPrefix(e.Result, auditStepStartPrefix); ok && auditRow(e).StepRecord() && takesNodeOutOfService(action) {
 					return nil
 				}
 			}

@@ -2307,13 +2307,13 @@ function decidedRound(d){
   let entry = null, matched = false, current = false;
   for(const e of (Array.isArray(d.audit) ? d.audit : [])){
     if(!e || e.to_state !== "AWAITING_APPROVAL"){ current = false; continue; }
-    if(e.actor === "system" && (e.from_state !== e.to_state || sameStateStep(e) || e.details_withheld)){
+    if(e.actor === "system" && !approvalVote(e) && (e.from_state !== e.to_state || sameStateStep(e) || e.details_withheld)){
       const stamp = d.incident.state_changed_at, round = e.params?.approval_round;
       current = !!stamp && stamp !== "0001-01-01T00:00:00Z" && e.time === stamp &&
         (round === undefined || round === String(d.incident.approval_epoch));
       if(current && matched){ entry = null; break; }
       matched = matched || current;
-    } else if(current && e.from_state === e.to_state && e.actor && e.actor !== "system" && e.action === "approval-" + d.decision){
+    } else if(current && e.actor && approvalVote(e) && e.action === "approval-" + d.decision){
       entry = e;
       current = false;
     }
@@ -2326,8 +2326,24 @@ function decidedRound(d){
   line += `. Another approve or reject is refused. To end the repair instead of waiting, run kubeneuronctl resolve ${d.incident.id}.`;
   return `<br><span class="small">${esc(line)}</span>`;
 }
+/* approvalVote tells a person's vote from the repeated request of a step named
+   like one, by the rule in internal/auditrows. The reason a person gave can
+   start like a request. */
+function approvalVote(e){
+  const approvalVoteRule = {"actions": ["approval-approved", "approval-rejected"], "controller": "system", "round": "approval_round"};
+  if(e.from_state !== "AWAITING_APPROVAL" || e.to_state !== e.from_state || !approvalVoteRule.actions.includes(e.action)) return false;
+  const params = e.params || {};
+  return e.actor !== approvalVoteRule.controller || (Object.keys(params).length > 0 && !params[approvalVoteRule.round]);
+}
+/* settledRow is a person's settlement of an earlier successor, with that
+   person's reason as its result, by the rule in internal/auditrows. */
+function settledRow(e){
+  const settledRowRule = {"action": "earlier-successor-settled", "param": "operation"};
+  return e.action === settledRowRule.action && !!e.params?.[settledRowRule.param];
+}
 /* Same-state step rows use the result prefixes in internal/auditrows. */
 function sameStateStep(e){
+  if(approvalVote(e) || settledRow(e)) return false;
   const stepResultPrefixes = {
     "EXECUTING": ["checkpoint: ", "FAILED: ", "step-outcome: "],
     "EVALUATING": ["step-outcome: executing ", "step-outcome: simulating ",

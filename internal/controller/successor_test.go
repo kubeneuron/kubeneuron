@@ -853,7 +853,7 @@ func TestAddFirstRefusalSpeaksOfTheNodeOnlyWithACleanTrail(t *testing.T) {
 			c, st, _ := successorFixture(t, recoverymode.Automatic, newSuccessorPlatform(), "")
 			inc := mustIncident(t, st, openOn(t, c, "n1"))
 			if tc.ran {
-				if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), Actor: "controller", Action: "cordon", Result: auditStepOutcomePrefix + auditExecutingPrefix + "platform.cordon"}); err != nil {
+				if err := st.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), Actor: "controller", Action: "cordon", Result: auditStepOutcomePrefix + auditExecutingPrefix + "platform.cordon"})); err != nil {
 					t.Fatal(err)
 				}
 			}

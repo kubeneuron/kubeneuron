@@ -79,7 +79,7 @@ func (c *Controller) checkpointRequestsMayStand(ctx context.Context, inc *types.
 		return true
 	}
 	for _, e := range trail {
-		if strings.HasPrefix(e.Result, "checkpoint: ") && e.Result != checkpointLookFailed {
+		if auditRow(e).StepRecord() && strings.HasPrefix(e.Result, "checkpoint: ") && e.Result != checkpointLookFailed {
 			return true
 		}
 	}

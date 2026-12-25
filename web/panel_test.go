@@ -651,7 +651,7 @@ func TestPanelDrawerOfADecidedRound(t *testing.T) {
 		t.Error("the drawer shows the approval request of a decided round")
 	}
 	var got map[string]map[string]string
-	panelScript(t, []string{"utcTime", "rowActions", "decisionBinding", "decidedRound", "sameStateStep"}, `
+	panelScript(t, []string{"utcTime", "rowActions", "decisionBinding", "decidedRound", "approvalVote", "settledRow", "sameStateStep"}, `
 const inc = {id: "i-1", state: "AWAITING_APPROVAL", approval_epoch: 2, resource_version: 7, state_changed_at:"2026-12-09T10:00:00Z"};
 const audit = decision => [{time: inc.state_changed_at, from_state:"EVALUATING", to_state:inc.state, actor: "system", action: "reboot"},
   {time: "2026-12-09T10:01:00.5Z", from_state:inc.state, to_state:inc.state, actor: "human", action: "approval-" + decision}];
@@ -691,7 +691,7 @@ process.stdout.write(JSON.stringify(out));
 
 func TestPanelDecidedRoundAttribution(t *testing.T) {
 	var got map[string]string
-	panelScript(t, []string{"decidedRound", "sameStateStep", "renderTimeline", "recoveryActionLabel"}, `
+	panelScript(t, []string{"decidedRound", "approvalVote", "settledRow", "sameStateStep", "renderTimeline", "recoveryActionLabel"}, `
 const wait = "AWAITING_APPROVAL";
 const out = {};
 for(const decision of ["approved","rejected"]){
@@ -710,6 +710,8 @@ for(const decision of ["approved","rejected"]){
   out[decision+" repeated request"] = draw(2,[request,prior,again]);
   out[decision+" previous vote"] = draw(2,[request,prior,ordinary]);
   out[decision+" current vote"] = draw(2,[request,prior,again,vote]);
+  // A person can be called like the controller.
+  out[decision+" namesake vote"] = draw(2,[request,prior,again,{...vote, actor:"system", params:{node_conditions:"{}"}}]);
   out[decision+" later round"] = draw(1,[request,ordinary,vote]);
   out[decision+" hidden request"] = draw(2,[request,prior,hidden]);
   out[decision+" hidden request current vote"] = draw(2,[request,prior,hidden,vote]);
@@ -732,6 +734,8 @@ process.stdout.write(JSON.stringify(out));
 		want := " via cli;"
 		if strings.HasSuffix(name, " current vote") {
 			want = " by Sam via cli at 2026-12-09T09:59:59Z;"
+		} else if strings.HasSuffix(name, " namesake vote") {
+			want = " by system via cli at 2026-12-09T09:59:59Z;"
 		}
 		decision, _, _ := strings.Cut(name, " ")
 		if !strings.Contains(line, decision+want) {
@@ -2043,7 +2047,7 @@ func TestPanelNamesTheCurrentHold(t *testing.T) {
 	if listed == "" {
 		t.Fatal("panel has no HOLD_SUPERSEDING_ACTIONS")
 	}
-	script := escLine + listed + panelFunction(t, page, "decisionBinding") + panelFunction(t, page, "sameStateStep") + panelFunction(t, page, "currentHold") + `
+	script := escLine + listed + panelFunction(t, page, "decisionBinding") + panelFunction(t, page, "approvalVote") + panelFunction(t, page, "settledRow") + panelFunction(t, page, "sameStateStep") + panelFunction(t, page, "currentHold") + `
 const row = (m, from, to, action, result) => ({time: "2026-12-09T10:0" + m + ":00Z", from_state: from, to_state: to, action, result});
 const E = "EVALUATING", A = "AWAITING_APPROVAL";
 const round = decision => [row(0, E, E, "recovery-held", "old"), row(1, E, A, "reboot", ""), row(2, A, A, "recovery-held", "before"),
@@ -2057,6 +2061,11 @@ process.stdout.write(JSON.stringify({
   moved: hold(E, "", [row(1, E, E, "recovery-held", "a"), row(2, E, "EXECUTING", "cordon", ""), row(3, "VERIFYING", E, "verify", "")]),
   approved: hold(A, "approved", round("approved").concat([row(4, A, A, "recovery-held", "after")])),
   approvedNone: hold(A, "approved", round("approved")),
+  // A reason can start like the text of a request; the vote still ends the hold.
+  reason: hold(A, "approved", round("approved").slice(0, 3).concat([{...row(3, A, A, "approval-approved", "re-parking: wait"), actor: "Pat"}])),
+  reasonOfSystem: hold(A, "approved", round("approved").slice(0, 3).concat([{...row(3, A, A, "approval-approved", "re-parking: wait"), actor: "system", params: {node_conditions: "{}"}}])),
+  // The request of a step named like a vote ends nothing.
+  request: hold(A, "approved", round("approved").slice(0, 3).concat([{...row(3, A, A, "approval-approved", "re-parking: wait"), actor: "system"}])),
   withdrawn: hold(A, "withdrawn", round("withdrawn").concat([row(4, A, A, "recovery-held", "after")])),
   undecided: hold(A, "", round("approved").slice(0, 3)),
   rejected: hold(A, "rejected", round("rejected").concat([row(4, A, A, "recovery-held", "after")])),
@@ -2081,6 +2090,7 @@ process.stdout.write(JSON.stringify({
 		t.Fatalf("%v: %s", err, out)
 	}
 	want := map[string]any{"outcome": nil, "cleared": "a", "parked": nil, "evaluating": "b", "moved": nil, "approved": "after", "approvedNone": nil,
+		"reason": nil, "reasonOfSystem": nil, "request": "before",
 		"withdrawn": "after", "undecided": nil, "rejected": nil, "rc": nil}
 	for k, v := range want {
 		if got[k] != v {

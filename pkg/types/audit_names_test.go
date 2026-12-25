@@ -71,7 +71,7 @@ func TestWithheldAssessmentStopsLookback(t *testing.T) {
 func TestStepNameDoesNotSetOrClearAHold(t *testing.T) {
 	for state, result := range map[IncidentState]string{StateEvaluating: "step-outcome: executing platform.drain", StateAwaitingApproval: "re-parking: try again", StateExecuting: "checkpoint: waiting"} {
 		hold := &AuditEntry{Action: "recovery-held", FromState: state, ToState: state, Result: "held"}
-		step := &AuditEntry{Action: "recovery-held", FromState: state, ToState: state, Result: result}
+		step := &AuditEntry{Actor: "system", Action: "recovery-held", FromState: state, ToState: state, Result: result}
 		if CurrentHold([]*AuditEntry{step}) != nil {
 			t.Errorf("%s set hold", result)
 		}

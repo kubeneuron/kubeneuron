@@ -1130,6 +1130,9 @@ func (c *Controller) cloudRecoveryNeedsConfirmation(ctx context.Context, inc *ty
 		return true, err
 	}
 	for _, entry := range trail {
+		if !auditRow(entry).StepRecord() {
+			continue
+		}
 		for _, wire := range []string{"platform.recycle_node", "platform.replace_node"} {
 			if entry.Result == auditStepStartResult(wire) ||
 				entry.Result == auditExecutingResult(wire) ||
@@ -1176,7 +1179,7 @@ func (c *Controller) deletedRepairOwner(ctx context.Context, inc *types.Incident
 	owner := ""
 	for _, entry := range entries {
 		switch {
-		case entry.Action == "wait-for-node-repair" && entry.Params["owner_id"] != "":
+		case auditRow(entry).Control("wait-for-node-repair") && entry.Params["owner_id"] != "":
 			owner = entry.Params["owner_id"]
 		case entry.ToState == types.StateExecuting:
 			owner = ""

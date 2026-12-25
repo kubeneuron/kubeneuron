@@ -2122,5 +2122,5 @@ func (s *Server) handleInventorySummary(w http.ResponseWriter, r *http.Request) 
 }
 
 func auditRow(e *types.AuditEntry) auditrows.Row {
-	return auditrows.Row{From: string(e.FromState), To: string(e.ToState), Action: e.Action, Result: e.Result}
+	return auditrows.Row{From: string(e.FromState), To: string(e.ToState), Actor: e.Actor, Action: e.Action, Result: e.Result, Params: e.Params}
 }

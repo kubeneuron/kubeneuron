@@ -818,8 +818,8 @@ func TestReplacedNodeDevicesStandsForTheNode(t *testing.T) {
 	// The step runs again, after the old node's agent reported after all.
 	const replace = "platform.replace_node"
 	for _, result := range []string{auditStepStartResult(replace), auditExecutingResult(replace)} {
-		if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: time.Now(), FromState: inc.State, ToState: inc.State,
-			Actor: "system", Action: "replace", Result: result}); err != nil {
+		if err := st.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: id, Time: time.Now(),
+			Actor: "system", Action: "replace", Result: result})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -827,8 +827,8 @@ func TestReplacedNodeDevicesStandsForTheNode(t *testing.T) {
 	if err := c.recordReplacedNodeDevices(ctx, inc, *inc.CloudIdentity); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: time.Now(), FromState: inc.State, ToState: inc.State,
-		Actor: "system", Action: "replace", Result: auditStepOutcomeResult(replace, false, true)}); err != nil {
+	if err := st.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: id, Time: time.Now(),
+		Actor: "system", Action: "replace", Result: auditStepOutcomeResult(replace, false, true)})); err != nil {
 		t.Fatal(err)
 	}
 	rows := 0

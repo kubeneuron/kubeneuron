@@ -45,7 +45,7 @@ func replacedMachine(owner *types.Incident, trail []*types.AuditEntry) *cloud.No
 		return removed
 	}
 	for _, entry := range trail {
-		if !entry.DryRun && entry.Result == auditStepOutcomeResult("platform.replace_node", false, true) {
+		if !entry.DryRun && auditRow(entry).StepRecord() && entry.Result == auditStepOutcomeResult("platform.replace_node", false, true) {
 			return owner.CloudIdentity
 		}
 	}
@@ -57,7 +57,7 @@ func replacedMachine(owner *types.Incident, trail []*types.AuditEntry) *cloud.No
 func startedReplacement(trail []*types.AuditEntry) bool {
 	const replace = "platform.replace_node"
 	for _, entry := range trail {
-		if entry.DryRun {
+		if entry.DryRun || !auditRow(entry).StepRecord() {
 			continue
 		}
 		switch entry.Result {

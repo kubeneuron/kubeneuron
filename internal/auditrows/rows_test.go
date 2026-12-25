@@ -70,3 +70,53 @@ func TestTheRowsOfAStepAreNotTheControllersOwn(t *testing.T) {
 		}
 	}
 }
+
+// A row is a step's own record by its states and by who can write such a row,
+// whatever its text says.
+func TestStepRecordsAndVotes(t *testing.T) {
+	const wait, observing, text = types.StateAwaitingApproval, types.StateObserving, "step-outcome: executing platform.drain"
+	conditions := map[string]string{"node_conditions": "{}"}
+	round := map[string]string{auditrows.ApprovalRoundParam: "2"}
+	settled := map[string]string{"operation": "op-1"}
+	for _, tc := range []struct {
+		name                       string
+		from, to                   types.IncidentState
+		actor, action, result      string
+		params                     map[string]string
+		record, vote, named, asked bool
+	}{
+		{"start", types.StateEvaluating, types.StateExecuting, "system", "drain", "step-start: platform.drain", nil, true, false, true, false},
+		{"start by the person who approved", wait, types.StateExecuting, "Pat", "drain", "step-start: platform.drain", nil, true, false, true, false},
+		{"outcome", types.StateExecuting, types.StateExecuting, "system", "drain", text, nil, true, false, true, false},
+		{"recovered outcome", types.StateEvaluating, types.StateEvaluating, "system", "drain", text, nil, true, false, true, false},
+		{"outcome of a step named like a settlement", types.StateExecuting, types.StateExecuting, "system", auditrows.SettledAction, text, nil, true, false, true, false},
+		{"settlement during a step", types.StateExecuting, types.StateExecuting, "Pat", auditrows.SettledAction, text, settled, false, false, false, false},
+		{"settlement by a person called system", types.StateEvaluating, types.StateEvaluating, "system", auditrows.SettledAction, text, settled, false, false, false, false},
+		{"settlement while a round waits", wait, wait, "Pat", auditrows.SettledAction, "re-parking: wait", settled, false, false, false, false},
+		{"vote", wait, wait, "Pat", "approval-approved", text, nil, false, true, false, false},
+		{"vote with the words of a request", wait, wait, "Pat", "approval-approved", "re-parking: wait", nil, false, true, false, false},
+		{"vote of a person called system", wait, wait, "system", "approval-approved", "re-parking: wait", conditions, false, true, false, false},
+		{"request", types.StateEvaluating, wait, "system", "drain", "step requires human approval", nil, false, false, true, true},
+		{"repeated request", wait, wait, "system", "drain", "re-parking: wait", nil, false, false, true, true},
+		{"repeated request of a step named like a vote", wait, wait, "system", "approval-approved", "re-parking: wait", nil, false, false, true, true},
+		{"the same with its round", wait, wait, "system", "approval-approved", "re-parking: wait", round, false, false, true, true},
+		{"rejected step", wait, types.StateNeedsHuman, "Pat", "drain", "no", map[string]string{"approval_decision": "rejected"}, false, false, true, false},
+		{"rejected step, no parameter", wait, types.StateNeedsHuman, "Pat", "drain", "no", nil, false, false, true, false},
+		{"rejected step, a person called system", wait, types.StateNeedsHuman, "system", "drain", "no", map[string]string{"approval_decision": "rejected"}, false, false, true, false},
+		{"hand-over by the controller", wait, types.StateNeedsHuman, "system", "approval-expired", "no decision", nil, false, false, false, false},
+		{"controller's note", observing, observing, "system", "evidence", "recorded", nil, false, false, false, false},
+	} {
+		row := auditrows.Row{From: string(tc.from), To: string(tc.to), Actor: tc.actor, Action: tc.action, Result: tc.result, Params: tc.params}
+		vote := row.ApprovalVote("approved")
+		if row.StepRecord() != tc.record || vote != tc.vote || row.StepNamed() != tc.named || row.AsksForApproval() != tc.asked {
+			t.Errorf("%s: record %t, vote %t, step name %t, request %t; want %t, %t, %t, %t", tc.name,
+				row.StepRecord(), vote, row.StepNamed(), row.AsksForApproval(), tc.record, tc.vote, tc.named, tc.asked)
+		}
+		if row.Control(tc.action) == tc.named {
+			t.Errorf("%s: Control %t next to step name %t", tc.name, row.Control(tc.action), tc.named)
+		}
+		if row.ApprovalVote("rejected") {
+			t.Errorf("%s: counts as a rejection", tc.name)
+		}
+	}
+}

@@ -1220,12 +1220,16 @@ func TestShowDecidedRoundAttribution(t *testing.T) {
 		// A person's reason can start like a request. Clocks can disagree.
 		vote := types.AuditEntry{Time: at.Add(-time.Second), FromState: wait, ToState: wait,
 			Actor: "Sam", Action: action, Result: "step requires human approval"}
+		// A person can be called like the controller.
+		namesake := vote
+		namesake.Actor, namesake.Params = "system", map[string]string{"node_conditions": "{}"}
 		for _, tc := range []struct {
 			name      string
 			round     int
 			trail     []types.AuditEntry
 			wantActor bool
 		}{
+			{"vote of a person called system", 2, []types.AuditEntry{request, prior, again, namesake}, true},
 			{"request only", 1, []types.AuditEntry{request}, false},
 			{"repeated request", 2, []types.AuditEntry{request, prior, again}, false},
 			{"previous vote", 2, []types.AuditEntry{request, prior, ordinary}, false},
@@ -1268,7 +1272,7 @@ func TestShowDecidedRoundAttribution(t *testing.T) {
 				}
 				want := fmt.Sprintf("approval:  round %d %s via cli;", tc.round, decision)
 				if tc.wantActor {
-					want = "approval:  round 2 " + decision + " by Sam via cli at 2026-12-09T09:59:59Z;"
+					want = "approval:  round 2 " + decision + " by " + tc.trail[len(tc.trail)-1].Actor + " via cli at 2026-12-09T09:59:59Z;"
 				}
 				if !strings.Contains(out, want) {
 					t.Errorf("want %q in %s", want, out)

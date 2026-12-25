@@ -235,7 +235,7 @@ func TestRecreatingRecoveryIsNotVerifiedOnTheHeartbeatPath(t *testing.T) {
 				t.Fatal(err)
 			}
 			if wire != "" {
-				if err := c.store.AppendAudit(context.Background(), &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(),
+				if err := c.store.AppendAudit(context.Background(), &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), FromState: types.StateEvaluating, ToState: types.StateExecuting,
 					Actor: "system", Action: "step", Result: auditStepStartResult(wire)}); err != nil {
 					t.Fatal(err)
 				}

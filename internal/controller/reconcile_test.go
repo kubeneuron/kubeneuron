@@ -381,9 +381,9 @@ func TestApprovalExpiryHistory(t *testing.T) {
 	}{
 		{"platform.drain", false, true}, {"platform.drain", true, false}, {"notify.observe", false, false}, {"verify.node_health", false, false}, {"agent.idle_check", false, false}, {"old.unknown", false, true},
 	} {
-		entries := []*types.AuditEntry{{ToState: types.StateExecuting, Result: auditStepStartResult(tc.wire)}}
+		entries := []*types.AuditEntry{stepRow(&types.AuditEntry{Result: auditStepStartResult(tc.wire)})}
 		if tc.simulated {
-			entries = append(entries, &types.AuditEntry{Result: auditStepOutcomeResult(tc.wire, true, true)})
+			entries = append(entries, stepRow(&types.AuditEntry{Result: auditStepOutcomeResult(tc.wire, true, true)}))
 		}
 		if got := approvalRepairStarted(entries); got != tc.want {
 			t.Errorf("%s simulated=%v: got %v", tc.wire, tc.simulated, got)
@@ -396,9 +396,9 @@ func TestApprovalExpiryHistory(t *testing.T) {
 // the end of the ladder after a refused successor counts it as no change.
 func TestAStepThatDidNotStartChangedNothingOnlyWhereTheLadderEnds(t *testing.T) {
 	start := func(wire string) *types.AuditEntry {
-		return &types.AuditEntry{ToState: types.StateExecuting, Result: auditStepStartResult(wire)}
+		return stepRow(&types.AuditEntry{Result: auditStepStartResult(wire)})
 	}
-	outcome := func(result string) *types.AuditEntry { return &types.AuditEntry{Result: result} }
+	outcome := func(result string) *types.AuditEntry { return stepRow(&types.AuditEntry{Result: result}) }
 	notStarted := outcome(auditStepNotStartedResult("platform.cordon"))
 	for name, tc := range map[string]struct {
 		trail         []*types.AuditEntry

@@ -391,10 +391,10 @@ func TestOwnCloudOperation(t *testing.T) {
 		{"successor released", types.Incident{Successor: &types.SuccessorRecord{Successor: requested, Outcome: types.SuccessorReleased}}, nil, false},
 		{"successor denied capacity", types.Incident{Successor: &types.SuccessorRecord{Successor: requested, Outcome: types.SuccessorCapacityDenied}}, nil, false},
 		{"successor handed over", types.Incident{Successor: &types.SuccessorRecord{Successor: requested, Outcome: types.SuccessorHandedOver}}, nil, true},
-		{"replacement started", types.Incident{}, []*types.AuditEntry{{Result: auditStepStartResult("platform.replace_node")}}, true},
-		{"recycle of unknown outcome", types.Incident{}, []*types.AuditEntry{{Result: auditStepOutcomeResult("platform.recycle_node", false, false)}}, true},
-		{"simulated replacement", types.Incident{}, []*types.AuditEntry{{Result: auditStepStartResult("platform.replace_node"), DryRun: true}}, false},
-		{"drain started", types.Incident{}, []*types.AuditEntry{{Result: auditStepStartResult("platform.drain")}}, false},
+		{"replacement started", types.Incident{}, []*types.AuditEntry{stepRow(&types.AuditEntry{Result: auditStepStartResult("platform.replace_node")})}, true},
+		{"recycle of unknown outcome", types.Incident{}, []*types.AuditEntry{stepRow(&types.AuditEntry{Result: auditStepOutcomeResult("platform.recycle_node", false, false)})}, true},
+		{"simulated replacement", types.Incident{}, []*types.AuditEntry{stepRow(&types.AuditEntry{Result: auditStepStartResult("platform.replace_node"), DryRun: true})}, false},
+		{"drain started", types.Incident{}, []*types.AuditEntry{stepRow(&types.AuditEntry{Result: auditStepStartResult("platform.drain")})}, false},
 		{"replacement held", types.Incident{}, []*types.AuditEntry{{Action: "provider-recovery-unavailable", Result: "live node identity unavailable"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -856,7 +856,7 @@ func TestChangedIdentityEndsAsRegisteredAgainOnlyForAnotherObject(t *testing.T) 
 			p.readErr = errors.New("connection refused")
 		}, "cloud-target-changed"},
 		{"its own replacement started", func(_ *nodeObjectPlatform, st *sqlite.Store, inc *types.Incident) {
-			if err := st.AppendAudit(context.Background(), &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+			if err := st.AppendAudit(context.Background(), &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), FromState: types.StateEvaluating, ToState: types.StateExecuting,
 				Actor: "system", Action: "replace", Result: auditStepStartResult("platform.replace_node")}); err != nil {
 				t.Fatal(err)
 			}
@@ -1216,8 +1216,7 @@ func TestKeptSuccessorAfterItsOwnCloudStepStartedIsLeftToIt(t *testing.T) {
 			ctx := context.Background()
 			c, st, p, notifier, id := successorReadyAtReplace(t)
 			started := func() {
-				inc := mustIncident(t, st, id)
-				if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+				if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: time.Now(), FromState: types.StateEvaluating, ToState: types.StateExecuting,
 					Actor: "system", Action: "replace", Result: auditStepStartResult("platform.replace_node")}); err != nil {
 					t.Fatal(err)
 				}
@@ -1297,7 +1296,7 @@ func TestVerificationChecksTheLiveNodeBeforeRecoveryOrRecurrence(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.cloudStep {
-				if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: inc.StateChangedAt,
+				if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: inc.StateChangedAt, FromState: types.StateEvaluating, ToState: types.StateExecuting,
 					Actor: "system", Action: "step", Result: auditStepStartResult("platform.replace_node")}); err != nil {
 					t.Fatal(err)
 				}

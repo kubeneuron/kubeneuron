@@ -68,7 +68,7 @@ func TestRecycleVerificationAfterControllerRestart(t *testing.T) {
 			if err := st.UpdateIncident(ctx, inc); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: now, Result: auditStepOutcomeResult("platform.recycle_node", false, true)}); err != nil {
+			if err := st.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: inc.ID, Time: now, Result: auditStepOutcomeResult("platform.recycle_node", false, true)})); err != nil {
 				t.Fatal(err)
 			}
 			if replacing {
@@ -76,7 +76,7 @@ func TestRecycleVerificationAfterControllerRestart(t *testing.T) {
 				// report, however fresh, is not evidence for the node that
 				// took its place.
 				for _, result := range []string{auditStepStartResult("platform.replace_node"), auditStepOutcomeResult("platform.replace_node", false, true)} {
-					if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: now, Result: result}); err != nil {
+					if err := st.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: inc.ID, Time: now, Result: result})); err != nil {
 						t.Fatal(err)
 					}
 				}

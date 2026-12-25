@@ -312,7 +312,7 @@ func ownCloudOperation(inc *types.Incident, trail []*types.AuditEntry) bool {
 // that started, outside a simulation.
 func cloudStepStarted(trail []*types.AuditEntry) bool {
 	for _, entry := range trail {
-		if entry.DryRun {
+		if entry.DryRun || !auditRow(entry).StepRecord() {
 			continue
 		}
 		for _, wire := range []string{"platform.recycle_node", "platform.replace_node"} {

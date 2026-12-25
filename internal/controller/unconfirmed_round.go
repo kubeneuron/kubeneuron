@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/approval"
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/evidence"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
@@ -23,7 +24,7 @@ const (
 	// parkKindUnconfirmed: only a metric alert reported the fault.
 	parkKindUnconfirmed = "unconfirmed-alert"
 	// approvalRoundParam is the round a park or a withdrawal belongs to.
-	approvalRoundParam = "approval_round"
+	approvalRoundParam = auditrows.ApprovalRoundParam
 	// withdrawnAction is the audit action of a withdrawn round.
 	withdrawnAction = "approval-withdrawn"
 )
@@ -34,7 +35,7 @@ const (
 // with the person.
 func unconfirmedPark(trail []*types.AuditEntry, round int) bool {
 	for _, entry := range trail {
-		if entry.ToState == types.StateAwaitingApproval && entry.Params[parkKindParam] == parkKindUnconfirmed &&
+		if auditRow(entry).AsksForApproval() && entry.Params[parkKindParam] == parkKindUnconfirmed &&
 			entry.Params[approvalRoundParam] == strconv.Itoa(round) {
 			return true
 		}

@@ -20,8 +20,9 @@ import (
 
 // Row is the part of an audit entry that tells what kind of row it is.
 type Row struct {
-	From, To       string // states of the incident
-	Action, Result string
+	From, To              string // states of the incident
+	Actor, Action, Result string
+	Params                map[string]string
 }
 
 // The incident states that the methods below compare. This package does not
@@ -30,6 +31,26 @@ const (
 	executing  = "EXECUTING"
 	evaluating = "EVALUATING"
 	awaiting   = "AWAITING_APPROVAL"
+)
+
+const (
+	controllerActor = "system"
+
+	// ApprovalRoundParam names the round on a request or withdrawal.
+	ApprovalRoundParam = "approval_round"
+
+	// A person's vote names its decision in the action, the row that hands a
+	// rejected step over in this parameter. v1.0.0-rc.1 wrote no parameter.
+	votePrefix            = "approval-"
+	approved              = "approved"
+	rejected              = "rejected"
+	approvalDecisionParam = "approval_decision"
+
+	// SettledAction is the row of a person who settled an earlier successor.
+	// It is written in whatever state the incident is, and its result is the
+	// reason that person gave.
+	SettledAction = "earlier-successor-settled"
+	settledParam  = "operation"
 )
 
 // CloudRecoveryUnavailable starts the result of the row that sends a step back
@@ -55,6 +76,20 @@ const (
 // EXECUTING.
 func (r Row) StartsStep() bool {
 	return r.To == executing && r.From != executing
+}
+
+// StepRecord reports whether r is a record of a step itself: its start, or a
+// note or an outcome written while the step ran or was recovered. Only then
+// does the text of the result say what the step did. A person's words can
+// start with the same text, but are stored on other rows: a vote while the
+// incident waits, or the settlement of an earlier successor, which no step
+// record looks like, since a step's outcome never names an operation.
+func (r Row) StepRecord() bool {
+	return r.StartsStep() || r.From == r.To && (r.To == executing || r.To == evaluating) && !r.settles()
+}
+
+func (r Row) settles() bool {
+	return r.Action == SettledAction && r.Params[settledParam] != ""
 }
 
 // LeavesStep reports whether r moves the incident out of a step: the step
@@ -103,7 +138,9 @@ func (r Row) StepNamed() bool {
 		return true
 	case r.LeavesStep():
 		return r.To == evaluating || r.To == "VERIFYING"
-	case r.From != r.To:
+	case r.rejectsStep():
+		return true
+	case r.From != r.To || r.settles() || r.vote():
 		return false
 	}
 	return slices.ContainsFunc(stepResultPrefixes[r.To], func(prefix string) bool {
@@ -111,11 +148,33 @@ func (r Row) StepNamed() bool {
 	})
 }
 
+// AsksForApproval reports whether r asks for approval of the step it names.
+func (r Row) AsksForApproval() bool {
+	return r.To == awaiting && r.StepNamed()
+}
+
 // ApprovalVote recognizes the human decision recorded while a round waits.
 // The voter can give any reason, including the text of an approval request.
-func (r Row) ApprovalVote(actor, decision string) bool {
-	return actor != "" && actor != "system" && r.From == awaiting && r.To == awaiting &&
-		(decision == "approved" || decision == "rejected") && r.Action == "approval-"+decision
+func (r Row) ApprovalVote(decision string) bool {
+	return r.Actor != "" && r.vote() && r.Action == votePrefix+decision
+}
+
+// vote tells a person's vote from the repeated request of a step named like
+// one. The controller writes the request, with no parameters or with those of
+// the round. A vote by a person called system names no round, and carries the
+// node's conditions where the platform reads them.
+func (r Row) vote() bool {
+	if r.From != awaiting || r.To != awaiting || r.Action != votePrefix+approved && r.Action != votePrefix+rejected {
+		return false
+	}
+	return r.Actor != controllerActor || len(r.Params) > 0 && r.Params[ApprovalRoundParam] == ""
+}
+
+// rejectsStep reports whether r hands over the step a person rejected. The row
+// has the name of the step.
+func (r Row) rejectsStep() bool {
+	return r.From == awaiting && r.To == "NEEDS_HUMAN" &&
+		(r.Params[approvalDecisionParam] == rejected || r.Actor != "" && r.Actor != controllerActor)
 }
 
 // NeedsResult reports whether the states alone leave a step note, a

@@ -405,7 +405,7 @@ func TestInventoryFollowerEndsWithItsOwnerAfterOriginalNodeDisappears(t *testing
 						return err
 					}
 				}
-				if err := tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: "owner", Result: auditStepOutcomeResult("platform.replace_node", false, true)}); err != nil {
+				if err := tx.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: "owner", Result: auditStepOutcomeResult("platform.replace_node", false, true)})); err != nil {
 					return err
 				}
 				if err := tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: "owner", Action: "resolve", FromState: types.StateVerifying, ToState: types.StateResolved, Params: map[string]string{"infrastructure_evidence": "verified_replacement_node", "replacement_correlation": "successor", "replacement_node": "new-worker", "replacement_node_uid": "new-uid"}}); err != nil {
@@ -760,7 +760,7 @@ func TestVerifiedRecycleReleasesRepairFollower(t *testing.T) {
 				return err
 			}
 		}
-		return tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: "owner", Result: auditStepOutcomeResult("platform.recycle_node", false, true)})
+		return tx.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: "owner", Result: auditStepOutcomeResult("platform.recycle_node", false, true)}))
 	})
 	if err != nil {
 		t.Fatal(err)

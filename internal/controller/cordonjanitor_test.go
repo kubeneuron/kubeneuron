@@ -954,7 +954,7 @@ func TestVanishedCloudNodeRequiresRecoveryEvidence(t *testing.T) {
 					t.Fatal(err)
 				}
 				if history != "" {
-					if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Action: "repair", Result: history}); err != nil {
+					if err := st.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: inc.ID, Action: "repair", Result: history})); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -992,7 +992,7 @@ func TestVanishedNodeCannotResolveWithMissingRecoveryHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			if missing == "playbook" {
-				if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Action: "repair", Result: auditStepStartResult("platform.replace_node")}); err != nil {
+				if err := st.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: inc.ID, Action: "repair", Result: auditStepStartResult("platform.replace_node")})); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1022,7 +1022,7 @@ func TestCloudRecoveryCannotResolveFromOldHeartbeat(t *testing.T) {
 	if err := st.UpsertNode(ctx, &types.Node{Name: "node-a", AgentLastSeen: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Result: auditStepOutcomeResult("platform.replace_node", false, true)}); err != nil {
+	if err := st.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: inc.ID, Result: auditStepOutcomeResult("platform.replace_node", false, true)})); err != nil {
 		t.Fatal(err)
 	}
 	if ok, reason := c.verifyRuntimeEvidence(ctx, inc); ok || reason == "" {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
@@ -217,7 +218,7 @@ func TestAPoolHeldAfterTheCordonRefusesThePlan(t *testing.T) {
 	c, st := plannedFixture(t, p)
 	ctx := context.Background()
 	next := mustIncident(t, st, openOn(t, c, "n1"))
-	if err := c.appendAudit(ctx, next, "system", "cordon", auditStepStartResult("platform.cordon")); err != nil {
+	if err := st.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: next.ID, Time: time.Now(), Actor: "system", Action: "cordon", Result: auditStepStartResult("platform.cordon")})); err != nil {
 		t.Fatal(err)
 	}
 	leaveForOperator(t, c, st, "n3", "gpu")

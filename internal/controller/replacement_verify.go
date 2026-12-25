@@ -202,10 +202,10 @@ func (c *Controller) recordReplacementPool(ctx context.Context, inc *types.Incid
 	}
 	for i := len(trail) - 1; i >= 0; i-- {
 		e := trail[i]
-		if e.Action == replacementPoolAction && e.Params["label"] == label && e.Params["pool"] == pool {
+		if auditRow(e).Control(replacementPoolAction) && e.Params["label"] == label && e.Params["pool"] == pool {
 			return nil
 		}
-		if e.Result == auditStepStartResult("platform.replace_node") {
+		if auditRow(e).StepRecord() && e.Result == auditStepStartResult("platform.replace_node") {
 			break
 		}
 	}
@@ -286,7 +286,7 @@ func replacedByStep(inc *types.Incident, e *types.AuditEntry) bool {
 			rec.Operation == successorOperation(inc) && e.Params["operation"] == rec.Operation &&
 			inc.CloudIdentity != nil && rec.Instance == inc.CloudIdentity.InstanceID
 	}
-	return e.Result == auditStepOutcomeResult("platform.replace_node", false, true)
+	return row.StepRecord() && e.Result == auditStepOutcomeResult("platform.replace_node", false, true)
 }
 
 // findCloudReplacement reads whether the incident's last cloud step replaced
@@ -306,8 +306,8 @@ func (c *Controller) findCloudReplacement(ctx context.Context, inc *types.Incide
 		}
 		row := auditRow(e)
 		switch {
-		case e.Result == auditStepStartResult(replace) || e.Result == auditExecutingResult(replace) ||
-			e.Result == auditStepStartResult("platform.recycle_node"):
+		case row.StepRecord() && (e.Result == auditStepStartResult(replace) || e.Result == auditExecutingResult(replace) ||
+			e.Result == auditStepStartResult("platform.recycle_node")):
 			found, named = nil, nil
 			if e.Result == auditStepStartResult("platform.recycle_node") {
 				pool = nil

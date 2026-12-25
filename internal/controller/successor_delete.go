@@ -272,7 +272,7 @@ func (c *Controller) replaceStartedUnrecorded(ctx context.Context, inc *types.In
 	}
 	id := actionID(inc)
 	return slices.ContainsFunc(trail, func(e *types.AuditEntry) bool {
-		return !e.DryRun && e.Result == auditStepStartResult("platform.replace_node") && !namesAttempt(e, id)
+		return !e.DryRun && auditRow(e).StepRecord() && e.Result == auditStepStartResult("platform.replace_node") && !namesAttempt(e, id)
 	})
 }
 

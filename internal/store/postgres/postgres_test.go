@@ -454,7 +454,7 @@ func TestVerifiedStepResultsAfterReopen(t *testing.T) {
 		}
 	}
 	const result = "step-outcome: executed platform.cordon"
-	audit(types.StateExecuting, types.StateVerifying, "system", "step", result)
+	audit(types.StateExecuting, types.StateExecuting, "system", "step", result)
 	audit(types.StateVerifying, types.StateResolved, "system", "resolve", "healthy")
 	results, err := s.VerifiedStepResults(ctx, []string{id})
 	if err != nil || len(results[id]) != 1 || results[id][0] != result {

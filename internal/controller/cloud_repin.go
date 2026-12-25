@@ -159,7 +159,7 @@ func (c *Controller) recycledByThisStep(ctx context.Context, inc *types.Incident
 		}
 		pinned = e
 		for _, later := range trail[i+1:] {
-			if strings.HasPrefix(later.Result, auditStepOutcomePrefix) {
+			if auditRow(later).StepRecord() && strings.HasPrefix(later.Result, auditStepOutcomePrefix) {
 				outcome = true
 			}
 		}

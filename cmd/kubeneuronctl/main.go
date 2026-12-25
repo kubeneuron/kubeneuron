@@ -1545,8 +1545,8 @@ func decidedRound(inc *types.Incident, decision, channel string, audit []*types.
 			current = false
 			continue
 		}
-		row := auditrows.Row{From: string(e.FromState), To: string(e.ToState), Action: e.Action, Result: e.Result}
-		if e.Actor == "system" && (row.StepNamed() || e.DetailsWithheld) {
+		row := auditrows.Row{From: string(e.FromState), To: string(e.ToState), Actor: e.Actor, Action: e.Action, Result: e.Result, Params: e.Params}
+		if e.Actor == "system" && !row.ApprovalVote(decision) && (row.StepNamed() || e.DetailsWithheld) {
 			round, named := e.Params["approval_round"]
 			current = !inc.StateChangedAt.IsZero() && e.Time.Equal(inc.StateChangedAt) &&
 				(!named || round == strconv.Itoa(inc.ApprovalEpoch))
@@ -1555,7 +1555,7 @@ func decidedRound(inc *types.Incident, decision, channel string, audit []*types.
 				break
 			}
 			matched = matched || current
-		} else if current && row.ApprovalVote(e.Actor, decision) {
+		} else if current && row.ApprovalVote(decision) {
 			entry = e
 			current = false
 		}

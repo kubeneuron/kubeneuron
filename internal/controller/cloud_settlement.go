@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -103,10 +104,10 @@ func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor
 				if err := tx.UpdateIncident(ctx, inc); err != nil {
 					return err
 				}
-				if err := tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: now, FromState: from, ToState: from, Actor: actor, Action: "earlier-successor-settled", Result: reason, Params: map[string]string{"operation": s.Operation}}); err != nil {
+				if err := tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: now, FromState: from, ToState: from, Actor: actor, Action: auditrows.SettledAction, Result: reason, Params: map[string]string{"operation": s.Operation}}); err != nil {
 					return err
 				}
-				return operationalAudit(op, now, "earlier-successor-settled")
+				return operationalAudit(op, now, auditrows.SettledAction)
 			}
 			// A restart may leave the handover durable before quarantine. Record
 			// that transition and the operator's resolution in one transaction.

@@ -425,7 +425,7 @@ func TestAddFirstFollowedAfterAStartOfAnEarlierVersionEndsAtTheDeadline(t *testi
 // not recorded; so may one in a trail that cannot be read.
 func TestReplaceStartedUnrecorded(t *testing.T) {
 	start := func(action string, dryRun bool, params map[string]string) *types.AuditEntry {
-		return &types.AuditEntry{Action: "replace", Result: auditStepStartResult(action), DryRun: dryRun, Params: params}
+		return stepRow(&types.AuditEntry{Action: "replace", Result: auditStepStartResult(action), DryRun: dryRun, Params: params})
 	}
 	c, st, _, _, id := successorReadyAtReplace(t)
 	inc := mustIncident(t, st, id)

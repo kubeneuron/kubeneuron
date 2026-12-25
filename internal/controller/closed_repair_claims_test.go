@@ -97,7 +97,7 @@ func TestReleasedAfterClose(t *testing.T) {
 	before, after := closed.Add(-time.Minute), closed.Add(time.Minute)
 	resolve := &types.AuditEntry{FromState: types.StateEvaluating, ToState: types.StateResolved, Action: "manual-resolve"}
 	replaced := []*types.AuditEntry{
-		{Result: auditStepOutcomeResult("platform.replace_node", false, true)},
+		stepRow(&types.AuditEntry{Result: auditStepOutcomeResult("platform.replace_node", false, true)}),
 		{FromState: types.StateVerifying, ToState: types.StateResolved, Action: "resolve", Params: map[string]string{"infrastructure_evidence": "verified_replacement_node"}},
 	}
 	successor := func(outcome string, ended *time.Time) *types.SuccessorRecord {

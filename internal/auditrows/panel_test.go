@@ -17,15 +17,33 @@ func TestPanelStepResultPrefixes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, after, ok := strings.Cut(string(page), "const stepResultPrefixes = ")
-	if !ok {
-		t.Fatal("missing panel step result prefixes")
+	literal := func(name string, into any) {
+		t.Helper()
+		_, after, ok := strings.Cut(string(page), "const "+name+" = ")
+		if !ok {
+			t.Fatalf("missing panel %s", name)
+		}
+		if err := json.NewDecoder(strings.NewReader(after)).Decode(into); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
 	var got map[string][]string
-	if err := json.NewDecoder(strings.NewReader(after)).Decode(&got); err != nil {
-		t.Fatal(err)
-	}
+	literal("stepResultPrefixes", &got)
 	if !reflect.DeepEqual(got, stepResultPrefixes) {
 		t.Errorf("panel step result prefixes = %q, want %q", got, stepResultPrefixes)
+	}
+	var vote struct {
+		Actions           []string
+		Controller, Round string
+	}
+	literal("approvalVoteRule", &vote)
+	if want := []string{votePrefix + approved, votePrefix + rejected}; !reflect.DeepEqual(vote.Actions, want) ||
+		vote.Controller != controllerActor || vote.Round != ApprovalRoundParam {
+		t.Errorf("panel vote rule = %+v", vote)
+	}
+	var settled struct{ Action, Param string }
+	literal("settledRowRule", &settled)
+	if settled.Action != SettledAction || settled.Param != settledParam {
+		t.Errorf("panel settlement rule = %+v", settled)
 	}
 }

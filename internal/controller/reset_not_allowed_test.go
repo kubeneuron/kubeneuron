@@ -421,13 +421,13 @@ func TestNotAllowedResetHandoverSaysWhatBecameOfTheNode(t *testing.T) {
 // one sentence is left to the person to check.
 func TestTrailHold(t *testing.T) {
 	start := func(wire string) *types.AuditEntry {
-		return &types.AuditEntry{ToState: types.StateExecuting, Result: auditStepStartResult(wire)}
+		return stepRow(&types.AuditEntry{Result: auditStepStartResult(wire)})
 	}
 	ran := func(wire string) []*types.AuditEntry {
-		return []*types.AuditEntry{start(wire), {Result: auditStepOutcomeResult(wire, false, true)}}
+		return []*types.AuditEntry{start(wire), stepRow(&types.AuditEntry{Result: auditStepOutcomeResult(wire, false, true)})}
 	}
 	simulated := func(wire string) []*types.AuditEntry {
-		return []*types.AuditEntry{start(wire), {Result: auditStepOutcomeResult(wire, true, true)}}
+		return []*types.AuditEntry{start(wire), stepRow(&types.AuditEntry{Result: auditStepOutcomeResult(wire, true, true)})}
 	}
 	steps := func(parts ...[]*types.AuditEntry) []*types.AuditEntry {
 		var out []*types.AuditEntry
@@ -444,11 +444,11 @@ func TestTrailHold(t *testing.T) {
 		{"nothing", nil, holdNone},
 		{"an idle check, a notification and a verify", steps(ran("agent.idle_check"), ran("notify.ticket"), ran("verify.gpu_health")), holdNone},
 		{"a simulated cordon and drain", steps(simulated(cordonWire), simulated(drainWire)), holdNone},
-		{"a cordon that did not start", []*types.AuditEntry{start(cordonWire), {Result: auditStepNotStartedResult(cordonWire)}}, holdNone},
+		{"a cordon that did not start", []*types.AuditEntry{start(cordonWire), stepRow(&types.AuditEntry{Result: auditStepNotStartedResult(cordonWire)})}, holdNone},
 		{"a cordon", ran(cordonWire), holdCordoned},
 		{"a cordon without an outcome", []*types.AuditEntry{start(cordonWire)}, holdCordoned},
-		{"a cordon and a drain without their start rows", []*types.AuditEntry{{Result: auditStepOutcomeResult(cordonWire, false, true)}, {Result: auditStepOutcomeResult(drainWire, false, true)}}, holdCordonedAndDrained},
-		{"a drain that did not start, then one without an outcome", steps(ran(cordonWire), []*types.AuditEntry{{Result: auditStepNotStartedResult(drainWire)}, start(drainWire)}), holdCordonedAndDrained},
+		{"a cordon and a drain without their start rows", []*types.AuditEntry{stepRow(&types.AuditEntry{Result: auditStepOutcomeResult(cordonWire, false, true)}), stepRow(&types.AuditEntry{Result: auditStepOutcomeResult(drainWire, false, true)})}, holdCordonedAndDrained},
+		{"a drain that did not start, then one without an outcome", steps(ran(cordonWire), []*types.AuditEntry{stepRow(&types.AuditEntry{Result: auditStepNotStartedResult(drainWire)}), start(drainWire)}), holdCordonedAndDrained},
 		{"a cordon and a reset of an earlier playbook", steps(ran(cordonWire), ran("agent.gpu_reset")), holdCordoned},
 		{"a cordon and a drain", steps(ran(cordonWire), ran(drainWire)), holdCordonedAndDrained},
 		{"a cordon and a simulated drain", steps(ran(cordonWire), simulated(drainWire)), holdCordoned},

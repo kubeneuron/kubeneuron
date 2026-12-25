@@ -955,11 +955,18 @@ func (q *Queries) executedStepResults(ctx context.Context, incidentIDs []string,
 		// outcomes. An incident can span an upgrade, with a real legacy action
 		// followed by a newly simulated one; discarding the former merely because
 		// the latter exists would erase evidence that the fleet was changed.
+		//
+		// A person's reason can start like an outcome, so the text alone is not
+		// enough: this is auditrows.Row.StepRecord in SQL, and a store test
+		// compares the two.
 		rows, err := q.db.QueryContext(ctx, `
 			SELECT DISTINCT incident_id, result FROM audit_log
 			WHERE incident_id IN (?`+repeat(",?", len(chunk)-1)+`)
 			  AND (
-				result LIKE 'step-outcome: %'
+				(result LIKE 'step-outcome: %'
+					AND from_state = to_state AND to_state IN ('EXECUTING','EVALUATING')
+					AND NOT (action = 'earlier-successor-settled'
+						AND params LIKE '%"operation":"%' AND params NOT LIKE '%"operation":""%'))
 				OR (to_state='EXECUTING' AND from_state <> 'EXECUTING'
 					AND result NOT LIKE 'step-start: %')
 			  )`+resolutionFilter, args...)

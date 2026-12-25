@@ -117,7 +117,7 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 						return err
 					}
 					for i := len(rows) - 1; i >= 0; i-- {
-						if rows[i].Action == replacementPoolAction && rows[i].Params["node_uid"] == pin.NodeUID {
+						if auditRow(rows[i]).Control(replacementPoolAction) && rows[i].Params["node_uid"] == pin.NodeUID {
 							pool = rows[i].Params["pool"]
 							break
 						}

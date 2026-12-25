@@ -1129,6 +1129,9 @@ const (
 )
 
 func approvalAuditStep(entry *types.AuditEntry) (kind approvalAuditKind, wire string) {
+	if !auditRow(entry).StepRecord() {
+		return approvalAuditNone, ""
+	}
 	result, outcome := strings.CutPrefix(entry.Result, auditStepOutcomePrefix)
 	if !outcome && entry.ToState != types.StateExecuting {
 		return approvalAuditNone, ""
