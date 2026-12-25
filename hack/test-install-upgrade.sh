@@ -10,8 +10,10 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
+export STAND_IN=$PWD/hack/install-stand-in.sh
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+source "$STAND_IN"
 # The kind and name of a manifest in a file, and a digest of its spec on stdin
 # or in a file.
 ref() { awk '/^kind: / { k=tolower($2) } /^  name: / && !n { n=$2 } END { print k ".kubeneuron.io/" n }' "$1"; }
@@ -34,8 +36,6 @@ case " $* " in
 " get --raw=/version ")
 	printf '{"gitVersion":"v1.%s.0%s"}\n' "${SERVER_MINOR:-33}" "${SERVER_SUFFIX:-}"
 	exit "${SERVER_VERSION_RC:-0}" ;;
-*" get kubeneuron kubeneuron --ignore-not-found -o name "*) echo kubeneuron.kubeneuron.io/kubeneuron ;;
-*" get kubeneuron.kubeneuron.io/kubeneuron -o jsonpath={.metadata.labels.kubeneuron\.io/policy-pack} "*) echo cloud ;;
 *" get nodes -o name "*) printf 'node/a\nnode/b\n' ;;
 *" get nodes -l "*) echo node/b ;;
 *" create --dry-run=client -f "*" -o name "*)
@@ -44,30 +44,55 @@ case " $* " in
 	spec "$4" >"$T/spec-${r##*/}"
 	echo "$r" ;;
 # The API server adds the CRD's defaults; a client-side rendering has none.
-*" create --dry-run=server -f - -o jsonpath={.spec} "*)
-	[[ -z ${NO_DRY_RUN:-} ]] || exit 1
-	echo "$(spec) defaults" ;;
-*" create --dry-run=client -f "*" -o jsonpath={.spec} "*) spec "$4" ;;
-*" get "*".kubeneuron.io/"*" --ignore-not-found -o jsonpath={.spec} "*)
-	n=${2##*/}
-	if [[ $n == "${CHANGED:-}" ]]; then echo edited; else echo "$(cat "$T/spec-$n") defaults"; fi ;;
-*" get "*".kubeneuron.io/"*"policy-pack-version"*) echo 1 ;;
-*" apply -f - "*) cat >/dev/null ;;
+# NO_DRY_RUN: it refuses the request, answers nothing or answers in part.
+" create --dry-run=server -f - -o json ")
+	case ${NO_DRY_RUN:-} in
+	refused) exit 1 ;;
+	blank) exit 0 ;;
+	cut) printf '{"metadata":{"name":"'; exit 0 ;;
+	esac
+	jq -n --arg digest "$(spec)" '{spec: {defaults: true, digest: $digest}}' ;;
+# CHANGED: the policy that somebody edited, RELABELLED: the one with another
+# pack version, DELETED: the one that is gone, UNREAD: the one that cannot be
+# read, HOW: refused, blank or cut.
+" get gpuplaybooks "*" -o json "|" get gpuremediationpolicies "*" -o json ")
+	if [[ $3 == "${UNREAD:-}" ]]; then
+		case $HOW in
+		refused) echo "raw API failure" >&2; exit 1 ;;
+		blank) exit 0 ;;
+		cut) printf '{"metadata":{"name":"'; exit 0 ;;
+		esac
+	fi
+	[[ $3 != "${DELETED:-}" ]] || not_found "$2.kubeneuron.io" "$3"
+	digest=$(cat "$T/spec-$3") version=1
+	[[ $3 != "${CHANGED:-}" ]] || digest=edited
+	[[ $3 != "${RELABELLED:-}" ]] || version=0
+	object "$3" "" '.spec = {digest: $digest, defaults: true} | .metadata.labels["kubeneuron.io/policy-pack-version"] = $version' \
+		--arg digest "$digest" --arg version "$version" ;;
+*" apply -f - "*|*" create --save-config -f - "*) cat >/dev/null ;;
+*" patch kubeneuron "*) touch "$T/patched" ;;
 *" rollout status "*) ;;
 *"range \$i,\$c := "*) printf 0 ;;
-*'(@.type=="Ready")'*)
-	# The replaced operator's Ready, then the new operator's.
-	polls=$(($(cat "$T/polls" 2>/dev/null || echo 0) + 1))
-	echo "$polls" >"$T/polls"
-	if ((polls < 2)) && [[ -z ${SAME_GENERATION:-} ]]; then echo "2 1 True"; else echo "2 2 True"; fi ;;
-*" get deployment kubeneuron-controller "*"{.status.availableReplicas}"*)
+" get kubeneuron kubeneuron -o json ")
+	# Before the update, then the replaced operator's Ready, then the new
+	# operator's; not counted once the controller's rollout is read.
+	polls=$(cat "$T/polls" 2>/dev/null || echo 0)
+	if [[ -e $T/patched && ! -e $T/rollouts ]]; then
+		polls=$((polls + 1))
+		echo "$polls" >"$T/polls"
+	fi
+	seen=2
+	((polls >= 2)) || [[ -n ${SAME_GENERATION:-} ]] || seen=1
+	root '.metadata.labels = {"kubeneuron.io/policy-pack": "cloud"} |
+		.metadata.annotations = {"kubeneuron.io/policy-pack-revision": "2"} |
+		.status.conditions[0].observedGeneration = $seen' --argjson seen "$seen" ;;
+*" get deployment kubeneuron-controller -o json ")
 	# A new operator that changed only the controller's Deployment: its
 	# rollout, then the rolled-out Deployment.
 	rollouts=$(($(cat "$T/rollouts" 2>/dev/null || echo 0) + 1))
 	echo "$rollouts" >"$T/rollouts"
-	if ((rollouts < 2)) && [[ -n ${SAME_GENERATION:-} ]]; then echo "3 3 1 2 1 1"; else echo "3 3 1 1 1 1"; fi ;;
-*" get deployment kubeneuron-operator "*"{.status.availableReplicas}"*) echo "2 2 1 1 1 1" ;;
-*" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
+	if ((rollouts < 2)) && [[ -n ${SAME_GENERATION:-} ]]; then deployment "$5" "$2" '.status.replicas = 2'; else deployment "$5" "$2"; fi ;;
+*) cluster_answer "$@" ;;
 esac
 exit 0
 MOCK
@@ -75,7 +100,7 @@ chmod +x "$tmp/bin/kubectl"
 export T=$tmp
 
 upgrade() {
-	rm -f "$tmp/crds" "$tmp/polls" "$tmp/rollouts" "$tmp/applied"
+	rm -f "$tmp/crds" "$tmp/polls" "$tmp/rollouts" "$tmp/applied" "$tmp/patched"
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh >"$tmp/out" 2>&1
 }
 fail() { echo "$1" >&2; cat "$tmp/out" >&2; exit 1; }
@@ -121,8 +146,24 @@ grep -Fq "Preserving changed gpuremediationpolicy.kubeneuron.io/kubeneuron-cloud
 [[ $(grep -c "Preserving changed" "$tmp/out") == 1 ]] || fail "policies nobody changed are named as changed"
 
 # Without a server-side dry run a policy is named only for its version label.
-NO_DRY_RUN=1 upgrade || fail "the upgrade without a server-side dry run failed"
-if grep -q "Preserving changed" "$tmp/out"; then fail "a policy is named as changed without a dry run to compare with"; fi
+for how in refused blank cut; do
+	NO_DRY_RUN=$how upgrade || fail "the upgrade without a server-side dry run failed ($how)"
+	if grep -q "Preserving changed" "$tmp/out"; then fail "a policy is named as changed without a dry run to compare with ($how)"; fi
+	NO_DRY_RUN=$how RELABELLED=kubeneuron-cloud-ecc-dbe upgrade || fail "the upgrade with a relabelled policy failed ($how)"
+	grep -Fq "Preserving changed gpuremediationpolicy.kubeneuron.io/kubeneuron-cloud-ecc-dbe (installed label: 0; bundled version: 1)." "$tmp/out" ||
+		fail "the relabelled policy is not named ($how)"
+done
+
+# A policy that is gone is missing. One that could not be read is neither
+# missing nor changed.
+DELETED=kubeneuron-cloud-ecc-dbe upgrade || fail "the upgrade with a deleted policy failed"
+grep -Fq "Missing gpuremediationpolicy.kubeneuron.io/kubeneuron-cloud-ecc-dbe (pack version 1); preserving deletion." "$tmp/out" || fail "the deleted policy is not named"
+for how in refused blank cut; do
+	UNREAD=kubeneuron-cloud-ecc-dbe HOW=$how upgrade || fail "the upgrade with an unread policy failed ($how)"
+	grep -Fq "Could not read gpuremediationpolicy.kubeneuron.io/kubeneuron-cloud-ecc-dbe, so this run does not know whether it was changed or deleted. This run did not change it and goes on with the rest of the pack. Check with: kubectl get gpuremediationpolicy.kubeneuron.io/kubeneuron-cloud-ecc-dbe" "$tmp/out" ||
+		fail "the unread policy is not named ($how)"
+	if grep -Eq "Missing|Preserving changed|raw API failure" "$tmp/out"; then fail "an unread policy is named as missing or changed ($how)"; fi
+done
 
 # The installation's generation stays, the controller's Deployment rolls out.
 SAME_GENERATION=1 upgrade || fail "the upgrade that rolls out only the controller failed"

@@ -12,10 +12,13 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
+export STAND_IN="$PWD/hack/install-stand-in.sh"
 
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
+T=$STATE
+source "$STAND_IN"
 not_found() {
 	printf 'Error from server (NotFound): %s "%s" not found\n' "$1" "$2" >&2
 	exit 1
@@ -38,6 +41,9 @@ version) ;;
 "-n kube-neuron get pvc "*) not_found persistentvolumeclaims "$5" ;;
 "-n kube-neuron get secret "*) not_found secrets "$5" ;;
 "-n kube-neuron get deployment "*) not_found deployments.apps "$5" ;;
+# A failed list is an error here, not a kind that this cluster does not have.
+"get crd $RESOURCE.kubeneuron.io -o json")
+	jq -nc --arg name "$3" '{metadata:{name:$name}}' ;;
 "get kubeneuron -"*|"get pods "*|"get nodes "*|"-n kube-neuron get pods "*|"get deployments --all-namespaces "*)
 	echo '{"items":[]}' ;;
 "get gpuplaybooks -l "*|"get gpuremediationpolicies -l "*)

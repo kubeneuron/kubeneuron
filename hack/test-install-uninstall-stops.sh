@@ -18,6 +18,18 @@ mkdir "$tmp/bin"
 
 # The cluster is described by these variables:
 #   ROOT              live | deleting | empty for an installation that is gone
+#                     never-served or no-longer-served for a cluster that does
+#                     not serve the kind, as kubectl 1.34.1 answers there
+#   KIND_GONE         the KubeNeurons can no longer be listed after the root DELETE
+#   CRD               what the reads of the CRDs find: present | absent (the
+#                     default with ROOT never-served or no-longer-served) |
+#                     deleting | unreadable; back and lost are absent
+#                     at the first read, then present or unreadable; pack is
+#                     absent, while the playbooks and the policies have theirs;
+#                     policies is only that of the policies present
+#   PACK_CRDS         with ROOT never-served or no-longer-served, the playbooks and
+#                     the policies are still served
+#   PACK_GONE         only the playbooks and the policies are not served
 #   ROOT_AFTER_MARK   moved (another namespace) | deleting after the retention mark
 #   ROOT_STAYS        the installation is still there after its DELETE
 #   PVC               owned | foreign | deleting | empty for no state PVC
@@ -74,6 +86,8 @@ mkdir "$tmp/bin"
 # Every write is appended to $STATE/mutations.
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+T=$STATE
+source "$STAND_IN"
 s=$STATE
 not_found() {
 	printf 'Error from server (NotFound): %s "%s" not found\n' "$1" "$2" >&2
@@ -93,8 +107,36 @@ if [[ -n ${NAMESPACE_GONE:-} ]]; then
 	root) [[ "$1 $2 $3" != "get kubeneuron kubeneuron" ]] || not_found namespaces "$NAMESPACE_GONE" ;;
 	esac
 fi
+# not_served KIND: the answer for a kind whose CRD does not exist.
+not_served() {
+	case "$ROOT" in
+	never-served) echo "error: the server doesn't have a resource type \"$1\"" >&2; exit 1 ;;
+	no-longer-served) echo "Error from server (NotFound): the server could not find the requested resource (get $1.kubeneuron.io)" >&2; exit 1 ;;
+	esac
+}
+case "$1 $2" in
+"get kubeneuron" | "get kubeneurons") not_served "$2" ;;
+"get gpuplaybooks" | "get gpuremediationpolicies")
+	[[ -z ${PACK_GONE:-} ]] || { ROOT=never-served; not_served "$2"; }
+	[[ -n ${PACK_CRDS:-} ]] || not_served "$2" ;;
+esac
 case " $* " in
 " version ") ;;
+" get crd "*".kubeneuron.io -o json ")
+	echo "$3" >>"$s/crd-reads"
+	crd=${CRD:-present}
+	[[ -n ${CRD:-} || $ROOT != *-served ]] || crd=absent
+	case $crd in
+	back | lost) [[ $(grep -c . "$s/crd-reads") != 1 ]] || crd=absent ;;
+	pack) [[ $3 != kubeneurons.* ]] || crd=absent ;;
+	policies) [[ $3 == gpuremediationpolicies.* ]] || crd=absent ;;
+	esac
+	case $crd in
+	absent) not_found customresourcedefinitions.apiextensions.k8s.io "$3" ;;
+	unreadable | lost) echo "Error from server (Forbidden): customresourcedefinitions.apiextensions.k8s.io \"$3\" is forbidden" >&2; exit 1 ;;
+	esac
+	jq -n --arg name "$3" --arg crd "$crd" '{metadata:({name:$name,uid:"uid-crd",resourceVersion:"1"}
+		+ (if $crd == "deleting" then {deletionTimestamp:"2026-01-01T00:00:00Z"} else {} end))}' ;;
 *" get kubeneuron kubeneuron -o json "*)
 	[[ -n $ROOT && ( ! -e $s/root-deleted || -n ${ROOT_STAYS:-} ) ]] || not_found kubeneurons.kubeneuron.io kubeneuron
 	if [[ -e $s/annotated ]]; then ROOT=${ROOT_AFTER_MARK:-$ROOT}; fi
@@ -102,6 +144,7 @@ case " $* " in
 		+ (if $root == "deleting" then {deletionTimestamp:"2026-01-01T00:00:00Z"} else {} end)),
 		spec:{namespace:(if $root == "moved" then "other" else "kube-neuron" end),agent:{image:"kubeneuron-agent:test"}}}' ;;
 *" get kubeneuron -"*|*" get kubeneurons -o json "*)
+	[[ -z ${KIND_GONE:-} || ! -e $s/root-deleted ]] || { ROOT=no-longer-served; not_served "$2"; }
 	joined=""
 	if [[ $2 == kubeneurons ]]; then
 		[[ ${LIST_RC:-0} == 0 ]] || exit "$LIST_RC"
@@ -297,9 +340,9 @@ case " $* " in
 		[[ $JOURNAL != late ]] || label=run
 		[[ $JOURNAL != cleared ]] || label=""
 	fi
-	jq -n --arg name "$3" --arg rv "$rv" --arg label "$label" '
+	jq -n --arg name "$3" --arg rv "$rv" --arg journal "$label" '
 		{metadata:{name:$name,uid:("uid-" + $name),resourceVersion:$rv,
-		labels:({other:"keep"} + (if $label == "" then {} else {"kubeneuron.io/journal-dir":$label} end))},spec:{}}' ;;
+		labels:({other:"keep"} + (if $journal == "" then {} else {"kubeneuron.io/journal-dir":$journal} end))},spec:{}}' ;;
 *" patch node gpu-"*" --type=merge -p "*)
 	echo "attempt $3" >>"$s/mutations"
 	rv=31
@@ -365,6 +408,7 @@ chmod +x "$tmp/bin/kubectl"
 # The waits count SECONDS; a stubbed sleep moves it on instead of waiting.
 sleep() { SECONDS=$((SECONDS + $1)); }
 export -f sleep
+export STAND_IN="$PWD/hack/install-stand-in.sh"
 
 fail() { echo "uninstall stop lines FAIL: $*" >&2; exit 1; }
 
@@ -486,6 +530,14 @@ expect_mutations root-deleting-data
 # of the namespace. The uninstall then removes what is left outside it. The
 # NotFound of another namespace, or of any namespace for the installation,
 # which has none, is no answer to the read.
+unread_root="Uninstall stopped: could not read kubeneuron/kubeneuron. This run changed nothing. Check with: kubectl get kubeneuron kubeneuron and kubectl get crd kubeneurons.kubeneuron.io. If the CRD is being deleted, wait until it is gone. Then run the same uninstall again."
+no_crd="==> The CRD kubeneurons.kubeneuron.io is not in this cluster, so there is no KubeNeuron installation object to remove. This run goes on with what is left of installation kubeneuron."
+unread_installations="Uninstall stopped: could not read the KubeNeuron installations. This run does not undo the steps it had already done, and it did not run this step or the steps after it. Check that kubectl can read it. Once the installation and any PVC that is being deleted are gone, run the same uninstall again."
+token="delete /api/v1/namespaces/kube-neuron/secrets/kubeneuron-operator-api-token"
+# no_kubectl_text NAME: what kubectl said about the missing kind is not printed.
+no_kubectl_text() {
+	if grep -E "have a resource type|could not find the requested|is forbidden" "$tmp/$1.err" "$tmp/$1.out" >&2; then fail "$1: kubectl's answer is printed"; fi
+}
 for data in "" -data; do
 	args=(--skip-open-incident-check)
 	[[ -z $data ]] || args+=(--delete-data --yes)
@@ -507,9 +559,74 @@ for data in "" -data; do
 	expect_stop "$scenario" "Uninstall stopped: could not read pvc/kube-neuron/kubeneuron-metrics-store. This run changed nothing. Check that kubectl can read it, then run the same uninstall again."
 	expect_mutations "$scenario"
 	scenario=namespace-for-root$data
-	ROOT=live PVC='' NAMESPACE_GONE=kube-neuron NAMESPACE_GONE_AT=root run "$scenario" "${args[@]}"
-	expect_stop "$scenario" "Uninstall stopped: could not read kubeneuron/kubeneuron. This run changed nothing. Check that kubectl can read it, then run the same uninstall again."
+	ROOT=live PVC='' NAMESPACE_GONE=kube-neuron NAMESPACE_GONE_AT=root CRD=present run "$scenario" "${args[@]}"
+	expect_stop "$scenario" "$unread_root"
 	expect_mutations "$scenario"
+	# A read that fails because the cluster does not serve the kind looks at
+	# the CRD: only without it the run goes on, as for an installation that is
+	# gone, and what it lists later without its CRD is empty.
+	claim=""
+	[[ -z $data ]] || claim="delete /api/v1/namespaces/kube-neuron/persistentvolumeclaims/kubeneuron-controller-state"
+	for answer in never-served no-longer-served; do
+		scenario=$answer$data
+		ROOT=$answer PVC=retained OBJECTS=1 OWN=1 JOURNAL=single run "$scenario" "${args[@]}"
+		[[ $status == 0 ]] || { cat "$tmp/$scenario.err" >&2; fail "$scenario: exit status $status, want 0"; }
+		plain_out "$scenario" | grep -Fxq "$no_crd" || fail "$scenario: missing the line: $no_crd"
+		if grep -F 'could not check' "$tmp/$scenario.out" "$tmp/$scenario.err" >&2; then fail "$scenario: a list without its CRD is not empty"; fi
+		no_kubectl_text "$scenario"
+		expect_mutations "$scenario" "attempt gpu-a" "removed gpu-a 31" "$token" "$claim"
+		scenario=$answer-pack$data
+		ROOT=$answer PVC='' OBJECTS=1 PACK_CRDS=1 run "$scenario" "${args[@]}"
+		[[ $status == 0 ]] || { cat "$tmp/$scenario.err" >&2; fail "$scenario: exit status $status, want 0"; }
+		expect_mutations "$scenario" "delete /apis/kubeneuron.io/v1alpha1/gpuplaybooks/kubeneuron-observe" \
+			"delete /apis/kubeneuron.io/v1alpha1/gpuremediationpolicies/kubeneuron-xid" "$token"
+		for crd in present deleting unreadable; do
+			scenario=$answer-crd-$crd$data
+			ROOT=$answer PVC=retained OBJECTS=1 JOURNAL=single CRD=$crd run "$scenario" "${args[@]}"
+			expect_stop "$scenario" "$unread_root"
+			no_kubectl_text "$scenario"
+			expect_mutations "$scenario"
+		done
+		# After the first read somebody creates the CRD again, or it can no
+		# longer be read.
+		for crd in back lost; do
+			scenario=$answer-crd-$crd$data
+			ROOT=$answer PVC=retained OBJECTS=1 JOURNAL=single CRD=$crd run "$scenario" "${args[@]}"
+			expect_stop "$scenario" "${unread_installations/This run does not undo*after it./This run changed nothing.}"
+			no_kubectl_text "$scenario"
+			expect_mutations "$scenario"
+		done
+		# Each list looks at the CRD of its own kind.
+		scenario=$answer-crd-pack$data
+		ROOT=$answer PVC='' OBJECTS=1 JOURNAL=single CRD=pack run "$scenario" "${args[@]}"
+		expect_stop "$scenario" "${unread_installations/the KubeNeuron installations/the gpuplaybooks for installation kubeneuron}"
+		no_kubectl_text "$scenario"
+		expect_mutations "$scenario" "attempt gpu-a" "removed gpu-a 31"
+	done
+	# A run that read the installation does not take a later failed list for
+	# an empty one, also without the CRD.
+	scenario=kind-gone-later$data
+	ROOT=live PVC='' OBJECTS=1 JOURNAL=single KIND_GONE=1 CRD=absent run "$scenario" "${args[@]}"
+	expect_stop "$scenario" "$unread_installations"
+	no_kubectl_text "$scenario"
+	expect_mutations "$scenario" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
+	# The playbooks and the policies are read after the installation is deleted.
+	# Without their CRDs there are none, in every run: a stop would come back
+	# in each new run. A CRD that is there or cannot be read stops the run.
+	scenario=pack-kinds-gone$data
+	ROOT=live PVC='' OBJECTS=1 JOURNAL=single PACK_GONE=1 CRD=absent run "$scenario" "${args[@]}"
+	[[ $status == 0 ]] || { cat "$tmp/$scenario.err" >&2; fail "$scenario: exit status $status, want 0"; }
+	no_kubectl_text "$scenario"
+	expect_mutations "$scenario" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "attempt gpu-a" "removed gpu-a 31" "$token"
+	for crd in present deleting unreadable policies; do
+		scenario=pack-kinds-gone-$crd$data
+		unread=gpuplaybooks
+		[[ $crd != policies ]] || unread=gpuremediationpolicies
+		ROOT=live PVC='' OBJECTS=1 JOURNAL=single PACK_GONE=1 CRD=$crd run "$scenario" "${args[@]}"
+		expect_stop "$scenario" "${unread_installations/the KubeNeuron installations/the $unread for installation kubeneuron}"
+		no_kubectl_text "$scenario"
+		expect_mutations "$scenario" "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" "attempt gpu-a" "removed gpu-a 31"
+	done
 done
 # Claims that go with their namespace during the run are reported as gone and
 # not deleted.
@@ -795,6 +912,16 @@ expect_mutations controller-stays "annotate pvc" "delete /apis/kubeneuron.io/v1a
 ROOT='' PVC='' CONTROLLER_STAYS=1 run controller-stays-root-gone
 expect_stop controller-stays-root-gone "$controller_stays"
 expect_mutations controller-stays-root-gone
+
+# The reads of a wait have a limit of 5 seconds, the others one of 30 seconds:
+# kubectl waits without end for a server that does not answer.
+limited() { # $1 = run, $2 = limit, $3 = arguments of the read
+	grep -Fxq -- "$2 $3 -o json" "$tmp/$1/limits" || { cat "$tmp/$1/limits" >&2; fail "$1: no read with the limit $2: $3"; }
+}
+for read in "get kubeneuron kubeneuron" "-n kube-neuron get deployment kubeneuron-controller" \
+	"-n kube-neuron get pvc kubeneuron-controller-state"; do limited controller-stays 5s "$read"; done
+limited root-stays 5s "get kubeneuron kubeneuron"
+limited root-stays 30s "get kubeneuron kubeneuron"
 
 # A missing Deployment does not prove its Pods have stopped. Even a
 # complete empty list is inconclusive when kubectl failed.

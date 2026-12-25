@@ -15,8 +15,10 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
+export STAND_IN=$PWD/hack/install-stand-in.sh
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+source "$STAND_IN"
 # Every call goes to $T/calls, with what it applies. CLAIM: the claim's
 # uid|retain-state-for|retain-state-uid|owner uids before the install;
 # CLAIM_NOW: its uid|owner uids after Ready; ROOT_UID: the new
@@ -24,10 +26,6 @@ cat >"$tmp/bin/kubectl" <<'MOCK'
 # with an error on stderr. LABELLED: the nodes that carry the
 # journal-dir label at the uninstall. EXISTING: the installation exists.
 echo "kubectl $*" >>"$T/calls"
-not_found() {
-	printf 'Error from server (NotFound): %s "%s" not found\n' "$1" "$2" >&2
-	exit 1
-}
 labelled_node() {
 	jq -n --arg name "${1#node/}" '{metadata:{name:$name,uid:("uid-"+$name),resourceVersion:"7",labels:{"kubeneuron.io/journal-dir":"run"}}}'
 }
@@ -98,41 +96,36 @@ if [[ -n ${UNINSTALL_READ:-} ]]; then
 fi
 case " $* " in
 " get crd/"*".kubeneuron.io "*) echo True ;;
+" get crd "*".kubeneuron.io -o json ") jq -n --arg name "$3" '{metadata:{name:$name,uid:"uid-crd",resourceVersion:"1"}}' ;;
 *" get --raw=/version "*) echo '{"gitVersion":"v1.33.0"}' ;;
-*" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${EXISTING:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
 *" get pvc kubeneuron-controller-state --ignore-not-found -o jsonpath={.metadata.uid}|{.metadata.annotations.kubeneuron\.io/retain-state-for}|"*)
 	[[ -z ${CLAIM_FAILS:-} ]] || { echo "Error from server (Forbidden): read-error-claim" >&2; exit 1; }
 	printf '%s' "${CLAIM:-}" ;;
 *" get pvc kubeneuron-controller-state --ignore-not-found -o jsonpath={.metadata.uid}|{.metadata.ownerReferences[*].uid} "*)
 	[[ -z ${NOW_FAILS:-} ]] || { echo "Error from server (Forbidden): read-error-now" >&2; exit 1; }
 	printf '%s' "${CLAIM_NOW:-}" ;;
-*" get kubeneuron kubeneuron -o jsonpath={.metadata.uid} "*)
-	printf '%s' "${ROOT_UID-root-new}" ;;
 # The uninstall finds only the nodes with the journal label.
-" get kubeneuron kubeneuron -o json ") not_found kubeneurons.kubeneuron.io "$3" ;;
+" get kubeneuron kubeneuron -o json ")
+	[[ -n ${EXISTING:-} || -e $T/root ]] || not_found kubeneurons.kubeneuron.io "$3"
+	root '.metadata.uid = $uid' --arg uid "${ROOT_UID-root-new}" ;;
 " -n kube-neuron get pvc "*" -o json ") not_found persistentvolumeclaims "$5" ;;
-" -n kube-neuron get deployment kubeneuron-controller -o json ") not_found deployments.apps "$5" ;;
+" -n kube-neuron get deployment kubeneuron-controller -o json ")
+	[[ -n ${EXISTING:-} || -e $T/root ]] || not_found deployments.apps "$5"
+	deployment "$5" kube-neuron ;;
 " -n kube-neuron get secret "*" -o json ") not_found secrets "$5" ;;
 " get nodes -l kubeneuron.io/journal-dir -o json ")
 	while IFS= read -r node; do
 		[[ -z $node ]] || labelled_node "$node"
 	done <<<"${LABELLED:-}" | jq -s '{items:.}' ;;
 " get node "*" -o json ") labelled_node "$3" ;;
+" -n kube-neuron get deployment "*" -o json ") deployment "$5" kube-neuron ;;
 " get kubeneuron -o json "|" get nodes -o json "|*" get pods "*" -o json "|" get deployments "*" -o json "|\
 " get gpuplaybooks "*" -o json "|" get gpuremediationpolicies "*" -o json ") echo '{"items":[]}' ;;
 *" get nodes -o name "*) echo node/a ;;
 *" get nodes -l "*" -o name "*) echo node/a ;;
-*" apply -f - "*) cat >>"$T/calls" ;;
+*" apply -f - "*|*" create --save-config -f - "*) read_apply >>"$T/calls" ;;
 *"range \$i,\$c := "*) printf 0 ;;
-*" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
-*'(@.type=="Ready")'*) echo "2 2 True" ;;
-*"{.status.availableReplicas}"*) echo '1 1 1 1 1 1' ;;
-*" get kubeneuron kubeneuron -o go-template={{.metadata.generation}}|{{.spec.observability.collector.mode}}|"*)
-	echo "2|Managed|Managed|Managed"
-	echo "Ready|True|2|"
-	for c in ObservabilityStoreReady ObservabilityRulesReady ObservabilityCollectorReady ObservabilityGrafanaReady AlertDetectionConfigured; do
-		echo "$c|True|2|available"
-	done ;;
+*) cluster_answer "$@" ;;
 esac
 exit 0
 MOCK
@@ -156,7 +149,7 @@ sleep() {
 export -f sleep
 
 install() { # $@ = flags; the environment sets the cluster
-	rm -f "$tmp/calls"
+	rm -f "$tmp/calls" "$tmp/root"
 	touch "$tmp/calls"
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh "$@" >"$tmp/out" 2>&1
 }
@@ -208,7 +201,8 @@ claim-1|kubeneuron|root-old|;claim-1|root-new root-other;the claim has two owner
 claim-1|kubeneuron|root-old|;claim-2|root-new;the claim was made again since
 claim-1|kubeneuron|root-old|;;the claim is gone
 CASES
-ROOT_UID="" CLAIM="claim-1|kubeneuron|root-old|" CLAIM_NOW="claim-1|" install || fail "the install failed where the installation's uid could not be read"
+if ROOT_UID="" CLAIM="claim-1|kubeneuron|root-old|" CLAIM_NOW="claim-1|" install; then fail "the install went on where the installation's uid could not be read"; fi
+grep -Fq "Could not confirm that KubeNeuron kubeneuron is Ready" "$tmp/out" || fail "no word on an installation without a uid"
 says_nothing "the installation's uid could not be read"
 # A read of the claim that fails drops the lines, not the install, and its
 # error text does not reach the screen.
@@ -240,9 +234,9 @@ pre_delete_stop() {
 	grep -Fxq "ERROR: $expected" <(plain) || fail "wrong uninstall stop: $scenario"
 }
 for scenario in root-failed claim-failed claim-output-failed claim-empty claim-no-uid claim-other claim-trailing; do
-	object=pvc/kube-neuron/kubeneuron-controller-state
-	[[ $scenario != root-failed ]] || object=kubeneuron/kubeneuron
-	pre_delete_stop "$scenario" "Uninstall stopped: could not read $object. This run changed nothing. Check that kubectl can read it, then run the same uninstall again."
+	expected="Uninstall stopped: could not read pvc/kube-neuron/kubeneuron-controller-state. This run changed nothing. Check that kubectl can read it, then run the same uninstall again."
+	[[ $scenario != root-failed ]] || expected="Uninstall stopped: could not read kubeneuron/kubeneuron. This run changed nothing. Check with: kubectl get kubeneuron kubeneuron and kubectl get crd kubeneurons.kubeneuron.io. If the CRD is being deleted, wait until it is gone. Then run the same uninstall again."
+	pre_delete_stop "$scenario" "$expected"
 	if grep -Fq private-trailing-error "$tmp/out"; then fail "read error printed"; fi
 done
 for scenario in pods-failed pods-empty pods-wrong-type pods-no-spec pods-two; do

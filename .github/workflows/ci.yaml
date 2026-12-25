@@ -834,6 +834,24 @@ jobs:
       - name: Installer names the Pods it installed that do not run
         run: make test-install-pending
 
+      - name: Installer writes only after reads it can trust (oldest supported jq)
+        # The installer asks for jq 1.6 or newer. The runner's jq is newer, so
+        # this suite runs with the official 1.6 binary, pinned by checksum, and
+        # the other installer suites with the runner's own jq.
+        env:
+          JQ_VERSION: "1.6"
+          JQ_SHA256: af986793a515d500ab2d35f8d2aecd656e764504b789b66d7e1a0b727a124c44
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/jq"
+          curl --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 300 -fsSLo "$RUNNER_TEMP/jq/jq" \
+            "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-linux64"
+          echo "${JQ_SHA256}  $RUNNER_TEMP/jq/jq" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/jq/jq"
+          export PATH="$RUNNER_TEMP/jq:$PATH"
+          [[ $(jq --version) == "jq-${JQ_VERSION}" ]]
+          make test-install-reads
+
       - name: Installer says when a reinstall uses the retained SQLite claim, and uninstall when it removed the journal label
         run: make test-install-retained-store
 

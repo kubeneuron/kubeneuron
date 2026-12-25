@@ -20,7 +20,7 @@ set -euo pipefail
 #
 # Flags: see usage below, or run it with --help.
 #
-# Requirements: kubectl (>=1.29 server), openssl. For uninstall: jq and curl. For --version: curl, and gh when the plain download fails.
+# Requirements: kubectl (>=1.29 server), openssl, jq. For uninstall: curl. For --version: curl, and gh when the plain download fails.
 # For the panel password hash: htpasswd, or a kubeneuronctl binary.
 
 NAME=kubeneuron
@@ -38,6 +38,7 @@ OBSERVABILITY=""
 CONTROLLER_IMAGE=""
 AGENT_IMAGE=""
 ALLOW_GPU_NODES=0
+GPU_NODES_ASKED=0
 ALLOW_NODE_LEVEL=""
 
 usage() {
@@ -124,7 +125,7 @@ while (($#)); do
 	--agent-image) AGENT_IMAGE=$2; shift 2 ;;
 	--observability) OBSERVABILITY=${2:?missing observability mode}; shift 2 ;;
 	--skip-open-incident-check) SKIP_INCIDENT_CHECK=1; shift ;;
-	--allow-gpu-nodes) ALLOW_GPU_NODES=1; shift ;;
+	--allow-gpu-nodes) ALLOW_GPU_NODES=1; GPU_NODES_ASKED=1; shift ;;
 	--allow-node-level-actions) ALLOW_NODE_LEVEL=true; shift ;;
 	--allow-node-level-actions=*) ALLOW_NODE_LEVEL=${1#*=}; shift ;;
 	--uninstall) UNINSTALL=1; shift ;;
@@ -174,6 +175,10 @@ esac
 
 command -v kubectl >/dev/null || die "kubectl is required"
 command -v openssl >/dev/null || die "openssl is required"
+command -v jq >/dev/null || die "jq 1.6 or newer is required"
+# jq 1.5 has no @base64d, which the checks of the Secrets need.
+[[ $(jq -rn '"b2s=" | @base64d' 2>/dev/null) == ok ]] ||
+	die "jq 1.6 or newer is required: a filter that needs it failed with the jq on this machine ($(jq --version 2>/dev/null || echo "version unknown"))"
 if ((UNINSTALL)); then
 	kubectl version >/dev/null 2>&1 || die "no reachable Kubernetes cluster (check KUBECONFIG)"
 else
@@ -238,8 +243,11 @@ fetch_manifest() { # $1=version $2=dest
 # a list. Success prints a single object or list. Only the API's NotFound for
 # this object or for NAMESPACE (or the unserved advisory policy kind) succeeds
 # without output.
-# All other failures return nonzero without output. Do not use
-# --ignore-not-found because it also hides empty replies.
+# All other failures return nonzero without output, and so does a request that
+# the server has not answered in 30 seconds. A read inside a wait passes a
+# shorter limit, so that a server that hangs does not stretch the wait: the
+# last one counts. Do not use --ignore-not-found because it also hides empty
+# replies.
 cluster_read() (
 	{ set +x; } 2>/dev/null
 	local resource=$1 name=$2 namespace=$3 plural dir reply last_error status=0
@@ -251,7 +259,7 @@ cluster_read() (
 	umask 077
 	dir=$(mktemp -d) || return 1
 	trap 'rm -rf "$dir"' EXIT
-	reply=$(kubectl "${args[@]}" "$@" -o json 2>"$dir/error") || status=$?
+	reply=$(kubectl "${args[@]}" --request-timeout=30s "$@" -o json 2>"$dir/error") || status=$?
 	if ((status != 0)); then
 		[[ $status == 1 && -n $name && -z $reply ]] || return "$status"
 		# A plugin may print a note before kubectl reports the error.
@@ -261,8 +269,10 @@ cluster_read() (
 		kubeneuron) plural=kubeneurons.kubeneuron.io ;;
 		pvc) plural=persistentvolumeclaims ;;
 		deployment) plural=deployments.apps ;;
-		secret|node|pod) plural=${resource}s ;;
+		secret|node|pod|namespace) plural=${resource}s ;;
+		clusterrole|clusterrolebinding) plural=${resource}s.rbac.authorization.k8s.io ;;
 		gpuplaybooks|gpuremediationpolicies) plural=$resource.kubeneuron.io ;;
+		crd) plural=customresourcedefinitions.apiextensions.k8s.io ;;
 		validatingadmissionpolicy)
 			# A discovery failure can end with the same line as an
 			# older server that does not serve this optional kind.
@@ -306,6 +316,21 @@ cluster_read() (
 		then .[0] else error("invalid cluster reply") end' 2>/dev/null
 )
 
+# The installer takes nothing for absent that it could not read.
+install_read_failed() { # $1 = what, by kind and name
+	die "Install stopped: could not read $1. This run does not undo the steps it had already done, and it did not run this step or the steps after it. Check that kubectl can read it, then run the same command again."
+}
+
+# pack_member prints the playbook or the policy that kubectl names $1, and
+# nothing if it does not exist.
+pack_member() {
+	case $1 in
+	gpuplaybook.kubeneuron.io/*) cluster_read gpuplaybooks "${1#*/}" "" ;;
+	gpuremediationpolicy.kubeneuron.io/*) cluster_read gpuremediationpolicies "${1#*/}" "" ;;
+	*) return 1 ;;
+	esac
+}
+
 uninstall_read_failed() {
 	local change="This run changed nothing." retry="Check that kubectl can read it, then run the same uninstall again."
 	if ((uninstall_started)); then
@@ -318,8 +343,26 @@ uninstall_read_failed() {
 	exit "${2:-1}"
 }
 
+# crd_absent succeeds only when the API says that this CRD does not exist, not
+# while it is being deleted and not when it cannot be read.
+crd_absent() {
+	local crd
+	crd=$(cluster_read crd "$1.kubeneuron.io" "") && [[ -z $crd ]]
+}
+
+# kubeneuron_list lists the KubeNeurons, playbooks or policies. A list that
+# failed is an empty one if the CRD of this kind is absent now: a kind without a
+# CRD has no objects. For the KubeNeurons that holds only in an uninstall that
+# began without their CRD.
+no_crd=0
+kubeneuron_list() { # RESOURCE [get options]
+	cluster_read "$1" "" "" "${@:2}" && return
+	[[ $1 != kubeneuron* ]] || ((no_crd)) || return
+	crd_absent "${1%s}s" && echo '{"items":[]}'
+}
+
 installation_names() {
-	cluster_read kubeneuron "" "" "$@" | jq -r '.items[].metadata.name'
+	kubeneuron_list kubeneuron "$@" | jq -r '.items[].metadata.name'
 }
 
 pod_names() {
@@ -344,7 +387,8 @@ check_open_incidents() (
 	jq -e --arg uid "$root_uid" '.metadata.uid == $uid' <<<"$root" >/dev/null || return 1
 	auth=$(jq -r '.spec.notifications.operatorAPIToken.name // empty' <<<"$root") || return 1
 	[[ -n $auth ]] || return 20
-	key=$(jq -r '.spec.notifications.operatorAPIToken.key // "token"' <<<"$root") || return 1
+	key=$(jq -r '.spec.notifications.operatorAPIToken.key // ""' <<<"$root") || return 1
+	key=${key:-token}
 	bearer=$(cluster_read secret "$auth" "$NS" | jq -er --arg k "$key" '.data[$k] | strings | @base64d' 2>/dev/null) || { printf '%s' "$auth"; return 21; }
 	[[ -n $bearer && $bearer != *[[:cntrl:]]* ]] || { printf '%s' "$auth"; return 21; }
 	tls=$(jq -r '.spec.tls.publicServerSecretRef.name // empty' <<<"$root") || return 1
@@ -539,11 +583,7 @@ operator_namespaces() {
 # tab-separated. It fails if it cannot list them.
 kubeneurons_on_gpu_nodes() {
 	local list
-	if ((UNINSTALL)); then
-		list=$(cluster_read kubeneurons "" "" | jq -r '.items[] | [.metadata.name, .spec.namespace, .spec.controller.allowGPUNodes] | @tsv') || return 1
-	else
-		list=$(kubectl get kubeneurons -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.namespace}{"\t"}{.spec.controller.allowGPUNodes}{"\n"}{end}') || return 1
-	fi
+	list=$(kubeneuron_list kubeneurons | jq -r '.items[] | [.metadata.name, .spec.namespace, .spec.controller.allowGPUNodes] | @tsv') || return 1
 	awk -F '\t' '$1 != "" { print $1 "\t" $1 ($2 == "" ? "" : " (namespace " $2 ")") "\t" $3 }' <<<"$list"
 }
 # only_allowing keeps the lines of kubeneurons_on_gpu_nodes with the value true.
@@ -552,13 +592,8 @@ only_allowing() { awk -F '\t' '$3 == "true"' <<<"$1"; }
 # namespace kube-neuron and has no affinity. It fails if it cannot read it.
 operator_without_affinity() {
 	local operator
-	if ((UNINSTALL)); then
-		operator=$(cluster_read deployment kubeneuron-operator kube-neuron |
-			jq -r '[.metadata.name, (.spec.template.spec.affinity | if . == null then "" else "affinity" end)] | @tsv') || return 1
-	else
-		operator=$(kubectl -n kube-neuron get deployment kubeneuron-operator --ignore-not-found \
-			-o 'jsonpath={.metadata.name}{"\t"}{.spec.template.spec.affinity}') || return 1
-	fi
+	operator=$(cluster_read deployment kubeneuron-operator kube-neuron |
+		jq -r '[.metadata.name, (.spec.template.spec.affinity | if . == null then "" else "affinity" end)] | @tsv') || return 1
 	[[ $operator != kubeneuron-operator$'\t' ]] || echo kubeneuron-operator
 }
 
@@ -715,11 +750,11 @@ report_interrupted_cleanup() {
 # An object is deleted only while it is the one that was read: the API server
 # refuses the DELETE when the object has another uid, or another
 # resourceVersion if one is given. Returns 0 when deleted, 1 when refused,
-# 2 when the object is gone. Other failures stop the uninstall except
-# when removing a cleanup Pod. The response carries the object
+# 2 when the object is gone. Other failures stop the run, with $5 or else
+# the text of the uninstall, except when removing a cleanup Pod. The response carries the object
 # itself, the data of a Secret too, so it is written nowhere and kept in no
 # variable that bash -x prints.
-delete_if_unchanged() { # $1 = API path, $2 = uid, $3 = resourceVersion or "", $4 = kind/name for messages
+delete_if_unchanged() { # $1 = API path, $2 = uid, $3 = resourceVersion or "", $4 = kind/name for messages, $5 = text of the stop
 	local preconditions="\"uid\":\"$2\"" err
 	[[ -z $3 ]] || preconditions+=",\"resourceVersion\":\"$3\""
 	if err=$(printf '{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{%s}}' "$preconditions" |
@@ -738,7 +773,7 @@ delete_if_unchanged() { # $1 = API path, $2 = uid, $3 = resourceVersion or "", $
 	*"(NotFound)"*) return 2 ;;
 	esac
 	printf '%s\n' "$err" >&2
-	die "the uninstall stopped while deleting $4. Fix what kubectl reported above, then run the same uninstall again: it skips what is already deleted."
+	die "${5:-the uninstall stopped while deleting $4. Fix what kubectl reported above, then run the same uninstall again: it skips what is already deleted.}"
 }
 
 # As delete_if_unchanged; an object that changed is named and kept, one that
@@ -760,7 +795,7 @@ wait_gone() { # $1 = uid, $2 = message if it is not, the rest = cluster_read arg
 	local uid=$1 message=$2 deadline=$((SECONDS + 120)) current
 	shift 2
 	while :; do
-		if current=$(cluster_read "$@" | jq -r '.metadata.uid'); then
+		if current=$(cluster_read "$@" --request-timeout=5s | jq -r '.metadata.uid'); then
 			[[ $current == "$uid" ]] || return 0
 			((SECONDS < deadline)) || die "$message"
 		elif ((SECONDS >= deadline)); then
@@ -815,7 +850,7 @@ installer_objects() {
 }
 
 other_objects() {
-	cluster_read "$1" "" "" -l "$2" | jq -r --arg name "$NAME" '
+	kubeneuron_list "$1" -l "$2" | jq -r --arg name "$NAME" '
 		.items[] | select(.spec.kubeNeuronRef == $name) | .metadata.name'
 }
 
@@ -823,7 +858,6 @@ if ((UNINSTALL)); then
 	uninstall_started=0
 	past_root=0
 	command -v curl >/dev/null || die "curl is required for uninstall"
-	command -v jq >/dev/null || die "jq is required for uninstall"
 	claim="$NAME-controller-state"
 	# The Managed metrics store's claim outlives the installation (the
 	# operator never deletes it). Only a claim labelled as this
@@ -834,7 +868,12 @@ if ((UNINSTALL)); then
 	if [[ $metrics_labels == */"$NAME"/metrics-store/kubeneuron-operator ]]; then
 		metrics_uid=${metrics_labels%%/*}
 	fi
-	root=$(cluster_read kubeneuron "$NAME" "") || uninstall_read_failed "kubeneuron/$NAME"
+	# Without the CRD this read fails too, and there can be no installation.
+	if ! root=$(cluster_read kubeneuron "$NAME" ""); then
+		crd_absent kubeneurons || die "Uninstall stopped: could not read kubeneuron/$NAME. This run changed nothing. Check with: kubectl get kubeneuron $NAME and kubectl get crd kubeneurons.kubeneuron.io. If the CRD is being deleted, wait until it is gone. Then run the same uninstall again."
+		no_crd=1
+		say "The CRD kubeneurons.kubeneuron.io is not in this cluster, so there is no KubeNeuron installation object to remove. This run goes on with what is left of installation $NAME."
+	fi
 	root_uid=$(jq -r '.metadata.uid' <<<"$root") || uninstall_read_failed "kubeneuron/$NAME"
 	if [[ -n $root_uid ]]; then
 		actual_ns=$(jq -r '.spec.namespace' <<<"$root") || uninstall_read_failed "kubeneuron/$NAME"
@@ -948,7 +987,7 @@ if ((UNINSTALL)); then
 		deadline=$((SECONDS + 120))
 		owners=pending
 		while ((SECONDS < deadline)); do
-			if ! observed=$(cluster_read pvc "$claim" "$NS"); then
+			if ! observed=$(cluster_read pvc "$claim" "$NS" --request-timeout=5s); then
 				owners=unknown
 			elif [[ -n $observed ]] && jq -e --arg uid "$claim_uid" --arg root "$root_uid" --arg name "$NAME" '
 				.metadata | .uid == $uid and .deletionTimestamp == null and (.ownerReferences | length == 0) and
@@ -1030,8 +1069,8 @@ if ((UNINSTALL)); then
 	controller_selector="app.kubernetes.io/instance=$NAME,app.kubernetes.io/component=controller,app.kubernetes.io/managed-by=kubeneuron-operator"
 	deadline=$((SECONDS + 120))
 	while :; do
-		if controller_deployment=$(cluster_read deployment "$NAME-controller" "$NS") &&
-			controller_pods=$(pod_names -l "$controller_selector"); then
+		if controller_deployment=$(cluster_read deployment "$NAME-controller" "$NS" --request-timeout=5s) &&
+			controller_pods=$(pod_names -l "$controller_selector" --request-timeout=5s); then
 			[[ -z $controller_deployment && -z $controller_pods ]] && break
 		elif ((SECONDS >= deadline)); then
 			uninstall_read_failed "the controller Deployment and Pods in namespace $NS"
@@ -1239,7 +1278,7 @@ if ((UNINSTALL)); then
 		esac
 		objects=$(
 			for selector in "kubeneuron.io/installed-by=install-sh,kubeneuron.io/installation=$NAME" "kubeneuron.io/installed-by=install-sh,!kubeneuron.io/installation"; do
-				cluster_read "$resource" "" "" -l "$selector" | installer_objects || exit 1
+				kubeneuron_list "$resource" -l "$selector" | installer_objects || exit 1
 			done
 		) || uninstall_read_failed "the $resource for installation $NAME"
 		while IFS=$'\t' read -r object object_uid object_version; do
@@ -1401,15 +1440,18 @@ case "$release_line" in
 	""|kubeneurons.kubeneuron.io/v1) ;;
 	*) die "Upgrading from 0.x releases is not supported. Uninstall the 0.x installation, then install v1.0." ;;
 esac
-if ! grep -q '"storageclass.kubernetes.io/is-default-class": *"true"' <(kubectl get storageclass -o json); then
+if ! default_class=$(cluster_read storageclasses "" "" |
+	jq 'any(.items[]; .metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true")'); then
+	echo "  WARNING: could not read the StorageClasses, so this run does not know whether there is a default one. Without a default StorageClass the SQLite and metrics store PVCs stay Pending. Check with: kubectl get storageclass" >&2
+elif [[ $default_class != true ]]; then
 	echo "  WARNING: no default StorageClass — the SQLite and metrics store PVCs will stay Pending until one exists" >&2
 fi
 
 # The Deployment is shared by installations. Preserve its permission across
 # manifest upgrades, including upgrades requested by another installation.
 operator_args() {
- kubectl -n kube-neuron get deployment kubeneuron-operator --ignore-not-found \
-   -o 'go-template={{range .spec.template.spec.containers}}{{if eq .name "operator"}}{{range .args}}{{println .}}{{end}}{{end}}{{end}}'
+ cluster_read deployment kubeneuron-operator kube-neuron |
+   jq -r '.spec.template.spec.containers[] | select(.name == "operator") | .args[]?'
 }
 operator_permission() {
  local arg value=false
@@ -1421,7 +1463,8 @@ operator_permission() {
  done
  echo "$value"
 }
-previous_args=$(operator_args)
+previous_args=$(operator_args) ||
+	die "Install stopped: could not read Deployment kube-neuron/kubeneuron-operator. This run changed nothing. Check that kubectl can read it, then run the same command again."
 previous_permission=$(operator_permission <<<"$previous_args")
 
 # The operator and the controller stay off GPU nodes, labelled
@@ -1693,7 +1736,8 @@ elif [[ -n $repo_root ]]; then
 else
 	die "not in a repo checkout — pass --version vX.Y.Z (or latest), or --manifest FILE"
 fi
-kubectl get namespace "$NS" >/dev/null 2>&1 || kubectl create namespace "$NS" >/dev/null
+namespace_found=$(cluster_read namespace "$NS" "") || install_read_failed "namespace $NS"
+[[ -n $namespace_found ]] || kubectl create namespace "$NS" >/dev/null
 for crd in kubeneurons gpuplaybooks gpuremediationpolicies; do
 	wait_for_crd "crd/$crd.kubeneuron.io"
 done
@@ -1702,7 +1746,9 @@ done
 # and the Alertmanager or vmalert holding them keep working), its panel
 # users and its KubeNeuron, of which only the images and an explicit
 # --observability are updated.
-existing_cr=$(kubectl get kubeneuron "$NAME" --ignore-not-found -o name)
+existing_root=$(cluster_read kubeneuron "$NAME" "") || install_read_failed "KubeNeuron $NAME"
+existing_cr=""
+[[ -z $existing_root ]] || existing_cr=kubeneuron.kubeneuron.io/$NAME
 if [[ -z $existing_cr && $REQUESTED_PACK == bare-metal-alpha ]]; then
  say "--policy-pack bare-metal-alpha enables node-level actions on the operator and on this installation (Alpha, not validated on real hardware). These actions can reboot hosts and reset GPUs."
  previous_permission=true
@@ -1713,7 +1759,7 @@ if [[ $ALLOW_NODE_LEVEL == true ]]; then
  warn "--allow-node-level-actions allows node-level actions on the operator, for every installation in this cluster. An installation uses them only once its spec.safety.nodeLevelActions and spec.agent.hostTooling are set; then a recovery policy can reboot a node and reset its GPUs, and the agent runs privileged. This does not change this installation, and its execution mode stays as it is."
  previous_permission=true
 fi
-current_args=$(operator_args)
+current_args=$(operator_args) || install_read_failed "Deployment kube-neuron/kubeneuron-operator"
 # One JSON patch of the operator container, which it checks by name first.
 # The Go template owns $i and $c.
 # shellcheck disable=SC2016
@@ -1754,8 +1800,8 @@ replace_flag() { # $1 = flag, $2 = value: JSON patch operations that set every a
    index=$((index + 1))
  done <<<"$current_args"
 }
-kubeneuron_fields() { # $1 = JSONPath of a field: its value in every KubeNeuron, one per line
- kubectl get kubeneurons -o "jsonpath={range .items[*]}{$1}{\"\\n\"}{end}"
+kubeneuron_fields() { # $1 = jq path of a field: its value in every KubeNeuron that has one, one per line
+ cluster_read kubeneurons "" "" | jq -r ".items[] | $1 // empty"
 }
 namespace_list() { # names on stdin, each once, sorted, comma-separated; "existing" keeps those that exist
  local name
@@ -1771,8 +1817,12 @@ operator_rolebinding() { # $1 = name of the ClusterRole and of the RoleBinding, 
    kubectl apply -f - >/dev/null
 }
 if grep -q -- '^--installation-namespaces=' <<<"$current_args"; then
- cluster_namespaces=$(kubectl get namespaces -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}') ||
+ # A list without this installation's own namespace is not the whole list.
+ if ! cluster_namespaces=$(cluster_read namespaces "" "" | jq -r '.items[].metadata.name'); then
    die "could not list the namespaces of the cluster. This step needs a kubectl account that may list namespaces"
+ fi
+ grep -Fxq -- "$NS" <<<"$cluster_namespaces" ||
+   die "Install stopped: the list of namespaces that kubectl returned does not contain $NS, the namespace of this installation, so this run did not use the list. This run does not undo the steps it had already done, and it did not run the steps after this one. Check with: kubectl get namespace $NS. If the namespace is there, run the same command again. If it is not, it was removed while this run was going; the same command creates it again."
  installation_namespaces=$({
    flag_values --installation-namespaces <<<"$previous_args"
    flag_values --installation-namespaces <<<"$current_args"
@@ -1789,8 +1839,8 @@ if grep -q -- '^--installation-namespaces=' <<<"$current_args"; then
    kubeneuron_fields .spec.observability.collector.dcgmExporter.namespace || exit 1
    while IFS= read -r service; do
      if [[ -n $service ]]; then
-       kubectl get services --all-namespaces --field-selector "metadata.name=$service" \
-         -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' || exit 1
+       cluster_read services "" "" --all-namespaces --field-selector "metadata.name=$service" |
+         jq -r '.items[] | .metadata.namespace // error("missing namespace")' || exit 1
      fi
    done <<<"$dcgm_services"
  } | namespace_list) || die "could not look for dcgm-exporter Services. This step needs a kubectl account that may list kubeneurons and may list services in all namespaces"
@@ -1884,60 +1934,153 @@ xtrace=${-//[^x]/}
 { set +x; } 2>/dev/null
 # A Secret this script creates carries its labels from the start, so an
 # uninstall deletes it and keeps one somebody else put under the same name.
-# It is created, or replaced where it exists, rather than applied: kubectl
-# apply would keep a second copy of its data in the
-# kubectl.kubernetes.io/last-applied-configuration annotation, and replacing
-# drops such a copy an earlier version left. Every value reaches kubectl on
-# stdin, never on a command line.
-write_own_secret() { # the Secret's name, its manifest on stdin
-	local verb=create
-	[[ -z $(kubectl -n "$NS" get secret "$1" --ignore-not-found -o name </dev/null) ]] || verb=replace
-	kubectl label --local -f - kubeneuron.io/installed-by=install-sh "kubeneuron.io/installation=$NAME" -o yaml |
-		kubectl "$verb" -f - >/dev/null
+# It is only created, never replaced, and never applied: kubectl apply would
+# keep a second copy of its data in the
+# kubectl.kubernetes.io/last-applied-configuration annotation. The manifest is
+# made whole, with a value that is not blank, before kubectl gets any of it.
+# Every value reaches jq and kubectl on stdin, never on a command line.
+secret_steps_kept="This run does not undo the steps it had already done."
+write_generic_secret() { # the Secret's name and key, and more text for an unconfirmed create; the value on stdin
+	local manifest error
+	manifest=$(jq -Rse --arg name "$1" --arg key "$2" --arg ns "$NS" --arg installation "$NAME" '
+		if test("\\S") then {
+			apiVersion: "v1", kind: "Secret", type: "Opaque",
+			metadata: {name: $name, namespace: $ns, labels: {
+				"kubeneuron.io/installed-by": "install-sh", "kubeneuron.io/installation": $installation}},
+			data: {($key): @base64}
+		} else error("blank") end' 2>/dev/null) || secret_value_failed "$1"
+	if error=$(printf '%s' "$manifest" | kubectl -n "$NS" create -f - 2>&1 >/dev/null); then
+		return 0
+	fi
+	print_without_values "$manifest" "$error"
+	[[ ${error##*$'\n'} != "Error from server (AlreadyExists): "*"secrets \"$1\" already exists" ]] || secret_changed "$1"
+	die "Install stopped: could not confirm that Secret $NS/$1 was created: the create call failed, and the Secret can be there all the same. $secret_steps_kept Check with: kubectl -n $NS get secret $1. Then run the same command again: it reads the Secret again.${3:-}"
 }
-write_generic_secret() { # the Secret's name and key, the value on stdin
-	kubectl -n "$NS" create secret generic "$1" --from-file="$2=/dev/stdin" --dry-run=client -o yaml |
-		write_own_secret "$1"
+# Prints kubectl's error for a write, without the values that were written: a
+# server can repeat part of a request in its answer.
+print_without_values() { # $1 = the JSON that was sent, $2 = the error
+	{
+		printf '%s' "$1"
+		printf '%s' "$2" | jq -Rs .
+	} | jq -rs '.[1] as $error | reduce (.[0].data[] | (., @base64d)) as $value ($error; split($value) | join("<value>"))' >&2 || :
 }
-api_token=$(kubectl -n "$NS" get secret "$NAME-operator-api-token" --ignore-not-found -o jsonpath='{.data.token}' | base64 --decode)
-if [[ -z $api_token ]]; then
-	api_token=$(openssl rand -hex 32)
-	printf '%s' "$api_token" | write_generic_secret "$NAME-operator-api-token" token
-fi
-if [[ -z $(kubectl -n "$NS" get secret "$NAME-webhook-token" --ignore-not-found -o name) ]]; then
-	openssl rand -hex 32 | tr -d '\n' | write_generic_secret "$NAME-webhook-token" token
-fi
+secret_value_failed() { # the Secret's name
+	die "Install stopped: could not prepare the content of Secret $NS/$1, so this run did not write it. $secret_steps_kept Check that openssl and jq work, then run the same command again."
+}
+secret_changed() { # the Secret's name
+	die "Install stopped: Secret $NS/$1 was created or changed after this run read it, so this run did not write it. $secret_steps_kept Check it with: kubectl -n $NS get secret $1. Then run the same command again: it reads the Secret again."
+}
+# What the Secret in the JSON on stdin says of key $1, never the value: filled,
+# blank or missing, then the first label of this script it lacks for this
+# installation, its uid and its resourceVersion, separated by |. Nothing for no
+# Secret.
+secret_state() {
+	jq -r --arg key "$1" --arg installation "$NAME" '
+		(.data // {}) as $data | (.metadata.labels // {}) as $labels |
+		[(if $data | has($key) | not then "missing"
+			elif $data[$key] | @base64d | test("\\S") then "filled" else "blank" end),
+		([("kubeneuron.io/installed-by=install-sh", "kubeneuron.io/installation=\($installation)") |
+			select(split("=") as [$name, $value] | $labels[$name] != $value)][0] // ""),
+		.metadata.uid, .metadata.resourceVersion] | join("|")' 2>/dev/null
+}
+
+# Keeps the token in Secret $1, fills an empty one, or creates the Secret. An
+# installation that is there can name another key of it in the reference $2 of
+# spec.notifications, or another Secret: this one is then not its token, and
+# stays as it is if it is there.
+write_token_secret() {
+	local secret=$1 used key state token_key foreign_label secret_uid secret_version patch error value
+	if ! used=$(jq -r --arg reference "$2" '.spec.notifications[$reference].name // ""' <<<"$existing_root") ||
+		! key=$(jq -r --arg reference "$2" '.spec.notifications[$reference].key // ""' <<<"$existing_root"); then
+		install_read_failed "KubeNeuron $NAME"
+	fi
+	used=${used:-$secret}
+	[[ $used == "$secret" ]] || key=""
+	key=${key:-token}
+	state=$(cluster_read secret "$secret" "$NS" | secret_state "$key") || install_read_failed "Secret $NS/$secret"
+	[[ -z $state || $used == "$secret" ]] || return 0
+	IFS='|' read -r token_key foreign_label secret_uid secret_version <<<"$state"
+	if [[ $token_key == blank && -z $foreign_label ]]; then
+		# An interrupted run of an earlier installer can leave the token empty.
+		# Only that key is filled, and only in the Secret that was read.
+		patch=$(openssl rand -hex 32 | jq -Rse --arg uid "$secret_uid" --arg version "$secret_version" --arg key "$key" '
+			sub("\n$"; "") | if test("\\S") then
+				{metadata: {uid: $uid, resourceVersion: $version}, data: {($key): @base64}}
+			else error("blank") end' 2>/dev/null) || secret_value_failed "$secret"
+		if ! error=$(printf '%s' "$patch" | kubectl -n "$NS" patch secret "$secret" --type merge --patch-file /dev/stdin 2>&1 >/dev/null); then
+			print_without_values "$patch" "$error"
+			case ${error##*$'\n'} in
+			"Error from server (Conflict): "* | "Error from server (NotFound): "*) secret_changed "$secret" ;;
+			esac
+			die "Install stopped: could not confirm that the empty token in Secret $NS/$secret was filled: the update call failed, and the token can be there all the same. $secret_steps_kept Check with: kubectl -n $NS get secret $secret. Then run the same command again: it reads the Secret again."
+		fi
+	elif [[ -n $state && $token_key != filled ]]; then
+		die "Install stopped: Secret $NS/$secret is there, but its key \"$key\" is empty or missing. This run did not change it and does not undo the steps it had already done. If nothing uses this Secret, delete it and run the same command again, which then creates a new token: kubectl -n $NS delete secret $secret. Otherwise put the token into that key first."
+	elif [[ -z $state ]]; then
+		value=$(openssl rand -hex 32) || secret_value_failed "$secret"
+		printf '%s' "$value" | write_generic_secret "$secret" "$key"
+	fi
+}
+write_token_secret "$NAME-operator-api-token" operatorAPIToken
+write_token_secret "$NAME-webhook-token" webhookToken
 
 auth_block=""
 panel_users_kept=0
 panel_admin_written=0
-if [[ -n $(kubectl -n "$NS" get secret "$NAME-panel-users" --ignore-not-found -o name) ]]; then
-	panel_users_kept=1
-	auth_block=$'  auth:\n    users:\n      name: '"$NAME-panel-users"
-elif [[ -n $ADMIN_USER && -z $existing_cr ]]; then
-	hash=""
-	admin_password=$(openssl rand -base64 15)
-	if command -v htpasswd >/dev/null; then
-		hash=$(printf '%s' "$admin_password" | htpasswd -inBC 12 "" | tr -d ':\n')
-	elif command -v kubeneuronctl >/dev/null; then
-		hash=$(printf '%s' "$admin_password" | kubeneuronctl passwd)
-	elif [[ -n $repo_root && -x $repo_root/bin/kubeneuronctl ]]; then
-		hash=$(printf '%s' "$admin_password" | "$repo_root/bin/kubeneuronctl" passwd)
+hasher=()
+if command -v htpasswd >/dev/null; then
+	hasher=(htpasswd)
+elif command -v kubeneuronctl >/dev/null; then
+	hasher=(kubeneuronctl passwd)
+elif [[ -n $repo_root && -x $repo_root/bin/kubeneuronctl ]]; then
+	hasher=("$repo_root/bin/kubeneuronctl" passwd)
+fi
+# Writes the panel's account from the password on stdin.
+write_panel_users() {
+	local hash
+	if [[ ${hasher[0]} == htpasswd ]]; then
+		hash=$(htpasswd -inBC 12 "" | tr -d ':\n') || hash=""
+	else
+		hash=$("${hasher[@]}") || hash=""
 	fi
-	if [[ -n $hash ]]; then
-		# The generated password in clear text, for the person who signs in
-		# to read once; KubeNeuron does not use it. It is written before the
-		# account, so an account made here always has it.
-		printf '%s' "$admin_password" | write_generic_secret "$NAME-panel-admin" password
-		printf '%s' "$hash" | write_generic_secret "$NAME-panel-users" "$ADMIN_USER"
-		auth_block=$'  auth:\n    users:\n      name: '"$NAME-panel-users"
+	[[ $hash == *[![:space:]]* ]] ||
+		die "Install stopped: could not make the password hash for Secret $NS/$NAME-panel-users: ${hasher[*]##*/} failed. This run did not change Secret $NS/$NAME-panel-admin and does not undo the steps it had already done. Check that ${hasher[*]##*/} works, then run the same command again."
+	printf '%s' "$hash" | write_generic_secret "$NAME-panel-users" "$ADMIN_USER" \
+		" Secret $NS/$NAME-panel-admin stays. If Secret $NS/$NAME-panel-users is still missing, a new run of the same command uses the password in $NAME-panel-admin to create it."
+}
+state=$(cluster_read secret "$NAME-panel-users" "$NS" | secret_state "$ADMIN_USER") || install_read_failed "Secret $NS/$NAME-panel-users"
+if [[ -n $state ]]; then
+	panel_users_kept=1
+elif [[ -n $ADMIN_USER && -z $existing_cr ]]; then
+	# The generated password in clear text, for the person who signs in to
+	# read once; KubeNeuron does not use it. It is written before the account,
+	# so an account made here always has it, and a run that stopped between the
+	# two leaves it alone: the next run makes the account from it.
+	secret=$NAME-panel-admin
+	value=$(cluster_read secret "$secret" "$NS") || install_read_failed "Secret $NS/$secret"
+	state=$(printf '%s' "$value" | secret_state password) || install_read_failed "Secret $NS/$secret"
+	IFS='|' read -r password_key foreign_label secret_uid secret_version <<<"$state"
+	if [[ -n $state ]]; then
+		[[ -z $foreign_label ]] ||
+			die "Install stopped: Secret $NS/$secret is there without the label $foreign_label, and Secret $NS/$NAME-panel-users is not there. This run used neither and wrote neither, and it does not undo the steps it had already done. If the password in $secret is not needed, delete it and run the same command again, which then creates both: kubectl -n $NS delete secret $secret."
+		[[ $password_key == filled ]] ||
+			die "Install stopped: Secret $NS/$secret was made by install.sh, but its key \"password\" is empty or missing, so this run could not create Secret $NS/$NAME-panel-users from it. This run did not change $secret and does not undo the steps it had already done. Delete it and run the same command again, which then creates both with a new password: kubectl -n $NS delete secret $secret."
+		((${#hasher[@]})) ||
+			die "Install stopped: Secret $NS/$secret from an earlier run is there, but neither htpasswd nor kubeneuronctl was found, so this run could not create Secret $NS/$NAME-panel-users from it. This run did not change $secret and does not undo the steps it had already done. Install htpasswd or put kubeneuronctl on PATH or build it in this repository's bin/, then run the same command again. To install without panel password sign-in instead, delete the Secret first: kubectl -n $NS delete secret $secret."
+		printf '%s' "$value" | jq -j '.data.password | @base64d' | write_panel_users
+		panel_admin_written=1
+	elif ((${#hasher[@]})); then
+		value=$(openssl rand -base64 15) || secret_value_failed "$secret"
+		printf '%s' "$value" | write_generic_secret "$secret" password
+		printf '%s' "$value" | write_panel_users
 		panel_admin_written=1
 	else
 		echo "  NOTE: neither htpasswd nor kubeneuronctl found — panel password sign-in skipped" >&2
 		echo "        (add it later: kubeneuronctl passwd + a $NAME-panel-users Secret + spec.auth.users)" >&2
 	fi
 fi
-unset api_token admin_password hash
+((panel_users_kept + panel_admin_written == 0)) || auth_block=$'  auth:\n    users:\n      name: '"$NAME-panel-users"
+unset value state
 # An install.sh of v1.0.0-rc.2 or earlier wrote these Secrets with kubectl
 # apply, which keeps a copy of their data in the last-applied annotation; a
 # Secret kept above still carries it. The annotation is removed here and the
@@ -2235,7 +2378,8 @@ EOF
   done
 }
 
-# Compare only pack-owned fields. kubectl serializes spec maps in key order.
+# Compare only pack-owned fields, with the keys of a spec in order. A member
+# that could not be read is named as such: it is neither missing nor changed.
 # The bundled spec is read back from a server-side dry run, under a name no
 # object has, so it carries the defaults the API server added to the installed
 # one. Without a dry run only the version label is compared: a client-side
@@ -2250,14 +2394,19 @@ report_cloud_pack_changes() {
   '
   for file in "$dir"/*.yaml; do
     ref=$(kubectl create --dry-run=client -f "$file" -o name)
-    observed=$(kubectl get "$ref" --ignore-not-found -o jsonpath='{.spec}')
+    if ! observed=$(pack_member "$ref"); then
+      say "Could not read $ref, so this run does not know whether it was changed or deleted. This run did not change it and goes on with the rest of the pack. Check with: kubectl get $ref"
+      continue
+    fi
     if [[ -z $observed ]]; then
       say "Missing $ref (pack version 1); preserving deletion."
       continue
     fi
     expected=$(awk '!done && /^  name: / { print "  name: kubeneuron-install-review"; done=1; next } { print }' "$file" |
-      kubectl create --dry-run=server -f - -o jsonpath='{.spec}' 2>/dev/null) || expected=$observed
-    version=$(kubectl get "$ref" -o jsonpath='{.metadata.labels.kubeneuron\.io/policy-pack-version}')
+      kubectl create --dry-run=server -f - -o json 2>/dev/null | jq -ceS '.spec | objects') || expected=""
+    version=$(jq -r '.metadata.labels["kubeneuron.io/policy-pack-version"] // ""' <<<"$observed")
+    observed=$(jq -cS .spec <<<"$observed")
+    [[ -n $expected ]] || expected=$observed
     if [[ $expected != "$observed" || $version != 1 ]]; then
       say "Preserving changed $ref (installed label: ${version:-missing}; bundled version: 1)."
     fi
@@ -2269,7 +2418,7 @@ report_cloud_pack_changes() {
 # and can also be there before the first install: it is kept, unless it has the
 # name of a member of the pack.
 create_pack() {
-  local manifest=$1 pack=$2 ref installed_by installation label file resuming=""
+  local manifest=$1 pack=$2 ref installed_by installation label file member owner resuming=""
   local dir="$work/pack-parts" missing="$work/missing.yaml"
   mkdir -p "$dir"
   kubectl get gpuplaybooks,gpuremediationpolicies -o go-template='{{range .items}}{{if eq .spec.kubeNeuronRef "'"$NAME"'"}}{{.kind}}/{{.metadata.name}} {{with .metadata.labels}}{{index . "kubeneuron.io/installed-by"}} {{index . "kubeneuron.io/installation"}} {{index . "kubeneuron.io/policy-pack"}}{{else}}- - -{{end}}{{"\n"}}{{end}}{{end}}' > "$dir/ownership"
@@ -2291,10 +2440,10 @@ create_pack() {
     : > "$missing"
     for file in "$dir"/*.yaml; do
       ref=$(kubectl create --dry-run=client -f "$file" -o name)
-      if [[ -n $(kubectl get "$ref" --ignore-not-found -o name) ]]; then
+      member=$(pack_member "$ref") || install_read_failed "$ref"
+      if [[ -n $member ]]; then
         # A name collision can also refer to a different root, outside the list above.
-        local owner
-        owner=$(kubectl get "$ref" -o jsonpath='{.spec.kubeNeuronRef}')
+        owner=$(jq -r '.spec.kubeNeuronRef // ""' <<<"$member")
         [[ $owner == "$NAME" ]] || die "Conflicting recovery object $ref belongs to $owner."
         continue
       fi
@@ -2742,9 +2891,9 @@ pack_members_added() { # $1 = pack, $2 = the installation's revision
 # than the installation's revision that it does not have, then records the
 # revision: only once all of them exist, so that a failed run is repeated.
 add_new_pack_members() {
-  local pack=$1 title=$2 render=$3 revision added file ref owner
+  local pack=$1 title=$2 render=$3 revision added file ref member owner
   local dir="$work/pack-new-$pack"
-  revision=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.annotations.kubeneuron\.io/policy-pack-revision}')
+  revision=$(jq -r '.metadata.annotations["kubeneuron.io/policy-pack-revision"] // ""' <<<"$root")
   revision=${revision:-1}
   [[ $revision =~ ^[0-9]+$ ]] || die "KubeNeuron $NAME has kubeneuron.io/policy-pack-revision $revision; expected a number."
   ((revision < PACK_REVISION)) || return 0
@@ -2754,8 +2903,9 @@ add_new_pack_members() {
   for file in "$dir"/*.yaml; do
     ref=$(kubectl create --dry-run=client -f "$file" -o name)
     grep -Fxq -- "$ref" <<<"$added" || continue
-    if [[ -n $(kubectl get "$ref" --ignore-not-found -o name) ]]; then
-      owner=$(kubectl get "$ref" -o jsonpath='{.spec.kubeNeuronRef}')
+    member=$(pack_member "$ref") || install_read_failed "$ref"
+    if [[ -n $member ]]; then
+      owner=$(jq -r '.spec.kubeNeuronRef // ""' <<<"$member")
       [[ $owner == "$NAME" ]] || die "Conflicting recovery object $ref belongs to $owner."
       continue
     fi
@@ -2765,11 +2915,11 @@ add_new_pack_members() {
   kubectl annotate kubeneuron "$NAME" --overwrite "kubeneuron.io/policy-pack-revision=$PACK_REVISION" >/dev/null
 }
 
-root=$(kubectl get kubeneuron "$NAME" --ignore-not-found -o name)
+root=$(cluster_read kubeneuron "$NAME" "") || install_read_failed "KubeNeuron $NAME"
 node_level_actions=false
 pack_label=""
 if [[ -n $root ]]; then
-  selected=$(kubectl get "$root" -o jsonpath='{.metadata.labels.kubeneuron\.io/policy-pack}')
+  selected=$(jq -r '.metadata.labels["kubeneuron.io/policy-pack"] // ""' <<<"$root")
   if [[ $selected == cloud ]]; then
     pack_label="  labels: {kubeneuron.io/policy-pack: cloud}"
     add_new_pack_members cloud "cloud pack" render_cloud_pack
@@ -2832,7 +2982,17 @@ if ((ALLOW_GPU_NODES)); then
 fi
 retained_claim_uid=""
 if [[ -n $existing_cr ]]; then
-	say "updating the images of the existing installation $NAME; the rest of its spec is kept"
+	changes="updating the images of the existing installation $NAME"
+	gpu_nodes_change="setting spec.controller.allowGPUNodes to true, as --allow-gpu-nodes asks"
+	observability_change="replacing its spec.observability with mode $observability_mode for the collector, the store and Grafana: settings that were in that block, such as endpoints, are removed"
+	if ((GPU_NODES_ASKED)) && [[ -n $observability_mode ]]; then
+		changes+=", $gpu_nodes_change, and $observability_change"
+	elif ((GPU_NODES_ASKED)); then
+		changes+=" and $gpu_nodes_change"
+	elif [[ -n $observability_mode ]]; then
+		changes+=" and $observability_change"
+	fi
+	say "$changes; the rest of its spec is kept"
 	kubectl patch kubeneuron "$NAME" --type merge >/dev/null \
 		-p "{\"spec\":{\"controller\":{\"image\":\"$controller_image\"$allow_gpu_json},\"agent\":{\"image\":\"$agent_image\"}}}"
 	if [[ -n $observability_mode ]]; then
@@ -2847,7 +3007,10 @@ retained_claim=$(kubectl -n "$NS" get pvc "$NAME-controller-state" --ignore-not-
 	-o jsonpath='{.metadata.uid}|{.metadata.annotations.kubeneuron\.io/retain-state-for}|{.metadata.annotations.kubeneuron\.io/retain-state-uid}|{.metadata.ownerReferences[*].uid}' 2>/dev/null) || retained_claim=""
 IFS='|' read -r claim_uid_read retained_for retained_from claim_owners <<<"$retained_claim" || :
 [[ -z $claim_uid_read || $retained_for != "$NAME" || -z $retained_from || -n $claim_owners ]] || retained_claim_uid=$claim_uid_read
-kubectl apply -f - >/dev/null <<EOF
+# A create, which the server refuses if the installation exists by now: an
+# apply would write over one that somebody made after this run looked for it.
+# --save-config records the same annotation as an apply.
+kubectl create --save-config -f - >/dev/null <<EOF ||
 apiVersion: kubeneuron.io/v1alpha1
 kind: KubeNeuron
 metadata:
@@ -2883,6 +3046,7 @@ $observability_yaml
     clientSecretRef: {name: $NAME-agent-tls}
     clientCASecretRef: {name: $NAME-agent-client-ca}
 EOF
+	die "Install stopped: could not create KubeNeuron $NAME; the error of kubectl is above. If it says that $NAME already exists, it was created after this run looked for it, and this run did not change it. This run does not undo the steps it had already done, and it did not run the steps after this one. Check with: kubectl get kubeneuron $NAME. If it is there, run the same command again. For any other error, correct what the error names before you run the command again."
 fi
 
 # TLS material is issued by the operator, not here.
@@ -2897,12 +3061,15 @@ fi
 # them alone, reporting their expiry rather than replacing them.
 
 # Whether a Deployment has rolled out its current spec: every replica updated
-# and available, and none of the replaced ones left.
-rolled_out() {
-	local generation observed want have updated available
-	read -r generation observed want have updated available < <(kubectl -n "$1" get deployment "$2" \
-		-o jsonpath='{.metadata.generation} {.status.observedGeneration} {.spec.replicas} {.status.replicas} {.status.updatedReplicas} {.status.availableReplicas}{"\n"}' 2>/dev/null || true) || true
-	[[ -n $generation && $observed == "$generation" && -n $want && $have == "$want" && $updated == "$want" && $available == "$want" ]]
+# and available, and none of the replaced ones left. Returns 0 if it has, 1 if
+# it has not or does not exist, 2 if it could not be read.
+rolled_out() { # $1 = namespace, $2 = name
+	local state
+	state=$(cluster_read deployment "$2" "$1" --request-timeout=5s | jq -r '
+		if (.metadata.generation | type) != "number" or (.spec.replicas | type) != "number" then error("incomplete") else
+			.spec.replicas as $want | .metadata.generation == .status.observedGeneration and
+			([.status.replicas, .status.updatedReplicas, .status.availableReplicas] | all(. == $want)) end' 2>/dev/null) || return 2
+	[[ $state == true ]]
 }
 
 # A component of the installation, by the label app.kubernetes.io/component
@@ -2925,7 +3092,7 @@ component_name() {
 unscheduled_pods() {
 	local pods
 	# shellcheck disable=SC2016 # $pod is a variable of the template
-	pods=$(kubectl -n "$NS" get pods -l "app.kubernetes.io/name=kube-neuron,app.kubernetes.io/instance=$NAME" \
+	pods=$(kubectl -n "$NS" get pods -l "app.kubernetes.io/name=kube-neuron,app.kubernetes.io/instance=$NAME" --request-timeout=30s \
 		-o 'go-template={{range .items}}{{$pod := .}}{{range .status.conditions}}{{if and (eq .reason "Unschedulable") .message}}{{index $pod.metadata.labels "app.kubernetes.io/component"}}|{{$pod.metadata.name}}|{{urlquery .message}}{{"\n"}}{{end}}{{end}}{{end}}' 2>/dev/null) ||
 		return 0
 	printf '%s\n' "$pods"
@@ -2951,11 +3118,12 @@ pod_limit_hint='"Too many pods" means that a node the scheduler considered has r
 # Ready. The operator sets Ready from the controller, its volume, the agents and
 # errors in the spec, never from another condition, so the others do not block
 # it. Ready's message ends with the command to run, so the command ends the
-# output.
+# output. It fails, and prints nothing, if they could not be read.
 conditions_not_true() {
 	local conditions type message ready="" others=()
-	conditions=$(kubectl get kubeneuron "$NAME" \
-		-o 'go-template={{range .status.conditions}}{{if ne .status "True"}}{{.type}}|{{with .message}}{{urlquery .}}{{end}}{{"\n"}}{{end}}{{end}}' 2>/dev/null) || return 0
+	conditions=$(cluster_read kubeneuron "$NAME" "" | jq -ser '
+		if length != 1 then error("absent") else .[0].status.conditions // [] |
+			map(select(.status != "True") | "\(.type)|\(.message // "" | @uri | gsub("%20"; "+"))") | join("\n") end' 2>/dev/null) || return 1
 	while IFS='|' read -r type message; do
 		[[ -n $type ]] || continue
 		message=$(plain_message "$message")
@@ -2975,28 +3143,61 @@ conditions_not_true() {
 	fi
 }
 
+# print_conditions prints them and leaves in conditions_said what a message
+# after them may say. With nothing printed, conditions_printed is 0.
+print_conditions() {
+	local printed
+	conditions_printed=0
+	if ! printed=$(conditions_not_true); then
+		conditions_said="The conditions of the installation could not be read."
+	elif [[ -z $printed ]]; then
+		conditions_said="The installation reports no condition that is not True."
+	else
+		conditions_printed=1
+		conditions_said="The conditions of the installation that are not True are printed above."
+		printf '%s\n' "$printed"
+	fi
+}
+
 say "waiting for the installation to become Ready"
 deadline=$((SECONDS + 300))
-ready="" generation="" observed="" pending=""
+ready="" generation="" observed="" pending="" unread=""
 while ((SECONDS < deadline)); do
-	pending=""
-	read -r generation observed ready < <(kubectl get kubeneuron "$NAME" \
-		-o jsonpath='{.metadata.generation} {.status.conditions[?(@.type=="Ready")].observedGeneration} {.status.conditions[?(@.type=="Ready")].status}{"\n"}' 2>/dev/null || true) || true
-	if [[ $ready == True && -n $generation && $observed == "$generation" ]]; then
-		rolled_out kube-neuron kubeneuron-operator || pending="kube-neuron deployment/kubeneuron-operator"
-		[[ -n $pending ]] || rolled_out "$NS" "$NAME-controller" || pending="$NS deployment/$NAME-controller"
-		[[ -n $pending ]] || break
+	pending="" unread=""
+	if state=$(cluster_read kubeneuron "$NAME" "" --request-timeout=5s | jq -r '
+		([.status.conditions[]? | select(.type == "Ready")][0] // {}) as $ready |
+		"\(.metadata.generation // "") \($ready.observedGeneration // "none") \($ready.status // "")"' 2>/dev/null); then
+		read -r generation observed ready <<<"$state"
+	else
+		unread="KubeNeuron $NAME"
+	fi
+	if [[ -z $unread && $ready == True && -n $generation && $observed == "$generation" ]]; then
+		for target in kube-neuron/kubeneuron-operator "$NS/$NAME-controller"; do
+			status=0
+			rolled_out "${target%/*}" "${target#*/}" || status=$?
+			((status != 1)) || pending="${target%/*} deployment/${target#*/}"
+			((status < 2)) || unread="Deployment $target"
+			((status == 0)) || break
+		done
+		[[ -n $pending$unread ]] || break
 	fi
 	sleep 5
 done
+[[ $observed != none ]] || observed=""
+if [[ -n $unread ]]; then
+	unconfirmed="Could not confirm that KubeNeuron $NAME is Ready:"
+	[[ $unread != Deployment* ]] || unconfirmed="Could not confirm that deployment/${target#*/} in ${target%/*} finished rolling out:"
+	die "$unconfirmed the last read of $unread failed at the end of this run's 5-minute wait. The installation was submitted, and this run did not run the steps after this wait. Check with: kubectl get kubeneuron $NAME. To wait again, run the same command again: it makes its checks again, applies the manifests again and sets the images of installation $NAME again."
+fi
 if [[ $ready != True || -z $generation || $observed != "$generation" || -n $pending ]]; then
 	unscheduled=$(unscheduled_pods)
 	if [[ -z $pending && $ready != True && -z $unscheduled ]]; then
 		printf '\033[1;31mERROR:\033[0m %s\n' "KubeNeuron did not become Ready in 5 minutes." >&2
-		conditions_not_true >&2
+		print_conditions >&2
+		((conditions_printed)) || echo "$conditions_said To see the installation's conditions, run kubectl get kubeneuron $NAME -o yaml" >&2
 		exit 1
 	fi
-	conditions_not_true >&2
+	print_conditions >&2
 	if [[ -n $unscheduled ]]; then
 		echo "Pods of KubeNeuron $NAME that cannot be scheduled:"
 		shown=0 reasons=""
@@ -3010,17 +3211,20 @@ if [[ $ready != True || -z $generation || $observed != "$generation" || -n $pend
 		[[ $reasons != *"Too many pods"* ]] || echo "$pod_limit_hint"
 	fi >&2
 	if [[ -n $pending ]]; then
-		die "The installation is Ready, but ${pending#* } has not finished rolling out in 5 minutes. The conditions of the installation are printed above. To see what the rollout waits for, run kubectl -n ${pending%% *} rollout status ${pending#* }"
+		die "The installation is Ready, but ${pending#* } has not finished rolling out in 5 minutes. $conditions_said To see what the rollout waits for, run kubectl -n ${pending%% *} rollout status ${pending#* }"
 	fi
 	if [[ $ready == True ]]; then
-		die "The operator has not reconciled the latest change to the installation in 5 minutes: its Ready condition is for generation ${observed:-unknown}, and the installation is at generation ${generation:-unknown}. The conditions are printed above. To see what the operator is doing, run kubectl -n kube-neuron logs deployment/kubeneuron-operator --tail=50"
+		die "The operator has not reconciled the latest change to the installation in 5 minutes: its Ready condition is for generation ${observed:-unknown}, and the installation is at generation ${generation:-unknown}. $conditions_said To see what the operator is doing, run kubectl -n kube-neuron logs deployment/kubeneuron-operator --tail=50"
 	fi
+	above="Its conditions and the Pods that cannot be scheduled are printed above."
+	((conditions_printed)) || above="The Pods that cannot be scheduled are printed above. $conditions_said"
 	[[ -z $unscheduled ]] ||
-		die "The installation did not become Ready in 5 minutes. Its conditions and the Pods that cannot be scheduled are printed above. To see why a Pod waits, run kubectl -n $NS describe pod $(first_pod "$unscheduled")"
+		die "The installation did not become Ready in 5 minutes. $above To see why a Pod waits, run kubectl -n $NS describe pod $(first_pod "$unscheduled")"
 fi
 
 # The installation's uid, for the claim and the earlier cluster roles below.
-root_uid=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.metadata.uid}') || die "could not read KubeNeuron $NAME"
+ready_root=$(cluster_read kubeneuron "$NAME" "") && root_uid=$(jq -r '.metadata.uid // ""' <<<"$ready_root") && [[ -n $root_uid ]] ||
+	die "Install stopped: could not read KubeNeuron $NAME after it became Ready: the read failed, or the object is no longer there. This run does not undo the steps it had already done, and it did not run the steps after this one. Check with: kubectl get kubeneuron $NAME. Then run the same command again."
 
 # Only a claim that the new installation now owns, with the uid read before it
 # was created: one the operator refused to take keeps the installation from
@@ -3043,25 +3247,54 @@ fi
 # it has bound the controller to the cluster roles of the install manifest
 # and found that they exist. Only the two the operator made for this
 # installation are.
+earlier_grant() { # $1 = kind: the uid and the resourceVersion, "other" if this installation does not own it, nothing if it is absent
+	cluster_read "$1" "$NAME-controller" "" | jq -r --arg owner "$root_uid" '
+		if any(.metadata.ownerReferences[]?; .controller == true and .uid == $owner)
+		then "\(.metadata.uid) \(.metadata.resourceVersion)" else "other" end'
+}
+earlier_grant_unread() { # $1 = kind and name
+	die "Install stopped: could not read $1, so this run did not delete it. This run does not undo the steps it had already done, and it did not run the steps after this one. Check that kubectl can read it, then run the same command again."
+}
 earlier=()
 for kind in clusterrolebinding clusterrole; do
-	owner=$(kubectl get "$kind" "$NAME-controller" --ignore-not-found -o jsonpath='{.metadata.ownerReferences[?(@.controller==true)].uid}') ||
-		die "could not read $kind $NAME-controller"
-	if [[ -n $owner && $owner == "$root_uid" ]]; then
-		earlier+=("$kind/$NAME-controller")
-	fi
+	grant=$(earlier_grant "$kind") || earlier_grant_unread "$kind $NAME-controller"
+	[[ -z $grant || $grant == other ]] || earlier+=("$kind/$NAME-controller")
 done
 if ((${#earlier[@]} > 0)); then
 	deadline=$((SECONDS + 120))
-	legacy=""
+	legacy="" unread=0
 	while ((SECONDS < deadline)); do
-		legacy=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.status.conditions[?(@.type=="LegacyControllerRole")].reason}' 2>/dev/null || true)
-		[[ $legacy == EarlierReleaseBinding ]] && break
+		unread=0
+		legacy=$(cluster_read kubeneuron "$NAME" "" --request-timeout=5s | jq -r '
+			[.status.conditions[]? | select(.type == "LegacyControllerRole") | .reason][0] // ""' 2>/dev/null) || unread=1
+		((unread == 0)) || legacy=""
+		[[ $legacy != EarlierReleaseBinding ]] || break
 		sleep 5
 	done
 	if [[ $legacy == EarlierReleaseBinding ]]; then
-		kubectl delete "${earlier[@]}" --ignore-not-found >/dev/null || die "could not delete ${earlier[*]}"
-		say "deleted ${earlier[*]}, which an earlier release of the operator made for the controller"
+		for ref in "${earlier[@]}"; do
+			# Each is read again right before its delete, and the delete is
+			# for what that read showed. One that changed in between is read
+			# once more, a few times at most.
+			status=1
+			for ((try = 0; try < 3 && status == 1; try++)); do
+				grant=$(earlier_grant "${ref%%/*}") || earlier_grant_unread "${ref/\// }"
+				[[ -n $grant ]] || { status=2; break; }
+				if [[ $grant == other ]]; then
+					say "kept $ref: its owner changed after this run read it, so this run did not delete it. See who owns it now before you delete it: kubectl get ${ref/\// } -o jsonpath='{.metadata.ownerReferences}'"
+					status=2
+					break
+				fi
+				status=0
+				delete_if_unchanged "/apis/rbac.authorization.k8s.io/v1/${ref%%/*}s/${ref#*/}" "${grant% *}" "${grant#* }" "$ref" \
+					"Install stopped: could not confirm that $ref was deleted: the delete call failed, and the error of kubectl is above. $secret_steps_kept Check with: kubectl get ${ref/\// }. Correct what the error names, then run the same command again." || status=$?
+			done
+			((status != 1)) ||
+				die "Install stopped: $ref was changed between this run's read of it and its delete, 3 times in a row, so this run did not delete it. $secret_steps_kept Run the same command again. If it stops here again, see what keeps changing it: kubectl get ${ref/\// } -o yaml --show-managed-fields"
+			((status != 0)) || say "deleted $ref, which an earlier release of the operator made for the controller"
+		done
+	elif ((unread)); then
+		say "kept ${earlier[*]}, which an earlier release of the operator made for the controller: the last read of the LegacyControllerRole condition of KubeNeuron $NAME failed, 120 seconds after this run started to wait for it. Check with: kubectl get kubeneuron $NAME, then run install.sh again."
 	else
 		say "kept ${earlier[*]}, which an earlier release of the operator made for the controller: the operator has not bound the controller to the cluster roles of this release yet, or one of them does not exist. Run install.sh again later; the conditions Ready and LegacyControllerRole of KubeNeuron $NAME say what is left."
 	fi
@@ -3075,27 +3308,24 @@ fi
 observability_wait=120
 
 # The observability components that the operator runs and that are not
-# available at the installation's generation: a line each with the label
-# app.kubernetes.io/component of their Pods and the message of their
-# condition, separated by |. The message is as urlquery writes it, for
-# plain_message.
+# available at the installation's generation, from the KubeNeuron on stdin: a
+# line each with the label app.kubernetes.io/component of their Pods and the
+# message of their condition, separated by |. The message is as urlquery writes
+# it, for plain_message. A condition written for an earlier spec is not
+# counted.
 observability_pending() {
-	local state generation collector store grafana entry type component mode status message t s o m
-	state=$(kubectl get kubeneuron "$NAME" -o 'go-template={{.metadata.generation}}|{{.spec.observability.collector.mode}}|{{.spec.observability.store.mode}}|{{.spec.observability.grafana.mode}}{{"\n"}}{{range .status.conditions}}{{.type}}|{{.status}}|{{.observedGeneration}}|{{with .message}}{{urlquery .}}{{end}}{{"\n"}}{{end}}' 2>/dev/null) || return 0
-	IFS='|' read -r generation collector store grafana <<<"${state%%$'\n'*}"
-	for entry in "ObservabilityGrafanaReady|grafana|$grafana" "ObservabilityStoreReady|metrics-store|$store" \
-		"ObservabilityRulesReady|metrics-rules|$store" "ObservabilityCollectorReady|otel-collector|$collector"; do
-		IFS='|' read -r type component mode <<<"$entry"
-		[[ $mode == Managed ]] || continue
-		# A condition written for an earlier spec is not counted. Without one
-		# for this spec, the message is "the operator has not reported on it
-		# yet", as urlquery writes it.
-		status="" message=the+operator+has+not+reported+on+it+yet
-		while IFS='|' read -r t s o m; do
-			[[ $t != "$type" || $o != "$generation" ]] || status=$s message=$m
-		done <<<"$state"
-		[[ $status == True ]] || printf '%s|%s\n' "$component" "$message"
-	done
+	jq -r '
+		.metadata.generation as $generation | [.status.conditions[]?] as $conditions |
+		(.spec.observability // {}) as $spec |
+		(["ObservabilityGrafanaReady", "grafana", $spec.grafana.mode],
+			["ObservabilityStoreReady", "metrics-store", $spec.store.mode],
+			["ObservabilityRulesReady", "metrics-rules", $spec.store.mode],
+			["ObservabilityCollectorReady", "otel-collector", $spec.collector.mode]) as [$type, $component, $mode] |
+		select($mode == "Managed") |
+		([$conditions[] | select(.type == $type and .observedGeneration == $generation)] | last) as $condition |
+		select($condition.status != "True") |
+		(if $condition then $condition.message // "" else "the operator has not reported on it yet" end) as $message |
+		"\($component)|\($message | @uri | gsub("%20"; "+"))"'
 }
 
 # The components that start the lines of observability_pending, joined by
@@ -3108,13 +3338,25 @@ component_names() {
 	echo "$names"
 }
 
-observability=$(observability_pending)
-if [[ -n $observability ]]; then
-	say "waiting up to $observability_wait seconds for: $(component_names "$observability")"
+# A failed read leaves what the last one that succeeded said, and is told
+# apart from it: observability_unread is 1. The spec is known from the read
+# above.
+observability="" observability_root=$ready_root observability_unread=0
+read_observability() {
+	local root now
+	observability_unread=1
+	root=$(cluster_read kubeneuron "$NAME" "" --request-timeout=5s) && [[ -n $root ]] || return 0
+	now=$(observability_pending <<<"$root" 2>/dev/null) || return 0
+	observability=$now observability_root=$root observability_unread=0
+}
+read_observability
+if [[ -n $observability || $observability_unread == 1 ]]; then
+	waiting_for=$(component_names "$observability")
+	say "waiting up to $observability_wait seconds for: ${waiting_for:-a read of the state of the observability components (the first read failed)}"
 	deadline=$((SECONDS + observability_wait))
-	while [[ -n $observability ]] && ((SECONDS < deadline)); do
+	while [[ -n $observability || $observability_unread == 1 ]] && ((SECONDS < deadline)); do
 		sleep 5
-		observability=$(observability_pending)
+		read_observability
 	done
 fi
 
@@ -3122,25 +3364,22 @@ fi
 # status and the reason of ObservabilityStoreReady, separated by |, with the
 # status Unreported if the operator has not written it for the current spec.
 # Nothing where the operator does not check it. Only a reason that the operator
-# writes is passed on.
+# writes is passed on. From the KubeNeuron on stdin.
 store_delivery() {
-	local state generation collector store t s o c status=Unreported reason=""
-	state=$(kubectl get kubeneuron "$NAME" -o 'go-template={{.metadata.generation}}|{{.spec.observability.collector.mode}}|{{.spec.observability.store.mode}}{{"\n"}}{{range .status.conditions}}{{.type}}|{{.status}}|{{.observedGeneration}}|{{.reason}}{{"\n"}}{{end}}' 2>/dev/null) || return 0
-	IFS='|' read -r generation collector store <<<"${state%%$'\n'*}"
-	[[ $collector == Managed && $store == External ]] || return 0
-	while IFS='|' read -r t s o c; do
-		[[ $t != ObservabilityStoreReady || $o != "$generation" ]] || status=$s reason=$c
-	done <<<"$state"
-	case $reason in
-		Delivering|DeliveringWithRefusals|NotDelivering|NothingToDeliver|DeliveryUnknown) ;;
-		*) reason="" ;;
-	esac
-	printf '%s|%s\n' "$status" "$reason"
+	jq -r '
+		.metadata.generation as $generation |
+		select(.spec.observability.collector.mode == "Managed" and .spec.observability.store.mode == "External") |
+		([.status.conditions[]? | select(.type == "ObservabilityStoreReady" and .observedGeneration == $generation)] | last) as $condition |
+		"\($condition.status // "Unreported")|\($condition.reason // "" |
+			if IN("Delivering", "DeliveringWithRefusals", "NotDelivering", "NothingToDeliver", "DeliveryUnknown") then . else "" end)"'
 }
 # The store is the user's and an answer can take minutes: this neither waits
 # for one nor fails without one.
-IFS='|' read -r store_status store_reason < <(store_delivery) || :
-if [[ -z $observability && $store_status == False ]]; then
+IFS='|' read -r store_status store_reason < <(store_delivery <<<"$observability_root") || :
+[[ $observability_unread == 0 || -z $store_status ]] || store_status=Unread
+if ((observability_unread)); then
+	headline=$(printf '\033[1;33mKubeNeuron is Ready; the state of the observability components was not confirmed.\033[0m')
+elif [[ -z $observability && $store_status == False ]]; then
 	headline=$(printf '\033[1;33mKubeNeuron is Ready; condition ObservabilityStoreReady is False%s.\033[0m' "${store_reason:+, reason $store_reason}")
 elif [[ -z $observability ]]; then
 	headline=$(printf '\033[1;32m✓ KubeNeuron is Ready.\033[0m')
@@ -3154,9 +3393,15 @@ fi
 
 # The API token and the controller's https, as the installation names them:
 # a re-run keeps the spec of an existing installation, which may name others
-# than a new one. Only the names are read, never what the Secrets hold.
-IFS='|' read -r api_token_secret api_token_key api_tls_secret < <(kubectl get kubeneuron "$NAME" \
-	-o jsonpath='{.spec.notifications.operatorAPIToken.name}|{.spec.notifications.operatorAPIToken.key}|{.spec.tls.publicServerSecretRef.name}') || :
+# than a new one. Only the names are read, never what the Secrets hold. This
+# and what follows about the spec is from the last read of the installation
+# that succeeded, not from another one that can fail.
+spec_field() { # $1 = path in the spec, separated by dots; nothing if it is not set
+	jq -r --arg path "$1" '.spec | getpath($path | split(".")) // "" | tostring' <<<"$observability_root"
+}
+api_token_secret=$(spec_field notifications.operatorAPIToken.name)
+api_token_key=$(spec_field notifications.operatorAPIToken.key)
+api_tls_secret=$(spec_field tls.publicServerSecretRef.name)
 api_token_secret=${api_token_secret:-$NAME-operator-api-token}
 api_token_key=${api_token_key:-token}
 api_server="--server http://127.0.0.1:8080"
@@ -3187,7 +3432,7 @@ if [[ $api_token_key == token ]]; then
 else
 	printf '  API token     stored in Secret %s, key %s; the status command below loads it.\n' "$api_token_secret" "$api_token_key"
 fi
-execution_mode=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.safety.executionMode}')
+execution_mode=$(spec_field safety.executionMode)
 if [[ $execution_mode == DryRun ]]; then
 	echo "  Mode          DryRun — detection, workflows, approvals, audit; no node action is performed."
 else
@@ -3195,8 +3440,12 @@ else
 fi
 # Node-level actions need both permissions: the operator's and the installation's.
 node_level_docs="see docs/install.md#allow-node-level-actions-on-a-cloud-cluster"
-node_level_asked=$(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.safety.nodeLevelActions}')
-if [[ $(operator_permission <<<"$(operator_args)") == true ]]; then
+node_level_asked=$(spec_field safety.nodeLevelActions)
+if ! final_args=$(operator_args); then
+	node_level_said="not turned on"
+	[[ $node_level_asked != true ]] || node_level_said="turned on"
+	echo "  Node-level actions  $node_level_said for this installation (spec.safety.nodeLevelActions); this run could not read whether the operator allows them: $node_level_docs"
+elif [[ $(operator_permission <<<"$final_args") == true ]]; then
 	if [[ $node_level_asked == true ]]; then
 		echo "  Node-level actions  allowed by the operator and turned on for this installation"
 	else
@@ -3207,7 +3456,7 @@ elif [[ $node_level_asked == true ]]; then
 else
 	echo "  Node-level actions  not allowed by the operator"
 fi
-if [[ $(kubectl get kubeneuron "$NAME" -o jsonpath='{.spec.observability.grafana.mode}') == Managed ]]; then
+if [[ $(spec_field observability.grafana.mode) == Managed ]]; then
 	cat <<EOF
   Dashboards    kubectl -n $NS port-forward service/$NAME-grafana 3000:3000
                 → http://127.0.0.1:3000 (user admin; password:
@@ -3304,7 +3553,19 @@ if ((${#annotation_left[@]})); then
 	echo '  Run each command with a user who may update Secrets in this namespace. It removes only the annotation; the keys stay.'
 fi
 # Last, what does not run of what the installer put on the cluster.
-if [[ -n $observability ]]; then
+# shellcheck disable=SC2016
+check_again=$(printf '  To check them again later, run kubectl get kubeneuron %s -o jsonpath='\''{range .status.conditions[*]}{.type}{"="}{.status}{" "}{.reason}{"\\n"}{end}'\''' "$NAME")
+if ((observability_unread)); then
+	echo
+	if [[ -n $observability ]]; then
+		printf '\033[1;33mWARNING:\033[0m could not confirm the current state of the observability components: the last read of KubeNeuron %s failed. At the last read that succeeded, these were not running yet: %s.\n' "$NAME" "$(component_names "$observability")"
+	else
+		printf '\033[1;33mWARNING:\033[0m could not read the state of the observability components of KubeNeuron %s, so this run does not know whether they run.\n' "$NAME"
+	fi
+	[[ $store_status != Unread ]] ||
+		printf '\033[1;33mWARNING:\033[0m could not read condition ObservabilityStoreReady of KubeNeuron %s, so this run does not know whether the store accepts the metrics.\n' "$NAME"
+	printf '%s\n' "$check_again"
+elif [[ -n $observability ]]; then
 	unscheduled=$(unscheduled_pods)
 	described="" reasons=""
 	echo
@@ -3325,6 +3586,5 @@ if [[ -n $observability ]]; then
 	echo '  Detection by the agents and recovery work without them. Until they run, the dashboards and metric alerts that need them are not available.'
 	[[ $reasons != *"Too many pods"* ]] || echo "  $pod_limit_hint"
 	[[ -z $described ]] || echo "  To see why a Pod is not scheduled, run kubectl -n $NS describe pod $described"
-	# shellcheck disable=SC2016
-	printf '  To check them again later, run kubectl get kubeneuron %s -o jsonpath='\''{range .status.conditions[*]}{.type}{"="}{.status}{" "}{.reason}{"\\n"}{end}'\''\n' "$NAME"
+	printf '%s\n' "$check_again"
 fi

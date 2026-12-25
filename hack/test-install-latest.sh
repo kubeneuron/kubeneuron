@@ -14,11 +14,13 @@ while (($#)); do case $1 in -o) out=$2; shift 2 ;; -w) shift 2 ;; *) shift ;; es
 [[ -z $out ]] || printf '%s' "${FAKE_LATEST_BODY:-}" >"$out"
 printf '%s' "$FAKE_LATEST_CODE"
 FAKE
+export STAND_IN=$REPO_ROOT/hack/install-stand-in.sh T=$work
 cat >"$work/bin/kubectl" <<'FAKE'
 #!/usr/bin/env bash
+source "$STAND_IN"
 case "$*" in
 "get --raw=/version") echo '{"gitVersion":"v1.33.0"}' ;;
-"get storageclass -o json") echo '{"storageclass.kubernetes.io/is-default-class": "true"}' ;;
+*) cluster_answer "$@" ;;
 esac
 FAKE
 printf '#!/usr/bin/env bash\nexit 1\n' >"$work/bin/gh"

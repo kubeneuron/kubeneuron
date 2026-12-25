@@ -590,6 +590,10 @@ test-install-pack-revision:
 test-install-pending:
 	bash hack/test-install-pending.sh
 
+.PHONY: test-install-reads
+test-install-reads:
+	bash hack/test-install-reads.sh
+
 .PHONY: test-install-retained-store
 test-install-retained-store:
 	bash hack/test-install-retained-store.sh

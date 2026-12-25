@@ -16,8 +16,10 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
+export STAND_IN=$PWD/hack/install-stand-in.sh
 cat >"$tmp/bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
+source "$STAND_IN"
 # The calls that change the cluster, a line each.
 case " $* " in
 *" --dry-run="*|*" --local "*) ;;
@@ -34,12 +36,22 @@ case " $* " in
 *" get crd kubeneurons.kubeneuron.io --ignore-not-found -o name "*)
 	[[ ${CRD_RC:-0} == 0 ]] || exit "$CRD_RC"
 	[[ -n ${NO_CRD:-} ]] || echo customresourcedefinition.apiextensions.k8s.io/kubeneurons.kubeneuron.io ;;
-*" get kubeneurons -o jsonpath={range .items[*]}{.metadata.name}{\"\\t\"}{.spec.namespace}{\"\\t\"}{.spec.controller.allowGPUNodes}"*)
+" get kubeneurons -o json ")
 	[[ ${LIST_RC:-0} == 0 ]] || exit "$LIST_RC"
-	if [[ -n ${LISTED:-} ]]; then printf '%s\n' "$LISTED"; elif [[ -n ${ALLOWED:-} ]]; then printf 'kubeneuron\t\t%s\n' "$ALLOWED"; fi ;;
-*" get kubeneurons -o jsonpath="*) printf '%s' "${LISTED:-${ALLOWED:-}}" ;;
-*" get kubeneuron kubeneuron --ignore-not-found -o jsonpath={.spec.controller.allowGPUNodes} "*) printf '%s' "${ALLOWED:-}" ;;
-*" get kubeneuron kubeneuron --ignore-not-found -o name "*) [[ -z ${ALLOWED:-} ]] || echo kubeneuron.kubeneuron.io/kubeneuron ;;
+	listed=${LISTED:-}
+	[[ -n $listed || -z ${ALLOWED:-} ]] || listed=$'kubeneuron\t\t'$ALLOWED
+	while IFS= read -r line; do
+		[[ -z $line ]] || object "${line%%$'\t'*}" "" '($line | split("\t")) as [$_, $namespace, $value] |
+			.spec.controller.allowGPUNodes = ($value | fromjson) | if $namespace == "" then . else .spec.namespace = $namespace end' --arg line "$line"
+	done <<<"$listed" | list ;;
+" get kubeneuron kubeneuron -o json ")
+	[[ -n ${ALLOWED:-} || -e $T/root ]] || not_found kubeneurons.kubeneuron.io kubeneuron
+	# API_SPEC: the installation's API token Secret, its key and its public
+	# server Secret, as name|key|name. MODE: its execution mode.
+	root '.spec.namespace = $installed | .spec.safety.executionMode = $mode | ($api | split("|")) as $api |
+		if $api == [] then . else .spec.notifications.operatorAPIToken = {name: $api[0], key: $api[1]} |
+			.spec.tls.publicServerSecretRef.name = $api[2] end' \
+		--arg installed "${INSTALLED_NS:-kube-neuron}" --arg mode "${MODE:-DryRun}" --arg api "${API_SPEC:-}" ;;
 # INSTALLED_NS: the namespace of the installation kubeneuron, as install.sh
 # compares it with its own; INSTALLED_NS_RC fails the read.
 *" get kubeneuron kubeneuron --ignore-not-found -o jsonpath={.spec.namespace} "*)
@@ -49,25 +61,22 @@ case " $* " in
 # true|{"binDir":...}; EXISTING_SPEC_RC fails the read.
 *" get kubeneuron.kubeneuron.io/kubeneuron -o jsonpath={.spec.safety.nodeLevelActions}|{.spec.agent.hostTooling} "*)
 	printf '%s' "${EXISTING_SPEC:-}"; exit "${EXISTING_SPEC_RC:-0}" ;;
-# The operator Deployment's name and affinity, as install.sh reads whether it
-# runs without it: OPERATOR_AFFINITY, an affinity unless it is set, empty for
-# none; NO_OPERATOR: there is no operator yet; OPERATOR_READ_RC fails the read.
-*" get deployment kubeneuron-operator --ignore-not-found -o jsonpath={.metadata.name}"*)
-	[[ ${OPERATOR_READ_RC:-0} == 0 ]] || exit "$OPERATOR_READ_RC"
-	[[ -n ${NO_OPERATOR:-} ]] || printf 'kubeneuron-operator\t%s' "${OPERATOR_AFFINITY-nodeAffinity}" ;;
-# The operator's arguments: OPERATOR_ARGS until install.sh applies its
-# Deployment, then the node-level actions flag of what it applied, if any.
-*" get deployment kubeneuron-operator --ignore-not-found "*)
+# The operator Deployment. Its affinity: OPERATOR_AFFINITY, an affinity unless it is set, empty for
+# none; NO_OPERATOR: there is no operator yet; OPERATOR_READ_FAILS: which of these reads fails, 1 for the first.
+# Its arguments: OPERATOR_ARGS until install.sh applies its Deployment, then
+# the node-level actions flag of what it applied, if any.
+" -n kube-neuron get deployment kubeneuron-operator -o json ")
+	echo read >>"$T/operator-reads"
+	[[ $(wc -l <"$T/operator-reads" | tr -d ' ') != "${OPERATOR_READ_FAILS:-}" ]] || exit 1
 	if grep -q '^  name: kubeneuron-operator$' "$T/applied.yaml"; then
-		grep -o -- '--allow-node-level-actions[=a-z]*' "$T/applied.yaml" || true
+		args=$(grep -o -- '--allow-node-level-actions[=a-z]*' "$T/applied.yaml") || true
 	else
-		printf '%s\n' "${OPERATOR_ARGS:-}"
-	fi ;;
-# API_SPEC: the installation's API token Secret, its key and its public
-# server Secret, as name|key|name.
-*" get kubeneuron kubeneuron -o jsonpath={.spec.notifications.operatorAPIToken.name}|{.spec.notifications.operatorAPIToken.key}|{.spec.tls.publicServerSecretRef.name} "*)
-	printf '%s' "${API_SPEC:-}" ;;
-*" get kubeneuron kubeneuron -o jsonpath={.spec.safety.executionMode} "*) printf '%s' "${MODE:-}" ;;
+		[[ -z ${NO_OPERATOR:-} ]] || not_found deployments.apps kubeneuron-operator
+		args=${OPERATOR_ARGS:-}
+	fi
+	deployment kubeneuron-operator kube-neuron '.spec.template.spec |= (.containers[0].args = ($args | split("\n")) |
+		if $affinity == "" then . else .affinity = {($affinity): {}} end)' \
+		--arg args "$args" --arg affinity "${OPERATOR_AFFINITY-nodeAffinity}" ;;
 # PROVIDER_IDS_RC fails the read of the nodes' provider IDs; CLOUD_PROVIDER is
 # the installation's spec.cloud.provider, CLOUD_PROVIDER_RC fails its read.
 *" get nodes -o jsonpath={.items[*].spec.providerID} "*)
@@ -140,7 +149,7 @@ case " $* " in
 		*) echo "node/${node%%:*}" ;;
 		esac
 	done ;;
-*" apply -f - "*) { cat; echo ---; } >>"$T/applied.yaml" ;;
+*" apply -f - "*|*" create --save-config -f - "*) { read_apply; echo ---; } >>"$T/applied.yaml" ;;
 *" apply -f "*) { cat "$3"; echo ---; } >>"$T/applied.yaml" ;;
 *" apply "*) ;;
 *" rollout status "*) exit "${ROLLOUT_RC:-0}" ;;
@@ -149,10 +158,8 @@ case " $* " in
 *" get pods -l app.kubernetes.io/name=kube-neuron,app.kubernetes.io/component=operator "*)
 	[[ -z ${SCHEDULING:-} ]] || printf '%s\n' "$(urlquery "$SCHEDULING")" ;;
 *"range \$i,\$c := "*) printf 0 ;;
-*" get storageclass "*) echo '"storageclass.kubernetes.io/is-default-class": "true"' ;;
 *" patch kubeneuron "*) echo "$*" >>"$T/patches" ;;
-*'(@.type=="Ready")'*) echo '1 1 True' ;;
-*"{.status.availableReplicas}"*) echo '1 1 1 1 1 1' ;;
+*) cluster_answer "$@" ;;
 esac
 exit 0
 MOCK
@@ -166,7 +173,7 @@ cat >"$tmp/bin/openssl" <<MOCK
 exec "$real_openssl" "\$@"
 MOCK
 chmod +x "$tmp/bin/openssl"
-export T=$tmp
+export T=$tmp NAMESPACES="kube-neuron ml"
 
 # A message as kubectl's go-template function urlquery prints it: a letter, a
 # digit and -_.~ as they are, a space as +, and every other byte as %XX.
@@ -185,7 +192,7 @@ urlquery() {
 export -f urlquery
 
 install() { # $@ = flags; the environment sets the cluster
-	rm -f "$tmp/applied.yaml" "$tmp/patches" "$tmp/writes"
+	rm -f "$tmp/applied.yaml" "$tmp/patches" "$tmp/writes" "$tmp/root" "$tmp/operator-reads"
 	touch "$tmp/applied.yaml" "$tmp/patches" "$tmp/writes"
 	PATH="$tmp/bin:$PATH" bash deploy/install.sh "$@" >"$tmp/out" 2>&1
 }
@@ -430,10 +437,14 @@ done
 ALLOWED=true OPERATOR_AFFINITY='' NODES=$gpu_cluster install || fail "a re-run after --allow-gpu-nodes failed"
 if grep -Fq "is applied with its affinity:" "$tmp/out"; then fail "a re-run said the operator gets its affinity where its installation allows GPU nodes"; fi
 # A read of the operator that fails stops the run, as one of allowGPUNodes does.
-if OPERATOR_READ_RC=1 ALLOWED=false NODES=$mixed_cluster install; then fail "a re-run went on although it could not read the operator"; fi
-grep -Fq "could not read the operator Deployment in namespace kube-neuron, so this run changed nothing" "$tmp/out" ||
-	fail "no explanation when the read of the operator fails"
-[[ ! -s $tmp/applied.yaml && ! -s $tmp/patches ]] || fail "a re-run changed objects although it could not read the operator"
+while IFS='|' read -r number expected; do
+	if OPERATOR_READ_FAILS=$number ALLOWED=false NODES=$mixed_cluster install; then fail "a re-run went on although it could not read the operator (read $number)"; fi
+	grep -Fq "$expected" "$tmp/out" || fail "no explanation when the read of the operator fails (read $number)"
+	[[ ! -s $tmp/applied.yaml && ! -s $tmp/patches && ! -s $tmp/writes ]] || fail "a re-run changed objects although it could not read the operator (read $number)"
+done <<'CASES'
+1|Install stopped: could not read Deployment kube-neuron/kubeneuron-operator. This run changed nothing.
+2|could not read the operator Deployment in namespace kube-neuron, so this run changed nothing
+CASES
 
 # The operator cannot be scheduled, as on a cluster whose nodes without a GPU have taints.
 message="0/2 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint {dedicated: system}."
@@ -640,6 +651,13 @@ default_lines="  API token     stored in Secret kubeneuron-operator-api-token; t
 while IFS= read -r line; do
 	grep -Fxq -- "$line" <(plain) || fail "a new installation does not print: $line"
 done <<<"$default_lines"
+# The mode is the one the installation has, and only DryRun gets the command
+# that opens an incident.
+grep -Fxq "  Mode          DryRun — detection, workflows, approvals, audit; no node action is performed." <(plain) ||
+	fail "an installation in DryRun does not say its mode"
+MODE=Paused NODES="a:kubernetes.io/os=linux" install || fail "install in Paused failed"
+grep -Fxq "  Mode          Paused (kept from the existing installation)" <(plain) || fail "an installation in Paused does not say its mode"
+! grep -Fq -e DryRun -e ' remediate ' <(plain) || fail "an installation in Paused names DryRun or prints the command that opens an incident"
 # An installation whose spec names another token Secret and key, and a
 # public server Secret: the commands name those, and https with its CA.
 API_SPEC='ops-token|api.key|ops-tls' MODE=DryRun NODES="a:kubernetes.io/os=linux" install || fail "install with another token Secret failed"
