@@ -236,7 +236,8 @@ fetch_manifest() { # $1=version $2=dest
 
 # cluster_read RESOURCE NAME NAMESPACE [get options]. An empty NAME requests
 # a list. Success prints a single object or list. Only the API's NotFound for
-# this object (or the unserved advisory policy kind) succeeds without output.
+# this object or for NAMESPACE (or the unserved advisory policy kind) succeeds
+# without output.
 # All other failures return nonzero without output. Do not use
 # --ignore-not-found because it also hides empty replies.
 cluster_read() (
@@ -271,7 +272,9 @@ cluster_read() (
 			plural=validatingadmissionpolicies.admissionregistration.k8s.io ;;
 		*) return 1 ;;
 		esac
-		[[ $last_error == "Error from server (NotFound): $plural \"$name\" not found" ]] || return 1
+		# When the namespace itself is gone, the API names that instead.
+		[[ $last_error == "Error from server (NotFound): $plural \"$name\" not found" ]] ||
+			[[ -n $namespace && $last_error == "Error from server (NotFound): namespaces \"$namespace\" not found" ]] || return 1
 		return 0
 	fi
 

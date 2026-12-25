@@ -24,6 +24,10 @@ mkdir "$tmp/bin"
 #                     collected with the root or raced at DELETE (also METRICS)
 #                     unreadable after the root DELETE (also METRICS)
 #                     not-found-output | unversioned | other-name | other-namespace on first read
+#   NAMESPACE_GONE    the namespace the API names as missing when an object in
+#                     kube-neuron is read by name; with NAMESPACE_GONE_AT
+#                     root-deleted only after the root DELETE, and with root
+#                     when the installation is read
 #   AFTER_RACE        present, replaced or unreadable after NotFound, or conflict on DELETE
 #                     before-delete for a replacement already visible before the DELETE
 #   OWNERS_STAY       the operator never releases the PVC for retention
@@ -80,6 +84,15 @@ unexpected() {
 	echo "unexpected: kubectl $*" >>"$s/unexpected"
 	exit 9
 }
+# kubectl 1.33.12 and 1.34.1 print this line, and exit with 1, for a PVC,
+# Deployment, Secret or Pod in a namespace that does not exist.
+if [[ -n ${NAMESPACE_GONE:-} ]]; then
+	case "${NAMESPACE_GONE_AT:-}" in
+	"") [[ "$1 $2 $3" != "-n kube-neuron get" || $5 == -* ]] || not_found namespaces "$NAMESPACE_GONE" ;;
+	root-deleted) [[ "$1 $2 $3" != "-n kube-neuron get" || $5 == -* || ! -e $s/root-deleted ]] || not_found namespaces "$NAMESPACE_GONE" ;;
+	root) [[ "$1 $2 $3" != "get kubeneuron kubeneuron" ]] || not_found namespaces "$NAMESPACE_GONE" ;;
+	esac
+fi
 case " $* " in
 " version ") ;;
 *" get kubeneuron kubeneuron -o json "*)
@@ -468,6 +481,44 @@ expect_mutations root-deleting
 ROOT=deleting PVC=owned run root-deleting-data --delete-data --yes
 expect_stop root-deleting-data "$root_deleting_data"
 expect_mutations root-deleting-data
+
+# kubectl answers a read by name in a namespace that is gone with the NotFound
+# of the namespace. The uninstall then removes what is left outside it. The
+# NotFound of another namespace, or of any namespace for the installation,
+# which has none, is no answer to the read.
+for data in "" -data; do
+	args=(--skip-open-incident-check)
+	[[ -z $data ]] || args+=(--delete-data --yes)
+	scenario=namespace-gone$data
+	ROOT=live PVC='' NAMESPACE_GONE=kube-neuron OBJECTS=1 OPERATOR_NS=ops run "$scenario" "${args[@]}"
+	[[ $status == 0 ]] || { cat "$tmp/$scenario.err" >&2; fail "$scenario: exit status $status, want 0"; }
+	expect_mutations "$scenario" \
+		"delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron" \
+		"delete /apis/kubeneuron.io/v1alpha1/gpuplaybooks/kubeneuron-observe" \
+		"delete /apis/kubeneuron.io/v1alpha1/gpuremediationpolicies/kubeneuron-xid"
+	scenario=namespace-and-root-gone$data
+	ROOT='' PVC='' NAMESPACE_GONE=kube-neuron OBJECTS=1 OPERATOR_NS='' run "$scenario" "${args[@]}"
+	[[ $status == 0 ]] || { cat "$tmp/$scenario.err" >&2; fail "$scenario: exit status $status, want 0"; }
+	expect_mutations "$scenario" \
+		"delete /apis/kubeneuron.io/v1alpha1/gpuplaybooks/kubeneuron-observe" \
+		"delete /apis/kubeneuron.io/v1alpha1/gpuremediationpolicies/kubeneuron-xid"
+	scenario=other-namespace-gone$data
+	ROOT=live PVC='' NAMESPACE_GONE=other run "$scenario" "${args[@]}"
+	expect_stop "$scenario" "Uninstall stopped: could not read pvc/kube-neuron/kubeneuron-metrics-store. This run changed nothing. Check that kubectl can read it, then run the same uninstall again."
+	expect_mutations "$scenario"
+	scenario=namespace-for-root$data
+	ROOT=live PVC='' NAMESPACE_GONE=kube-neuron NAMESPACE_GONE_AT=root run "$scenario" "${args[@]}"
+	expect_stop "$scenario" "Uninstall stopped: could not read kubeneuron/kubeneuron. This run changed nothing. Check that kubectl can read it, then run the same uninstall again."
+	expect_mutations "$scenario"
+done
+# Claims that go with their namespace during the run are reported as gone and
+# not deleted.
+ROOT=live PVC=owned METRICS=1 NAMESPACE_GONE=kube-neuron NAMESPACE_GONE_AT=root-deleted run namespace-gone-later --delete-data --yes --skip-open-incident-check
+[[ $status == 0 ]] || { cat "$tmp/namespace-gone-later.err" >&2; fail "namespace-gone-later: exit status $status, want 0"; }
+expect_mutations namespace-gone-later "delete /apis/kubeneuron.io/v1alpha1/kubeneurons/kubeneuron"
+for line in 'SQLite PVC kube-neuron/kubeneuron-controller-state is gone' 'metrics store PVC kube-neuron/kubeneuron-metrics-store is gone'; do
+	grep -Fq "$line" "$tmp/namespace-gone-later.out" || fail "namespace-gone-later: missing: $line"
+done
 
 # A matching NotFound with output, a missing version or a different object
 # cannot establish the identity or absence of the state claim.
