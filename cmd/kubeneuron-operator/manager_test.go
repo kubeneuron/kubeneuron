@@ -20,6 +20,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"github.com/kubeneuron/kubeneuron/internal/leaderexport"
 	"github.com/kubeneuron/kubeneuron/internal/telemetry"
 )
 
@@ -59,7 +60,7 @@ func (s *leaseServer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		event := "take"
-		if holder := lease.Spec.HolderIdentity; holder == nil || *holder == "" {
+		if s := lease.Spec.LeaseDurationSeconds; s != nil && *s == int32(leaderexport.HandOver/time.Second) {
 			event = "release"
 		}
 		if n := len(s.events); n == 0 || s.events[n-1] != event {
@@ -97,7 +98,10 @@ func TestManagerTiesTheExportToTheElection(t *testing.T) {
 			options := leaderElection(tc.elects, "kube-neuron")
 			options.Metrics = metricsserver.Options{BindAddress: "0"}
 			options.HealthProbeBindAddress = "0"
-			mgr, export, err := newManager(&rest.Config{Host: server.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}, options)
+			ctx, stop := context.WithCancelCause(context.Background())
+			defer stop(nil)
+			exited := make(chan int, 1)
+			mgr, export, err := newManager(ctx, stop, &rest.Config{Host: server.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}, options, func(code int) { exited <- code })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -106,18 +110,16 @@ func TestManagerTiesTheExportToTheElection(t *testing.T) {
 			}
 			registry := prometheus.NewRegistry()
 			registry.MustRegister(prometheus.NewCounter(prometheus.CounterOpts{Name: "test_total", Help: "test"}))
-			ctx, stop := context.WithCancel(context.Background())
-			defer stop()
 			ended := make(chan error, 1)
 			go func() {
-				ended <- start(ctx, mgr, export, telemetry.Options{ServiceName: "kubeneuron-operator", Gatherer: registry, Registerer: registry})
+				ended <- start(ctx, stop, mgr, export, telemetry.Options{ServiceName: "kubeneuron-operator", Gatherer: registry, Registerer: registry})
 			}()
 			select {
 			case <-mgr.Elected():
 			case <-time.After(30 * time.Second):
 				t.Fatal("the operator does not lead")
 			}
-			stop()
+			stop(nil)
 			select {
 			case err := <-ended:
 				if err != nil {
@@ -125,6 +127,9 @@ func TestManagerTiesTheExportToTheElection(t *testing.T) {
 				}
 			case <-time.After(30 * time.Second):
 				t.Fatal("the operator did not stop")
+			}
+			if len(exited) != 0 {
+				t.Error("the process was ended at once, while the manager stopped by itself")
 			}
 			if got := api.seen(); !slices.Equal(got, tc.want) {
 				t.Fatalf("events = %v, want %v", got, tc.want)
@@ -143,7 +148,7 @@ func TestManagerReportsTheFailedPart(t *testing.T) {
 		options.Metrics = metricsserver.Options{BindAddress: "0"}
 		options.HealthProbeBindAddress = "0"
 		change(&options)
-		if _, _, err := newManager(&rest.Config{Host: "http://127.0.0.1:1"}, options); err == nil || !strings.HasPrefix(err.Error(), want) {
+		if _, _, err := newManager(t.Context(), func(error) {}, &rest.Config{Host: "http://127.0.0.1:1"}, options, func(int) {}); err == nil || !strings.HasPrefix(err.Error(), want) {
 			t.Errorf("newManager returned %v, want an error that begins with %q", err, want)
 		}
 	}

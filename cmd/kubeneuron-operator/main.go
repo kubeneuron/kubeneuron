@@ -135,7 +135,7 @@ func main() {
 	// the cache covers only the others, and an installation in one of them is
 	// marked NamespaceNotPermitted. The check is repeated every minute, and
 	// the operator stops when its result changes, to be started again.
-	ctx := ctrl.SetupSignalHandler()
+	ctx, stop := context.WithCancelCause(ctrl.SetupSignalHandler())
 	config := ctrl.GetConfigOrDie()
 	direct, err := client.New(config, client.Options{Scheme: scheme})
 	if err != nil {
@@ -168,7 +168,7 @@ func main() {
 	// namespaces it may work in, and no Secret.
 	options.Cache = operator.CacheOptions(access.CacheNamespaces(namespaces), access.GrantUsable)
 	options.Client = client.Options{Cache: &client.CacheOptions{DisableFor: operator.UncachedObjects()}}
-	mgr, export, err := newManager(config, options)
+	mgr, export, err := newManager(ctx, stop, config, options, os.Exit)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -209,9 +209,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "registering GPUAutonomyPlan reconciler:", err)
 		os.Exit(1)
 	}
-	if err := mgr.Add(&operator.NamespaceWatch{
+	if err := mgr.Add(namespaceCheck{stop: stop, Runnable: &operator.NamespaceWatch{
 		Client: direct, Namespaces: namespaces, Usable: access.Usable, GrantUsable: access.GrantUsable, Interval: time.Minute,
-	}); err != nil {
+	}}); err != nil {
 		fmt.Fprintln(os.Stderr, "adding the installation namespace check:", err)
 		os.Exit(1)
 	}
@@ -235,30 +235,35 @@ func main() {
 		os.Exit(1)
 	}
 
-	err = start(ctx, mgr, export, telemetry.Options{
+	err = start(ctx, stop, mgr, export, telemetry.Options{
 		ServiceName: "kubeneuron-operator",
 		Version:     version,
 		Gatherer:    ctrlmetrics.Registry,
 		Registerer:  ctrlmetrics.Registry,
 		Log:         slog.New(logr.ToSlogHandler(ctrl.Log.WithName("telemetry"))),
 	})
-	if errors.Is(err, operator.ErrNamespacesChanged) {
-		// Not a failure: the Deployment starts the operator again, with a
-		// cache for the namespaces it may work in now.
-		fmt.Fprintln(os.Stderr, "stopping:", err)
-		os.Exit(0)
-	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "running manager:", err)
-		os.Exit(1)
+		what, code := outcome(err)
+		fmt.Fprintln(os.Stderr, what, err)
+		os.Exit(code)
 	}
 }
 
+// outcome says how the process ends after start returned err.
+func outcome(err error) (what string, code int) {
+	if errors.Is(err, operator.ErrNamespacesChanged) || errors.Is(err, errNotLeading) {
+		// Not a failure: the Deployment starts the operator again, with a
+		// cache for the namespaces it may work in now, or as a standby.
+		return "stopping:", 0
+	}
+	return "running manager:", 1
+}
+
 // leaderElection is the operator's leader election. A leader that stops
-// gives up its Lease, so the next replica takes over at once instead of
-// waiting for the Lease to expire. That is safe because the manager stops
-// every runnable it started before it gives the Lease up, nothing else
-// writes to the API server, and main exits as soon as Start returns.
+// gives up its Lease, so the next replica does not wait for the Lease to
+// expire. The manager stops every runnable it started before it gives the
+// Lease up. followLease does the rest: the Lease keeps its holder for two
+// more seconds, and the process ends within that time.
 func leaderElection(enabled bool, namespace string) ctrl.Options {
 	leaseDuration, renewDeadline := leaderexport.LeaseDuration, 10*time.Second
 	return ctrl.Options{

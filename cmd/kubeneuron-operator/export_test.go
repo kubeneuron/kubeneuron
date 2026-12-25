@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"github.com/kubeneuron/kubeneuron/internal/leaderexport"
 	"github.com/kubeneuron/kubeneuron/internal/operator"
 	"github.com/kubeneuron/kubeneuron/internal/telemetry"
 )
@@ -38,6 +39,8 @@ type operatorRig struct {
 	// metrics are the options of the export.
 	metrics telemetry.Options
 	stop    context.CancelFunc
+	// exited gets the status with which the process had to end at once.
+	exited chan int
 	// changed makes the operator stop as the namespace check does.
 	changed chan struct{}
 	// ended gets what start returned.
@@ -74,11 +77,6 @@ func (r *operatorRig) want(t *testing.T, events ...string) {
 	}
 }
 
-// onlyChanges is a runnable of every replica, like the namespace check.
-type onlyChanges struct{ manager.RunnableFunc }
-
-func (onlyChanges) NeedLeaderElection() bool { return false }
-
 // settledManager returns from Start a moment later, when its runnables have
 // seen the stop. After a lost Lease a manager does not wait for them.
 type settledManager struct{ ctrl.Manager }
@@ -99,14 +97,14 @@ type rigOptions struct {
 
 func newOperatorRig(t *testing.T, o rigOptions) *operatorRig {
 	t.Helper()
-	r := &operatorRig{changed: make(chan struct{}), ended: make(chan error, 1), at: map[string]time.Time{}}
+	r := &operatorRig{changed: make(chan struct{}), exited: make(chan int, 1), ended: make(chan error, 1), at: map[string]time.Time{}}
 	leases := fake.NewClientset(o.leases...)
 	leases.PrependReactor("*", "leases", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		if r.broken.Load() {
 			return true, nil, errors.New("the API server does not answer")
 		}
 		if update, ok := action.(k8stesting.UpdateAction); ok {
-			if holder := update.GetObject().(*coordinationv1.Lease).Spec.HolderIdentity; holder == nil || *holder == "" {
+			if seconds := update.GetObject().(*coordinationv1.Lease).Spec.LeaseDurationSeconds; *seconds == int32(leaderexport.HandOver/time.Second) {
 				r.note("release")
 			}
 		}
@@ -135,31 +133,32 @@ func newOperatorRig(t *testing.T, o rigOptions) *operatorRig {
 		t.Fatal(err)
 	}
 	r.mgr, r.lock = mgr, late
-	if err := mgr.Add(onlyChanges{func(ctx context.Context) error {
+	parent, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	r.stop = cancel
+	ctx, stop := context.WithCancelCause(parent)
+	if err := mgr.Add(namespaceCheck{stop: stop, Runnable: manager.RunnableFunc(func(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-r.changed:
 			return operator.ErrNamespacesChanged
 		}
-	}}); err != nil {
+	})}); err != nil {
 		t.Fatal(err)
 	}
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(prometheus.NewCounter(prometheus.CounterOpts{Name: "test_total", Help: "test"}))
 	r.metrics = telemetry.Options{ServiceName: "kubeneuron-operator", Gatherer: registry, Registerer: registry}
-	ctx, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-	r.stop = stop
 	if o.noElection {
-		go func() { r.ended <- start(ctx, mgr, nil, r.metrics) }()
+		go func() { r.ended <- start(ctx, stop, mgr, nil, r.metrics) }()
 		return r
 	}
-	export, err := exportWhileLeading(mgr, late, &resourcelock.LeaseLock{
+	export, err := followLease(ctx, stop, mgr, late, &resourcelock.LeaseLock{
 		LeaseMeta:  metav1.ObjectMeta{Name: options.LeaderElectionID, Namespace: options.LeaderElectionNamespace},
 		Client:     leases.CoordinationV1(),
 		LockConfig: resourcelock.ResourceLockConfig{Identity: "this"},
-	})
+	}, func(code int) { r.exited <- code })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +166,7 @@ func newOperatorRig(t *testing.T, o rigOptions) *operatorRig {
 		r.metrics.Gate = export.Gate
 		return r
 	}
-	go func() { r.ended <- start(ctx, settledManager{mgr}, export, r.metrics) }()
+	go func() { r.ended <- start(ctx, stop, settledManager{mgr}, export, r.metrics) }()
 	return r
 }
 
@@ -254,11 +253,16 @@ func TestSilentCollectorDelaysOperatorReleaseByLastPush(t *testing.T) {
 func TestOperatorThatLosesLeasePushesNothingMore(t *testing.T) {
 	r := newOperatorRig(t, rigOptions{interval: hourly})
 	r.awaitElected(t)
+	lost := time.Now()
 	r.broken.Store(true)
-	if err := r.awaitEnd(t); err == nil {
-		t.Fatal("start returned no error")
+	if err := r.awaitEnd(t); !errors.Is(err, errNotLeading) {
+		t.Fatalf("start returned %v, want %v", err, errNotLeading)
 	}
 	r.want(t)
+	// client-go gives up after 1 s here, and the Lease lasts for 15 s.
+	if took := time.Since(lost); took > 8*time.Second {
+		t.Fatalf("the operator worked for %v without a renewal, want its end when client-go gives up", took)
+	}
 }
 
 // An operator that is told to stop while the API server does not answer
