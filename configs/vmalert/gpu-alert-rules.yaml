@@ -7,23 +7,28 @@
 # Names, thresholds and `for` are those of gpu-rules.yaml, so both paths
 # open the same incidents; names must stay in internal/detect/alertmanager.go
 # (alertClassMap). Differences from gpu-rules.yaml:
-#   - every expression aggregates to (node, gpu, UUID) or to node, so the
-#     workload labels pod, namespace, container and pod_uid never reach an
-#     alert, also with collector.dcgmExporter.keepWorkloadLabels;
+#   - every expression aggregates to (cluster, node, gpu, UUID) or to
+#     (cluster, node), so the workload labels pod, namespace, container and
+#     pod_uid never reach an alert, also with
+#     collector.dcgmExporter.keepWorkloadLabels. The Managed store has no
+#     cluster label; in a store that several clusters write to, it keeps
+#     nodes of the same name apart;
 #   - the OTLP path has no up for the agent and drops a target that is not
 #     Ready, so liveness is "series seen in the last hour but not in the
 #     last two minutes";
 #   - a liveness alert fires only while the controller's own series still
 #     arrive through the same Collector: when the whole path stops, every
 #     node falls silent at once, and that is one failure of the pipeline
-#     (ObservabilityCollectorReady), not one incident per node.
+#     (ObservabilityCollectorReady), not one incident per node. The same
+#     holds for the nodes of one cluster label when the controller series
+#     with that label stop and those of another cluster go on.
 
 groups:
   - name: gpu-hardware-alerts
     interval: 30s
     rules:
       - alert: GpuRemappedRowsHigh
-        expr: max by (node, gpu, UUID) (DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS) >= 8
+        expr: max by (cluster, node, gpu, UUID) (DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS) >= 8
         for: 10m
         labels:
           severity: warning
@@ -31,7 +36,7 @@ groups:
           summary: "Remapped-row budget nearly exhausted on {{ $labels.node }} GPU {{ $labels.gpu }}"
           description: "Uncorrectable remapped rows >= 8 (bank exhaustion proxy). Evaluate for RMA."
       - alert: GpuPcieReplayHigh
-        expr: max by (node, gpu, UUID) (increase(DCGM_FI_DEV_PCIE_REPLAY_COUNTER[1h])) > 1000
+        expr: max by (cluster, node, gpu, UUID) (increase(DCGM_FI_DEV_PCIE_REPLAY_COUNTER[1h])) > 1000
         labels:
           severity: warning
         annotations:
@@ -40,7 +45,7 @@ groups:
       # Throttle reasons 0x68: HW slowdown (8), SW thermal (32), HW thermal (64).
       - alert: GpuThermalThrottle
         expr: >-
-          max by (node, gpu, UUID) (
+          max by (cluster, node, gpu, UUID) (
             floor(DCGM_FI_DEV_CLOCK_THROTTLE_REASONS / 8) % 2
             + floor(DCGM_FI_DEV_CLOCK_THROTTLE_REASONS / 32) % 2
             + floor(DCGM_FI_DEV_CLOCK_THROTTLE_REASONS / 64) % 2
@@ -52,7 +57,7 @@ groups:
           summary: "Thermal throttling on {{ $labels.node }} GPU {{ $labels.gpu }}"
           description: "HW slowdown/thermal throttle for 10m. Usually a facility issue: do not reset."
       - alert: GpuTempCritical
-        expr: max by (node, gpu, UUID) (DCGM_FI_DEV_GPU_TEMP) > 88
+        expr: max by (cluster, node, gpu, UUID) (DCGM_FI_DEV_GPU_TEMP) > 88
         for: 5m
         labels:
           severity: critical
@@ -61,7 +66,7 @@ groups:
           description: "Sustained temperature above 88C. Investigate cooling."
       # Throttle reason 0x80: HW power brake.
       - alert: GpuPowerBrake
-        expr: max by (node, gpu, UUID) (floor(DCGM_FI_DEV_CLOCK_THROTTLE_REASONS / 128) % 2) > 0
+        expr: max by (cluster, node, gpu, UUID) (floor(DCGM_FI_DEV_CLOCK_THROTTLE_REASONS / 128) % 2) > 0
         for: 10m
         labels:
           severity: warning
@@ -75,14 +80,14 @@ groups:
       - alert: GpuExporterDown
         expr: |-
           (
-            max by (node) (
+            max by (cluster, node) (
               up{"service.name"="dcgm-exporter"}
               or up{service_name="dcgm-exporter"}
               or up{job="dcgm-exporter"}
             ) == 0
             or (
-              max by (node) (present_over_time(DCGM_FI_DEV_GPU_TEMP[1h]))
-              unless max by (node) (present_over_time(DCGM_FI_DEV_GPU_TEMP[2m]))
+              max by (cluster, node) (present_over_time(DCGM_FI_DEV_GPU_TEMP[1h]))
+              unless max by (cluster, node) (present_over_time(DCGM_FI_DEV_GPU_TEMP[2m]))
             )
           )
           and on () count(
@@ -90,6 +95,18 @@ groups:
             or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[2m])
             or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[2m])
           ) > 0
+          unless on (cluster) (
+            (
+              present_over_time(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}[1h])
+              or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[1h])
+              or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[1h])
+            )
+            unless on (cluster) (
+              present_over_time(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}[2m])
+              or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[2m])
+              or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[2m])
+            )
+          )
         for: 5m
         labels:
           severity: warning
@@ -99,7 +116,7 @@ groups:
       - alert: KubeNeuronAgentDown
         expr: |-
           (
-            max by (node) (label_replace(label_replace(label_replace(
+            max by (cluster, node) (label_replace(label_replace(label_replace(
               present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}[1h])
               or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}[1h])
               or present_over_time(target_info{job="kubeneuron-agent"}[1h])
@@ -108,13 +125,16 @@ groups:
                   present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}[1h])
                   or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""}[1h])
                 )
-                unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])
+                unless on (cluster) (
+                  present_over_time(target_info{job="kubeneuron-agent"}[1h])
+                  or count(present_over_time(target_info{job="kubeneuron-agent"}[1h]))
+                )
               ),
               "node", "$1", "instance", "(.+)"),
               "node", "$1", "k8s.node.name", "(.+)"),
               "node", "$1", "k8s_node_name", "(.+)"))
             unless
-            max by (node) (label_replace(label_replace(label_replace(
+            max by (cluster, node) (label_replace(label_replace(label_replace(
               present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}[2m])
               or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}[2m])
               or present_over_time(target_info{job="kubeneuron-agent"}[2m])
@@ -123,7 +143,10 @@ groups:
                   present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}[2m])
                   or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""}[2m])
                 )
-                unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])
+                unless on (cluster) (
+                  present_over_time(target_info{job="kubeneuron-agent"}[1h])
+                  or count(present_over_time(target_info{job="kubeneuron-agent"}[1h]))
+                )
               ),
               "node", "$1", "instance", "(.+)"),
               "node", "$1", "k8s.node.name", "(.+)"),
@@ -134,6 +157,18 @@ groups:
             or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[2m])
             or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[2m])
           ) > 0
+          unless on (cluster) (
+            (
+              present_over_time(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}[1h])
+              or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[1h])
+              or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[1h])
+            )
+            unless on (cluster) (
+              present_over_time(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}[2m])
+              or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[2m])
+              or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[2m])
+            )
+          )
         for: 3m
         labels:
           severity: warning
