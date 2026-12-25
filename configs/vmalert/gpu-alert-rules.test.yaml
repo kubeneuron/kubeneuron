@@ -1160,6 +1160,35 @@ tests:
               summary: "kubeneuron-agent down on a node the store does not name"
               description: *agent
 
+  # The agent that ended had a target_info without a node name. The two series
+  # that go on have no node name either, and target_info is in the store, so
+  # they do not count as that agent.
+  - name: "series without a node name do not hide a lost agent when the store has target_info"
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}'
+        values: "1+1x60"
+      - series: 'target_info{job="kubeneuron-agent",k8s_node_name="n1"}'
+        values: "0x60"
+      - series: 'target_info{job="kubeneuron-agent"}'
+        values: "0x20"
+      - series: 'kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent"}'
+        values: "0x60"
+      - series: 'kubeneuron_agent_spool_depth{service_name="kubeneuron-agent"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeNeuronAgentDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: KubeNeuronAgentDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "kubeneuron-agent down on a node the store does not name"
+              description: *agent
+
   - name: "two exporters without a node label are one alert without a node"
     interval: 30s
     input_series:
