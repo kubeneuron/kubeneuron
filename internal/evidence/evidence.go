@@ -407,7 +407,9 @@ func nonEmpty(s string) []string {
 const AuditAction = "evidence"
 
 // Latest returns the last evidence block of an audit trail, with the fault
-// location of a later regrouping row. A row that does not decode is skipped:
+// location of a later regrouping row. Only the controller's own rows count: a
+// playbook step may be named evidence and its start row has the parameters of
+// the playbook. A row that does not decode is skipped:
 // the earlier block stands, and nothing is invented in its place. Nil when
 // none was recorded.
 func Latest(audit []*types.AuditEntry) *types.IncidentEvidence {
@@ -415,7 +417,7 @@ func Latest(audit []*types.AuditEntry) *types.IncidentEvidence {
 	var location *types.LocationEvidence
 	for i := len(audit) - 1; i >= 0 && out == nil; i-- {
 		entry := audit[i]
-		if entry == nil || entry.Action != AuditAction {
+		if entry == nil || !auditRow(entry).Control(AuditAction) {
 			continue
 		}
 		if raw, ok := entry.Params["fault_location"]; ok && location == nil {
@@ -465,5 +467,9 @@ func Confirmer(audit []*types.AuditEntry) (source, who string) {
 }
 
 func confirmationRow(e *types.AuditEntry) bool {
-	return auditrows.Row{From: string(e.FromState), To: string(e.ToState), Action: e.Action, Result: e.Result}.Control(ConfirmAction)
+	return auditRow(e).Control(ConfirmAction)
+}
+
+func auditRow(e *types.AuditEntry) auditrows.Row {
+	return auditrows.Row{From: string(e.FromState), To: string(e.ToState), Actor: e.Actor, Action: e.Action, Result: e.Result, Params: e.Params}
 }

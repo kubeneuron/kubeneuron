@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1052,11 +1053,25 @@ type IncidentDetail struct {
 
 // Audit entries arrive in insertion order. An unsuccessful read supersedes
 // earlier observations, which remain available in the decision history.
+//
+// A step's rows also have the parameters of the playbook, which can have the
+// same names. The controller writes one of the two over them where it reads
+// the node, and then the rows outside a step have one as well. So a step's row
+// counts only next to such a row, and not when it has both.
 func latestNodeConditions(audit []*types.AuditEntry) (*types.NodeConditionSnapshot, string) {
+	observed := slices.ContainsFunc(audit, func(e *types.AuditEntry) bool {
+		return e != nil && !auditRow(e).StepNamed() && e.Action != "open" &&
+			(e.Params["node_conditions"] != "" || e.Params["node_conditions_unavailable"] != "")
+	})
 	for i := len(audit) - 1; i >= 0; i-- {
 		entry := audit[i]
 		// The open record contains signal-supplied evidence, not a controller observation.
 		if entry == nil || auditRow(entry).Control("open") {
+			continue
+		}
+		_, read := entry.Params["node_conditions"]
+		_, failed := entry.Params["node_conditions_unavailable"]
+		if auditRow(entry).StepNamed() && (!observed || read && failed) {
 			continue
 		}
 		if reason := entry.Params["node_conditions_unavailable"]; reason != "" {

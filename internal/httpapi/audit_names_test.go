@@ -12,7 +12,8 @@ import (
 func TestStepNameInIncidentDetail(t *testing.T) {
 	start := &types.AuditEntry{FromState: types.StateEvaluating, ToState: types.StateExecuting, Action: "open", Params: map[string]string{"node_conditions_unavailable": "NodeNotFound"}}
 	open := &types.AuditEntry{Action: "open", Params: map[string]string{"node_conditions_unavailable": "from signal"}}
-	if _, reason := latestNodeConditions([]*types.AuditEntry{open, start}); reason != "NodeNotFound" {
+	evaluate := &types.AuditEntry{FromState: types.StateOpen, ToState: types.StateEvaluating, Action: "evaluate", Params: map[string]string{"node_conditions_unavailable": "NodeReadFailed"}}
+	if _, reason := latestNodeConditions([]*types.AuditEntry{open, evaluate, start}); reason != "NodeNotFound" {
 		t.Errorf("lost conditions: %q", reason)
 	}
 	if _, reason := latestNodeConditions([]*types.AuditEntry{open}); reason != "" {

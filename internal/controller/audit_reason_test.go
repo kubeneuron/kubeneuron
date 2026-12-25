@@ -183,6 +183,25 @@ func TestReasonDoesNotMoveARead(t *testing.T) {
 	}
 }
 
+// An automatic policy replaces a node only for a fault located on it.
+func TestStepParametersDoNotPlaceTheFault(t *testing.T) {
+	block := func(location string) map[string]string {
+		return map[string]string{"incident_evidence": `{"observed_at":"2026-11-18T12:00:00Z","fault_location":{"location":"` + location + `"}}`}
+	}
+	c, inc := nameFixture(t)
+	recorded := &types.AuditEntry{Time: time.Now(), Actor: "system", Action: "evidence", FromState: types.StateObserving, ToState: types.StateObserving, Params: block("shared")}
+	appendRows(t, c, inc, recorded)
+	if verdict, _ := c.unlocatedFault(t.Context(), inc); verdict == policyRun {
+		t.Fatal("the control case lets the policy run")
+	}
+	step := &types.AuditEntry{Time: time.Now(), Actor: "system", Action: "evidence", FromState: types.StateEvaluating, ToState: types.StateExecuting,
+		Result: auditStepStartResult("notify.observe"), Params: block("this-node")}
+	appendRows(t, c, inc, step)
+	if verdict, _ := c.unlocatedFault(t.Context(), inc); verdict == policyRun {
+		t.Error("the parameters of a step named evidence let an automatic policy replace the node")
+	}
+}
+
 // A person can settle an earlier successor while the incident runs a step or
 // evaluates one. The reason is stored as the result of that row.
 func TestSettlementReasonIsNoStepRecord(t *testing.T) {
