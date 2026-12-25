@@ -5,9 +5,12 @@ package main
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
+
+	"github.com/kubeneuron/kubeneuron/internal/leaderexport"
 )
 
 const (
@@ -22,6 +25,46 @@ const (
 	// Its process ends within that time, less haltMargin.
 	handOver = 2 * time.Second
 )
+
+// watchedLock is the Lease lock of the election. It ends the leadership, and
+// then the process, before another replica can take the Lease.
+type watchedLock struct {
+	*leaderexport.Lock
+	// halt ends the process at once.
+	halt func()
+	// taken is set once this process took the Lease, releasing once it
+	// gives the Lease up.
+	taken, releasing atomic.Bool
+	leadership       leadership
+}
+
+func (l *watchedLock) Get(ctx context.Context) (*resourcelock.LeaderElectionRecord, []byte, error) {
+	record, raw, err := l.Lock.Get(ctx)
+	if err == nil && record.HolderIdentity != l.Identity() && l.taken.Load() {
+		l.leadership.end()
+		l.haltBefore(time.Now())
+	}
+	return record, raw, err
+}
+
+func (l *watchedLock) Create(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
+	err := l.Lock.Create(ctx, record)
+	if err == nil {
+		l.taken.Store(true)
+	}
+	return err
+}
+
+func (l *watchedLock) Update(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
+	if record.HolderIdentity != l.Identity() {
+		return l.giveUp(ctx, record)
+	}
+	err := l.Lock.Update(ctx, record)
+	if err == nil {
+		l.taken.Store(true)
+	}
+	return err
+}
 
 // leadership is the time during which this replica may act as the leader.
 //
@@ -78,9 +121,9 @@ func (l *leadership) end() {
 func (l *watchedLock) lead(leadCtx context.Context, ended, lost func()) context.Context {
 	ctx := l.leadership.begin(leadCtx, ended)
 	go func() {
-		until := l.heldUntil()
+		until := l.HeldUntil()
 		for {
-			if t := l.heldUntil(); !t.IsZero() {
+			if t := l.HeldUntil(); !t.IsZero() {
 				until = t
 			}
 			left := time.Until(until) - leadMargin
@@ -119,15 +162,14 @@ func (l *watchedLock) haltBefore(t time.Time) {
 // record, which is later than the start of the request.
 func (l *watchedLock) giveUp(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
 	l.releasing.Store(true)
-	l.released.Do(l.beforeRelease)
+	l.PrepareRelease()
 	l.leadership.end()
 	end := time.Now().Add(handOver)
-	if until := l.heldUntil(); !until.IsZero() && until.Before(end) {
+	if until := l.HeldUntil(); !until.IsZero() && until.Before(end) {
 		end = until
 	}
-	l.until.Store(nil)
 	l.haltBefore(end)
 	record.HolderIdentity = l.Identity()
 	record.LeaseDurationSeconds = int(handOver / time.Second)
-	return l.Interface.Update(ctx, record)
+	return l.Release(ctx, record)
 }

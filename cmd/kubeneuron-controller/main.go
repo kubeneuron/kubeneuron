@@ -39,6 +39,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/controller"
 	"github.com/kubeneuron/kubeneuron/internal/httpapi"
+	"github.com/kubeneuron/kubeneuron/internal/leaderexport"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/notify/pagerduty"
@@ -478,13 +479,13 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	go watchRuntimeConfig(ctx, ctrl, api, paths, log, !election.enabled, leading.Load)
 	metrics.RegisterLeading(leading.Load)
 	api.SetMetricsHandler(metrics.Handler())
-	var export *leaderExport
+	var export *leaderexport.Export
 	var exportGate *telemetry.Gate
 	collectBase := ctx
 	term := newTermFailure(stop)
 	if election.enabled {
-		export = newLeaderExport(ctx, &leading, func() { term.exitAtOnce(log, os.Exit) })
-		exportGate = export.gate
+		export = leaderexport.New(ctx, leading.Load)
+		exportGate = export.Gate
 		// The last export of a leader runs after ctx has ended, and reads the
 		// store for the values that come from it.
 		collectBase = context.WithoutCancel(ctx)
@@ -876,22 +877,23 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			leaseName = agentServer.InstallationName + "-controller"
 		}
 		identity := electionIdentity()
-		lock := &resourcelock.LeaseLock{
+		lock := &watchedLock{halt: func() { term.exitAtOnce(log, os.Exit) }}
+		lock.Lock = export.Watch(&resourcelock.LeaseLock{
 			LeaseMeta:  metav1.ObjectMeta{Name: leaseName, Namespace: election.namespace},
 			Client:     kubePlatform.Client().CoordinationV1(),
 			LockConfig: resourcelock.ResourceLockConfig{Identity: identity},
-		}
+		})
 		log.Info("waiting for leadership", "lease", leaseName, "identity", identity)
 		failed := term.fail
 		leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
-			Lock:            export.watch(lock),
-			LeaseDuration:   leaseDuration,
+			Lock:            lock,
+			LeaseDuration:   leaderexport.LeaseDuration,
 			RenewDeadline:   10 * time.Second,
 			RetryPeriod:     2 * time.Second,
 			ReleaseOnCancel: true,
 			Callbacks: leaderelection.LeaderCallbacks{
 				OnStartedLeading: func(leadCtx context.Context) {
-					leadCtx = export.lock.lead(leadCtx, func() {
+					leadCtx = lock.lead(leadCtx, func() {
 						lease.drop()
 						leading.Store(false)
 					}, func() {
@@ -950,7 +952,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 					log.Error("leadership lost; exiting for a clean restart")
 					// client-go gives the Lease up before it calls this, but
 					// not when it could not read the Lease then.
-					export.end()
+					export.End()
 					lease.drop()
 					leading.Store(false)
 					stop()

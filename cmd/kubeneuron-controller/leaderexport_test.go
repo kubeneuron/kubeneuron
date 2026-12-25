@@ -15,15 +15,14 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	coordinationv1 "k8s.io/api/coordination/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/leaderelection"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 
+	"github.com/kubeneuron/kubeneuron/internal/leaderexport"
 	"github.com/kubeneuron/kubeneuron/internal/telemetry"
 )
 
@@ -32,7 +31,7 @@ import (
 type exportRig struct {
 	leases  *fake.Clientset
 	leading atomic.Bool
-	export  *leaderExport
+	export  *leaderexport.Export
 	stop    context.CancelFunc
 	led     chan struct{}
 	ended   chan struct{}
@@ -93,19 +92,19 @@ func newExportRig(t *testing.T, interval string, silent bool, objects ...runtime
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	r.stop = stop
-	r.export = newLeaderExport(ctx, &r.leading, func() {})
+	r.export = leaderexport.New(ctx, r.leading.Load)
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(prometheus.NewCounter(prometheus.CounterOpts{Name: "test_total", Help: "test"}))
-	r.stopOTP = telemetry.Start(ctx, telemetry.Options{ServiceName: "kubeneuron-controller", Gatherer: reg, Registerer: reg, Gate: r.export.gate})
+	r.stopOTP = telemetry.Start(ctx, telemetry.Options{ServiceName: "kubeneuron-controller", Gatherer: reg, Registerer: reg, Gate: r.export.Gate})
 	go func() {
 		defer close(r.ended)
 		leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
-			Lock: r.export.watch(&resourcelock.LeaseLock{
+			Lock: &watchedLock{halt: func() {}, Lock: r.export.Watch(&resourcelock.LeaseLock{
 				LeaseMeta:  metav1.ObjectMeta{Name: rigLease, Namespace: "kube-neuron"},
 				Client:     r.leases.CoordinationV1(),
 				LockConfig: resourcelock.ResourceLockConfig{Identity: "this"},
-			}),
-			LeaseDuration:   leaseDuration,
+			})},
+			LeaseDuration:   leaderexport.LeaseDuration,
 			RenewDeadline:   time.Second,
 			RetryPeriod:     100 * time.Millisecond,
 			ReleaseOnCancel: true,
@@ -115,7 +114,7 @@ func newExportRig(t *testing.T, interval string, silent bool, objects ...runtime
 					close(r.led)
 				},
 				OnStoppedLeading: func() {
-					r.export.end()
+					r.export.End()
 					r.leading.Store(false)
 				},
 			},
@@ -228,12 +227,12 @@ func TestNoPushBeforeReplicaLeads(t *testing.T) {
 	var leading atomic.Bool
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	e := newLeaderExport(ctx, &leading, func() {})
-	lock := e.watch(&scriptedLock{})
+	e := leaderexport.New(ctx, leading.Load)
+	lock := e.Watch(&scriptedLock{})
 	if err := lock.Create(ctx, resourcelock.LeaderElectionRecord{HolderIdentity: "this"}); err != nil {
 		t.Fatal(err)
 	}
-	if e.lock.heldUntil().IsZero() {
+	if lock.HeldUntil().IsZero() {
 		t.Fatal("the replica does not hold the Lease it created")
 	}
 	var pushed atomic.Bool
@@ -241,96 +240,13 @@ func TestNoPushBeforeReplicaLeads(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { pushed.Store(true) }))
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", srv.URL)
 	reg := prometheus.NewRegistry()
-	shutdown := telemetry.Start(ctx, telemetry.Options{ServiceName: "kubeneuron-controller", Gatherer: reg, Registerer: reg, Gate: e.gate})
+	shutdown := telemetry.Start(ctx, telemetry.Options{ServiceName: "kubeneuron-controller", Gatherer: reg, Registerer: reg, Gate: e.Gate})
 	time.Sleep(200 * time.Millisecond)
 	stop()
-	e.end()
+	e.End()
 	_ = shutdown(context.Background())
 	srv.Close()
 	if pushed.Load() {
 		t.Fatal("exported before the replica led")
-	}
-}
-
-// scriptedLock answers as the test says.
-type scriptedLock struct {
-	holder string
-	err    error
-	// updated is when the last update arrived; each takes a moment.
-	updated time.Time
-}
-
-func (l *scriptedLock) Get(context.Context) (*resourcelock.LeaderElectionRecord, []byte, error) {
-	if l.err != nil {
-		return nil, nil, l.err
-	}
-	return &resourcelock.LeaderElectionRecord{HolderIdentity: l.holder}, nil, nil
-}
-func (l *scriptedLock) Create(context.Context, resourcelock.LeaderElectionRecord) error { return l.err }
-func (l *scriptedLock) Update(context.Context, resourcelock.LeaderElectionRecord) error {
-	l.updated = time.Now()
-	time.Sleep(5 * time.Millisecond)
-	return l.err
-}
-func (l *scriptedLock) RecordEvent(string) {}
-func (l *scriptedLock) Identity() string   { return "this" }
-func (l *scriptedLock) Describe() string   { return "test" }
-
-// The lock knows the Lease as held for one lease duration from each renewal
-// that was accepted, and not once it saw it gone or with another holder.
-func TestWatchedLockHeldUntil(t *testing.T) {
-	ctx := context.Background()
-	mine := resourcelock.LeaderElectionRecord{HolderIdentity: "this"}
-	gone := apierrors.NewNotFound(schema.GroupResource{Resource: "leases"}, rigLease)
-	refused := errors.New("refused")
-	for _, tc := range []struct {
-		name string
-		// then is what happens after a renewal that was accepted.
-		then func(l *watchedLock, in *scriptedLock)
-		held bool
-	}{
-		{"nothing", func(*watchedLock, *scriptedLock) {}, true},
-		{"a read with this holder", func(l *watchedLock, in *scriptedLock) { in.holder = "this"; _, _, _ = l.Get(ctx) }, true},
-		{"a read with another holder", func(l *watchedLock, in *scriptedLock) { in.holder = "other"; _, _, _ = l.Get(ctx) }, false},
-		{"a read with no holder", func(l *watchedLock, in *scriptedLock) { _, _, _ = l.Get(ctx) }, false},
-		{"a read that finds no Lease", func(l *watchedLock, in *scriptedLock) { in.err = gone; _, _, _ = l.Get(ctx) }, false},
-		{"a read that failed", func(l *watchedLock, in *scriptedLock) { in.err = refused; _, _, _ = l.Get(ctx) }, true},
-		{"a renewal that failed", func(l *watchedLock, in *scriptedLock) { in.err = refused; _ = l.Update(ctx, mine) }, true},
-		{"a release", func(l *watchedLock, in *scriptedLock) { _ = l.Update(ctx, resourcelock.LeaderElectionRecord{}) }, false},
-		{"a release that failed", func(l *watchedLock, in *scriptedLock) {
-			in.err = refused
-			_ = l.Update(ctx, resourcelock.LeaderElectionRecord{})
-		}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			in := &scriptedLock{}
-			l := &watchedLock{Interface: in, duration: time.Minute, beforeRelease: func() {}, halt: func() {}}
-			if !l.heldUntil().IsZero() {
-				t.Fatal("held before the first renewal")
-			}
-			before := time.Now()
-			if err := l.Update(ctx, mine); err != nil {
-				t.Fatal(err)
-			}
-			first := l.heldUntil()
-			if first.Before(before.Add(time.Minute)) || first.After(in.updated.Add(time.Minute)) {
-				t.Fatalf("held until %v after the renewal began, want one minute", first.Sub(before))
-			}
-			tc.then(l, in)
-			if got := l.heldUntil(); tc.held && !got.Equal(first) || !tc.held && !got.IsZero() {
-				t.Fatalf("held until %v, renewed until %v, want held = %v", got, first, tc.held)
-			}
-		})
-	}
-}
-
-// A refused first write does not make a replica the holder.
-func TestWatchedLockRefusedCreate(t *testing.T) {
-	l := &watchedLock{Interface: &scriptedLock{err: errors.New("refused")}, duration: time.Minute}
-	if err := l.Create(context.Background(), resourcelock.LeaderElectionRecord{HolderIdentity: "this"}); err == nil {
-		t.Fatal("the error is lost")
-	}
-	if !l.heldUntil().IsZero() {
-		t.Fatal("held after a refused write")
 	}
 }
