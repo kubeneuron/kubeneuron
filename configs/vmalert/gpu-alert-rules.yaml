@@ -7,12 +7,14 @@
 # Names, thresholds and `for` are those of gpu-rules.yaml, so both paths
 # open the same incidents; names must stay in internal/detect/alertmanager.go
 # (alertClassMap). Differences from gpu-rules.yaml:
-#   - every expression aggregates to (cluster, node, gpu, UUID) or to
-#     (cluster, node), so the workload labels pod, namespace, container and
-#     pod_uid never reach an alert, also with
+#   - every expression aggregates to (cluster, node, gpu, UUID) or, for
+#     liveness, to (cluster, installation, node), so the workload labels pod,
+#     namespace, container and pod_uid never reach an alert, also with
 #     collector.dcgmExporter.keepWorkloadLabels. The Managed store has no
 #     cluster label; in a store that several clusters write to, it keeps
-#     nodes of the same name apart;
+#     nodes of the same name apart. The installation is on the pushed series
+#     as kubeneuron.installation, or kubeneuron_installation where the store
+#     writes underscores, and the alert has it as installation;
 #   - the OTLP path has no up for the agent and drops a target that is not
 #     Ready, so liveness is "series seen in the last hour but not in the
 #     last two minutes";
@@ -20,8 +22,24 @@
 #     arrive through the same Collector: when the whole path stops, every
 #     node falls silent at once, and that is one failure of the pipeline
 #     (ObservabilityCollectorReady), not one incident per node. The same
-#     holds for the nodes of one cluster label when the controller series
-#     with that label stop and those of another cluster go on.
+#     holds for the nodes with one pair of cluster and installation labels
+#     when the controller series with that pair stop and others go on. So a
+#     node that is lost while that controller is silent too is reported late,
+#     or not at all when the controller stays silent until the node's last
+#     series are an hour old, and an alert that is open then resolves;
+#   - a label on the controller series alone or on the node series alone
+#     holds nothing back. Prometheus keeps the installation and the node
+#     name in target_info unless it is told to promote them. With neither
+#     promoted an agent alert has the installation, an exporter alert has
+#     not, and only the cluster label tells controllers and exporters apart.
+#     With the node name promoted and the installation not, an agent alert
+#     has no installation either, and a live agent hides a silent one on a
+#     node of the same name with the same cluster label or none. Promote
+#     kubeneuron.installation together with the node name, or give each
+#     cluster its own cluster label;
+#   - own_installation and own_node keep what the series had under the name
+#     that is written: without them a relabel rule that adds that name gives
+#     two series the same labels, and Prometheus refuses the expression.
 
 groups:
   - name: gpu-hardware-alerts
@@ -80,14 +98,31 @@ groups:
       - alert: GpuExporterDown
         expr: |-
           (
-            max by (cluster, node) (
-              up{"service.name"="dcgm-exporter"}
-              or up{service_name="dcgm-exporter"}
-              or up{job="dcgm-exporter"}
+            max by (cluster, installation, node) (
+              label_replace(label_replace(label_replace(
+                up{"service.name"="dcgm-exporter"}
+                or up{service_name="dcgm-exporter"}
+                or up{job="dcgm-exporter"},
+                "own_installation", "$1", "installation", "(.+)"),
+                "installation", "$1", "kubeneuron_installation", "(.+)"),
+                "installation", "$1", "kubeneuron.installation", "(.+)")
             ) == 0
             or (
-              max by (cluster, node) (present_over_time(DCGM_FI_DEV_GPU_TEMP[1h]))
-              unless max by (cluster, node) (present_over_time(DCGM_FI_DEV_GPU_TEMP[2m]))
+              max by (cluster, installation, node) (
+                label_replace(label_replace(label_replace(
+                  present_over_time(DCGM_FI_DEV_GPU_TEMP[1h]),
+                  "own_installation", "$1", "installation", "(.+)"),
+                  "installation", "$1", "kubeneuron_installation", "(.+)"),
+                  "installation", "$1", "kubeneuron.installation", "(.+)")
+              )
+              unless
+              max by (cluster, installation, node) (
+                label_replace(label_replace(label_replace(
+                  present_over_time(DCGM_FI_DEV_GPU_TEMP[2m]),
+                  "own_installation", "$1", "installation", "(.+)"),
+                  "installation", "$1", "kubeneuron_installation", "(.+)"),
+                  "installation", "$1", "kubeneuron.installation", "(.+)")
+              )
             )
           )
           and on () count(
@@ -106,6 +141,23 @@ groups:
               or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[2m])
               or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[2m])
             )
+          )
+          unless on (cluster, installation) (
+            label_replace(label_replace(label_replace(
+              present_over_time(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}[1h])
+              or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[1h])
+              or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[1h]),
+              "own_installation", "$1", "installation", "(.+)"),
+              "installation", "$1", "kubeneuron_installation", "(.+)"),
+              "installation", "$1", "kubeneuron.installation", "(.+)")
+            unless on (cluster, installation)
+            label_replace(label_replace(label_replace(
+              present_over_time(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}[2m])
+              or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[2m])
+              or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[2m]),
+              "own_installation", "$1", "installation", "(.+)"),
+              "installation", "$1", "kubeneuron_installation", "(.+)"),
+              "installation", "$1", "kubeneuron.installation", "(.+)")
           )
         for: 5m
         labels:
@@ -116,41 +168,77 @@ groups:
       - alert: KubeNeuronAgentDown
         expr: |-
           (
-            max by (cluster, node) (label_replace(label_replace(label_replace(
-              present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}[1h])
-              or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}[1h])
-              or present_over_time(target_info{job="kubeneuron-agent"}[1h])
+            (
+              max by (cluster, installation, node) (
+                label_replace(label_replace(label_replace(
+                  label_replace(label_replace(label_replace(label_replace(
+                    present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}[1h])
+                    or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}[1h])
+                    or (
+                      (
+                        present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}[1h])
+                        or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""}[1h])
+                      )
+                      unless on (cluster) (
+                        present_over_time(target_info{job="kubeneuron-agent"}[1h])
+                        or count(present_over_time(target_info{job="kubeneuron-agent"}[1h]))
+                      )
+                    ),
+                    "own_node", "$1", "node", "(.+)"),
+                    "node", "$1", "instance", "(.+)"),
+                    "node", "$1", "k8s.node.name", "(.+)"),
+                    "node", "$1", "k8s_node_name", "(.+)"),
+                  "own_installation", "$1", "installation", "(.+)"),
+                  "installation", "$1", "kubeneuron_installation", "(.+)"),
+                  "installation", "$1", "kubeneuron.installation", "(.+)")
+              )
               or (
-                (
-                  present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}[1h])
-                  or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""}[1h])
+                max by (cluster, installation, node) (
+                  label_replace(label_replace(label_replace(
+                    label_replace(label_replace(label_replace(label_replace(
+                      present_over_time(target_info{job="kubeneuron-agent"}[1h]),
+                      "own_node", "$1", "node", "(.+)"),
+                      "node", "$1", "instance", "(.+)"),
+                      "node", "$1", "k8s.node.name", "(.+)"),
+                      "node", "$1", "k8s_node_name", "(.+)"),
+                    "own_installation", "$1", "installation", "(.+)"),
+                    "installation", "$1", "kubeneuron_installation", "(.+)"),
+                    "installation", "$1", "kubeneuron.installation", "(.+)")
                 )
-                unless on (cluster) (
-                  present_over_time(target_info{job="kubeneuron-agent"}[1h])
-                  or count(present_over_time(target_info{job="kubeneuron-agent"}[1h]))
-                )
-              ),
-              "node", "$1", "instance", "(.+)"),
-              "node", "$1", "k8s.node.name", "(.+)"),
-              "node", "$1", "k8s_node_name", "(.+)"))
+                unless on (cluster, node)
+                label_replace(label_replace(label_replace(
+                  present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}[1h])
+                  or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}[1h]),
+                  "own_node", "$1", "node", "(.+)"),
+                  "node", "$1", "k8s.node.name", "(.+)"),
+                  "node", "$1", "k8s_node_name", "(.+)")
+              )
+            )
             unless
-            max by (cluster, node) (label_replace(label_replace(label_replace(
-              present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}[2m])
-              or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}[2m])
-              or present_over_time(target_info{job="kubeneuron-agent"}[2m])
-              or (
-                (
-                  present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}[2m])
-                  or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""}[2m])
-                )
-                unless on (cluster) (
-                  present_over_time(target_info{job="kubeneuron-agent"}[1h])
-                  or count(present_over_time(target_info{job="kubeneuron-agent"}[1h]))
-                )
-              ),
-              "node", "$1", "instance", "(.+)"),
-              "node", "$1", "k8s.node.name", "(.+)"),
-              "node", "$1", "k8s_node_name", "(.+)"))
+            max by (cluster, installation, node) (
+              label_replace(label_replace(label_replace(
+                label_replace(label_replace(label_replace(label_replace(
+                  present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}[2m])
+                  or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}[2m])
+                  or (
+                    (
+                      present_over_time(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}[2m])
+                      or present_over_time(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""}[2m])
+                    )
+                    unless on (cluster) (
+                      present_over_time(target_info{job="kubeneuron-agent"}[1h])
+                      or count(present_over_time(target_info{job="kubeneuron-agent"}[1h]))
+                    )
+                  )
+                  or present_over_time(target_info{job="kubeneuron-agent"}[2m]),
+                  "own_node", "$1", "node", "(.+)"),
+                  "node", "$1", "instance", "(.+)"),
+                  "node", "$1", "k8s.node.name", "(.+)"),
+                  "node", "$1", "k8s_node_name", "(.+)"),
+                "own_installation", "$1", "installation", "(.+)"),
+                "installation", "$1", "kubeneuron_installation", "(.+)"),
+                "installation", "$1", "kubeneuron.installation", "(.+)")
+            )
           )
           and on () count(
             present_over_time(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}[2m])
@@ -168,6 +256,23 @@ groups:
               or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[2m])
               or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[2m])
             )
+          )
+          unless on (cluster, installation) (
+            label_replace(label_replace(label_replace(
+              present_over_time(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}[1h])
+              or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[1h])
+              or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[1h]),
+              "own_installation", "$1", "installation", "(.+)"),
+              "installation", "$1", "kubeneuron_installation", "(.+)"),
+              "installation", "$1", "kubeneuron.installation", "(.+)")
+            unless on (cluster, installation)
+            label_replace(label_replace(label_replace(
+              present_over_time(kubeneuron_reconcile_seconds_count{"service.name"="kubeneuron-controller"}[2m])
+              or present_over_time(kubeneuron_reconcile_seconds_count{service_name="kubeneuron-controller"}[2m])
+              or present_over_time(kubeneuron_reconcile_seconds_count{job="kubeneuron-controller"}[2m]),
+              "own_installation", "$1", "installation", "(.+)"),
+              "installation", "$1", "kubeneuron_installation", "(.+)"),
+              "installation", "$1", "kubeneuron.installation", "(.+)")
           )
         for: 3m
         labels:
