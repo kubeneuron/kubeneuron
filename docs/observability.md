@@ -183,6 +183,29 @@ controllers are scraped, "Controller up" stays 1 while every controller Pod
 answers, also when none leads; there `KubeNeuronControllerNoLeader` is the
 sign. Counts that the old leader did not get to push are not in the store.
 
+In a store that holds several installations or clusters, "Controller up"
+shows one value for each pair of `installation` and `cluster` labels on the
+controllers' series, and "Agents down" and the GPU ECC chart keep nodes of
+the same name apart where the series with the node name carry `cluster`, or,
+for "Agents down", where `target_info` carries it. Controllers whose series
+carry the same two labels, or neither, share one value; that is so in a
+Prometheus that receives the push directly and keeps both labels on
+`target_info` only. A Prometheus or vmagent in each cluster that sends on by
+remote write with `cluster` as an external label tells them apart; so does
+promoting the installation name in the receiving Prometheus, when the names
+differ. An agent that has no `cluster` anywhere is not counted in "Agents
+down" while a node of the same name in a cluster that sets the label reports
+through `target_info`. In a store that only receives the push, the value of
+a stopped controller shows 0 for up to an hour after its last push while
+another is live, and then goes. For up to an hour after `cluster` is first
+set, "Controller up" shows 0 under the old labels next to the new value, and
+in a store without `target_info` "Agents down" can count agents seen under
+the old labels as down. Apart from these three panels and the GPU
+temperature and TLS certificate charts, which draw one line per series, the
+panels of the "KubeNeuron" dashboard show totals, shares, percentiles, or
+one lowest or highest value, over all installations and clusters in the
+store.
+
 ## Whether an External store accepts the metrics
 
 With a Managed Collector and an External store, the operator reads the
