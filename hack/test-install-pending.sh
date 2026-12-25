@@ -32,7 +32,8 @@ source "$STAND_IN"
 # place, a line each as the installer's query prints them. NOT_READY: the
 # installation is not Ready. DELIVERY: the status, generation and reason of
 # ObservabilityStoreReady of an External store, |-separated; none without it.
-# NOT_ROLLED: the controller's Deployment has not rolled out. BEHIND: the
+# NOT_ROLLED: the jq filter that makes the controller's Deployment, at its
+# generation 3, one that has not rolled out. BEHIND: the
 # installation has a change that the operator has not reconciled.
 condition() { # $1 = type, $2 = status, $3 = generation, $4 = reason, $5 = message: a condition in the status
 	jq -n '{type: $ARGS.positional[0], status: $ARGS.positional[1], observedGeneration: ($ARGS.positional[2] | tonumber),
@@ -60,8 +61,7 @@ case " $* " in
 	# The last read before the installation counts as Ready. After it comes
 	# the read of its uid, then the polls for observability.
 	[[ -e $T/polls ]] || echo -1 >"$T/polls"
-	deployment kubeneuron-controller kube-neuron 'if $not_rolled == "" then . else .status.updatedReplicas = 0 end' \
-		--arg not_rolled "${NOT_ROLLED:-}" ;;
+	deployment kubeneuron-controller kube-neuron "${NOT_ROLLED:-.}" ;;
 " get kubeneuron kubeneuron -o json ")
 	[[ -n ${EXISTING:-} || -e $T/root ]] || not_found kubeneurons.kubeneuron.io kubeneuron
 	polls=0
@@ -551,7 +551,7 @@ $said To see the installation's conditions, run kubectl get kubeneuron kubeneuro
 	if NOT_READY=1 CONDITIONS=$how UNSCHEDULED=$pod install; then fail "conditions $how: the installer went on with a Pod that cannot be scheduled"; fi
 	ended_at "a Pod not scheduled, conditions $how" "ERROR: The installation did not become Ready in 5 minutes. The Pods that cannot be scheduled are printed above. $said To see why a Pod waits, run kubectl -n kube-neuron describe pod kubeneuron-agent-detect-x7k2p"
 	grep -Fqx "Pods of KubeNeuron kubeneuron that cannot be scheduled:" <(plain) || fail "conditions $how: the Pods are not printed"
-	if NOT_ROLLED=1 CONDITIONS=$how install; then fail "conditions $how: the installer went on with a pending rollout"; fi
+	if NOT_ROLLED=".status.updatedReplicas = 0" CONDITIONS=$how install; then fail "conditions $how: the installer went on with a pending rollout"; fi
 	ended_at "a pending rollout, conditions $how" "$not_rolled $said $see_rollout"
 	if BEHIND=1 CONDITIONS=$how install; then fail "conditions $how: the installer went on with a change that is not reconciled"; fi
 	ended_at "a change not reconciled, conditions $how" "$behind $said $see_operator"
@@ -559,13 +559,17 @@ done
 
 # Ready is True for both of the last two: with every condition True there is
 # nothing to print, and with one that is not True it is printed.
-if NOT_ROLLED=1 install; then fail "the installer went on with a pending rollout"; fi
-ended_at "a pending rollout" "$not_rolled The installation reports no condition that is not True. $see_rollout"
+# The status of the Deployment can be from before its latest change, with every
+# replica of the earlier one ready, and a replaced replica can still be there.
+for state in ".status.observedGeneration = 2" ".status.updatedReplicas = 0" ".status.availableReplicas = 0" ".status.replicas = 2" "del(.status)"; do
+	if NOT_ROLLED=$state install; then fail "the installer went on with a pending rollout: $state"; fi
+	ended_at "a pending rollout: $state" "$not_rolled The installation reports no condition that is not True. $see_rollout"
+done
 if BEHIND=1 install; then fail "the installer went on with a change that is not reconciled"; fi
 ended_at "a change not reconciled" "$behind The installation reports no condition that is not True. $see_operator"
 printed="Other conditions that are not True (they do not block Ready):
   ObservabilityGrafanaReady: the grafana deployment is not available at its current generation"
-if NOT_ROLLED=1 NOT_RUNNING=grafana install; then fail "the installer went on with a pending rollout"; fi
+if NOT_ROLLED=".status.updatedReplicas = 0" NOT_RUNNING=grafana install; then fail "the installer went on with a pending rollout"; fi
 [[ $(plain | tail -n 3) == "$printed
 $not_rolled The conditions of the installation that are not True are printed above. $see_rollout" ]] || fail "wrong end for a pending rollout with a condition that is not True"
 if BEHIND=1 NOT_RUNNING=grafana install; then fail "the installer went on with a change that is not reconciled"; fi
