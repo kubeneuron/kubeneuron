@@ -39,6 +39,7 @@ import (
 	// Blank import registers every cloud provider so the operator can gate a
 	// playbook against a provider's declared capabilities at compile time.
 	_ "github.com/kubeneuron/kubeneuron/internal/cloud/providers"
+	"github.com/kubeneuron/kubeneuron/internal/leaderexport"
 	"github.com/kubeneuron/kubeneuron/internal/operator"
 	"github.com/kubeneuron/kubeneuron/internal/serverlog"
 	"github.com/kubeneuron/kubeneuron/internal/telemetry"
@@ -160,6 +161,8 @@ func main() {
 	}
 
 	options := leaderElection(*leaderElect, *leaderNamespace)
+	lock := &lateLock{}
+	options.LeaderElectionResourceLockInterface = lock
 	options.Scheme = scheme
 	options.Metrics = metricsserver.Options{BindAddress: *metricsAddr}
 	options.HealthProbeBindAddress = *probeAddr
@@ -171,6 +174,17 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "creating manager:", err)
 		os.Exit(1)
+	}
+	var export *leaderexport.Export
+	if options.LeaderElection {
+		lease, err := newLeaseLock(mgr, options)
+		if err == nil {
+			export, err = exportWhileLeading(mgr, lock, lease)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "setting up leader election:", err)
+			os.Exit(1)
+		}
 	}
 
 	agentAdapters, err := operator.ParseDefaultAgentAdapters(*defaultAdapters)
@@ -234,15 +248,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	stopTelemetry := telemetry.Start(ctx, telemetry.Options{
+	err = start(ctx, mgr, export, telemetry.Options{
 		ServiceName: "kubeneuron-operator",
 		Version:     version,
 		Gatherer:    ctrlmetrics.Registry,
 		Registerer:  ctrlmetrics.Registry,
 		Log:         slog.New(logr.ToSlogHandler(ctrl.Log.WithName("telemetry"))),
 	})
-	err = mgr.Start(ctx)
-	_ = stopTelemetry(context.Background())
 	if errors.Is(err, operator.ErrNamespacesChanged) {
 		// Not a failure: the Deployment starts the operator again, with a
 		// cache for the namespaces it may work in now.
@@ -261,7 +273,10 @@ func main() {
 // every runnable it started before it gives the Lease up, nothing else
 // writes to the API server, and main exits as soon as Start returns.
 func leaderElection(enabled bool, namespace string) ctrl.Options {
+	leaseDuration, renewDeadline := leaderexport.LeaseDuration, 10*time.Second
 	return ctrl.Options{
+		LeaseDuration:                 &leaseDuration,
+		RenewDeadline:                 &renewDeadline,
 		LeaderElection:                enabled,
 		LeaderElectionID:              "kubeneuron-operator.kubeneuron.io",
 		LeaderElectionNamespace:       namespace,
