@@ -308,7 +308,7 @@ func TestStampsOfAnOlderReleasesIncidentGo(t *testing.T) {
 // podAPIPlatform is the production platform adapter over the Pods of client.
 func podAPIPlatform(t *testing.T, client *fake.Clientset) *kubernetesplatform.Platform {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return platformOver(t, func(w http.ResponseWriter, r *http.Request) {
 		var result any
 		var err error
 		namespace, name, named := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/namespaces/"), "/pods/")
@@ -335,7 +335,13 @@ func podAPIPlatform(t *testing.T, client *fake.Clientset) *kubernetesplatform.Pl
 		if err := json.NewEncoder(w).Encode(result); err != nil {
 			t.Error(err)
 		}
-	}))
+	})
+}
+
+// platformOver is the production platform adapter with api as its API server.
+func platformOver(t *testing.T, api http.HandlerFunc) *kubernetesplatform.Platform {
+	t.Helper()
+	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
 	path := filepath.Join(t.TempDir(), "kubeconfig")
 	config := fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters:\n- name: test\n  cluster:\n    server: %s\ncontexts:\n- name: test\n  context:\n    cluster: test\ncurrent-context: test\n", server.URL)

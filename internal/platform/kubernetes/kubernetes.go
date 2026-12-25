@@ -2030,19 +2030,19 @@ func (p *Platform) Uncordon(ctx context.Context, node string) error {
 	return err
 }
 
-// A refused Drain names at most this many pods, and stops earlier at this many
-// bytes of names.
+// A Drain that did not finish names at most this many pods, and stops earlier
+// at this many bytes of names.
 const (
-	refusedDrainPods  = 10
-	refusedDrainBytes = 1024
+	drainNamesPods  = 10
+	drainNamesBytes = 1024
 )
 
-// refusedDrain is the refusal to drain a node with pods that have no
-// controller. Its text goes into the incident's history, so it is KubeNeuron's
-// own and has the namespace and name of the pods, and nothing else of them.
-func refusedDrain(pods []string) error {
+// drainNames lists pods for the text of a Drain that did not finish. The text
+// goes into the incident's history, so it is KubeNeuron's own and has the
+// namespace and name of the pods, and nothing else of them.
+func drainNames(pods []string) string {
 	shown, size := 0, 0
-	for shown < len(pods) && shown < refusedDrainPods && (shown == 0 || size+len(pods[shown]) <= refusedDrainBytes) {
+	for shown < len(pods) && shown < drainNamesPods && (shown == 0 || size+len(pods[shown]) <= drainNamesBytes) {
 		size += len(pods[shown])
 		shown++
 	}
@@ -2050,8 +2050,47 @@ func refusedDrain(pods []string) error {
 	if more := len(pods) - shown; more > 0 {
 		names += fmt.Sprintf(" and %d more", more)
 	}
+	return names
+}
+
+// refusedDrain is the refusal to drain a node with pods that have no
+// controller.
+func refusedDrain(pods []string) error {
 	return owntext.Errorf("%d pod(s) on the node have no controller and cannot be evicted (%s); "+
-		"nothing would reschedule them, so this node cannot be drained — nothing was evicted", len(pods), names)
+		"nothing would reschedule them, so this node cannot be drained — nothing was evicted", len(pods), drainNames(pods))
+}
+
+// unevictedDrain is a drain that ended before the API accepted the eviction of
+// these pods. A disruption budget gave the last answer for refused of them.
+// The budget's name is only in the API's text, so the detail says how to list
+// the budgets instead.
+func unevictedDrain(pods []*corev1.Pod, refused int, cause error) error {
+	what, budget, list := fmt.Sprintf("the eviction of %d pod(s) was not confirmed", len(pods)), "", ""
+	if refused > 0 {
+		budget = fmt.Sprintf("; a disruption budget refused the eviction of %d of them", refused)
+		list = "; kubectl get pdb -n <namespace> lists the budgets"
+	}
+	return &platform.DrainStopped{
+		Result: what + budget,
+		Detail: what + " (" + drainNames(podNames(pods)) + ")" + budget + list,
+		Cause:  cause,
+	}
+}
+
+// remainingDrain is a drain that ended while these pods were still on the
+// node, after their eviction was accepted or their deletion requested.
+func remainingDrain(pods []*corev1.Pod, cause error) error {
+	what := fmt.Sprintf("%d pod(s) were still on the node", len(pods))
+	return &platform.DrainStopped{Result: what, Detail: what + " (" + drainNames(podNames(pods)) + ")", Cause: cause}
+}
+
+func podNames(pods []*corev1.Pod) []string {
+	names := make([]string, 0, len(pods))
+	for _, pod := range pods {
+		names = append(names, pod.Namespace+"/"+pod.Name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // Drain evicts all evictable pods from the node via the Eviction API,
@@ -2127,6 +2166,7 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 	}
 
 	var blocked []*corev1.Pod
+	budget := map[*corev1.Pod]bool{} // a disruption budget gave the last answer
 	for i := range pods {
 		pod := &pods[i]
 		if skipDuringDrain(pod, opts.Force) {
@@ -2136,8 +2176,11 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 		case err == nil, apierrors.IsNotFound(err):
 		case apierrors.IsTooManyRequests(err):
 			blocked = append(blocked, pod)
+			budget[pod] = refusedByBudget(err)
+		case ctx.Err() != nil:
+			blocked = append(blocked, pod)
 		default:
-			return fmt.Errorf("evicting %s/%s: %w", pod.Namespace, pod.Name, err)
+			return &platform.EvictionFailed{Pod: pod.Namespace + "/" + pod.Name, Cause: err}
 		}
 	}
 	retry := time.NewTicker(drainPollInterval)
@@ -2145,8 +2188,13 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 	for len(blocked) > 0 {
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("drain of %s: %d evictions still blocked by PodDisruptionBudgets: %w",
-				node, len(blocked), ctx.Err())
+			refused := 0
+			for _, pod := range blocked {
+				if budget[pod] {
+					refused++
+				}
+			}
+			return unevictedDrain(blocked, refused, ctx.Err())
 		case <-retry.C:
 		}
 		still := blocked[:0]
@@ -2155,8 +2203,11 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 			case err == nil, apierrors.IsNotFound(err):
 			case apierrors.IsTooManyRequests(err):
 				still = append(still, pod)
+				budget[pod] = refusedByBudget(err)
+			case ctx.Err() != nil:
+				still = append(still, pod)
 			default:
-				return fmt.Errorf("evicting %s/%s: %w", pod.Namespace, pod.Name, err)
+				return &platform.EvictionFailed{Pod: pod.Namespace + "/" + pod.Name, Cause: err}
 			}
 		}
 		blocked = still
@@ -2168,6 +2219,12 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 	}
 
 	return nil
+}
+
+// refusedByBudget reports whether a disruption budget refused the eviction. The
+// API also answers "too many requests" when it is busy.
+func refusedByBudget(err error) bool {
+	return apierrors.HasStatusCause(err, policyv1.DisruptionBudgetCause)
 }
 
 // evictPod issues one Eviction API call for the pod.
@@ -2263,16 +2320,20 @@ func (p *Platform) evictPod(ctx context.Context, pod *corev1.Pod, opts platform.
 // is gone.
 func (p *Platform) waitDrained(ctx context.Context, node string, opts platform.DrainOptions, tick *time.Ticker) error {
 	defer tick.Stop()
+	var left []*corev1.Pod
 	for {
 		remaining, err := p.nodePods(ctx, node)
 		if err != nil {
+			if ctx.Err() != nil && len(left) > 0 {
+				return remainingDrain(left, ctx.Err())
+			}
 			return err
 		}
-		var left []string
+		left = nil
 		for i := range remaining {
 			pod := &remaining[i]
 			if !skipDuringDrain(pod, opts.Force) || unmanagedTerminating(pod) {
-				left = append(left, pod.Namespace+"/"+pod.Name)
+				left = append(left, pod)
 			}
 		}
 		if len(left) == 0 {
@@ -2280,9 +2341,7 @@ func (p *Platform) waitDrained(ctx context.Context, node string, opts platform.D
 		}
 		select {
 		case <-ctx.Done():
-			sort.Strings(left)
-			return fmt.Errorf("drain of %s timed out with %d pods remaining (%s): %w",
-				node, len(left), namesShown(left), ctx.Err())
+			return remainingDrain(left, ctx.Err())
 		case <-tick.C:
 		}
 	}

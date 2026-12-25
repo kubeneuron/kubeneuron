@@ -13,6 +13,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/stepfailure"
 	"github.com/kubeneuron/kubeneuron/internal/owntext"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -90,7 +91,13 @@ func stepFailureDetail(err error) string {
 	var unfinished uncordonUnfinished
 	var restriction *removefirst.PoolRestriction
 	var held *poolHeldError
+	var stopped *platform.DrainStopped
+	var eviction *platform.EvictionFailed
 	switch {
+	case errors.As(err, &stopped):
+		return errorKind(err) + ": " + stopped.Detail
+	case errors.As(err, &eviction):
+		return "the eviction of " + eviction.Pod + " failed: " + failedStepResult(err)
 	case errors.As(err, &denied):
 		// why is the capacity guidance, prepared without the cloud's message.
 		return "replacement capacity unavailable: " + denied.why

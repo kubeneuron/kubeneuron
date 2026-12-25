@@ -252,10 +252,10 @@ func TestRefusedDrainNamesALimitedNumberOfPods(t *testing.T) {
 		shown int
 	}{
 		"one":                      {names(1, 20), 1},
-		"at the limit":             {names(refusedDrainPods, 20), refusedDrainPods},
-		"over the limit":           {names(refusedDrainPods+1, 20), refusedDrainPods},
-		"long names":               {names(200, 317), refusedDrainBytes / 317},
-		"one name over the length": {names(2, refusedDrainBytes+1), 1},
+		"at the limit":             {names(drainNamesPods, 20), drainNamesPods},
+		"over the limit":           {names(drainNamesPods+1, 20), drainNamesPods},
+		"long names":               {names(200, 317), drainNamesBytes / 317},
+		"one name over the length": {names(2, drainNamesBytes+1), 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			want := fmt.Sprintf("%d pod(s) on the node have no controller and cannot be evicted (%s", len(tc.pods), strings.Join(tc.pods[:tc.shown], ", "))
@@ -423,7 +423,7 @@ func TestDrainPermanentPDBBlockTimesOut(t *testing.T) {
 		if action.GetSubresource() != "eviction" {
 			return false, nil, nil
 		}
-		return true, nil, apierrors.NewTooManyRequests("blocked by PDB", 1)
+		return true, nil, budgetRefusal()
 	})
 
 	p := &Platform{client: client}
@@ -431,8 +431,157 @@ func TestDrainPermanentPDBBlockTimesOut(t *testing.T) {
 	if err == nil {
 		t.Fatal("permanently blocked drain must fail at the timeout")
 	}
-	if !strings.Contains(err.Error(), "PodDisruptionBudget") {
-		t.Fatalf("error must name the blocking budget: %v", err)
+	wantStopped(t, err, context.DeadlineExceeded,
+		"the eviction of 1 pod(s) was not confirmed (default/app); a disruption budget refused the eviction of 1 of them; kubectl get pdb -n <namespace> lists the budgets",
+		"the eviction of 1 pod(s) was not confirmed; a disruption budget refused the eviction of 1 of them")
+}
+
+// wantStopped checks a drain that ended early.
+func wantStopped(t *testing.T, err, cause error, detail, result string) {
+	t.Helper()
+	var stopped *platform.DrainStopped
+	if !errors.As(err, &stopped) || !errors.Is(err, cause) {
+		t.Fatalf("got %v, want a stopped drain because of %v", err, cause)
+	}
+	if stopped.Detail != detail || stopped.Result != result {
+		t.Errorf("detail %q\nwant   %q\nresult %q\nwant   %q", stopped.Detail, detail, stopped.Result, result)
+	}
+}
+
+// budgetRefusal is the API server's answer when a disruption budget refuses an
+// eviction. Its message names the budget.
+func budgetRefusal() error {
+	err := apierrors.NewTooManyRequests("Cannot evict pod as it would violate the pod's disruption budget.", 0)
+	err.ErrStatus.Details.Causes = append(err.ErrStatus.Details.Causes, metav1.StatusCause{
+		Type: policyv1.DisruptionBudgetCause, Message: "The disruption budget secret-budget needs 1 healthy pods and has 1 currently",
+	})
+	return err
+}
+
+// A drain that ends early names the pods it was waiting for, says "disruption
+// budget" only when the API did, and takes no text from the API's answer.
+func TestStoppedDrainNamesThePodsItWaitedFor(t *testing.T) {
+	old := drainPollInterval
+	drainPollInterval = 10 * time.Millisecond
+	defer func() { drainPollInterval = old }()
+
+	busy := apierrors.NewTooManyRequests("secret-server is busy", 1)
+	for name, tc := range map[string]struct {
+		answer map[string]error // of an eviction, by pod; a missing one is accepted and the pod stays
+		cancel bool
+		detail string
+		result string
+	}{
+		"a budget and a busy server": {
+			answer: map[string]error{"a": busy, "b": budgetRefusal()},
+			detail: "the eviction of 2 pod(s) was not confirmed (default/a, default/b); a disruption budget refused the eviction of 1 of them; kubectl get pdb -n <namespace> lists the budgets",
+			result: "the eviction of 2 pod(s) was not confirmed; a disruption budget refused the eviction of 1 of them",
+		},
+		"a busy server only": {
+			answer: map[string]error{"a": busy},
+			detail: "the eviction of 1 pod(s) was not confirmed (default/a)",
+			result: "the eviction of 1 pod(s) was not confirmed",
+		},
+		"accepted and still there": {
+			detail: "2 pod(s) were still on the node (default/a, default/b)",
+			result: "2 pod(s) were still on the node",
+		},
+		"cancelled": {
+			cancel: true,
+			detail: "2 pod(s) were still on the node (default/a, default/b)",
+			result: "2 pod(s) were still on the node",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := fake.NewSimpleClientset(
+				pod("b", controllerRef("ReplicaSet"), corev1.PodRunning, false),
+				pod("a", controllerRef("ReplicaSet"), corev1.PodRunning, false))
+			client.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if action.GetSubresource() != "eviction" {
+					return false, nil, nil
+				}
+				ev := action.(k8stesting.CreateAction).GetObject().(*policyv1.Eviction)
+				return true, nil, tc.answer[ev.Name]
+			})
+			ctx, cause, opts := context.Background(), context.DeadlineExceeded, platform.DrainOptions{Timeout: 100 * time.Millisecond}
+			if tc.cancel {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				time.AfterFunc(50*time.Millisecond, cancel)
+				cause, opts.Timeout = context.Canceled, 0
+			}
+			wantStopped(t, (&Platform{client: client}).Drain(ctx, "n1", opts), cause, tc.detail, tc.result)
+		})
+	}
+}
+
+// An eviction that fails for a reason other than "too many requests" ends the
+// drain at once, on the first request and on a repeated one.
+func TestDrainNamesThePodOfAFailedEviction(t *testing.T) {
+	old := drainPollInterval
+	drainPollInterval = time.Millisecond
+	defer func() { drainPollInterval = old }()
+
+	for _, refusals := range []int{0, 1} {
+		client := fake.NewSimpleClientset(pod("app", controllerRef("ReplicaSet"), corev1.PodRunning, false))
+		forbidden := apierrors.NewForbidden(corev1.Resource("pods"), "app", errors.New("secret-role"))
+		seen := 0
+		client.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			if seen++; seen > refusals {
+				return true, nil, forbidden
+			}
+			return true, nil, budgetRefusal()
+		})
+		err := (&Platform{client: client}).Drain(context.Background(), "n1", platform.DrainOptions{Timeout: 5 * time.Second})
+		var failed *platform.EvictionFailed
+		if !errors.As(err, &failed) || failed.Pod != "default/app" || !apierrors.IsForbidden(err) || owntext.Is(err) {
+			t.Errorf("after %d refusals: got %v", refusals, err)
+		}
+	}
+}
+
+// The time can also run out inside a request. The drain then still says which
+// pods it was waiting for.
+func TestDrainCutOffInsideARequestNamesThePods(t *testing.T) {
+	old := drainPollInterval
+	drainPollInterval = time.Millisecond
+	defer func() { drainPollInterval = old }()
+
+	for name, tc := range map[string]struct {
+		verb  string
+		after int    // requests of that kind answered before the cut
+		names string // what the detail has after the result's text
+		want  string
+	}{
+		"the first eviction": {"create", 0, " (default/app)", "the eviction of 1 pod(s) was not confirmed"},
+		"a repeated eviction": {"create", 1, " (default/app); a disruption budget refused the eviction of 1 of them; kubectl get pdb -n <namespace> lists the budgets",
+			"the eviction of 1 pod(s) was not confirmed; a disruption budget refused the eviction of 1 of them"},
+		"a look at the node": {"list", 2, " (default/app)", "1 pod(s) were still on the node"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			client := fake.NewSimpleClientset(pod("app", controllerRef("ReplicaSet"), corev1.PodRunning, false))
+			seen := 0
+			client.PrependReactor("*", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if action.GetVerb() == tc.verb {
+					if seen++; seen > tc.after {
+						cancel()
+						return true, nil, context.Canceled
+					}
+				}
+				if action.GetSubresource() != "eviction" {
+					return false, nil, nil
+				}
+				if tc.verb == "create" {
+					return true, nil, budgetRefusal()
+				}
+				return true, nil, nil
+			})
+			err := (&Platform{client: client}).Drain(ctx, "n1", platform.DrainOptions{})
+			what, _, _ := strings.Cut(tc.want, ";")
+			wantStopped(t, err, context.Canceled, what+tc.names, tc.want)
+		})
 	}
 }
 
@@ -537,7 +686,7 @@ func TestDrainTimesOutOnAnUnmanagedPodThatStays(t *testing.T) {
 	if err == nil {
 		t.Fatal("Drain reported success while default/bare, being deleted, was still on the node")
 	}
-	if want := "timed out with 1 pods remaining (default/bare)"; !strings.Contains(err.Error(), want) {
+	if want := "1 pod(s) were still on the node (default/bare)"; !strings.Contains(err.Error(), want) {
 		t.Fatalf("error = %v, want it to contain %q", err, want)
 	}
 	if len(evicted) != 0 {

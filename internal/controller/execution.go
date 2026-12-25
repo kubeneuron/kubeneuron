@@ -1731,6 +1731,10 @@ func withDetail(params map[string]string, detail string) map[string]string {
 // failedStepResult is what the audit's result says of a step's error:
 // KubeNeuron's own sentence for it, with no dependency text in the detail.
 func failedStepResult(err error) string {
+	var stopped *platform.DrainStopped
+	if errors.As(err, &stopped) {
+		return errorKind(err) + ": " + stopped.Result
+	}
 	if why := errorKind(err); why != "" {
 		return why
 	}
