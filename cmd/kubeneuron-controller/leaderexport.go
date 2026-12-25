@@ -33,7 +33,13 @@ type watchedLock struct {
 	duration      time.Duration
 	beforeRelease func()
 	released      sync.Once
-	until         atomic.Pointer[time.Time]
+	// halt ends the process at once.
+	halt func()
+	// taken is set once this process took the Lease, releasing once it
+	// gives the Lease up.
+	taken, releasing atomic.Bool
+	until            atomic.Pointer[time.Time]
+	leadership       leadership
 }
 
 // heldUntil returns the time until which no other replica can take the Lease,
@@ -47,7 +53,12 @@ func (l *watchedLock) heldUntil() time.Time {
 
 func (l *watchedLock) Get(ctx context.Context) (*resourcelock.LeaderElectionRecord, []byte, error) {
 	record, raw, err := l.Interface.Get(ctx)
-	if apierrors.IsNotFound(err) || err == nil && record.HolderIdentity != l.Identity() {
+	other := err == nil && record.HolderIdentity != l.Identity()
+	if other && l.taken.Load() {
+		l.leadership.end()
+		l.haltBefore(time.Now())
+	}
+	if other || apierrors.IsNotFound(err) {
 		l.until.Store(nil)
 	}
 	return record, raw, err
@@ -59,8 +70,7 @@ func (l *watchedLock) Create(ctx context.Context, record resourcelock.LeaderElec
 
 func (l *watchedLock) Update(ctx context.Context, record resourcelock.LeaderElectionRecord) error {
 	if record.HolderIdentity != l.Identity() {
-		l.released.Do(l.beforeRelease)
-		l.until.Store(nil)
+		return l.giveUp(ctx, record)
 	}
 	return l.write(ctx, record, l.Interface.Update)
 }
@@ -70,8 +80,9 @@ func (l *watchedLock) Update(ctx context.Context, record resourcelock.LeaderElec
 func (l *watchedLock) write(ctx context.Context, record resourcelock.LeaderElectionRecord, send func(context.Context, resourcelock.LeaderElectionRecord) error) error {
 	until := time.Now().Add(l.duration)
 	err := send(ctx, record)
-	if err == nil && record.HolderIdentity == l.Identity() {
+	if err == nil {
 		l.until.Store(&until)
+		l.taken.Store(true)
 	}
 	return err
 }
@@ -86,9 +97,10 @@ type leaderExport struct {
 }
 
 // newLeaderExport returns the export of a replica that leads while leading is
-// true and it holds the Lease. ctx ends when the process is to stop.
-func newLeaderExport(ctx context.Context, leading *atomic.Bool) *leaderExport {
-	e := &leaderExport{ctx: ctx, lock: &watchedLock{duration: leaseDuration}}
+// true and it holds the Lease. ctx ends when the process is to stop, and halt
+// ends it at once.
+func newLeaderExport(ctx context.Context, leading *atomic.Bool, halt func()) *leaderExport {
+	e := &leaderExport{ctx: ctx, lock: &watchedLock{duration: leaseDuration, halt: halt}}
 	e.lock.beforeRelease = e.end
 	e.gate = telemetry.NewGate(func() time.Time {
 		if !leading.Load() {

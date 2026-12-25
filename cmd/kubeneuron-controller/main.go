@@ -481,8 +481,9 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	var export *leaderExport
 	var exportGate *telemetry.Gate
 	collectBase := ctx
+	term := newTermFailure(stop)
 	if election.enabled {
-		export = newLeaderExport(ctx, &leading)
+		export = newLeaderExport(ctx, &leading, func() { term.exitAtOnce(log, os.Exit) })
 		exportGate = export.gate
 		// The last export of a leader runs after ctx has ended, and reads the
 		// store for the values that come from it.
@@ -829,31 +830,29 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 	}
 
 	serverErr := make(chan error, 4)
+	served := func(err error) {
+		serverErr <- err
+		term.serverEnded(ctx, err)
+	}
 	servePublic := func(name string, l net.Listener) {
 		if publicTLSCert != "" {
-			serverErr <- serve(name+" HTTPS", publicServer.ServeTLS(l, publicTLSCert, publicTLSKey))
+			served(serve(name+" HTTPS", publicServer.ServeTLS(l, publicTLSCert, publicTLSKey)))
 		} else {
-			serverErr <- serve(name+" HTTP", publicServer.Serve(l))
+			served(serve(name+" HTTP", publicServer.Serve(l)))
 		}
-		stop()
 	}
 	if trainingServer != nil {
 		go func() {
-			serverErr <- serve("training HTTPS", trainingServer.ServeTLS(trainingListener, agentServer.TLSCertFile, agentServer.TLSKeyFile))
-			stop()
+			served(serve("training HTTPS", trainingServer.ServeTLS(trainingListener, agentServer.TLSCertFile, agentServer.TLSKeyFile)))
 		}()
 	}
 	starting.serve(api.Routes())
-	go func() {
-		serverErr <- <-publicDone
-		stop()
-	}()
+	go func() { served(<-publicDone) }()
 	if apiListener != nil {
 		go servePublic("public API", apiListener)
 	}
 	go func() {
-		serverErr <- serve("agent mTLS", secureAgentServer.ServeTLS(agentListener, agentServer.TLSCertFile, agentServer.TLSKeyFile))
-		stop()
+		served(serve("agent mTLS", secureAgentServer.ServeTLS(agentListener, agentServer.TLSCertFile, agentServer.TLSKeyFile)))
 	}()
 
 	publishInventory := func(ctx context.Context) {
@@ -883,7 +882,6 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			LockConfig: resourcelock.ResourceLockConfig{Identity: identity},
 		}
 		log.Info("waiting for leadership", "lease", leaseName, "identity", identity)
-		term := newTermFailure(stop)
 		failed := term.fail
 		leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
 			Lock:            export.watch(lock),
@@ -893,6 +891,13 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			ReleaseOnCancel: true,
 			Callbacks: leaderelection.LeaderCallbacks{
 				OnStartedLeading: func(leadCtx context.Context) {
+					leadCtx = export.lock.lead(leadCtx, func() {
+						lease.drop()
+						leading.Store(false)
+					}, func() {
+						log.Error("the leader Lease was not renewed in time or names another replica; no longer acting as the leader")
+						stop()
+					})
 					if err := takeLead(leadCtx, lease, writes, gate, flap, startPaused, ctrl, api, paths, log); err != nil {
 						// A leadership that ended meanwhile is not a failure
 						// to report; fail only stops the replica then.
@@ -912,6 +917,12 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 					}
 					watchStoreSchema(leadCtx, st, api, schemaLease, writes, func(err error) { failed(leadCtx, err) }, log)
 					leading.Store(true)
+					if leadCtx.Err() != nil {
+						// The leadership ended meanwhile, maybe before the
+						// line above.
+						leading.Store(false)
+						return
+					}
 					go publishInventory(leadCtx)
 					go watchNodeConfigPauses(leadCtx, ctrl, paths.nodeConfigs, log)
 					log.Info("leadership acquired; starting the remediation walk")
@@ -956,7 +967,6 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 			}
 			go advanceStoreGeneration(ctx, generation, log, storeGenerationInterval)
 		}
-		term := newTermFailure(stop)
 		watchStoreSchema(ctx, st, api, schemaLease, writes, func(err error) { term.fail(ctx, err) }, log)
 		go publishInventory(ctx)
 		if err := ctrl.Run(ctx); err != nil {
@@ -1262,22 +1272,19 @@ func runRetention(ctx context.Context, firstJanitorPass <-chan struct{}, janitor
 // that restart against the pair's readiness. An error that arrives once the
 // term's context has ended only reports that loss and is not kept.
 type termFailure struct {
-	first chan error
+	first atomic.Pointer[error]
 	stop  func()
 }
 
 func newTermFailure(stop func()) *termFailure {
-	return &termFailure{first: make(chan error, 1), stop: stop}
+	return &termFailure{stop: stop}
 }
 
 // fail keeps the term's first error, unless the term had already ended, and
 // stops the replica.
 func (t *termFailure) fail(leadCtx context.Context, err error) {
 	if leadCtx.Err() == nil {
-		select {
-		case t.first <- err:
-		default:
-		}
+		t.first.CompareAndSwap(nil, &err)
 	}
 	t.stop()
 }
@@ -1285,10 +1292,30 @@ func (t *termFailure) fail(leadCtx context.Context, err error) {
 // err is the error the term ended with, or nil when it ended by losing the
 // Lease.
 func (t *termFailure) err() error {
-	select {
-	case err := <-t.first:
-		return err
-	default:
-		return nil
+	if err := t.first.Load(); err != nil {
+		return *err
 	}
+	return nil
+}
+
+// serverEnded stops the replica after one of its servers ended with err, which
+// is nil for a server that was asked to stop.
+func (t *termFailure) serverEnded(ctx context.Context, err error) {
+	if err != nil {
+		t.fail(ctx, err)
+		return
+	}
+	t.stop()
+}
+
+// exitAtOnce ends the process without a return to main, for a replica that
+// must not outlast its time as the leader. The status is the one main would
+// exit with, so losing the Lease alone exits 0 here too.
+func (t *termFailure) exitAtOnce(log *slog.Logger, exit func(int)) {
+	log.Error("another replica leads or can soon take the leader Lease; exiting at once")
+	if t.err() != nil {
+		exit(1)
+		return
+	}
+	exit(0)
 }

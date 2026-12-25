@@ -73,7 +73,7 @@ func newExportRig(t *testing.T, interval string, silent bool, objects ...runtime
 			return true, nil, errors.New("the API server does not answer")
 		}
 		if update, ok := action.(k8stesting.UpdateAction); ok {
-			if holder := update.GetObject().(*coordinationv1.Lease).Spec.HolderIdentity; holder == nil || *holder == "" {
+			if seconds := update.GetObject().(*coordinationv1.Lease).Spec.LeaseDurationSeconds; *seconds == int32(handOver/time.Second) {
 				r.note("release")
 			}
 		}
@@ -93,7 +93,7 @@ func newExportRig(t *testing.T, interval string, silent bool, objects ...runtime
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	r.stop = stop
-	r.export = newLeaderExport(ctx, &r.leading)
+	r.export = newLeaderExport(ctx, &r.leading, func() {})
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(prometheus.NewCounter(prometheus.CounterOpts{Name: "test_total", Help: "test"}))
 	r.stopOTP = telemetry.Start(ctx, telemetry.Options{ServiceName: "kubeneuron-controller", Gatherer: reg, Registerer: reg, Gate: r.export.gate})
@@ -228,7 +228,7 @@ func TestNoPushBeforeReplicaLeads(t *testing.T) {
 	var leading atomic.Bool
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	e := newLeaderExport(ctx, &leading)
+	e := newLeaderExport(ctx, &leading, func() {})
 	lock := e.watch(&scriptedLock{})
 	if err := lock.Create(ctx, resourcelock.LeaderElectionRecord{HolderIdentity: "this"}); err != nil {
 		t.Fatal(err)
@@ -304,7 +304,7 @@ func TestWatchedLockHeldUntil(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := &scriptedLock{}
-			l := &watchedLock{Interface: in, duration: time.Minute, beforeRelease: func() {}}
+			l := &watchedLock{Interface: in, duration: time.Minute, beforeRelease: func() {}, halt: func() {}}
 			if !l.heldUntil().IsZero() {
 				t.Fatal("held before the first renewal")
 			}

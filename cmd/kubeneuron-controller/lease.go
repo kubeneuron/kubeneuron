@@ -17,9 +17,9 @@ import (
 // write the state the replicas share in the store: the cooldowns, the flap
 // history, the pause and the action queue. Without leader election the
 // process always holds it. With it, the process holds it from the first line
-// of OnStartedLeading until client-go cancels the context of that
-// leadership, which it does before it calls OnStoppedLeading, so an
-// OnStartedLeading that runs late cannot make it true again.
+// of OnStartedLeading until the context of that leadership ends, which is
+// before another replica can take the Lease. An OnStartedLeading that runs
+// late cannot make it true again.
 type leaseHold struct {
 	elected bool
 	lead    atomic.Pointer[context.Context]
