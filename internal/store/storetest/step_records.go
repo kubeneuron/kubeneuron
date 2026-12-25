@@ -29,7 +29,8 @@ func ExecutedStepRecords(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 		t.Fatal(err)
 	}
 	states := []types.IncidentState{types.StateObserving, types.StateEvaluating, types.StateAwaitingApproval, types.StateExecuting, types.StateVerifying, types.StateNeedsHuman}
-	params := []map[string]string{nil, {"operation": ""}, {"operation": "op-1"}, {"node_conditions": `{"operation":"x"}`}}
+	params := []map[string]string{nil, {"operation": ""}, {"operation": "op-1"}, {"node_conditions": `{"operation":"x"}`},
+		{"approval_decision": "approved"}, {"approval_decision": "rejected"}}
 	want, seen := map[string]bool{}, 0
 	for _, from := range states {
 		for _, to := range states {

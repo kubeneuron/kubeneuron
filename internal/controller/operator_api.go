@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/approval"
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
@@ -182,7 +183,7 @@ func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel stri
 		ParkEpoch:    request.ParkEpoch,
 		ImpactDigest: recordedDigest,
 	}
-	params := c.decisionNodeContext(ctx, inc.Target.Node, nil)
+	params := c.decisionNodeContext(ctx, inc.Target.Node, map[string]string{auditrows.ApprovalDecisionParam: string(decision)})
 	// The decision moment itself belongs in the audit trail — with the
 	// human's stated reason, which the API and CLI accept and promise to
 	// record — and is written with the decision: a decision is recorded with

@@ -1054,10 +1054,10 @@ type IncidentDetail struct {
 // Audit entries arrive in insertion order. An unsuccessful read supersedes
 // earlier observations, which remain available in the decision history.
 //
-// A step's rows also have the parameters of the playbook, which can have the
-// same names. The controller writes one of the two over them where it reads
-// the node, and then the rows outside a step have one as well. So a step's row
-// counts only next to such a row, and not when it has both.
+// In the rows of earlier releases a step's parameters can have the same names.
+// The controller wrote one of the two over them where it read the node, and
+// then the rows outside a step have one as well. So a step's row counts only
+// next to such a row, and not when it has both.
 func latestNodeConditions(audit []*types.AuditEntry) (*types.NodeConditionSnapshot, string) {
 	observed := slices.ContainsFunc(audit, func(e *types.AuditEntry) bool {
 		return e != nil && !auditRow(e).StepNamed() && e.Action != "open" &&

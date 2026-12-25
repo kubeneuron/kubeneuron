@@ -71,12 +71,31 @@ func TestTheRowsOfAStepAreNotTheControllersOwn(t *testing.T) {
 	}
 }
 
+// The vote that rejects a step and the row that hands the step over have the
+// same parameter. The states tell them apart, also by the name of a step.
+func TestRejectionAndItsHandoverAreTwoRows(t *testing.T) {
+	const wait = string(types.StateAwaitingApproval)
+	for _, actor := range []string{"Pat", "system"} {
+		vote := auditrows.Row{From: wait, To: wait, Actor: actor, Action: "approval-rejected", Result: "no",
+			Params: map[string]string{"approval_decision": "rejected"}}
+		handover := vote
+		handover.To = string(types.StateNeedsHuman)
+		if !vote.ApprovalVote("rejected") || vote.StepNamed() || vote.AsksForApproval() || !vote.Control("approval-rejected") {
+			t.Errorf("the vote of %s is not read as a vote only", actor)
+		}
+		if handover.ApprovalVote("rejected") || !handover.StepNamed() || handover.Control("approval-rejected") {
+			t.Errorf("the hand-over of the step that %s rejected is not read as a step's row only", actor)
+		}
+	}
+}
+
 // A row is a step's own record by its states and by who can write such a row,
 // whatever its text says.
 func TestStepRecordsAndVotes(t *testing.T) {
 	const wait, observing, text = types.StateAwaitingApproval, types.StateObserving, "step-outcome: executing platform.drain"
 	conditions := map[string]string{"node_conditions": "{}"}
 	round := map[string]string{auditrows.ApprovalRoundParam: "2"}
+	yes, no := map[string]string{"approval_decision": "approved"}, map[string]string{"approval_decision": "rejected"}
 	settled := map[string]string{"operation": "op-1"}
 	for _, tc := range []struct {
 		name                       string
@@ -96,13 +115,17 @@ func TestStepRecordsAndVotes(t *testing.T) {
 		{"vote", wait, wait, "Pat", "approval-approved", text, nil, false, true, false, false},
 		{"vote with the words of a request", wait, wait, "Pat", "approval-approved", "re-parking: wait", nil, false, true, false, false},
 		{"vote of a person called system", wait, wait, "system", "approval-approved", "re-parking: wait", conditions, false, true, false, false},
+		{"vote that names its decision", wait, wait, "Pat", "approval-approved", "re-parking: wait", yes, false, true, false, false},
+		{"the same of a person called system", wait, wait, "system", "approval-approved", "re-parking: wait", yes, false, true, false, false},
+		{"rejected step named like a vote", wait, types.StateNeedsHuman, "Pat", "approval-approved", "no", no, false, false, true, false},
+		{"the same, a person called system", wait, types.StateNeedsHuman, "system", "approval-approved", "no", no, false, false, true, false},
 		{"request", types.StateEvaluating, wait, "system", "drain", "step requires human approval", nil, false, false, true, true},
 		{"repeated request", wait, wait, "system", "drain", "re-parking: wait", nil, false, false, true, true},
 		{"repeated request of a step named like a vote", wait, wait, "system", "approval-approved", "re-parking: wait", nil, false, false, true, true},
 		{"the same with its round", wait, wait, "system", "approval-approved", "re-parking: wait", round, false, false, true, true},
-		{"rejected step", wait, types.StateNeedsHuman, "Pat", "drain", "no", map[string]string{"approval_decision": "rejected"}, false, false, true, false},
+		{"rejected step", wait, types.StateNeedsHuman, "Pat", "drain", "no", no, false, false, true, false},
 		{"rejected step, no parameter", wait, types.StateNeedsHuman, "Pat", "drain", "no", nil, false, false, true, false},
-		{"rejected step, a person called system", wait, types.StateNeedsHuman, "system", "drain", "no", map[string]string{"approval_decision": "rejected"}, false, false, true, false},
+		{"rejected step, a person called system", wait, types.StateNeedsHuman, "system", "drain", "no", no, false, false, true, false},
 		{"hand-over by the controller", wait, types.StateNeedsHuman, "system", "approval-expired", "no decision", nil, false, false, false, false},
 		{"controller's note", observing, observing, "system", "evidence", "recorded", nil, false, false, false, false},
 	} {

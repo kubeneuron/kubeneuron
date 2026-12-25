@@ -712,6 +712,8 @@ for(const decision of ["approved","rejected"]){
   out[decision+" current vote"] = draw(2,[request,prior,again,vote]);
   // A person can be called like the controller.
   out[decision+" namesake vote"] = draw(2,[request,prior,again,{...vote, actor:"system", params:{node_conditions:"{}"}}]);
+  out[decision+" marked namesake vote"] = draw(2,[request,prior,again,{...vote, actor:"system", params:{approval_decision:decision}}]);
+  out[decision+" unmarked vote of a namesake"] = draw(2,[request,prior,again,{...vote, actor:"system"}]);
   out[decision+" later round"] = draw(1,[request,ordinary,vote]);
   out[decision+" hidden request"] = draw(2,[request,prior,hidden]);
   out[decision+" hidden request current vote"] = draw(2,[request,prior,hidden,vote]);

@@ -39,12 +39,15 @@ const (
 	// ApprovalRoundParam names the round on a request or withdrawal.
 	ApprovalRoundParam = "approval_round"
 
-	// A person's vote names its decision in the action, the row that hands a
-	// rejected step over in this parameter. v1.0.0-rc.1 wrote no parameter.
-	votePrefix            = "approval-"
-	approved              = "approved"
-	rejected              = "rejected"
-	approvalDecisionParam = "approval_decision"
+	// ApprovalDecisionParam names the decision on a person's vote and on the
+	// row that hands a rejected step over. Releases up to v1.0.0-rc.2 wrote it
+	// on no vote, and v1.0.0-rc.1 on neither.
+	ApprovalDecisionParam = "approval_decision"
+
+	// The action of a vote names its decision too.
+	votePrefix = "approval-"
+	approved   = "approved"
+	rejected   = "rejected"
 
 	// SettledAction is the row of a person who settled an earlier successor.
 	// It is written in whatever state the incident is, and its result is the
@@ -161,8 +164,9 @@ func (r Row) ApprovalVote(decision string) bool {
 
 // vote tells a person's vote from the repeated request of a step named like
 // one. The controller writes the request, with no parameters or with those of
-// the round. A vote by a person called system names no round, and carries the
-// node's conditions where the platform reads them.
+// the round. A vote names no round but its decision. Without a parameter, as an
+// earlier release could store it, the vote of a person called system looks like
+// the request and is taken for one.
 func (r Row) vote() bool {
 	if r.From != awaiting || r.To != awaiting || r.Action != votePrefix+approved && r.Action != votePrefix+rejected {
 		return false
@@ -174,7 +178,7 @@ func (r Row) vote() bool {
 // has the name of the step.
 func (r Row) rejectsStep() bool {
 	return r.From == awaiting && r.To == "NEEDS_HUMAN" &&
-		(r.Params[approvalDecisionParam] == rejected || r.Actor != "" && r.Actor != controllerActor)
+		(r.Params[ApprovalDecisionParam] == rejected || r.Actor != "" && r.Actor != controllerActor)
 }
 
 // NeedsResult reports whether the states alone leave a step note, a

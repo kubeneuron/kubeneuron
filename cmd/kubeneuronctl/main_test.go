@@ -1223,6 +1223,8 @@ func TestShowDecidedRoundAttribution(t *testing.T) {
 		// A person can be called like the controller.
 		namesake := vote
 		namesake.Actor, namesake.Params = "system", map[string]string{"node_conditions": "{}"}
+		marked, unmarked := namesake, namesake
+		marked.Params, unmarked.Params = map[string]string{"approval_decision": decision}, nil
 		for _, tc := range []struct {
 			name      string
 			round     int
@@ -1230,6 +1232,8 @@ func TestShowDecidedRoundAttribution(t *testing.T) {
 			wantActor bool
 		}{
 			{"vote of a person called system", 2, []types.AuditEntry{request, prior, again, namesake}, true},
+			{"the same, naming its decision", 2, []types.AuditEntry{request, prior, again, marked}, true},
+			{"the same without a parameter", 2, []types.AuditEntry{request, prior, again, unmarked}, false},
 			{"request only", 1, []types.AuditEntry{request}, false},
 			{"repeated request", 2, []types.AuditEntry{request, prior, again}, false},
 			{"previous vote", 2, []types.AuditEntry{request, prior, ordinary}, false},
