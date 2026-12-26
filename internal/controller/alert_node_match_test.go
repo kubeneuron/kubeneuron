@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -139,7 +140,8 @@ func TestReadAlertRecord(t *testing.T) {
 		alertOnly bool
 		ran       bool
 		before    string
-		heldIn    types.IncidentState
+		held      bool
+		holds     bool
 	}{
 		"rc alert":              {trail: []*types.AuditEntry{open(alert)}, alertOnly: true},
 		"rc alert name only":    {trail: []*types.AuditEntry{open(map[string]string{"alertname": "X"})}, alertOnly: true},
@@ -167,10 +169,17 @@ func TestReadAlertRecord(t *testing.T) {
 		"matched":                  {trail: []*types.AuditEntry{open(alert), row("alert-matched", types.StateOpen, nil)}},
 		"node confirmed":           {trail: []*types.AuditEntry{open(alert), row(evidence.ConfirmAction, types.StateOpen, nil)}},
 		"older alert held": {trail: []*types.AuditEntry{open(alert), hold(types.StateEvaluating, "r2")},
-			alertOnly: true, before: "r2", heldIn: types.StateEvaluating},
+			alertOnly: true, before: "r2", held: true, holds: true},
 		"held in two states": {trail: []*types.AuditEntry{open(map[string]string{"signal_source": "alertmanager", "agent_report_before": "r1"}),
 			hold(types.StateOpen, "r1"), hold(types.StateEvaluating, "r9")},
-			alertOnly: true, before: "r1", heldIn: types.StateEvaluating},
+			alertOnly: true, before: "r1", held: true, holds: true},
+		"held before a change of state": {trail: []*types.AuditEntry{open(alert), hold(types.StateOpen, "r2"),
+			{Action: "evaluate", Actor: "system", FromState: types.StateOpen, ToState: types.StateEvaluating}},
+			alertOnly: true, before: "r2", held: true},
+		"held before an approval": {trail: []*types.AuditEntry{open(alert), hold(types.StateAwaitingApproval, "r2"),
+			row("approval-approved", types.StateAwaitingApproval, nil)}, alertOnly: true, before: "r2", held: true},
+		"held before another hold": {trail: []*types.AuditEntry{open(alert), hold(types.StateEvaluating, "r2"),
+			row("recovery-held", types.StateEvaluating, map[string]string{"until": "x"})}, alertOnly: true, before: "r2", held: true},
 		"another hold": {trail: []*types.AuditEntry{open(alert), row("recovery-held", types.StateOpen, map[string]string{"until": "x"})},
 			alertOnly: true},
 		"ran a step": {trail: []*types.AuditEntry{open(alert),
@@ -180,10 +189,10 @@ func TestReadAlertRecord(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := readAlertRecord(tc.trail)
-			if got.alertOnly != tc.alertOnly || got.ran != tc.ran || got.before != tc.before || got.heldIn != tc.heldIn {
-				t.Fatalf("record = %+v, want alertOnly %v, ran %v, before %q, held in %q", got, tc.alertOnly, tc.ran, tc.before, tc.heldIn)
+			if got.alertOnly != tc.alertOnly || got.ran != tc.ran || got.before != tc.before || got.holds != tc.holds {
+				t.Fatalf("record = %+v, want alertOnly %v, ran %v, before %q, holds %v", got, tc.alertOnly, tc.ran, tc.before, tc.holds)
 			}
-			if (got.held != nil) != (tc.heldIn != "") {
+			if (got.held != nil) != tc.held {
 				t.Fatalf("held = %v, want one only with a hold row of this check", got.held)
 			}
 			if got.held != nil && got.held.Params["agent_report_before"] != tc.before {
@@ -1009,4 +1018,174 @@ func incidentOf(t *testing.T, c *Controller, id string) *types.Incident {
 		t.Fatal(err)
 	}
 	return inc
+}
+
+// parked stores an incident of node-a that waits for the approval of its
+// first step and has no row about this check, as v1.0.0-rc.1 and v1.0.0-rc.2
+// left it. open is the parameters of its open row.
+func (f *resetlessFixture) parked(t *testing.T, uuid string, open map[string]string) *types.Incident {
+	t.Helper()
+	ctx := context.Background()
+	book, ok := f.c.runtimeConfig(ctx).Engine.SelectFor(types.ClassECCDBE, types.AcceleratorVendorNVIDIA)
+	if !ok {
+		t.Fatal("no playbook")
+	}
+	at := time.Now().Add(-10 * time.Minute)
+	inc := &types.Incident{ID: "older", Class: types.ClassECCDBE, State: types.StateEvaluating, Vendor: types.AcceleratorVendorNVIDIA,
+		Playbook: book.Name, Target: types.Target{Node: "node-a", GPUUUID: uuid}, OpenedAt: at, UpdatedAt: at, StateChangedAt: at}
+	if err := f.st.CreateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []*types.AuditEntry{
+		{FromState: types.StateOpen, ToState: types.StateOpen, Action: "open", Params: open},
+		{FromState: types.StateOpen, ToState: types.StateObserving, Action: "observe"},
+		{FromState: types.StateObserving, ToState: types.StateEvaluating, Action: "evaluate"},
+	} {
+		row.IncidentID, row.Time, row.Actor = inc.ID, at, "system"
+		if err := f.st.AppendAudit(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step, done, err := f.c.runtimeConfig(ctx).Engine.NextStep(inc)
+	if err != nil || done {
+		t.Fatalf("no first step: %v", err)
+	}
+	if err := f.c.parkForApproval(ctx, inc, step, "step requires human approval"); err != nil {
+		t.Fatal(err)
+	}
+	return mustIncident(t, f.st, inc.ID)
+}
+
+func (f *resetlessFixture) decide(t *testing.T, id string, decision types.ApprovalDecision) {
+	t.Helper()
+	if err := f.c.DecideApproval(context.Background(), id, "human", "cli", decision, 0, "", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var olderAlert = map[string]string{"alertname": "GpuDoubleBitEccVolatile"}
+
+// An earlier release asked for the approval of the first step without this
+// check. An approval says that the step may run, not that the alert is about
+// this node, so the check comes before the step of such a round too.
+func TestAlertCheckBeforeTheStepOfAParkedRound(t *testing.T) {
+	for _, approved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("approved %v", approved), func(t *testing.T) {
+			f := newAlertFixture(t)
+			id := f.parked(t, "GPU-other", olderAlert).ID
+			if approved {
+				f.decide(t, id, types.ApprovalApproved)
+			}
+			inc := f.advances(t, id, 2)
+			if hold := types.CurrentHold(trail(t, f.st, id)); inc.State != types.StateAwaitingApproval || hold == nil || hold.Params["held_for"] != "alert-node-report" {
+				t.Fatalf("state = %s, hold = %v, want the round to wait for a report", inc.State, hold)
+			}
+			f.requireUntouched(t)
+			f.lists(t, "GPU-a")
+			f.requireHandedOver(t, f.advance(t, id), "agent_does_not_list_gpu", "does not list that GPU")
+		})
+	}
+}
+
+// The round goes on when the agent lists the GPU: a person still decides it,
+// and a decision made during the wait counts.
+func TestAParkedRoundGoesOnAfterAMatch(t *testing.T) {
+	for _, approved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("approved %v", approved), func(t *testing.T) {
+			f := newAlertFixture(t)
+			id := f.parked(t, "GPU-a", olderAlert).ID
+			if approved {
+				f.decide(t, id, types.ApprovalApproved)
+			}
+			f.advances(t, id, 2)
+			f.lists(t, "GPU-a")
+			inc := f.advance(t, id)
+			if n := len(entriesOf(trail(t, f.st, id), "alert-matched")); n != 1 {
+				t.Fatalf("%d alert-matched rows, want one", n)
+			}
+			if !approved {
+				f.requireUntouched(t)
+				if inc.State != types.StateAwaitingApproval || inc.ApprovalEpoch != 1 {
+					t.Fatalf("state = %s in round %d, want the same round", inc.State, inc.ApprovalEpoch)
+				}
+				f.decide(t, id, types.ApprovalApproved)
+			}
+			f.requireStarted(t, f.advances(t, id, 4))
+		})
+	}
+}
+
+// The wait has the same end in a parked round, and an approval ends what the
+// row before it says, so the hold is written again with the same end.
+func TestAlertWaitOfAParkedRound(t *testing.T) {
+	f := newAlertFixture(t)
+	id := f.parked(t, "GPU-a", olderAlert).ID
+	f.advances(t, id, 2)
+	f.decide(t, id, types.ApprovalApproved)
+	f.advances(t, id, 2)
+	entries := trail(t, f.st, id)
+	holds := entriesOf(entries, "recovery-held")
+	if len(holds) != 2 || holds[0].Params["until"] != holds[1].Params["until"] || types.CurrentHold(entries) == nil {
+		t.Fatalf("hold rows = %s, want one before and one after the approval with the same end", dump(holds))
+	}
+
+	g := newAlertFixture(t)
+	id = g.parked(t, "GPU-a", olderAlert).ID
+	g.decide(t, id, types.ApprovalApproved)
+	g.heldSince(t, id, alertReportWait)
+	g.requireHandedOver(t, g.advance(t, id), "no_agent_report", "no current report from the agent")
+}
+
+// A round of an incident that the node itself reported, or whose alert was
+// matched, starts its approved step without a new report.
+func TestAParkedRoundThatNeedsNoCheck(t *testing.T) {
+	for name, change := range map[string]struct {
+		open   map[string]string
+		action string
+	}{
+		"agent's report": {open: map[string]string{"xid": "79"}},
+		"matched":        {open: olderAlert, action: "alert-matched"},
+		"confirmed":      {open: olderAlert, action: evidence.ConfirmAction},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newAlertFixture(t)
+			inc := f.parked(t, "GPU-other", change.open)
+			if change.action != "" {
+				if err := f.st.AppendAudit(context.Background(), &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(),
+					FromState: inc.State, ToState: inc.State, Actor: "system", Action: change.action}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.decide(t, inc.ID, types.ApprovalApproved)
+			f.requireStarted(t, f.advances(t, inc.ID, 4))
+			if n := len(entriesOf(trail(t, f.st, inc.ID), "recovery-held")); n != 0 {
+				t.Fatalf("%d hold rows, want none", n)
+			}
+		})
+	}
+}
+
+// A hold keeps a step from starting, not a round from ending.
+func TestAParkedRoundEndsDuringTheAlertCheck(t *testing.T) {
+	f := newAlertFixture(t)
+	id := f.parked(t, "GPU-other", olderAlert).ID
+	f.advance(t, id)
+	f.decide(t, id, types.ApprovalRejected)
+	inc := f.advance(t, id)
+	rows := trail(t, f.st, id)
+	if inc.State != types.StateNeedsHuman || rows[len(rows)-1].Params["cause"] != "" {
+		t.Fatalf("state = %s, last row = %v, want the rejection to end the round", inc.State, rows[len(rows)-1])
+	}
+
+	g := newAlertFixture(t)
+	cfg := shippedConfig(t, "")
+	cfg.ApprovalTTL = time.Nanosecond
+	id = g.parked(t, "GPU-other", olderAlert).ID
+	if err := g.c.InstallRuntimeConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if inc := g.advance(t, id); inc.State != types.StateExpired {
+		t.Fatalf("state = %s, want the round expired", inc.State)
+	}
+	g.requireUntouched(t)
 }

@@ -19,7 +19,7 @@ import (
 // writes: two clusters behind one Alertmanager can send alerts for two
 // machines with the same node name. Before the first step of an incident that
 // only an alert reported, the node's own agent must therefore list the GPU
-// that the alert names, in a report later than the incident.
+// that the alert names, in a report stored after the opening.
 
 const (
 	// openAction is the audit action of an incident's first row.
@@ -38,8 +38,8 @@ const (
 	agentReportBeforeParam = "agent_report_before"
 	noAgentReport          = "none"
 	// alertHoldParam marks this check's rows among the recovery-held rows.
-	alertHoldParam = "held_for"
-	alertHoldValue = "alert-node-report"
+	alertHoldParam = types.HeldForParam
+	alertHoldValue = types.HeldForAgentReport
 
 	recoveryHeldAction = "recovery-held"
 )
@@ -70,7 +70,7 @@ func reportIdentity(node *types.Node) string {
 // openParams returns the parameters of an incident's open row: the signal's
 // evidence, the signal's source and, for an alert, the last report of the
 // node's agent. node is the row read in the transaction that opens the
-// incident, so a different report was stored after the incident.
+// incident, so a different report was stored after the opening.
 func openParams(sig types.Signal, node *types.Node) map[string]string {
 	params := maps.Clone(sig.Evidence)
 	if params == nil {
@@ -105,9 +105,10 @@ type alertRecord struct {
 	// before is the report the next one must differ from; "" when no row
 	// says it.
 	before string
-	// held is the first hold row of this check, heldIn the state of its last.
-	held   *types.AuditEntry
-	heldIn types.IncidentState
+	// held is the first hold row of this check; holds says that the hold the
+	// incident shows now is one of this check.
+	held  *types.AuditEntry
+	holds bool
 }
 
 // readAlertRecord reads trail. An incident without an open row is not an
@@ -135,13 +136,14 @@ func readAlertRecord(trail []*types.AuditEntry) alertRecord {
 			if rec.held == nil {
 				rec.held = e
 			}
-			rec.heldIn = e.ToState
 			if rec.before == "" {
 				rec.before = e.Params[agentReportBeforeParam]
 			}
 		}
 	}
 	rec.alertOnly = rec.alertOnly && !settled
+	hold := types.CurrentHold(trail)
+	rec.holds = hold != nil && hold.Params[alertHoldParam] == alertHoldValue
 	return rec
 }
 
@@ -231,11 +233,13 @@ func (c *Controller) recordAlertMatch(ctx context.Context, inc *types.Incident) 
 	})
 }
 
-// holdForAlertReport records the hold once for each state. The wait counts
-// from the first row, so a controller restart does not start it again.
+// holdForAlertReport records the hold, and records it again when a change of
+// state, a decision or another hold ended what the last row says. The wait
+// counts from the first row, so none of these and no controller restart
+// starts it again.
 func (c *Controller) holdForAlertReport(ctx context.Context, inc *types.Incident, node *types.Node, rec alertRecord, now time.Time) error {
 	c.deferPlaybook(ctx, inc, metrics.DeferAlertNodeReport)
-	if rec.held != nil && rec.heldIn == inc.State {
+	if rec.holds {
 		return nil
 	}
 	since := now

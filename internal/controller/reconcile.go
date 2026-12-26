@@ -902,6 +902,11 @@ func (c *Controller) advanceAwaitingApproval(ctx context.Context, inc *types.Inc
 	if err != nil || done || round.ended(inc, c.runtimeConfig(ctx).ApprovalTTL) {
 		return c.resumeApprovalRound(ctx, inc, round)
 	}
+	// A release without this check can have asked for the approval of a first
+	// step. An approval does not say that the alert is about this node.
+	if handled, err := c.checkAlertedGPU(ctx, inc); handled || err != nil {
+		return err
+	}
 	return c.authorizeAndStartStep(ctx, inc, step)
 }
 
