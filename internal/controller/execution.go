@@ -126,9 +126,11 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	// So does an approved agent step whose agent does not start for missing
 	// host tooling; the evaluating walk judged it before approval was asked.
 	if inc.State == types.StateAwaitingApproval && agentStep(step) {
-		if handled, err := c.holdForHostTooling(ctx, inc, step); handled || err != nil {
+		next, handled, err := c.holdForHostTooling(ctx, inc, step)
+		if handled || err != nil {
 			return err
 		}
+		ctx = next
 	}
 	ctx, _ = c.pinSimulate(ctx, inc)
 	if !c.simulating(ctx, inc) {
@@ -357,8 +359,8 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 			"incident", inc.ID, "step", step.Name, "reason", admit.Error())
 		return nil // denial is not an error: hold position and retry
 	}
-	// Until the transition commits, undo a new reservation if the live
-	// publication changed or the write fails. An earlier step's slot stays.
+	// Until the transition commits, undo a new reservation if either live
+	// check holds the step or the write fails. An earlier step's slot stays.
 	undoAdmission := func() {
 		if !warning {
 			c.gate.StepDone(inc.Target, action, 0)
@@ -367,6 +369,10 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 				c.gate.ReleaseRemediation(inc.Target)
 			}
 		}
+	}
+	if handled, err := c.recheckHostTooling(ctx, inc); handled || err != nil {
+		undoAdmission()
+		return err
 	}
 	if c.holdForConfig(ctx, inc, step, nil) {
 		undoAdmission()

@@ -37,22 +37,53 @@ func playbookHasAgentStep(book *playbook.Playbook) bool {
 	return false
 }
 
+// borrowedTooling marks an evaluation that used another incident's read.
+// A nil step means the check was for the whole playbook.
+type borrowedTooling struct{}
+
 // holdForHostTooling decides a playbook (step nil, before its first step) or
 // an agent step against the node's agent when that agent refuses to start
 // because it cannot find nvidia-smi (SMIMissing). The agent cannot run the
 // step, and a replacement node from the same image would have the same host
 // tooling, so the ladder does not move on: for less than
 // hostToolingRefusalHold the step waits, visibly; after it, the incident
-// goes to a person. handled is false where nothing is decided here: a
+// goes to a person. It reports no decision here for a
 // dry-run incident, the fleet-wide pause, and an agent that is not refused or
 // cannot be read. A node's pause and a maintenance window are decided before
 // it by the callers.
-func (c *Controller) holdForHostTooling(ctx context.Context, inc *types.Incident, step *playbook.Step) (handled bool, err error) {
+func (c *Controller) holdForHostTooling(ctx context.Context, inc *types.Incident, step *playbook.Step) (context.Context, bool, error) {
 	if c.simulating(ctx, inc) || c.gate != nil && c.gate.Paused() {
+		return ctx, false, nil
+	}
+	a, reused := c.checkHostTooling(ctx, inc.Target.Node, time.Now(), c.facts.current())
+	if reused {
+		switch a.verdict {
+		case hostToolingNone:
+			// Keep evaluating. Only a start or park needs another read.
+			return context.WithValue(ctx, borrowedTooling{}, step), false, nil
+		case hostToolingHandOver:
+			a.refusal, a.verdict = c.nodeHostToolingRefusal(ctx, inc.Target.Node, time.Now())
+		}
+	}
+	handled, err := c.applyHostTooling(ctx, inc, step, a)
+	return ctx, handled, err
+}
+
+// recheckHostTooling reads the node itself before acting on a shared answer.
+// A failed read still gives no verdict.
+func (c *Controller) recheckHostTooling(ctx context.Context, inc *types.Incident) (bool, error) {
+	step, borrowed := ctx.Value(borrowedTooling{}).(*playbook.Step)
+	if !borrowed {
 		return false, nil
 	}
-	refusal, verdict := c.nodeHostToolingRefusal(ctx, inc.Target.Node, time.Now())
-	switch verdict {
+	var a agentAssessment
+	a.refusal, a.verdict = c.nodeHostToolingRefusal(ctx, inc.Target.Node, time.Now())
+	return c.applyHostTooling(ctx, inc, step, a)
+}
+
+func (c *Controller) applyHostTooling(ctx context.Context, inc *types.Incident, step *playbook.Step, a agentAssessment) (bool, error) {
+	refusal := a.refusal
+	switch a.verdict {
 	case hostToolingWait:
 		c.holdHostTooling(ctx, inc, step, refusal)
 		return true, nil

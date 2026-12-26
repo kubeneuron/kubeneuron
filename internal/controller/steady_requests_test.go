@@ -129,9 +129,16 @@ func newWaitingFleet(t *testing.T, engine *playbook.Engine, book string, missing
 			return ds
 		case r.URL.Path == "/api/v1/namespaces/system/pods":
 			f.counts.podLists++
-			pod := agentRefusing(78, 2, now.Add(-time.Minute))
-			pod.Spec.NodeName = strings.TrimPrefix(r.URL.Query().Get("fieldSelector"), "spec.nodeName=")
-			return &corev1.PodList{TypeMeta: metav1.TypeMeta{Kind: "PodList", APIVersion: "v1"}, Items: []corev1.Pod{*pod}}
+			pods := &corev1.PodList{TypeMeta: metav1.TypeMeta{Kind: "PodList", APIVersion: "v1"}}
+			field := r.URL.Query().Get("fieldSelector")
+			for _, node := range nodes.Items {
+				if field == "" || field == "spec.nodeName="+node.Name {
+					pod := agentRefusing(78, 2, now.Add(-time.Minute))
+					pod.Name, pod.Spec.NodeName = "agent-"+node.Name, node.Name
+					pods.Items = append(pods.Items, *pod)
+				}
+			}
+			return pods
 		case r.URL.Path == "/api/v1/namespaces/default/events":
 			f.counts.eventLists++
 			return &corev1.EventList{TypeMeta: metav1.TypeMeta{Kind: "EventList", APIVersion: "v1"}}
@@ -263,13 +270,25 @@ func TestSteadyRequestsEvaluatingUnloadedConfigMap(t *testing.T) {
 }
 
 func TestSteadyRequestsWaitingBeforeCordonAgentDaemonSetsAndPods(t *testing.T) {
-	f := waitingBook(t, "platform.cordon", "agent.reboot")
-	f.c.ConfigureNodeAgentPods(f.live.Client(), "system", "installation", []string{"kubeneuron-agent", "journal", "companion", "legacy"})
-	f.seed(t)
-	// Only the later step needs an agent. Each incident checks the
-	// installation before the first step.
-	f.checkPasses(t, f.c.reconcile, liveRequests{daemonGets: 4 * waitingNodes, podLists: waitingNodes})
-	f.wantReason(t, "the agent could not find nvidia-smi")
+	for _, count := range []int{3, 50} {
+		for _, same := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d incidents, same node %t", count, same), func(t *testing.T) {
+				f := waitingBook(t, "platform.cordon", "agent.reboot")
+				f.incidents = f.incidents[:count]
+				if same {
+					for _, inc := range f.incidents {
+						inc.Target.Node = fleetNode(0)
+					}
+				}
+				f.c.ConfigureNodeAgentPods(f.live.Client(), "system", "installation", []string{"kubeneuron-agent", "journal", "companion", "legacy"})
+				f.seed(t)
+				// The later agent step holds the first cordon. All nodes share
+				// one list for the installation's one owned DaemonSet.
+				f.checkPasses(t, f.c.reconcile, liveRequests{daemonGets: 4, podLists: 1})
+				f.wantReason(t, "the agent could not find nvidia-smi")
+			})
+		}
+	}
 }
 
 func TestSteadyRequestsRecycleHeldByConfigNodeAndProvider(t *testing.T) {

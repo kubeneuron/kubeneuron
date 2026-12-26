@@ -4,6 +4,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/utils/ptr"
+
+	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // notReadySince gives pod a Ready condition False since since, and a start
@@ -120,5 +123,142 @@ func TestNodeHostToolingRefusalReadsTheNodesAgentPod(t *testing.T) {
 	}
 	if _, got := (&Controller{}).nodeHostToolingRefusal(context.Background(), "n1", now); got != hostToolingNone {
 		t.Fatalf("no reader: verdict %d, want none", got)
+	}
+}
+
+// Two owned DaemonSets share a selector. Only one current agent on a
+// node can speak for it, including during a rollout between variants.
+func TestHostToolingPassSharesSelectorsAndChecksOwners(t *testing.T) {
+	now := time.Now()
+	pod := func(name, node, owner string) *corev1.Pod {
+		return notReadySince(refusalPod(name, node, owner, "uid-"+owner, restartingAfter(2, 78)), now.Add(-time.Minute), time.Time{})
+	}
+	leaving := pod("leaving", "n1", "b")
+	leaving.DeletionTimestamp, leaving.Finalizers = ptr.To(metav1.Now()), []string{"example.com/hold"}
+	client := fake.NewClientset(
+		refusalDaemonSet("a", "uid-a", "fleet"), refusalDaemonSet("b", "uid-b", "fleet"),
+		refusalDaemonSet("other", "uid-other", "foreign"),
+		pod("one", "n1", "a"), leaving, pod("foreign", "n1", "other"),
+		pod("old", "n2", "a"), pod("new", "n2", "b"), pod("three", "n3", "b"),
+	)
+	c := &Controller{}
+	c.ConfigureNodeAgentPods(client, "kube-neuron", "fleet", []string{"a", "b", "a", "other", "missing"})
+	for range 2 {
+		client.ClearActions()
+		c.facts.begin()
+		for node, want := range map[string]hostToolingVerdict{"n1": hostToolingWait, "n2": hostToolingNone, "n3": hostToolingWait, "n4": hostToolingNone} {
+			if a, _ := c.checkHostTooling(t.Context(), node, now, c.facts.current()); a.verdict != want {
+				t.Errorf("%s: verdict %d, want %d", node, a.verdict, want)
+			}
+		}
+		c.facts.end()
+		var gets, lists int
+		for _, action := range client.Actions() {
+			switch {
+			case action.Matches("get", "daemonsets"):
+				gets++
+			case action.Matches("list", "pods"):
+				lists++
+				filter := action.(k8stesting.ListAction).GetListRestrictions()
+				if !filter.Fields.Empty() || filter.Labels.String() != "app=agent" || action.GetNamespace() != "kube-neuron" {
+					t.Fatalf("unexpected Pod list: %+v", action)
+				}
+			default:
+				t.Fatalf("unexpected action: %+v", action)
+			}
+		}
+		if gets != 4 || lists != 1 {
+			t.Fatalf("%d DaemonSet reads and %d Pod lists, want 4 and 1", gets, lists)
+		}
+	}
+}
+
+// A failed read invalidates even the Pods read before it. A new pass
+// tries again, without waiting for the readiness cache to expire.
+func TestHostToolingPassKeepsReadFailure(t *testing.T) {
+	for _, resource := range []string{"daemonsets", "pods"} {
+		t.Run(resource, func(t *testing.T) {
+			now := time.Now()
+			pod := agentRefusing(78, 2, now.Add(-time.Minute))
+			client := fake.NewClientset(refusalDaemonSet("kubeneuron-agent", "uid-ds", "fleet"), pod)
+			failure := errors.New("unavailable")
+			fail := true
+			client.PrependReactor("*", resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if fail && (resource == "pods" || action.(k8stesting.GetAction).GetName() == "missing") {
+					return true, nil, failure
+				}
+				return false, nil, nil
+			})
+			c := &Controller{}
+			c.ConfigureNodeAgentPods(client, "kube-neuron", "fleet", []string{"kubeneuron-agent", "missing"})
+			for _, n := range []int{3, 50} {
+				client.ClearActions()
+				c.facts.begin()
+				pass := c.facts.current()
+				for i := range n {
+					a, reused := c.checkHostTooling(t.Context(), "node-a", now, pass)
+					if a.verdict != hostToolingNone || !errors.Is(pass.tooling.err, failure) || reused != (i > 0) {
+						t.Fatalf("read %d: assessment %+v, error %v, reused %t", i, a, pass.tooling.err, reused)
+					}
+				}
+				c.facts.end()
+				want := 3
+				if resource == "pods" {
+					want = 2
+				}
+				if got := len(client.Actions()); got != want {
+					t.Fatalf("%d requests for %d checks, want %d", got, n, want)
+				}
+			}
+			fail = false
+			c.facts.begin()
+			defer c.facts.end()
+			a, reused := c.checkHostTooling(t.Context(), "node-a", now, c.facts.current())
+			if reused || a.verdict != hostToolingWait {
+				t.Fatalf("after recovery: assessment %+v, reused %t", a, reused)
+			}
+		})
+	}
+}
+
+// No agent answer can start a cordon while both slots are occupied.
+// Reaching that hold needs only the shared read, even on an error.
+func TestHostToolingBehindFullGate(t *testing.T) {
+	for _, n := range []int{3, 50} {
+		for _, failure := range []string{"daemonsets", "pods", "none"} {
+			t.Run(fmt.Sprintf("n=%d/failure=%s", n, failure), func(t *testing.T) {
+				f := waitingBook(t, "platform.cordon", "agent.reboot")
+				f.incidents = f.incidents[:n]
+				f.seed(t)
+				f.c.health.read = map[string]bool{nodeHealthSource{}.name(): true}
+				f.c.gate.OccupyRemediation(types.Target{Node: "busy-a"})
+				f.c.gate.OccupyRemediation(types.Target{Node: "busy-b"})
+				client := fake.NewClientset(refusalDaemonSet("kubeneuron-agent", "uid-ds", "fleet"))
+				for _, inc := range f.incidents {
+					pod := agentReady()
+					pod.Name, pod.Spec.NodeName = "agent-"+inc.Target.Node, inc.Target.Node
+					if err := client.Tracker().Add(pod); err != nil {
+						t.Fatal(err)
+					}
+				}
+				client.PrependReactor("*", failure, func(k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, errors.New("unavailable")
+				})
+				f.c.ConfigureNodeAgentPods(client, "kube-neuron", "fleet", []string{"kubeneuron-agent"})
+				f.checkPasses(t, func(ctx context.Context) {
+					client.ClearActions()
+					f.c.reconcile(ctx)
+					want := 2
+					if failure == "daemonsets" {
+						want = 1
+					}
+					actions := client.Actions()
+					if len(actions) != want || !actions[0].Matches("get", "daemonsets") || want == 2 && !actions[1].Matches("list", "pods") {
+						t.Fatalf("got %d requests, want one DaemonSet GET and %d Pod lists", len(actions), want-1)
+					}
+				}, liveRequests{})
+				f.wantReason(t, "the limit on targets in repair at once is reached")
+			})
+		}
 	}
 }

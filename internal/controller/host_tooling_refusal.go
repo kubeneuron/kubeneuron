@@ -3,6 +3,7 @@ package controller
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -12,7 +13,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// nodeAgentPodsReader reads the live agent Pods of one node.
+// nodeAgentPodsReader reads the installation's agent Pods on one node,
+// or on all nodes when node is empty.
 type nodeAgentPodsReader func(ctx context.Context, node string) ([]corev1.Pod, error)
 
 // hostToolingRefusalHold is how long an agent must have refused to start for
@@ -34,13 +36,18 @@ const hostToolingRefusalMinRestarts = 3
 // no verdict. Tests shorten it.
 var hostToolingRead = incidentRefusalRead
 
-// ConfigureNodeAgentPods binds the per-node reading of the agent Pods: those
-// on one node of the DaemonSets named daemonSets that the installation with
-// uid owns. Call before serving requests.
+// ConfigureNodeAgentPods binds the reading of agent Pods to the named
+// DaemonSets that the installation with uid owns. Call before serving requests.
 func (c *Controller) ConfigureNodeAgentPods(kube kubernetes.Interface, namespace, uid string, daemonSets []string) {
 	c.nodeAgentPods = func(ctx context.Context, node string) ([]corev1.Pod, error) {
 		var out []corev1.Pod
+		seen := map[string]bool{}
+		lists := map[string]*corev1.PodList{}
 		for _, name := range daemonSets {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
 			ds, err := kube.AppsV1().DaemonSets(namespace).Get(ctx, name, metav1.GetOptions{})
 			if apierrors.IsNotFound(err) {
 				continue
@@ -56,16 +63,25 @@ func (c *Controller) ConfigureNodeAgentPods(kube kubernetes.Interface, namespace
 			if err != nil {
 				return nil, err
 			}
-			pods, err := kube.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
-				LabelSelector: selector.String(),
-				FieldSelector: fields.OneTermEqualSelector("spec.nodeName", node).String(),
-			})
-			if err != nil {
-				return nil, err
+			key := selector.String()
+			pods := lists[key]
+			if pods == nil {
+				opts := metav1.ListOptions{LabelSelector: key}
+				if node != "" {
+					opts.FieldSelector = fields.OneTermEqualSelector("spec.nodeName", node).String()
+				}
+				pods, err = kube.CoreV1().Pods(namespace).List(ctx, opts)
+				if err != nil {
+					return nil, err
+				}
+				lists[key] = pods
 			}
 			for i := range pods.Items {
 				pod := pods.Items[i]
-				if pod.DeletionTimestamp != nil || pod.Spec.NodeName != node || !metav1.IsControlledBy(&pod, ds) {
+				if pod.Spec.NodeName == "" || node != "" && pod.Spec.NodeName != node {
+					continue
+				}
+				if pod.DeletionTimestamp != nil || !metav1.IsControlledBy(&pod, ds) {
 					continue
 				}
 				out = append(out, pod)
@@ -139,25 +155,71 @@ func hostToolingRefusalOf(pod *corev1.Pod, now time.Time) (hostToolingRefusal, h
 	return refusal, hostToolingWait
 }
 
-// nodeHostToolingRefusal reads the node's agent Pod now, not the reading
-// shared by readiness, which may be a minute old, and judges it. Exactly one
-// live agent Pod is judged: none, or two while a DaemonSet changes, tell
-// nothing, nor does a read that fails.
+// hostToolingReads keeps the first reading of a pass, including a failure.
+// Keep only the assessment of each node, not the Pods.
+type hostToolingReads struct {
+	once   sync.Once
+	byNode map[string]agentAssessment
+	err    error
+}
+
+type agentAssessment struct {
+	refusal hostToolingRefusal
+	verdict hostToolingVerdict
+}
+
+// read judges exactly one live agent Pod per node. Two while a DaemonSet
+// changes tell nothing. A failed read gives no verdict for any node.
+func (r *hostToolingReads) read(ctx context.Context, reader nodeAgentPodsReader, now time.Time) {
+	pods, err := reader(ctx, "")
+	if err != nil {
+		r.err = err
+		return
+	}
+	r.byNode = make(map[string]agentAssessment, len(pods))
+	for i := range pods {
+		node := pods[i].Spec.NodeName
+		var a agentAssessment
+		if _, seen := r.byNode[node]; !seen {
+			a.refusal, a.verdict = hostToolingRefusalOf(&pods[i], now)
+		}
+		r.byNode[node] = a
+	}
+}
+
+// nodeHostToolingRefusal always reads the node itself.
 func (c *Controller) nodeHostToolingRefusal(ctx context.Context, node string, now time.Time) (hostToolingRefusal, hostToolingVerdict) {
+	a, _ := c.checkHostTooling(ctx, node, now, nil)
+	return a.refusal, a.verdict
+}
+
+// checkHostTooling reports whether the reading came from an earlier check.
+func (c *Controller) checkHostTooling(ctx context.Context, node string, now time.Time, pass *passReads) (agentAssessment, bool) {
 	if c.nodeAgentPods == nil || node == "" {
-		return hostToolingRefusal{}, hostToolingNone
+		return agentAssessment{}, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, hostToolingRead)
 	defer cancel()
-	pods, err := c.nodeAgentPods(ctx, node)
-	if err != nil {
-		if c.log != nil {
-			c.log.Debug("agent Pods of the node unavailable", "node", node, "err", err)
+	var a agentAssessment
+	var err error
+	reused := false
+	if pass == nil {
+		var pods []corev1.Pod
+		pods, err = c.nodeAgentPods(ctx, node)
+		if err == nil && len(pods) == 1 {
+			a.refusal, a.verdict = hostToolingRefusalOf(&pods[0], now)
 		}
-		return hostToolingRefusal{}, hostToolingNone
+	} else {
+		r := &pass.tooling
+		reused = true
+		r.once.Do(func() {
+			reused = false
+			r.read(ctx, c.nodeAgentPods, now)
+		})
+		a, err = r.byNode[node], r.err
 	}
-	if len(pods) != 1 {
-		return hostToolingRefusal{}, hostToolingNone
+	if err != nil && c.log != nil {
+		c.log.Debug("agent Pods of the node unavailable", "node", node, "err", err)
 	}
-	return hostToolingRefusalOf(&pods[0], now)
+	return a, reused
 }

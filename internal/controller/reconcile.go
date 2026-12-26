@@ -404,9 +404,11 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 		// still does not start: before the first step, so nothing is cordoned
 		// for a step that cannot run.
 		if playbookHasAgentStep(book) {
-			if handled, err := c.holdForHostTooling(ctx, inc, nil); handled || err != nil {
+			next, handled, err := c.holdForHostTooling(ctx, inc, nil)
+			if handled || err != nil {
 				return err
 			}
+			ctx = next
 		}
 		// Refuse a reset the node can never perform before the first step
 		// disrupts anything. Escalation is the right outcome here, not a hold:
@@ -612,9 +614,11 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 		// An agent that stopped starting after earlier steps ran: the first
 		// step was judged with the playbook above.
 		if agentStep(step) {
-			if handled, err := c.holdForHostTooling(ctx, inc, step); handled || err != nil {
+			next, handled, err := c.holdForHostTooling(ctx, inc, step)
+			if handled || err != nil {
 				return err
 			}
+			ctx = next
 		}
 	}
 	if reason, verdict := c.refuseUnarmedAgent(ctx, inc, step); verdict == armingHold {
@@ -840,6 +844,9 @@ func takeUnfenced(inc, fresh *types.Incident) {
 // parkRound is parkForApproval with params on the park's audit entry, which
 // also names the round when there are any.
 func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *playbook.Step, note string, params map[string]string) error {
+	if handled, err := c.recheckHostTooling(ctx, inc); handled || err != nil {
+		return err
+	}
 	// The operator can publish another configuration during the pass.
 	if c.holdForConfig(ctx, inc, step, nil) {
 		return nil

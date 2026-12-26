@@ -83,6 +83,8 @@ type passReads struct {
 	ready    map[string]bool
 	readyErr error
 	readyAt  time.Time
+
+	tooling hostToolingReads
 }
 
 func (p *passFacts) begin() {

@@ -275,8 +275,8 @@ type Controller struct {
 	startRefusalsMu    sync.Mutex
 	startRefusals      *startRefusalReading
 
-	// nodeAgentPods reads the live agent Pods of one node, for a decision
-	// about that node (see nodeHostToolingRefusal).
+	// nodeAgentPods reads the live agent Pods of one node, or of the whole
+	// installation for the shared check in a pass.
 	nodeAgentPods nodeAgentPodsReader
 
 	// agentData marks the nodes where the installation's agent ran (see

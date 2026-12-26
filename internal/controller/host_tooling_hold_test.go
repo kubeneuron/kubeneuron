@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
@@ -47,7 +48,7 @@ func (a *agentPods) read(_ context.Context, node string) ([]corev1.Pod, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.reads++
-	if node != "node-a" {
+	if node != "" && node != "node-a" {
 		return nil, nil
 	}
 	return a.pods, a.err
@@ -375,5 +376,122 @@ func TestNodeHostToolingRefusalGivesUpOnASlowRead(t *testing.T) {
 	}
 	if took := time.Since(start); took > time.Second {
 		t.Fatalf("the read took %v, want it bounded by %v", took, hostToolingRead)
+	}
+}
+
+// An earlier reading cannot start the cordon, ask for approval, run
+// the approved reset or hand the incident over after the agent changes.
+func TestHostToolingChangesDuringAPass(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		late, approved bool
+		first          *corev1.Pod
+	}{
+		{name: "before cordon", first: agentReady()},
+		{name: "before approval", late: true, first: agentReady()},
+		{name: "after approval", late: true, approved: true, first: agentReady()},
+		{name: "before handover", first: agentRefusing(78, 6, time.Now().Add(-time.Hour))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var f *resetlessFixture
+			var pods *agentPods
+			const id = "inc-late"
+			if tc.late {
+				f, pods = lateHostToolingFixture(t)
+			} else {
+				f = newResetlessFixture(t, map[string]*playbook.Playbook{"drain-and-reset": resetPlaybook("")})
+				f.readyReport(t)
+				f.open(t, id, "drain-and-reset", false)
+				pods = f.withAgentPods()
+			}
+			if tc.approved {
+				if got := f.advance(t, id); got.State != types.StateAwaitingApproval {
+					t.Fatalf("before approval: %s", got.State)
+				}
+				if err := f.c.DecideApproval(t.Context(), id, "test-approver", "cli", types.ApprovalApproved, 0, "", ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := mustIncident(t, f.st, id)
+			pods.set(nil, tc.first)
+			f.c.facts.begin()
+			defer f.c.facts.end()
+			a, reused := f.c.checkHostTooling(t.Context(), "node-a", time.Now(), f.c.facts.current())
+			if reused || a.verdict == hostToolingWait {
+				t.Fatalf("initial reading: %+v, reused %t", a, reused)
+			}
+			reads := pods.count()
+			pods.set(nil, agentRefusing(78, 2, time.Now().Add(-time.Minute)))
+			got := f.advance(t, id)
+			if got.State != before.State || got.StepIndex != before.StepIndex || got.ApprovalEpoch != before.ApprovalEpoch || got.RemediationSlotHeld != before.RemediationSlotHeld {
+				t.Fatalf("incident moved: %s", dump(trail(t, f.st, id)))
+			}
+			if pods.count() != reads+1 || len(entriesOf(trail(t, f.st, id), agentStartHeldAction)) != 1 {
+				t.Fatal("want one fresh Pod read and a hold")
+			}
+			if !tc.late {
+				// A withheld cordon must give back its new reservation.
+				for _, node := range []string{"b", "c", "d", "e"} {
+					if err := f.c.gate.Allow(types.Target{Node: node}, gateAction(&resetPlaybook("").Steps[0])); err != nil {
+						t.Fatalf("reservation leaked: %v", err)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A failed live read gives no verdict, just as it does outside a pass.
+func TestHostToolingLiveFailureBeforeCordon(t *testing.T) {
+	f := newResetlessFixture(t, map[string]*playbook.Playbook{"drain-and-reset": resetPlaybook("")})
+	f.readyReport(t)
+	f.open(t, "inc-live", "drain-and-reset", false)
+	pods := f.withAgentPods()
+	pods.set(errors.New("unavailable"))
+	f.c.facts.begin()
+	defer f.c.facts.end()
+	f.c.checkHostTooling(t.Context(), "node-a", time.Now(), f.c.facts.current())
+	got := f.advance(t, "inc-live")
+	if got.State != types.StateEvaluating || got.StepIndex != 1 || pods.count() != 2 {
+		t.Fatalf("%s at step %d with %d reads, want cordon done after two reads", got.State, got.StepIndex, pods.count())
+	}
+}
+
+// A publication that changes during the live agent read must still
+// prevent the start or the request for approval.
+func TestPublicationChangesDuringHostToolingRecheck(t *testing.T) {
+	for _, path := range []string{"start", "park"} {
+		t.Run(path, func(t *testing.T) {
+			const id = "inc-late"
+			var f *resetlessFixture
+			if path == "park" {
+				f, _ = lateHostToolingFixture(t)
+			} else {
+				f = newResetlessFixture(t, map[string]*playbook.Playbook{"drain-and-reset": resetPlaybook("")})
+				f.readyReport(t)
+				f.open(t, id, "drain-and-reset", false)
+			}
+			kube := fake.NewClientset()
+			f.c.ConfigurePublishedConfig(kube.CoreV1().ConfigMaps("kube-neuron"), "kn")
+			loadDigest(t, f.c, "enabled")
+			publishDigest(t, kube, "enabled")
+			f.c.nodeAgentPods = func(_ context.Context, node string) ([]corev1.Pod, error) {
+				if node != "" {
+					publishDigest(t, kube, "dry-run")
+				}
+				return []corev1.Pod{*agentReady()}, nil
+			}
+			f.c.facts.begin()
+			defer f.c.facts.end()
+			f.c.checkHostTooling(t.Context(), "node-a", time.Now(), f.c.facts.current())
+			before := mustIncident(t, f.st, id)
+			got := f.advance(t, id)
+			if got.State != before.State || got.StepIndex != before.StepIndex || got.ApprovalEpoch != before.ApprovalEpoch || got.RemediationSlotHeld != before.RemediationSlotHeld {
+				t.Fatalf("incident moved: %s", dump(trail(t, f.st, id)))
+			}
+			if reason := parkReason(t, f.st, id); !strings.Contains(reason, "has not yet loaded the published configuration") {
+				t.Fatalf("want publication hold, got %q", reason)
+			}
+		})
 	}
 }
