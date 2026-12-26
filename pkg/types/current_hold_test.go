@@ -79,8 +79,27 @@ func TestCurrentHoldEndsAtASupersedingRow(t *testing.T) {
 	if got := CurrentHold(rc); got != nil {
 		t.Fatalf("current hold after a wait for another repair = %q, want none", got.Result)
 	}
+	// The agent's list or the node's own report ends the wait for the agent's
+	// report, and no other hold.
+	for _, action := range []string{"alert-matched", "node-confirmed"} {
+		report := held("report")
+		report.Params = map[string]string{HeldForParam: HeldForAgentReport}
+		if got := CurrentHold([]*AuditEntry{report, row(action)}); got != nil {
+			t.Fatalf("current hold after %s = %q, want none", action, got.Result)
+		}
+		if got := CurrentHold([]*AuditEntry{report, held("a"), row(action)}); got == nil || got.Result != "a" {
+			t.Fatalf("current hold after %s = %+v, want a", action, got)
+		}
+		if got := CurrentHold([]*AuditEntry{row(action), report}); got != report {
+			t.Fatalf("current hold recorded after %s = %+v, want it", action, got)
+		}
+	}
+	if got := CurrentHold([]*AuditEntry{{FromState: StateOpen, ToState: StateOpen, Action: "recovery-held",
+		Params: map[string]string{HeldForParam: HeldForAgentReport}}, {FromState: StateOpen, ToState: StateOpen, Action: "evidence"}}); got == nil {
+		t.Fatal("a repeated signal ended the wait for the agent's report")
+	}
 	// Rows that say nothing about the wait keep the hold.
-	for _, action := range []string{"node-confirmed", "provider-recovery-available", "recovery-available-again", "remove-first-deleting"} {
+	for _, action := range []string{"alert-matched", "node-confirmed", "provider-recovery-available", "recovery-available-again", "remove-first-deleting"} {
 		if got := CurrentHold([]*AuditEntry{held("a"), row(action)}); got == nil || got.Result != "a" {
 			t.Fatalf("current hold after %s = %+v, want a", action, got)
 		}

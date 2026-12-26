@@ -2369,15 +2369,19 @@ function sameStateStep(e){
 const HOLD_SUPERSEDING_ACTIONS = new Set(["agent-start-held", "escalate", "provider-recovery-unavailable", "quiesce-again",
   "recover-confirmed-delete", "recover-confirmed-recycle", "recover-confirmed-replace", "recover-confirmed-replacement",
   "recover-restored-plan", "recovery-unavailable", "recycle-skipped", "wait-for-node-repair", "wait-for-repair-step"]);
+/* Rows that end the wait for a report of the node's agent and no other hold,
+   as in types.CurrentHold. */
+const AGENT_REPORT_WAIT_ENDS = new Set(["alert-matched", "node-confirmed"]);
 /* currentHold is the hold recorded for the step the incident waits at: in
-   EVALUATING, or in AWAITING_APPROVAL once the round is approved or
+   OPEN, in EVALUATING, or in AWAITING_APPROVAL once the round is approved or
    withdrawn, the last recovery-held row since the incident last changed
    state, had a decision recorded or wrote a row of
-   HOLD_SUPERSEDING_ACTIONS; null otherwise. A hold that has ended writes no
+   HOLD_SUPERSEDING_ACTIONS or, for the wait for the agent's report, of
+   AGENT_REPORT_WAIT_ENDS; null otherwise. A hold that has ended writes no
    row, so the row is shown with the time it was recorded. */
 function currentHold(d){
   const inc = d.incident;
-  if(inc.state !== "EVALUATING" && !(inc.state === "AWAITING_APPROVAL" && Number(inc.approval_epoch) > 0 &&
+  if(inc.state !== "OPEN" && inc.state !== "EVALUATING" && !(inc.state === "AWAITING_APPROVAL" && Number(inc.approval_epoch) > 0 &&
       (d.decision === "approved" || d.decision === "withdrawn"))) return null;
   let held = null;
   for(const e of (d.audit || [])){
@@ -2387,6 +2391,7 @@ function currentHold(d){
     if(sameStateStep(e)) continue;
     if(e.action === "approval-approved" || e.action === "approval-rejected" || e.action === "approval-withdrawn" ||
         HOLD_SUPERSEDING_ACTIONS.has(e.action)) held = null;
+    else if(AGENT_REPORT_WAIT_ENDS.has(e.action)){ if(held && (held.params || {}).held_for === "alert-node-report") held = null; }
     else if(e.action === "recovery-held" && e.to_state !== "EXECUTING") held = e;
   }
   return held;

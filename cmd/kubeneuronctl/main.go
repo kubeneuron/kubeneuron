@@ -1581,7 +1581,7 @@ func decidedRound(inc *types.Incident, decision, channel string, audit []*types.
 // statusHold counts a failed detail read separately from a successful read
 // showing that the incident has moved on or has no current hold.
 func statusHold(c *client, inc *types.Incident) (*types.AuditEntry, error) {
-	if inc.ID == "" || (inc.State != types.StateEvaluating &&
+	if inc.ID == "" || (inc.State != types.StateOpen && inc.State != types.StateEvaluating &&
 		(inc.State != types.StateAwaitingApproval || inc.ApprovalEpoch <= 0)) {
 		return nil, nil
 	}
@@ -1601,13 +1601,13 @@ func statusHold(c *client, inc *types.Incident) (*types.AuditEntry, error) {
 }
 
 // currentHold is the hold recorded for the step the incident waits at: in
-// EVALUATING, or in AWAITING_APPROVAL once the round is approved or
+// OPEN, in EVALUATING, or in AWAITING_APPROVAL once the round is approved or
 // withdrawn, the last hold recorded since the incident last changed state or
 // had a decision recorded; nil otherwise. An older controller records fewer
 // holds, so it shows fewer.
 func currentHold(inc *types.Incident, decision string, trail []*types.AuditEntry) *types.AuditEntry {
 	switch {
-	case inc.State == types.StateEvaluating:
+	case inc.State == types.StateOpen, inc.State == types.StateEvaluating:
 	case inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 &&
 		(decision == string(types.ApprovalApproved) || decision == string(types.ApprovalWithdrawn)):
 	default:

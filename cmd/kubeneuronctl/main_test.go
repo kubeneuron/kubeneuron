@@ -1287,7 +1287,7 @@ func TestShowDecidedRoundAttribution(t *testing.T) {
 }
 
 // show names the hold recorded for the step the incident waits at, once, with
-// the time it was recorded: in EVALUATING and in an approved or withdrawn
+// the time it was recorded: in OPEN, in EVALUATING and in an approved or withdrawn
 // round, from rows written since the last state change or decision only.
 func TestShowNamesTheCurrentHold(t *testing.T) {
 	at := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
@@ -1319,6 +1319,8 @@ func TestShowNamesTheCurrentHold(t *testing.T) {
 		want     string
 	}{
 		{"evaluating", types.StateEvaluating, "", evaluating, "waits:     " + window + " (recorded 2026-12-09T10:02:00Z)\n"},
+		{"open", types.StateOpen, "", []types.AuditEntry{row(0, types.StateOpen, types.StateOpen, "open", "ecc_dbe"),
+			row(1, types.StateOpen, types.StateOpen, "recovery-held", window)}, "waits:     " + window + " (recorded 2026-12-09T10:01:00Z)\n"},
 		{"evaluating after a state change", types.StateEvaluating, "", append(append([]types.AuditEntry{}, evaluating...),
 			row(3, types.StateEvaluating, types.StateExecuting, "cordon", "started"),
 			row(4, types.StateVerifying, types.StateEvaluating, "verify", "next step")), ""},
@@ -1395,7 +1397,7 @@ func TestClosedIncidentCommands(t *testing.T) {
 func TestStatusNamesIncidentsAndTheirCurrentHolds(t *testing.T) {
 	var incidents []*types.Incident
 	details := map[string]httpapi.IncidentDetail{}
-	for _, id := range []string{"evaluating", "approved", "withdrawn", "pending", "rejected", "old", "changed", "unavailable", "executing"} {
+	for _, id := range []string{"open", "evaluating", "approved", "withdrawn", "pending", "rejected", "old", "changed", "unavailable", "executing"} {
 		inc := &types.Incident{ID: id, State: types.StateAwaitingApproval, ApprovalEpoch: 2}
 		d := httpapi.IncidentDetail{Incident: inc, Audit: []*types.AuditEntry{{Action: "recovery-held", Result: "reason for " + id}}}
 		switch id {
@@ -1407,6 +1409,8 @@ func TestStatusNamesIncidentsAndTheirCurrentHolds(t *testing.T) {
 		case "changed":
 			d.Incident = &types.Incident{ID: id, State: types.StateAwaitingApproval, ApprovalEpoch: 3}
 			d.Decision = "approved"
+		case "open":
+			inc.State = types.StateOpen
 		case "evaluating":
 			inc.State = types.StateEvaluating
 		case "executing":
@@ -1441,10 +1445,10 @@ func TestStatusNamesIncidentsAndTheirCurrentHolds(t *testing.T) {
 	if strings.Count(out, "wait reasons of ") != 1 || !strings.Contains(out, "wait reasons of 1 incident could not be read; run kubeneuronctl incidents show <id> for one of them\n") {
 		t.Errorf("want one unreadable detail, got %s", out)
 	}
-	if strings.Count(out, " waits: ") != 3 {
-		t.Fatalf("want only three current holds, got %s", out)
+	if strings.Count(out, " waits: ") != 4 {
+		t.Fatalf("want only four current holds, got %s", out)
 	}
-	for _, id := range []string{"evaluating", "approved", "withdrawn"} {
+	for _, id := range []string{"open", "evaluating", "approved", "withdrawn"} {
 		if !strings.Contains(out, "incident "+id+" waits: reason for "+id+"\n") {
 			t.Errorf("missing hold for %s in %s", id, out)
 		}

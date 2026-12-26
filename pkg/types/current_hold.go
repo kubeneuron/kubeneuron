@@ -9,10 +9,11 @@ import (
 
 // CurrentHold is the last recovery-held row recorded since the incident last
 // changed state, had an approval decision recorded, or wrote a row that ends
-// what a hold says (holdSupersedingActions), in audit order; nil when there
-// is none. A hold recorded before any of these no longer describes the step
-// the incident waits at. A hold that has ended writes no row, so the row says
-// what held the step when it was recorded, not that it still holds.
+// what a hold says (holdSupersedingActions, agentReportWaitEnds), in audit
+// order; nil when there is none. A hold recorded before any of these no longer
+// describes the step the incident waits at. Any other hold that has ended
+// writes no row, so the row says what held the step when it was recorded, not
+// that it still holds.
 func CurrentHold(trail []*AuditEntry) *AuditEntry {
 	var held *AuditEntry
 	for _, e := range trail {
@@ -26,12 +27,29 @@ func CurrentHold(trail []*AuditEntry) *AuditEntry {
 			continue
 		case isApprovalDecision(e.Action), holdSupersedingActions[e.Action]:
 			held = nil
+		case agentReportWaitEnds[e.Action]:
+			if held != nil && held.Params[HeldForParam] == HeldForAgentReport {
+				held = nil
+			}
 		case e.Action == "recovery-held" && e.ToState != StateExecuting:
 			held = e
 		}
 	}
 	return held
 }
+
+const (
+	// HeldForParam, on a recovery-held row, names what the hold waits for.
+	HeldForParam = "held_for"
+	// HeldForAgentReport: only a metric alert reported the fault, and the
+	// incident waits for the next report of the node's agent.
+	HeldForAgentReport = "alert-node-report"
+)
+
+// agentReportWaitEnds are the rows that end a HeldForAgentReport hold and no
+// other: the agent lists the GPU of the alert, or the node itself reported the
+// fault. The panel keeps a copy (AGENT_REPORT_WAIT_ENDS).
+var agentReportWaitEnds = map[string]bool{"alert-matched": true, "node-confirmed": true}
 
 // holdSupersedingActions are the rows written without a change of state that
 // say the incident now waits for something other than a hold, or has moved
