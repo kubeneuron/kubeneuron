@@ -766,6 +766,32 @@ func (q *Queries) ListIncidents(ctx context.Context, f store.IncidentFilter) ([]
 	return out, rows.Err()
 }
 
+// IncidentVersions implements store.Store.
+func (q *Queries) IncidentVersions(ctx context.Context, states []types.IncidentState) ([]store.IncidentVersion, error) {
+	if len(states) == 0 {
+		return nil, nil
+	}
+	args := make([]any, len(states))
+	for i, st := range states {
+		args[i] = string(st)
+	}
+	rows, err := q.db.QueryContext(ctx, `SELECT id, version FROM incidents WHERE state IN (?`+
+		repeat(",?", len(states)-1)+`) ORDER BY opened_at DESC, id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []store.IncidentVersion
+	for rows.Next() {
+		var v store.IncidentVersion
+		if err := rows.Scan(&v.ID, &v.Version); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
 func (q *Queries) CountPendingActions(ctx context.Context) (int, error) {
 	var n int
 	err := q.db.QueryRowContext(ctx,

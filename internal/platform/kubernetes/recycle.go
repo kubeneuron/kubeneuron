@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -77,12 +78,31 @@ func (p *Platform) NodeReady(ctx context.Context, node string) (bool, error) {
 		}
 		return false, err
 	}
+	return nodeReady(n), nil
+}
+
+// NodesReady reports for every node what NodeReady reports for one. It asks
+// the API server and not the node cache: while the server does not answer, the
+// cache goes on showing the nodes as they were.
+func (p *Platform) NodesReady(ctx context.Context) (map[string]bool, error) {
+	list, err := p.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	ready := make(map[string]bool, len(list.Items))
+	for i := range list.Items {
+		ready[list.Items[i].Name] = nodeReady(&list.Items[i])
+	}
+	return ready, nil
+}
+
+func nodeReady(n *corev1.Node) bool {
 	for _, c := range n.Status.Conditions {
 		if c.Type == "Ready" {
-			return c.Status == "True", nil
+			return c.Status == "True"
 		}
 	}
-	return false, nil
+	return false
 }
 
 // instanceID resolves the cloud instance ID from the Node's providerID. It

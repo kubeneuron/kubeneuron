@@ -51,7 +51,7 @@ func TestTrailsReadInAPassGrowWithTheIncidents(t *testing.T) {
 		counter := &trailCounter{Store: st}
 		c.store = counter
 		c.reconcile(ctx)
-		if c.facts.byID != nil {
+		if c.facts.current() != nil {
 			t.Fatal("the facts of the pass are still there after it")
 		}
 		for i := 1; i <= nodes; i++ {

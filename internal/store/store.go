@@ -113,6 +113,12 @@ type IncidentFilter struct {
 	ActiveSince time.Time
 }
 
+// IncidentVersion says which version of an incident the store holds.
+type IncidentVersion struct {
+	ID      string
+	Version int
+}
+
 // Tx groups mutations that must commit atomically. The state machine
 // contract (internal/playbook/statemachine.go) requires an incident change
 // and its audit entry to persist in the same transaction.
@@ -268,6 +274,9 @@ type Store interface {
 	// or ErrNotFound.
 	GetOpenIncident(ctx context.Context, target types.Target, class types.ProblemClass) (*types.Incident, error)
 	ListIncidents(ctx context.Context, f IncidentFilter) ([]*types.Incident, error)
+	// IncidentVersions returns the IDs and versions of the incidents in the
+	// given states, in the order of ListIncidents.
+	IncidentVersions(ctx context.Context, states []types.IncidentState) ([]IncidentVersion, error)
 	// CountIncidentsByState returns incident counts grouped by state.
 	CountIncidentsByState(ctx context.Context) (map[types.IncidentState]int, error)
 
