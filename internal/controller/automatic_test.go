@@ -151,7 +151,7 @@ func step(t *testing.T, c *Controller, st *sqlite.Store, id string, passes int) 
 	var inc *types.Incident
 	for i := 0; i < passes; i++ {
 		c.reconcile(ctx)
-		time.Sleep(2 * time.Millisecond)
+		waitStepDone(t, c, id)
 		var err error
 		if inc, err = st.GetIncident(ctx, id); err != nil {
 			t.Fatal(err)
