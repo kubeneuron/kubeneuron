@@ -1077,6 +1077,74 @@ func TestAlertOfAnEarlierReleaseWaitsForAReport(t *testing.T) {
 	}
 }
 
+// v1.0.0-rc.1 and v1.0.0-rc.2 moved an incident past a recycle that did not
+// apply. Such an incident stands behind the first step and has run none, so
+// the check comes before its next step too.
+func TestAlertPastASkippedRecycleIsChecked(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		uuid     string
+		reported bool
+		state    types.IncidentState
+		cause    string
+		matched  bool
+	}{
+		"another machine's GPU": {uuid: "GPU-elsewhere", reported: true, state: types.StateNeedsHuman, cause: "agent_does_not_list_gpu"},
+		"no new report":         {uuid: "GPU-n1", state: types.StateEvaluating},
+		// The next step is a replacement, which no policy starts for an alert alone.
+		"listed GPU": {uuid: "GPU-n1", reported: true, state: types.StateAwaitingApproval, matched: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
+			c.SetEngine(ladderEngine(t, recoverymode.Automatic, recoverymode.RemoveFirst, false, &playbook.Playbook{Name: "cloud", Target: "node",
+				Steps: []playbook.Step{
+					{Name: "recycle", Action: "platform.recycle_node", Approval: "required"},
+					{Name: "replace", Action: "platform.replace_node", Approval: "required"},
+				}}))
+			cloudNodes := &autoCloudPlatform{}
+			c.platform = cloudNodes
+			ref, err := cloudNodes.CloudNode(ctx, "n1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			agentReports(t, st, "n1", "GPU-n1")
+			at := time.Now().Add(-10 * time.Minute)
+			inc := &types.Incident{ID: "older", Class: types.ClassFellOffBus, Vendor: types.AcceleratorVendorNVIDIA, State: types.StateEvaluating,
+				Playbook: "cloud", StepIndex: 1, Target: types.Target{Node: "n1", GPUUUID: tc.uuid}, CloudIdentity: &ref.Identity,
+				OpenedAt: at, UpdatedAt: at, StateChangedAt: at}
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range []*types.AuditEntry{
+				{FromState: types.StateOpen, ToState: types.StateOpen, Action: "open", Params: map[string]string{"alertname": "GpuFellOffBus"}},
+				{FromState: types.StateOpen, ToState: types.StateEvaluating, Action: "evaluate"},
+				{FromState: types.StateEvaluating, ToState: types.StateEvaluating, Action: "recycle-skipped"},
+			} {
+				row.IncidentID, row.Time, row.Actor = inc.ID, at, "system"
+				if err := st.AppendAudit(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := step(t, c, st, inc.ID, 2)
+			if hold := types.CurrentHold(trail(t, st, inc.ID)); got.State != types.StateEvaluating || hold == nil || hold.Params["held_for"] != "alert-node-report" {
+				t.Fatalf("state = %s, hold = %v, want the wait for a report%s", got.State, hold, dump(trail(t, st, inc.ID)))
+			}
+			if tc.reported {
+				agentReports(t, st, "n1", "GPU-n1")
+			}
+			got = step(t, c, st, inc.ID, 20)
+			entries := trail(t, st, inc.ID)
+			matched := slices.ContainsFunc(entries, func(e *types.AuditEntry) bool { return e.Action == "alert-matched" })
+			if matched != tc.matched {
+				t.Fatalf("the alert matched: %v, want %v%s", matched, tc.matched, dump(entries))
+			}
+			if last := entries[len(entries)-1]; got.State != tc.state || last.Params["cause"] != tc.cause {
+				t.Fatalf("state = %s, last row = %s %v, want %s and cause %q", got.State, last.Action, last.Params, tc.state, tc.cause)
+			}
+		})
+	}
+}
+
 // earlierAlert stores an incident as v1.0.0-rc.1 and v1.0.0-rc.2 left an
 // observed one: its open row does not name the agent's last report.
 func earlierAlert(t *testing.T, st store.Store, node, uuid string) *types.Incident {

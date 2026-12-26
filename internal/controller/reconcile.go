@@ -389,11 +389,15 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 			c.log.Debug("playbook in cooldown", "incident", inc.ID, "playbook", inc.Playbook, "remaining", remaining)
 			return nil
 		}
-		// The alert's node label alone does not say that the fault is on this
-		// node: its agent must list the GPU before anything is done there.
-		if handled, err := c.checkAlertedGPU(ctx, inc); handled || err != nil {
-			return err
-		}
+	}
+	// The alert's node label alone does not say that the fault is on this
+	// node: its agent must list the GPU before anything is done there. At every
+	// index: v1.0.0-rc.1 and v1.0.0-rc.2 did not have this check, and a skipped
+	// recycle moves an incident past the first step without running one.
+	if handled, err := c.checkAlertedGPU(ctx, inc); handled || err != nil {
+		return err
+	}
+	if inc.StepIndex == 0 {
 		// A playbook that needs the node's agent waits for an agent that does
 		// not start for missing host tooling, and goes to a person when it
 		// still does not start: before the first step, so nothing is cordoned
