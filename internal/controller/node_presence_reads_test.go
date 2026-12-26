@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -525,5 +527,483 @@ func TestVanishedNodeSweepReadsOnceForAKeptSuccessor(t *testing.T) {
 	}
 	if inc := mustIncident(t, st, id); inc.State != types.StateAwaitingApproval {
 		t.Fatalf("state = %s, want the incident waiting%s", inc.State, dump(trail(t, st, id)))
+	}
+}
+
+// lateNode answers for a node whose machine is gone: no Node, until what the
+// test puts between two reads changes the answer. It counts the reads made
+// for an audit entry.
+type lateNode struct {
+	exists       bool
+	err          error
+	reads        int
+	audits       int
+	onAudit      func()
+	onPoolRead   func()
+	onMachine    func()
+	machineState addfirst.InstanceState
+}
+
+func (n *lateNode) NodeExists(context.Context, string) (bool, error) {
+	n.reads++
+	return n.exists, n.err
+}
+
+func (n *lateNode) NodeConditions(context.Context, string) (*types.NodeConditionSnapshot, error) {
+	n.audits++
+	if n.onAudit != nil {
+		n.onAudit()
+	}
+	return &types.NodeConditionSnapshot{NodeUID: "uid-back"}, nil
+}
+
+// changes are the ways the last read of a node says no.
+func (n *lateNode) changes() map[string]func() {
+	return map[string]func(){
+		"node back":   func() { n.exists = true },
+		"read failed": func() { n.err = errors.New("the API is unavailable") },
+	}
+}
+
+// lateFollowerNode is the platform of an incident that waits on the machine
+// another one replaced.
+type lateFollowerNode struct {
+	*poolPlatform
+	*lateNode
+}
+
+func (p lateFollowerNode) NodeExists(ctx context.Context, node string) (bool, error) {
+	return p.lateNode.NodeExists(ctx, node)
+}
+
+// The pass that finds no Node for an incident reads the node again after the
+// lookup for the audit entry. When that read finds the node or fails, the
+// incident neither ends nor is held: nothing is written, and the next check,
+// a minute later as for any hold, ends it when it finds no node both times.
+func TestWaitingIncidentEndsWithItsMachineOnAReadAfterTheAuditLookup(t *testing.T) {
+	for _, end := range []struct {
+		name     string
+		unpinned bool
+		verified bool
+		action   string
+		state    types.IncidentState
+	}{
+		{"verified", false, true, machineReplacedAction, types.StateSuperseded},
+		{"verified, no instance matched", true, true, machineReplacedAction, types.StateSuperseded},
+		{"not verified", false, false, "quarantine", types.StateNeedsHuman},
+	} {
+		for _, change := range []string{"node back", "read failed"} {
+			t.Run(end.name+"/"+change, func(t *testing.T) {
+				ctx := t.Context()
+				c, st, p, _, owner, follower := replaceUnderFollower(t, recoverymode.RemoveFirst, "", false, end.unpinned)
+				held := mustIncident(t, st, follower.ID)
+				if held.State != types.StateEvaluating {
+					t.Fatalf("follower state = %s, want it waiting", held.State)
+				}
+				if end.verified {
+					registerAgentAs(t, st, poolNodeName, "uid-"+poolNodeName)
+					reportFrom(t, st, poolNodeName, "uid-"+poolNodeName, types.AcceleratorVendorNVIDIA, types.AcceleratorReadinessReady)
+					if err := c.transition(ctx, mustIncident(t, st, owner), types.StateResolved, "system", "resolve", "verified the replacement",
+						map[string]string{"infrastructure_evidence": "verified_replacement_node", "replacement_node": poolNodeName}); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := c.ResolveIncident(ctx, owner, "alice", "closed manually"); err != nil {
+					t.Fatal(err)
+				}
+				node := &lateNode{}
+				c.platform = lateFollowerNode{p, node}
+				node.onAudit = node.changes()[change]
+				before, rows := mustIncident(t, st, follower.ID), len(trail(t, st, follower.ID))
+				if err := c.advanceEvaluating(ctx, mustIncident(t, st, follower.ID)); err != nil {
+					t.Fatal(err)
+				}
+				inc, entries := mustIncident(t, st, follower.ID), trail(t, st, follower.ID)
+				if inc.State != before.State || inc.Version != before.Version || len(entries) != rows || node.audits != 1 {
+					t.Fatalf("state = %s, %d rows, %d audit lookups; want %s, %d and 1%s", inc.State, len(entries), node.audits, before.State, rows, dump(entries))
+				}
+				*node = lateNode{}
+				askProviderAgain(c, follower.ID)
+				if err := c.advanceEvaluating(ctx, inc); err != nil {
+					t.Fatal(err)
+				}
+				if inc, entries = mustIncident(t, st, follower.ID), trail(t, st, follower.ID); inc.State != end.state || countActions(entries[rows:], end.action) != 1 {
+					t.Fatalf("state = %s, want %s by %s once no read finds the node%s", inc.State, end.state, end.action, dump(entries))
+				}
+			})
+		}
+	}
+}
+
+// lateSuccessorNode is the platform of an incident that keeps the successor
+// of a node someone else removed.
+type lateSuccessorNode struct {
+	*successorPlatform
+	*lateNode
+}
+
+func (p lateSuccessorNode) NodeExists(ctx context.Context, node string) (bool, error) {
+	return p.lateNode.NodeExists(ctx, node)
+}
+
+func (p lateSuccessorNode) ObserveSuccessorReplacement(ctx context.Context, s cloud.Successor) (addfirst.Observation, error) {
+	if p.onPoolRead != nil {
+		p.onPoolRead()
+	}
+	return p.successorPlatform.ObserveSuccessorReplacement(ctx, s)
+}
+
+func (p lateSuccessorNode) PinnedInstanceState(context.Context, cloud.Successor) (addfirst.InstanceState, error) {
+	if p.onMachine != nil {
+		p.onMachine()
+	}
+	return p.machineState, nil
+}
+
+// Every way a kept successor's incident ends rests on a read of the node made
+// after the lookup for the audit entry, the read of the pool and the read of
+// the old machine. When the node came back during one of them, or its last
+// read fails, nothing is written and the provider closes nothing. The next
+// pass that finds no node ends the incident.
+func TestKeptSuccessorEndsOnAReadOfTheNodeAfterTheOthers(t *testing.T) {
+	audit := func(n *lateNode, change func()) { n.onAudit = change }
+	pool := func(n *lateNode, change func()) { n.onPoolRead = change }
+	machine := func(n *lateNode, change func()) { n.onMachine = change }
+	during := map[string]func(*lateNode, func()){"audit lookup": audit, "pool read": pool, "machine read": machine}
+	unreadable := errors.New("the cloud API timed out")
+	for _, end := range []struct {
+		name     string
+		azure    bool
+		observed addfirst.Observation
+		err      error
+		finish   error
+		machine  addfirst.InstanceState
+		overdue  bool
+		reads    []string
+		state    types.IncidentState
+	}{
+		{name: "replaced", observed: addfirst.Settled, machine: addfirst.Terminated,
+			reads: []string{"audit lookup", "pool read", "machine read"}, state: types.StateSuperseded},
+		{name: "old machine remains", observed: addfirst.Settled, machine: addfirst.Running,
+			reads: []string{"audit lookup", "pool read", "machine read"}, state: types.StateNeedsHuman},
+		{name: "operation does not close", observed: addfirst.Settled, machine: addfirst.Terminated, finish: errors.New("the pool tag could not be removed"), overdue: true,
+			reads: []string{"audit lookup", "pool read", "machine read"}, state: types.StateNeedsHuman},
+		{name: "machine still listed", observed: addfirst.ListedDeallocate,
+			reads: []string{"audit lookup", "pool read"}, state: types.StateNeedsHuman},
+		{name: "removal not confirmed on AKS", azure: true, observed: addfirst.Deleting, overdue: true,
+			reads: []string{"audit lookup", "pool read"}, state: types.StateNeedsHuman},
+		{name: "machine still in the pool", observed: addfirst.Untouched,
+			reads: []string{"audit lookup", "pool read"}, state: types.StateNeedsHuman},
+		{name: "pool not read", observed: addfirst.Unknown, err: unreadable, overdue: true,
+			reads: []string{"audit lookup", "pool read"}, state: types.StateNeedsHuman},
+	} {
+		for _, read := range end.reads {
+			for _, change := range []string{"node back", "read failed"} {
+				t.Run(end.name+"/"+read+"/"+change, func(t *testing.T) {
+					c, st, p, notifier, id := successorReadyAtReplace(t)
+					if end.azure {
+						inc := mustIncident(t, st, id)
+						inc.CloudIdentity.ProviderID = "azure:///private/subscription/old"
+						if err := st.UpdateIncident(t.Context(), inc); err != nil {
+							t.Fatal(err)
+						}
+					}
+					p.observe = func() (addfirst.Observation, error) { return end.observed, end.err }
+					p.finishErr = end.finish
+					p.removeOutside("n1", false)
+					c.resolveIncidentsOnVanishedNodes(t.Context())
+					confirmNodeGoneAfter(t, 0)
+					if end.overdue {
+						overdueNow(t)
+					}
+					node := &lateNode{machineState: end.machine}
+					during[read](node, node.changes()[change])
+					c.platform = lateSuccessorNode{p, node}
+
+					before, rows := mustIncident(t, st, id), len(trail(t, st, id))
+					c.sweepSuccessors(t.Context())
+					inc, entries := mustIncident(t, st, id), trail(t, st, id)
+					if inc.State != before.State || inc.Version != before.Version || !inc.Successor.Open() || len(entries) != rows || p.finishes() != 0 {
+						t.Fatalf("state = %s, successor %+v, %d rows, %d closed operations; want %s, open, %d and none%s", inc.State, inc.Successor, len(entries), p.finishes(), before.State, rows, dump(entries))
+					}
+					if n := notifications(notifier, id, notify.EventResolved, "") + notifications(notifier, id, notify.EventNeedsHuman, ""); n != 0 {
+						t.Fatalf("%d closing notifications or handovers; want none", n)
+					}
+					if node.reads != 1 {
+						t.Fatalf("%d reads of the node, want 1", node.reads)
+					}
+
+					*node = lateNode{machineState: end.machine}
+					c.sweepSuccessors(t.Context())
+					if inc := mustIncident(t, st, id); inc.State != end.state || inc.Successor.Open() || node.audits != 1 {
+						t.Fatalf("state = %s, successor %+v after %d audit lookups; want %s after 1%s", inc.State, inc.Successor, node.audits, end.state, dump(trail(t, st, id)))
+					}
+				})
+			}
+		}
+	}
+}
+
+// The provider can refuse to close the operation, and the node can come back
+// meanwhile: the hand-over that follows has a read of its own.
+func TestKeptSuccessorReadsTheNodeAgainAfterTheProviderDidNotClose(t *testing.T) {
+	c, st, p, _, id := successorReadyAtReplace(t)
+	p.finishErr = errors.New("the pool tag could not be removed")
+	p.removeOutside("n1", false)
+	c.resolveIncidentsOnVanishedNodes(t.Context())
+	confirmNodeGoneAfter(t, 0)
+	overdueNow(t)
+	node := &lateNode{machineState: addfirst.Terminated}
+	platform := &lateAfterFinish{lateSuccessorNode{p, node}}
+	c.platform = platform
+	before, rows := mustIncident(t, st, id), len(trail(t, st, id))
+	c.sweepSuccessors(t.Context())
+	inc, entries := mustIncident(t, st, id), trail(t, st, id)
+	if p.finishes() != 1 || node.reads != 2 {
+		t.Fatalf("%d tries to close and %d reads of the node, want 1 and 2", p.finishes(), node.reads)
+	}
+	if inc.State != before.State || inc.Version != before.Version || len(entries) != rows {
+		t.Fatalf("state = %s, %d rows; want %s and %d%s", inc.State, len(entries), before.State, rows, dump(entries))
+	}
+}
+
+// lateAfterFinish finds the node again once the provider was asked to close
+// the operation.
+type lateAfterFinish struct{ lateSuccessorNode }
+
+func (p *lateAfterFinish) FinishSuccessorReplacement(ctx context.Context, s cloud.Successor) (bool, error) {
+	closed, err := p.successorPlatform.FinishSuccessorReplacement(ctx, s)
+	p.exists = true
+	return closed, err
+}
+
+// A kept successor whose pool gives no answer to end on costs one lookup for
+// the audit entry and no read of the node.
+func TestKeptSuccessorThatWaitsDoesNotReadTheNode(t *testing.T) {
+	c, st, p, _, id := successorReadyAtReplace(t)
+	p.observe = func() (addfirst.Observation, error) { return addfirst.Deleting, nil }
+	p.removeOutside("n1", false)
+	c.resolveIncidentsOnVanishedNodes(t.Context())
+	confirmNodeGoneAfter(t, 0)
+	node := &lateNode{}
+	c.platform = lateSuccessorNode{p, node}
+	c.sweepSuccessors(t.Context())
+	if inc := mustIncident(t, st, id); inc.State != types.StateAwaitingApproval || node.reads != 0 || node.audits != 1 {
+		t.Fatalf("state = %s, %d reads of the node, %d audit lookups; want it waiting after 0 and 1", inc.State, node.reads, node.audits)
+	}
+}
+
+// unsavedGoneNodeHandovers are the hand-overs of a replacement that rest on
+// the node being gone. Each returns the installation whose store refused the
+// first try.
+func unsavedGoneNodeHandovers() map[string]func(*testing.T) (*Controller, refusingHandoverStore, *lateNode, string) {
+	late := func(t *testing.T) (*Controller, refusingHandoverStore, *lateNode, string) {
+		cases := savedHandoverCases()
+		i := slices.IndexFunc(cases, func(tc savedHandoverCase) bool { return tc.name == "a late successor of a node that is gone" })
+		if i < 0 {
+			t.Fatal("no case of a late successor")
+		}
+		c, st, _, sp, id := cases[i].setup(t)
+		node, refusing := &lateNode{}, refuseHandovers(st)
+		c.store, c.platform = refusing, lateSuccessorNode{sp, node}
+		return c, refusing, node, id
+	}
+	return map[string]func(*testing.T) (*Controller, refusingHandoverStore, *lateNode, string){
+		"kept successor": func(t *testing.T) (*Controller, refusingHandoverStore, *lateNode, string) {
+			c, st, p, _, id := successorReadyAtReplace(t)
+			p.observe = func() (addfirst.Observation, error) { return addfirst.Untouched, nil }
+			p.removeOutside("n1", false)
+			c.resolveIncidentsOnVanishedNodes(t.Context())
+			confirmNodeGoneAfter(t, 0)
+			node, refusing := &lateNode{}, refuseHandovers(st)
+			c.store, c.platform = refusing, lateSuccessorNode{p, node}
+			c.sweepSuccessors(t.Context())
+			return c, refusing, node, id
+		},
+		"late successor, in the sweep": func(t *testing.T) (*Controller, refusingHandoverStore, *lateNode, string) {
+			c, st, node, id := late(t)
+			c.sweepSuccessor(t.Context(), mustIncident(t, st.Store, id), noReplacementWithin+"1h0m0s")
+			return c, st, node, id
+		},
+		"late successor of an ended incident": func(t *testing.T) (*Controller, refusingHandoverStore, *lateNode, string) {
+			c, st, node, id := late(t)
+			inc := mustIncident(t, st.Store, id)
+			inc.State = types.StateResolved
+			if err := st.UpdateIncident(t.Context(), inc); err != nil {
+				t.Fatal(err)
+			}
+			c.sweepSuccessor(t.Context(), mustIncident(t, st.Store, id), noReplacementWithin+"1h0m0s")
+			return c, st, node, id
+		},
+		"late successor, in the step": func(t *testing.T) (*Controller, refusingHandoverStore, *lateNode, string) {
+			c, st, node, id := late(t)
+			gone, err := c.keepSuccessorOfGoneNode(t.Context(), mustIncident(t, st.Store, id), noReplacementWithin+"1h0m0s")
+			if !gone || !errors.Is(err, errHandoverUnsaved) {
+				t.Fatalf("gone %v, %v; want the hand-over not saved", gone, err)
+			}
+			return c, st, node, id
+		},
+	}
+}
+
+// A hand-over that rests on the node being gone, and that the store did not
+// take, is saved on a later visit only after another read that does not find
+// the node. A node that came back drops it, a failed read keeps it, and
+// neither writes anything. Once saved, it reaches a person whatever the node
+// does, as a notice when the incident ended before.
+func TestUnsavedHandoverOfAGoneNodeReadsTheNodeBeforeItIsSaved(t *testing.T) {
+	visits := map[string]func(*testing.T, *Controller, *types.Incident) error{
+		"sweep": func(t *testing.T, c *Controller, _ *types.Incident) error {
+			c.sweepSuccessors(t.Context())
+			return nil
+		},
+		"advance": func(t *testing.T, c *Controller, inc *types.Incident) error {
+			return c.retryUnsavedHandover(t.Context(), inc)
+		},
+	}
+	for name, setup := range unsavedGoneNodeHandovers() {
+		for route, visit := range visits {
+			for _, change := range []string{"node back", "read failed"} {
+				t.Run(name+"/"+route+"/"+change, func(t *testing.T) {
+					c, st, node, id := setup(t)
+					if _, kept := c.unsavedHandovers.Load(id); !kept || st.refused.Load() != 1 {
+						t.Fatalf("%d refusals, hand-over kept %v; want one kept", st.refused.Load(), kept)
+					}
+					st.refuse.Store(false)
+					before, rows := mustIncident(t, st.Store, id), len(trail(t, st.Store, id))
+
+					*node = lateNode{}
+					node.changes()[change]()
+					err := visit(t, c, mustIncident(t, st.Store, id))
+					inc, entries := mustIncident(t, st.Store, id), trail(t, st.Store, id)
+					if inc.Version != before.Version || !inc.Successor.Open() || len(entries) != rows || node.reads != 1 {
+						t.Fatalf("successor %+v, %d rows, %d reads of the node; want it open, %d and 1%s", inc.Successor, len(entries), node.reads, rows, dump(entries))
+					}
+					failed := change == "read failed"
+					if _, kept := c.unsavedHandovers.Load(id); kept != failed {
+						t.Fatalf("hand-over kept %v, want %v", kept, failed)
+					}
+					if route == "advance" && errors.Is(err, errHandoverUnsaved) != failed {
+						t.Fatalf("err = %v; want the incident held only after a failed read", err)
+					}
+					if !failed {
+						return
+					}
+
+					*node = lateNode{}
+					if err := visit(t, c, mustIncident(t, st.Store, id)); err != nil {
+						t.Fatal(err)
+					}
+					if inc := mustIncident(t, st.Store, id); inc.Successor.Outcome != types.SuccessorHandedOver || node.reads != 1 {
+						t.Fatalf("successor %+v after %d reads of the node; want it handed over after 1", inc.Successor, node.reads)
+					}
+					node.exists = true
+					if inc := mustIncident(t, st.Store, id); before.State == types.StateResolved {
+						if !inc.Successor.NoticePending() {
+							t.Fatalf("successor %+v; want its notice waiting to be sent", inc.Successor)
+						}
+						return
+					}
+					if err := c.advance(t.Context(), mustIncident(t, st.Store, id)); err != nil {
+						t.Fatal(err)
+					}
+					if inc := mustIncident(t, st.Store, id); inc.State != types.StateNeedsHuman {
+						t.Fatalf("state = %s, want NEEDS_HUMAN%s", inc.State, dump(trail(t, st.Store, id)))
+					}
+				})
+			}
+		}
+	}
+}
+
+// The reconcile walk goes on with an incident whose node came back, and holds
+// it while the node cannot be read.
+func TestAdvanceReadsTheNodeOfAnUnsavedHandover(t *testing.T) {
+	for _, change := range []string{"node back", "read failed"} {
+		t.Run(change, func(t *testing.T) {
+			c, st, node, id := unsavedGoneNodeHandovers()["kept successor"](t)
+			st.refuse.Store(false)
+			node.changes()[change]()
+			err := c.advance(t.Context(), mustIncident(t, st.Store, id))
+			if held := errors.Is(err, errHandoverUnsaved); held != (change == "read failed") {
+				t.Fatalf("err = %v", err)
+			}
+			if inc := mustIncident(t, st.Store, id); inc.State != types.StateAwaitingApproval || !inc.Successor.Open() {
+				t.Fatalf("state = %s, successor %+v; want it waiting with its successor%s", inc.State, inc.Successor, dump(trail(t, st.Store, id)))
+			}
+		})
+	}
+}
+
+// lateInterruptedNode is a platform that announces interruptions and whose
+// nodes change during the lookup for an audit entry.
+type lateInterruptedNode struct {
+	*takeoverQueue
+	audits  int
+	onAudit func()
+}
+
+func (p *lateInterruptedNode) NodeConditions(context.Context, string) (*types.NodeConditionSnapshot, error) {
+	p.audits++
+	if p.onAudit != nil {
+		p.onAudit()
+	}
+	return &types.NodeConditionSnapshot{NodeUID: "uid-back"}, nil
+}
+
+// An interruption response opened alongside a replacement closes because no
+// Node of the name exists. The node is read again after the lookup for the
+// audit entry. When that read finds the same machine or fails, nothing is
+// written, and a later pass that finds no node closes the response.
+func TestInterruptionResponseEndsOnAReadAfterTheAuditLookup(t *testing.T) {
+	for _, state := range []types.IncidentState{types.StateVerifying, types.StateExecuting} {
+		for name, change := range map[string]func(*machines){
+			"node back":   func(m *machines) { m.uids["n1"] = "n1" },
+			"read failed": func(m *machines) { m.err = errors.New("the API is unavailable") },
+		} {
+			t.Run(string(state)+"/"+name, func(t *testing.T) {
+				ctx := t.Context()
+				c, st, q, _ := takeoverFixture(t, cloud.RemoveFirstDeleting)
+				q.deliver(queuedSpot("n1"))
+				c.pollInterruptions(ctx)
+				inc := interruptionIncident(t, st, "n1")
+				inc.State = state
+				if err := st.UpdateIncident(ctx, inc); err != nil {
+					t.Fatal(err)
+				}
+				p := &lateInterruptedNode{takeoverQueue: q}
+				c.platform = p
+				entries := len(trail(t, st, inc.ID))
+				gone := func() {
+					q.mmu.Lock()
+					defer q.mmu.Unlock()
+					delete(q.uids, "n1")
+					q.err = nil
+				}
+
+				gone()
+				p.onAudit = func() {
+					q.mmu.Lock()
+					defer q.mmu.Unlock()
+					change(q.machines)
+				}
+				c.pollInterruptions(ctx)
+				if got := mustIncident(t, st, inc.ID); got.State != state || len(trail(t, st, inc.ID)) != entries {
+					t.Fatalf("state = %s, want %s and nothing written%s", got.State, state, dump(trail(t, st, inc.ID)))
+				}
+				if p.audits != 1 {
+					t.Fatalf("%d audit lookups, want 1", p.audits)
+				}
+
+				gone()
+				p.onAudit = nil
+				c.pollInterruptions(ctx)
+				if got := mustIncident(t, st, inc.ID); got.State != types.StateResolved {
+					t.Fatalf("state = %s, want it closed once no read finds the node%s", got.State, dump(trail(t, st, inc.ID)))
+				}
+				if p.audits != 2 {
+					t.Fatalf("%d audit lookups, want one for the whole end", p.audits)
+				}
+			})
+		}
 	}
 }

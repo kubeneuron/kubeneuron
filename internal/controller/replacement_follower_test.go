@@ -295,6 +295,7 @@ func TestFollowerOfAReplacementWhoseOutcomeARestartLostIsSuperseded(t *testing.T
 			if err := r.verifyAfterOwnersReplacement(ctx, mustIncident(t, st, "node-read"), id); err != nil {
 				t.Fatal(err)
 			}
+			r.platform = &scriptedPresence{Platform: r.platform, answer: nodeAbsent}
 			if ended, err := r.endWithRemovedMachine(ctx, mustIncident(t, st, "node-gone")); err != nil || !ended {
 				t.Fatalf("node-gone ended %t: %v", ended, err)
 			}

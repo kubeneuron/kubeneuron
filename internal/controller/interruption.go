@@ -1243,8 +1243,18 @@ func (c *Controller) endInterruptions(ctx context.Context, incidents []*types.In
 			}
 			c.failedReleases.reset(node, endedInterruptionRefusals+inc.ID)
 		}
+		endCtx := ctx
+		if ended && owner != "" {
+			// The response can have ended because no Node of the name exists,
+			// and the node can be registered again since that read. The
+			// lookup for the audit entry comes first, then the check again.
+			endCtx = c.withDecisionNodeContext(ctx, node)
+			if still, err := c.interruptionResponseEnded(endCtx, inc, owner); err != nil || !still {
+				continue
+			}
+		}
 		if inc.State == types.StateExecuting {
-			if err := c.transition(ctx, inc, types.StateEvaluating, "system", interruptionEndedAction,
+			if err := c.transition(endCtx, inc, types.StateEvaluating, "system", interruptionEndedAction,
 				"the announced interruption ended while a step was orphaned", nil); err != nil {
 				continue
 			}
@@ -1260,7 +1270,7 @@ func (c *Controller) endInterruptions(ctx context.Context, incidents []*types.In
 		case queued:
 			message = "no notice that takes " + node + " followed the rebalance hint within " + interruptionOverdue.String() + "; the incident is closed as ended"
 		}
-		if err := c.transition(ctx, inc, types.StateResolved, "system", interruptionEndedAction, message, nil); err != nil {
+		if err := c.transition(endCtx, inc, types.StateResolved, "system", interruptionEndedAction, message, nil); err != nil {
 			if !errors.Is(err, store.ErrConflict) {
 				c.log.Warn("closing an ended interruption failed", "incident", inc.ID, "err", err)
 			}

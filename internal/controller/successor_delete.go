@@ -381,12 +381,28 @@ func (c *Controller) observeSuccessorDelete(ctx context.Context, inc *types.Inci
 // pool's tag, and the successor serves in the old node's place. It ends
 // nothing while checkOldInstance does not find that instance terminated.
 func (c *Controller) finishSuccessorDelete(ctx context.Context, inc *types.Incident) error {
+	return c.finishSuccessorDeleteIf(ctx, inc, func() bool { return true })
+}
+
+// errOldNodeNotGone is a replacement left open because the last read of the
+// old node found it or failed.
+var errOldNodeNotGone = errors.New("the original node was not confirmed gone")
+
+// finishSuccessorDeleteIf is finishSuccessorDelete for a replacement that
+// rests on the old Node being gone: it asks stillGone right before the
+// provider closes the operation, and returns errOldNodeNotGone when that says
+// no. Once the provider has closed it, the record follows without another
+// read.
+func (c *Controller) finishSuccessorDeleteIf(ctx context.Context, inc *types.Incident, stillGone func() bool) error {
 	plat, ok := c.platform.(platform.SuccessorDeleteRecorder)
 	if !ok {
 		return errors.New("the platform cannot close an add-first replacement")
 	}
 	if err := c.checkOldInstance(ctx, inc); err != nil {
 		return err
+	}
+	if !stillGone() {
+		return errOldNodeNotGone
 	}
 	callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	_, err := plat.FinishSuccessorReplacement(callCtx, inc.Successor.Successor)

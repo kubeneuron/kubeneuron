@@ -988,6 +988,22 @@ type unsavedHandover struct {
 	// cordoned is the replacement's Node while releaseSuccessor's hold on it is
 	// still to be released, "" otherwise.
 	cordoned string
+	// goneNode is the Node whose absence the hand-over rests on, "" when it
+	// rests on something else.
+	goneNode string
+}
+
+// restsOnGoneNode notes with inc's hand-over, when err says that the store did
+// not take it, that it rests on node being gone. It returns err.
+func (c *Controller) restsOnGoneNode(inc *types.Incident, node string, err error) error {
+	if errors.Is(err, errHandoverUnsaved) {
+		if v, ok := c.unsavedHandovers.Load(inc.ID); ok {
+			unsaved := v.(unsavedHandover)
+			unsaved.goneNode = node
+			c.unsavedHandovers.Store(inc.ID, unsaved)
+		}
+	}
+	return err
 }
 
 // successorHoldKeptWarning goes into a hand-over that is saved after the hold
@@ -999,9 +1015,12 @@ func successorHoldKeptWarning(node string) string {
 // retryUnsavedHandover saves the hand-over of inc's replacement that an
 // earlier write did not. It asks nothing of the cloud. The hold that the
 // removal took on the replacement's Node is released first, so that the text
-// that is saved can say when that failed. The hand-over is kept
-// in memory only: a controller that starts finds the operation open and
-// follows it from the cloud, as after any stop.
+// that is saved can say when that failed. A hand-over that rests on a Node
+// being gone is saved only after another read that does not find it: found
+// again, the hand-over is dropped and inc goes on as without it; a failed read
+// keeps it for the next try. The hand-over is kept in memory only: a
+// controller that starts finds the operation open and follows it from the
+// cloud, as after any stop.
 func (c *Controller) retryUnsavedHandover(ctx context.Context, inc *types.Incident) error {
 	v, ok := c.unsavedHandovers.Load(inc.ID)
 	if !ok {
@@ -1029,12 +1048,34 @@ func (c *Controller) retryUnsavedHandover(ctx context.Context, inc *types.Incide
 			h.cordoned = ""
 		}
 	}
+	if h.goneNode != "" {
+		exists, err := c.nodeExistsNow(ctx, h.goneNode)
+		if err != nil {
+			return fmt.Errorf("%w: reading whether the node it rests on is still gone: %w", errHandoverUnsaved, err)
+		}
+		if exists {
+			c.unsavedHandovers.Delete(inc.ID)
+			return nil
+		}
+	}
 	err := c.endSuccessorWithFallback(ctx, inc, types.SuccessorHandedOver, reason, h.notice, fallback)
 	if err != nil {
-		// The next pass tries both again, from the text without the warning.
+		// The next try does both again, from the text without the warning.
 		c.unsavedHandovers.Store(inc.ID, h)
 	}
 	return err
+}
+
+// nodeExistsNow is a live read of whether node exists, within a time of its
+// own.
+func (c *Controller) nodeExistsNow(ctx context.Context, node string) (bool, error) {
+	presence, ok := c.platform.(platform.NodePresence)
+	if !ok {
+		return false, errors.New("the platform cannot say whether a node exists")
+	}
+	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
+	defer cancel()
+	return presence.NodeExists(ctx, node)
 }
 
 // releaseUnsavedHold releases releaseSuccessor's hold on node, within a time
@@ -1574,7 +1615,7 @@ func (c *Controller) keepSuccessorOfGoneNode(ctx context.Context, inc *types.Inc
 	if gone, err := c.successorNodeGone(ctx, inc); !gone || err != nil {
 		return false, err
 	}
-	return true, c.endSuccessor(ctx, inc, types.SuccessorHandedOver, why+goneNodeKept)
+	return true, c.restsOnGoneNode(inc, inc.CloudIdentity.Node, c.endSuccessor(ctx, inc, types.SuccessorHandedOver, why+goneNodeKept))
 }
 
 // noReplacementWithin, before the policy's timeout, is why a replacement that
@@ -1606,14 +1647,15 @@ func (c *Controller) keepSweptSuccessor(ctx context.Context, inc *types.Incident
 		timeout := recoverymode.EffectiveSuccessorTimeout(c.incidentPolicy(ctx, inc).SuccessorTimeout)
 		ended := goneNodeSuccessorHandover(inc)
 		if err := c.endSuccessorWithFallback(ctx, inc, types.SuccessorHandedOver, ownFailure(why+goneNodeKept), "", &ended); err != nil {
-			return err
+			return c.restsOnGoneNode(inc, inc.CloudIdentity.Node, err)
 		}
 		if inc.Successor.NoticeState == types.SuccessorNoticePending {
 			return nil
 		}
 		return c.quarantine(ctx, inc, lateSuccessorKeptHandover(inc, timeout))
 	}
-	return c.endSuccessorNoticed(ctx, inc, types.SuccessorHandedOver, ownFailure(why+goneNodeKept), keptSuccessorNotice(inc, goneNodeSuccessorHandover(inc)))
+	return c.restsOnGoneNode(inc, inc.CloudIdentity.Node,
+		c.endSuccessorNoticed(ctx, inc, types.SuccessorHandedOver, ownFailure(why+goneNodeKept), keptSuccessorNotice(inc, goneNodeSuccessorHandover(inc))))
 }
 
 // deniedSuccessor fails an add-first step whose successor the cloud refused,

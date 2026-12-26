@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -365,9 +366,9 @@ func keptSuccessor(inc *types.Incident) bool {
 // followKeptSuccessor ends inc, which keptSuccessor holds for, from what the
 // pool shows, once its Node is confirmed gone: the janitor recorded the first
 // read that found none, which it does only when no other incident's
-// replacement removed the machine, this read finds none either, and no
-// recycle or replace step of inc's started. It runs on the reconcile pass,
-// which starts inc's steps, so no step starts meanwhile.
+// replacement removed the machine, a read after the others finds none either,
+// and no recycle or replace step of inc's started. It runs on the reconcile
+// pass, which starts inc's steps, so no step starts meanwhile.
 func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Incident) {
 	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
@@ -384,35 +385,49 @@ func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Inciden
 	if mark.notFound.IsZero() || time.Since(mark.notFound) < nodeGoneConfirmation {
 		return
 	}
-	// A Node found again is the janitor's to record; a failed read neither
-	// ends inc nor starts the count over.
-	if exists, err := presence.NodeExists(ctx, inc.Target.Node); err != nil || exists {
+	// What the writes need is read first: the observation of the node for the
+	// audit, then the pool. The Node is read after them: before a hand-over,
+	// and before the provider closes the replacement. One found again is the
+	// janitor's to record; a failed read neither ends inc nor starts the count
+	// over.
+	ctx = c.withDecisionNodeContext(ctx, inc.Target.Node)
+	stillGone := func() bool {
+		exists, err := presence.NodeExists(ctx, inc.Target.Node)
 		c.warnSuccessor(ctx, inc, "checking the original node of a kept successor failed", err)
-		return
+		return err == nil && !exists
+	}
+	handOver := func(h handover) error {
+		if !stillGone() {
+			return nil
+		}
+		return c.restsOnGoneNode(inc, inc.Target.Node, c.handOverSuccessorCleanup(ctx, inc, h))
 	}
 	observed, err := c.observeSuccessorDelete(ctx, inc)
 	overdue := time.Since(mark.notFound) > removeFirstDeadline
 	switch {
 	case err == nil && observed == addfirst.Settled:
-		if err = c.finishSuccessorDelete(ctx, inc); err == nil {
+		if err = c.finishSuccessorDeleteIf(ctx, inc, stillGone); err == nil {
 			c.endWithKeptSuccessor(ctx, inc)
 			return
 		}
+		if errors.Is(err, errOldNodeNotGone) {
+			return
+		}
 		if h, ok := oldInstanceHandover(inc, err, overdue); ok {
-			err = c.handOverSuccessorCleanup(ctx, inc, h)
+			err = handOver(h)
 		} else if overdue {
 			c.warnSuccessor(ctx, inc, "closing an add-first replacement whose original machine is gone failed", err)
-			err = c.handOverSuccessorCleanup(ctx, inc, keptSuccessorNotClosedHandover(inc))
+			err = handOver(keptSuccessorNotClosedHandover(inc))
 		}
 	case err == nil && observed == addfirst.ListedDeallocate:
-		err = c.handOverSuccessorCleanup(ctx, inc, aksRemovalHandover(inc, aksStillListed))
+		err = handOver(aksRemovalHandover(inc, aksStillListed))
 	case overdue && providerOf(inc) == "azure" && observed != addfirst.Untouched:
-		err = c.handOverSuccessorCleanup(ctx, inc, aksRemovalHandover(inc, aksUnconfirmed))
+		err = handOver(aksRemovalHandover(inc, aksUnconfirmed))
 	case err == nil && observed == addfirst.Untouched:
-		err = c.handOverSuccessorCleanup(ctx, inc, machineStillInPoolHandover(inc))
+		err = handOver(machineStillInPoolHandover(inc))
 	case overdue:
 		c.warnSuccessor(ctx, inc, "following the successor of a node removed outside KubeNeuron failed", err)
-		err = c.handOverSuccessorCleanup(ctx, inc, unconfirmedMachineRemovalHandover(inc))
+		err = handOver(unconfirmedMachineRemovalHandover(inc))
 	}
 	// Going, a pool the operation does not explain or one not read: read
 	// again on the next pass. Logged once per reason.

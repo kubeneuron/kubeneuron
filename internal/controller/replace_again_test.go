@@ -50,6 +50,15 @@ func (p *countingReplacer) CloudNode(ctx context.Context, node string) (cloud.No
 	return p.recyclePlatform.CloudNode(ctx, node)
 }
 
+func (p *countingReplacer) NodeExists(ctx context.Context, node string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.gone {
+		return false, nil
+	}
+	return p.recyclePlatform.NodeExists(ctx, node)
+}
+
 func (p *countingReplacer) count() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()

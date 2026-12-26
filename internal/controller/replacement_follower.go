@@ -139,13 +139,33 @@ func (c *Controller) unpinnedNodeGone(ctx context.Context, inc *types.Incident, 
 // replaced its machine has ended and settled its cloud operation. It reports
 // false, and inc holds, while that incident is still at work or when no
 // incident replaced the machine.
+//
+// The Node is read again right before inc ends, because it can be registered
+// again since the caller's read. When that read finds the Node or fails,
+// nothing is written, and the result is true as well: this pass is done with
+// inc, and a later one decides.
 func (c *Controller) endWithRemovedMachine(ctx context.Context, inc *types.Incident) (bool, error) {
-	return c.endWithRemovedMachineIf(ctx, inc, func() bool { return true })
+	presence, ok := c.platform.(platform.NodePresence)
+	if !ok {
+		return false, nil
+	}
+	withheld := false
+	ended, err := c.endWithRemovedMachineIf(ctx, inc, func() bool {
+		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		exists, err := presence.NodeExists(readCtx, inc.Target.Node)
+		if err != nil {
+			c.nodePresenceUnknown(inc, err)
+		}
+		withheld = err != nil || exists
+		return !withheld
+	})
+	return ended || withheld, err
 }
 
-// endWithRemovedMachineIf is endWithRemovedMachine for a caller whose read of
-// the Node can be out of date: it asks stillGone right before it ends inc,
-// and inc holds when that says no.
+// endWithRemovedMachineIf is endWithRemovedMachine with the caller's own last
+// read of the Node: it asks stillGone right before it ends inc, and reports
+// false when that says no.
 func (c *Controller) endWithRemovedMachineIf(ctx context.Context, inc *types.Incident, stillGone func() bool) (bool, error) {
 	owner, trail, err := c.machineReplacer(ctx, inc)
 	if err != nil || owner == nil {
