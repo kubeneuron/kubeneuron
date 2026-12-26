@@ -434,7 +434,7 @@ func TestSwitchToDryRunAppliesToTheNextStep(t *testing.T) {
 // The publication changes to DryRun while the controller still has the
 // previous files. A match from early in the pass cannot authorize a write.
 func TestPublicationChangesDuringPass(t *testing.T) {
-	for _, path := range []string{"park", "start", "resume", "repeat"} {
+	for _, path := range []string{"park", "start", "reboot", "resume", "repeat"} {
 		t.Run(path, func(t *testing.T) {
 			ctx := t.Context()
 			c, st, _ := autoFixture(t, recoverymode.Approval, autoSettings(), 4)
@@ -460,6 +460,9 @@ func TestPublicationChangesDuringPass(t *testing.T) {
 			c.facts.begin()
 			defer c.facts.end()
 			next := &playbook.Step{Name: "cordon", Action: "platform.cordon"}
+			if path == "reboot" {
+				next = &playbook.Step{Name: "reboot", Action: "agent.reboot"}
+			}
 			if c.holdUnloadedConfig(ctx, inc, next) {
 				t.Fatal("unexpected initial hold")
 			}
@@ -472,10 +475,10 @@ func TestPublicationChangesDuringPass(t *testing.T) {
 			switch path {
 			case "park":
 				err = c.parkRound(ctx, inc, next, "approval required", nil)
-			case "start":
+			case "start", "reboot":
 				c.gate.ApplyLimits(safety.Limits{MaxConcurrentRemediations: 1, MaxConcurrentReboots: 1, DryRun: true})
 				err = c.startStep(ctx, inc, next, "system")
-				if e := c.gate.Allow(types.Target{Node: "other"}, types.ActionIdleCheck); e != nil {
+				if e := c.gate.Allow(types.Target{Node: "other"}, types.ActionReboot); e != nil {
 					t.Fatalf("held start kept its reservation: %v", e)
 				}
 			case "resume":

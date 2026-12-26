@@ -20,6 +20,7 @@ import (
 	apitypes "k8s.io/apimachinery/pkg/types"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/stepfailure"
 	"github.com/kubeneuron/kubeneuron/internal/platform/kubernetes"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -413,6 +414,10 @@ func TestSteadyRequestsRemoveFirstHeldPoolNodeAndEvents(t *testing.T) {
 				if result == "listed" {
 					f.wantReason(t, "pool train waits for an operator")
 				} else {
+					want := stepfailure.NotFound
+					if result == "denied" {
+						want = stepfailure.Permission
+					}
 					for _, inc := range f.incidents {
 						trail, err := f.st.AuditTrail(t.Context(), inc.ID)
 						if err != nil {
@@ -420,8 +425,8 @@ func TestSteadyRequestsRemoveFirstHeldPoolNodeAndEvents(t *testing.T) {
 						}
 						got := types.RecoveryAvailabilityFromAudit(trail)
 						if got == nil || got.Source != "policy" || got.Status != "unavailable" ||
-							!strings.Contains(got.Reason, "whether the node can be replaced by removing it first could not be read") {
-							t.Fatalf("%s: missing pool read hold in incident detail: %+v", inc.ID, got)
+							!strings.Contains(got.Reason, "whether the node can be replaced by removing it first could not be read: "+want) {
+							t.Fatalf("%s: want pool read hold with %q in incident detail: %+v", inc.ID, want, got)
 						}
 					}
 				}
@@ -488,4 +493,44 @@ func TestPoolAndReadinessShareOneList(t *testing.T) {
 			t.Fatalf("%s first: %+v, want one list and one live event check", first, got)
 		}
 	}
+}
+
+// Eligibility still sees the pinned node through plannedPlatform. Only the
+// separate read of its pool times out.
+type unreadablePoolPlatform struct{ *plannedPlatform }
+
+func (*unreadablePoolPlatform) CloudNode(context.Context, string) (cloud.NodeRef, error) {
+	return cloud.NodeRef{}, context.DeadlineExceeded
+}
+
+// A recent positive remove-first check cannot replace the live pool read
+// at admission or before repeating the resize of a pool.
+func TestLivePoolReadFailureHoldsRemoveFirst(t *testing.T) {
+	ctx := t.Context()
+	const want = "whether the node can be replaced by removing it first could not be read: " + stepfailure.Timeout
+	t.Run("admission", func(t *testing.T) {
+		p := newPlannedPlatform()
+		c, st := plannedFixture(t, p)
+		open := waitForOnePass(t, c, st, signal(types.ClassFellOffBus, "n1", "GPU-n1"))[0]
+		inc := mustIncident(t, st, open.ID)
+		c.removeFirst.entries = map[string]addFirstCheck{successorOperation(inc): {at: time.Now()}}
+		c.platform = &unreadablePoolPlatform{p}
+		if err := c.startStep(ctx, inc, &playbook.Step{Name: "cordon", Action: "platform.cordon"}, "system"); err != nil {
+			t.Fatal(err)
+		}
+		got := types.RecoveryAvailabilityFromAudit(trail(t, st, open.ID))
+		if got == nil || !strings.Contains(got.Reason, want) || len(stepStarts(t, c, open.ID)) != 0 {
+			t.Fatalf("want admission held on pool read, got %+v", got)
+		}
+	})
+	t.Run("repeat", func(t *testing.T) {
+		p, c, st, id := resizeNext(t)
+		inc := mustIncident(t, st, id)
+		c.removeFirst.entries = map[string]addFirstCheck{successorOperation(inc): {at: time.Now()}}
+		c.platform = &unreadablePoolPlatform{p}
+		held, err := c.mutationRepeatHold(ctx, inc, true, inc.RemoveFirst.Operation, recoverymode.RemoveFirst, types.StateExecuting)
+		if err != nil || held.kind != holdOther || !strings.Contains(held.why, want) {
+			t.Fatalf("want repeat held on pool read, got %+v, %v", held, err)
+		}
+	})
 }
