@@ -99,9 +99,18 @@ dcgm-exporter on the node stopped answering scrapes for 5m, or its series
 stopped arriving: an exporter crash, a hung driver or a dead node. The
 incident is `exporter-down`, and the controller only records and notifies
 it: no data is not evidence of a GPU fault, so no step runs, in any mode and
-whatever policy binds the class. Per-GPU alerts from this node are inhibited
-while this fires (dependency profile). Check the exporter pod, then
-`nvidia-smi` responsiveness on the node.
+whatever policy binds the class. Per-GPU alerts with the same `node` and
+`cluster` labels are inhibited while this fires (dependency profile); where
+only one of the two alerts carries `cluster`, both are delivered. Where
+`configs/vmalert/gpu-alert-rules.yaml` raises this alert or
+`KubeNeuronAgentDown`, it does not fire while no controller sends series,
+nor in the hour after the controller with the same `cluster` and
+`installation` labels, or the last controller with the same `cluster` label,
+has fallen silent: a node that is lost while that controller is silent too
+is reported late, or not at all, and an alert that is already open resolves
+about two minutes after that controller falls silent, though the node is
+still lost. Check the exporter pod, then `nvidia-smi` responsiveness on the
+node.
 
 ### KubeNeuronAgentDown
 
@@ -252,19 +261,20 @@ peer score `kubeneuron_gpu_fail_slow_score_ratio` has been at or above
 the median of its `gpu_model` peers while it was throttled, and the model
 had at least three devices reporting. The score is recorded only when all
 three gates hold, so a device with no sample is unscored, not healthy; a
-peer group smaller than three can never score. The peer group is the
-`gpu_model` across the fleet, not the node: the GPU of a single-GPU node is
-scored when at least three devices of its model report. The formula is in
-the derived-signals table of the
-[GPU metric catalog](reference-gpu-metrics.md). It has not been validated
-on any peer group larger than one by this project, so treat it as a
-pointer, not a verdict: open the Fail-slow Radar board, compare the
-device's SM clock ratio and throttle share by reason against its peers,
-and check `kubeneuron_gpu_thermal_headroom_celsius` and
-`kubeneuron_gpu_power_ratio` on its GPU Passport. A thermal or power cause
-usually shows up as `ShadowGpuThermalHeadroomLow` or a `GpuThermalThrottle`
-incident on the same device; a device that is slow with headroom to spare
-is the one worth a closer look.
+peer group smaller than three can never score. The peer group is the devices
+with the same `gpu_model` and the same `cluster` label, not the node;
+without that label on any series it is the `gpu_model` in the store. The GPU
+of a single-GPU node is scored when at least three devices of its peer group
+report. The formula is in the derived-signals table of the [GPU metric
+catalog](reference-gpu-metrics.md). It has not been validated on any peer
+group larger than one by this project, so treat it as a pointer, not a
+verdict: open the Fail-slow Radar board, compare the device's SM clock ratio
+and throttle share by reason against its peers, and check
+`kubeneuron_gpu_thermal_headroom_celsius` and `kubeneuron_gpu_power_ratio`
+on its GPU Passport. A thermal or power cause usually shows up as
+`ShadowGpuThermalHeadroomLow` or a `GpuThermalThrottle` incident on the same
+device; a device that is slow with headroom to spare is the one worth a
+closer look.
 
 ### ShadowGpuThermalHeadroomLow
 
@@ -611,8 +621,9 @@ cordon, drain and replace steps still run.
 
 The accelerator-stack janitor keeps failing to restore a node whose vendor
 stack was quiesced for a reset. That node's GPU monitoring is **down**, and
-because `GpuExporterDown` inhibits its per-GPU alerts, the blind spot hides
-itself. Act on this alert, not on the silence.
+because `GpuExporterDown` inhibits the per-GPU alerts with the same `node`
+and `cluster` labels, the blind spot hides itself. Act on this alert, not on
+the silence.
 
 1. Read why the restore fails:
    `kubectl -n <ns> logs deploy/<name>-controller | grep -iE "restor|quiesce"`.

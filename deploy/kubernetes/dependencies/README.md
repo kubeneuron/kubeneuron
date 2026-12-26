@@ -595,7 +595,10 @@ kubectl rollout status deployment/vmagent-kubeneuron \
 ```
 
 To remove it, patch `{"spec": {"externalLabels": null}}`. The label is
-present exactly when you set it; nothing shipped assumes it exists.
+present exactly when you set it; nothing shipped assumes it exists. If
+series of the controller or of the nodes reach the store by another sender
+as well, set the same `cluster` there in the same step; `docs/operations.md`
+says what the liveness alerts do in between.
 
 ### Driver label decision (v0.7 M2)
 
@@ -617,7 +620,7 @@ been verified end to end by this project, so neither is wired in:
   one; adding it is a separate, reviewed change.
 
 Until one path is verified in a cluster, no rule or dashboard may assume a
-`driver` label, and the fail-slow peer group is `(gpu_model[, node_pool])`
+`driver` label, and the fail-slow peer group is `(cluster, gpu_model)`
 without it. A placeholder would be worse than absence: it would make peers
 of GPUs that are not.
 

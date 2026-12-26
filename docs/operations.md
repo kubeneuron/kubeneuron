@@ -2781,6 +2781,23 @@ contract, pinned by a unit test that evaluates the relabel rules:
     -p '{"spec": {"externalLabels": {"cluster": "prod-eu-west-1"}}}'
   ```
 
+- Set `cluster` on the series of the controller and of the nodes in one step,
+  and give each cluster that writes into a shared store its own `cluster`
+  label. `GpuExporterDown` and `KubeNeuronAgentDown` of
+  `configs/vmalert/gpu-alert-rules.yaml` go by the `cluster` and
+  `installation` labels on these series. While only the controller's series
+  carry a label, the alert for a node without it can come late or not at all.
+  After a label changes on the nodes' series, or after a Prometheus starts or
+  stops promoting the attribute, alerts under the old labels can fire for a
+  live node for up to an hour. Clusters or installations whose series carry
+  the same labels, or none, are not told apart. A Prometheus keeps the
+  installation name and the node name on `target_info` unless it is told to
+  promote them. With neither promoted, the rules tell agents apart by the
+  installation name, and exporters and controllers by `cluster` only. With the
+  node name `k8s.node.name` promoted and the installation name not, a live
+  agent still hides a silent one on a node of the same name when the two have
+  the same `cluster` label or none: promote `kubeneuron.installation` together
+  with `k8s.node.name`, or give each cluster its own `cluster` label.
 - `driver` is **intentionally absent**. Neither candidate source, the GPU
   Feature Discovery node label `nvidia.com/cuda.driver-version.full` nor a
   `DCGM_FI_DRIVER_VERSION` label row in the exporter profile, has been
