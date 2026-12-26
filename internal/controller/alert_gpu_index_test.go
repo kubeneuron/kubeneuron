@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -391,6 +392,42 @@ func TestStepTakesTheIndexThatTheAgentListsNow(t *testing.T) {
 				t.Fatalf("rows of a change = %s, want one from 1 to %s", dump(rows), tc.want)
 			}
 		})
+	}
+}
+
+// The row of a changed index carries the dry-run mark of its incident,
+// whether a signal of the node or the list before a step changed it.
+func TestIndexRowCarriesTheDryRunMark(t *testing.T) {
+	ctx := context.Background()
+	for name, change := range map[string]func(*Controller, store.Store, *types.Incident) error{
+		"a signal of the node": func(_ *Controller, st store.Store, inc *types.Incident) error {
+			sig := types.Signal{Target: types.Target{Node: "n1", GPUUUID: "GPU-a", GPUIndex: 3}, Source: types.SourceAgentEvent}
+			return st.WithTx(ctx, func(tx store.Tx) error { return takeSignalGPUIndex(ctx, tx, inc, sig) })
+		},
+		"the list before a step": func(c *Controller, _ store.Store, inc *types.Incident) error {
+			return c.refreshGPUIndex(ctx, inc)
+		},
+	} {
+		for _, dryRun := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, dry run %v", name, dryRun), func(t *testing.T) {
+				c, st, _ := executionRigBooks(t, gpuBook(playbook.Step{Name: "idle", Action: "agent.idle_check"}))
+				if err := st.UpsertNode(ctx, &types.Node{Name: "n1", AgentLastSeen: time.Now(), GPUs: []types.GPUInfo{{Index: 3, UUID: "GPU-a"}}}); err != nil {
+					t.Fatal(err)
+				}
+				inc := rigIncident()
+				inc.Target.GPUUUID, inc.Target.GPUIndex, inc.DryRun = "GPU-a", 1, dryRun
+				if err := st.CreateIncident(ctx, inc); err != nil {
+					t.Fatal(err)
+				}
+				if err := change(c, st, inc); err != nil {
+					t.Fatal(err)
+				}
+				rows := entriesOf(trail(t, st, inc.ID), "gpu-index-updated")
+				if len(rows) != 1 || rows[0].DryRun != dryRun {
+					t.Fatalf("rows of a change = %s, want one with dry run %v", dump(rows), dryRun)
+				}
+			})
+		}
 	}
 }
 
