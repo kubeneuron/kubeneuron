@@ -73,3 +73,35 @@ func TestSaveAcceleratorHostStateConflictsOnlyOnDifferentDevice(t *testing.T) {
 		t.Fatalf("save for a different device = %v, want a conflict", err)
 	}
 }
+
+// The UUID names the GPU of a snapshot: a second quiesce of that GPU at a new
+// index keeps the snapshot, and another GPU at the old index is refused. Without
+// a UUID the index decides.
+func TestSnapshotIsOfTheGPUWithItsUUID(t *testing.T) {
+	for name, tc := range map[string]struct {
+		first, second acceleratorHostState
+		conflict      bool
+	}{
+		"the GPU at a new index":        {first: acceleratorHostState{GPUIndex: 2, GPUUUID: "GPU-a"}, second: acceleratorHostState{GPUIndex: 3, GPUUUID: "GPU-a"}},
+		"another GPU at the index":      {first: acceleratorHostState{GPUIndex: 2, GPUUUID: "GPU-a"}, second: acceleratorHostState{GPUIndex: 2, GPUUUID: "GPU-b"}, conflict: true},
+		"no UUID, the same index":       {first: acceleratorHostState{GPUIndex: 2}, second: acceleratorHostState{GPUIndex: 2}},
+		"no UUID, another index":        {first: acceleratorHostState{GPUIndex: 2}, second: acceleratorHostState{GPUIndex: 3}, conflict: true},
+		"a UUID only in the first":      {first: acceleratorHostState{GPUIndex: 2, GPUUUID: "GPU-a"}, second: acceleratorHostState{GPUIndex: 2}, conflict: true},
+		"a UUID only in the second one": {first: acceleratorHostState{GPUIndex: 2}, second: acceleratorHostState{GPUIndex: 2, GPUUUID: "GPU-a"}, conflict: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := stateExecutor(t)
+			tc.first.ServiceWasActive, tc.first.PersistenceKnown, tc.first.PersistenceWasEnabled = true, true, true
+			if err := e.saveAcceleratorHostState("node-a", tc.first); err != nil {
+				t.Fatal(err)
+			}
+			err := e.saveAcceleratorHostState("node-a", tc.second)
+			if tc.conflict != (err != nil && strings.Contains(err.Error(), "conflicts with an earlier quiesce of a different GPU")) || !tc.conflict && err != nil {
+				t.Fatalf("second save = %v, want a conflict: %t", err, tc.conflict)
+			}
+			if got, ok, err := e.loadAcceleratorHostState("node-a"); err != nil || !ok || got != tc.first {
+				t.Fatalf("stored = %+v, %t, %v; want the first snapshot %+v", got, ok, err, tc.first)
+			}
+		})
+	}
+}

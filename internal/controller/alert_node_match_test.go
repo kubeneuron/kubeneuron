@@ -877,19 +877,40 @@ func TestHandedOverAlertPlacesNoMark(t *testing.T) {
 }
 
 // unreadableIncident fails to read the trail of one incident or one node, or
-// to write any audit row or that of a match.
+// to write any audit row, that of a match or that of a new index.
 type unreadableIncident struct {
 	*sqlite.Store
 	incident, node    string
 	readOnly, noMatch bool
+	noIndex           bool
 	err               error
 }
 
 func (s *unreadableIncident) AppendAudit(ctx context.Context, e *types.AuditEntry) error {
-	if s.readOnly || s.noMatch && e.Action == "alert-matched" {
+	if s.refuses(e) {
 		return s.err
 	}
 	return s.Store.AppendAudit(ctx, e)
+}
+
+func (s *unreadableIncident) WithTx(ctx context.Context, fn func(store.Tx) error) error {
+	return s.Store.WithTx(ctx, func(tx store.Tx) error { return fn(unwritableTx{tx, s}) })
+}
+
+type unwritableTx struct {
+	store.Tx
+	s *unreadableIncident
+}
+
+func (tx unwritableTx) AppendAudit(ctx context.Context, e *types.AuditEntry) error {
+	if tx.s.refuses(e) {
+		return tx.s.err
+	}
+	return tx.Tx.AppendAudit(ctx, e)
+}
+
+func (s *unreadableIncident) refuses(e *types.AuditEntry) bool {
+	return s.readOnly || s.noMatch && e.Action == "alert-matched" || s.noIndex && e.Action == gpuIndexAction
 }
 
 func (s *unreadableIncident) AuditTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {

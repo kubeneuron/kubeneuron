@@ -639,22 +639,52 @@ func (q *Queries) PromoteIncidentTarget(ctx context.Context, inc *types.Incident
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		var current int
-		switch err := q.db.QueryRowContext(ctx,
-			`SELECT version FROM incidents WHERE id=?`, inc.ID).Scan(&current); {
-		case err == sql.ErrNoRows:
-			return store.ErrNotFound
-		case err != nil:
-			return err
-		default:
-			// The row is still there but no longer promotable: another writer
-			// advanced its version, filled in the UUID, or terminalized it.
-			// All three are retry-and-re-read, never overwrite.
-			return store.ErrConflict
-		}
+		// A row that is still there is no longer promotable: another writer
+		// advanced its version, filled in the UUID, or terminalized it. All
+		// three are retry-and-re-read, never overwrite.
+		return q.missedIncident(ctx, inc.ID)
 	}
 	inc.Target.GPUUUID = to.GPUUUID
 	inc.Target.GPUIndex = to.GPUIndex
+	inc.UpdatedAt = now
+	inc.Version++
+	return nil
+}
+
+// missedIncident says why a fenced update of an incident changed no row:
+// ErrNotFound when the row is gone, ErrConflict when it no longer matches.
+func (q *Queries) missedIncident(ctx context.Context, id string) error {
+	var current int
+	switch err := q.db.QueryRowContext(ctx,
+		`SELECT version FROM incidents WHERE id=?`, id).Scan(&current); {
+	case err == sql.ErrNoRows:
+		return store.ErrNotFound
+	case err != nil:
+		return err
+	default:
+		return store.ErrConflict
+	}
+}
+
+// SetIncidentGPUIndex stores the index that the node reports for the GPU of
+// inc. The UUID says which GPU it is and does not change.
+func (q *Queries) SetIncidentGPUIndex(ctx context.Context, inc *types.Incident, index int) error {
+	if inc.Target.GPUUUID == "" || index < 0 {
+		return fmt.Errorf("setting the GPU index of incident %s needs its GPU UUID and an index, not %d", inc.ID, index)
+	}
+	now := time.Now()
+	res, err := q.db.ExecContext(ctx, `
+		UPDATE incidents SET gpu_index=?, updated_at=?, version=version+1
+		WHERE id=? AND version=? AND gpu_uuid=?
+		  AND state NOT IN ('RESOLVED','EXPIRED','SUPERSEDED')`,
+		index, ts(now), inc.ID, inc.Version, inc.Target.GPUUUID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return q.missedIncident(ctx, inc.ID)
+	}
+	inc.Target.GPUIndex = index
 	inc.UpdatedAt = now
 	inc.Version++
 	return nil

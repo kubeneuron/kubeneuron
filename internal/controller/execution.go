@@ -302,6 +302,13 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 			fmt.Sprintf("KubeNeuron did not run step %s on node %s: the agent there reports that DCGM does not answer it, so the DCGM diagnostic could not start.", step.Name, inc.Target.Node),
 			"a fresh NVIDIA report from the node says DCGM does not answer the agent"))
 	}
+	// Every step with a part that the agent runs, the two platform steps for
+	// the vendor stack included.
+	if playbook.IsNodeLevelAction(step.Action) {
+		if err := c.refreshGPUIndex(ctx, inc); err != nil {
+			return err
+		}
+	}
 	action := gateAction(step)
 	// A checkpoint warning only asks the node's jobs to save their state
 	// before the cloud stops the instance: a mass interruption must reach every

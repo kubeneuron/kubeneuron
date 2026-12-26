@@ -1289,12 +1289,35 @@ func recordNodeConfirmation(ctx context.Context, tx store.Tx, inc *types.Inciden
 	if !readAlertRecord(entries).alertOnly {
 		return nil // not an alert's incident, or confirmed before
 	}
+	if err := takeSignalGPUIndex(ctx, tx, inc, sig); err != nil {
+		return err
+	}
 	return tx.AppendAudit(ctx, &types.AuditEntry{
 		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
 		Actor: "system", Action: evidence.ConfirmAction, DryRun: inc.DryRun,
 		Params: map[string]string{"source": string(sig.Source)},
 		Result: "The node reported the class of this incident itself.",
 	})
+}
+
+// takeSignalGPUIndex gives an incident that an alert opened the index of its
+// GPU from the node's own signal or, when that names none, from the agent's
+// list. A step that runs keeps the index it started with.
+func takeSignalGPUIndex(ctx context.Context, tx store.Tx, inc *types.Incident, sig types.Signal) error {
+	if !inc.Target.IsGPU() || sig.Target.GPUUUID != inc.Target.GPUUUID || inc.State == types.StateExecuting {
+		return nil
+	}
+	if sig.GPUIndexKnown() {
+		return takeGPUIndex(ctx, tx, inc, sig.Target.GPUIndex)
+	}
+	node, err := tx.GetNode(ctx, inc.Target.Node)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return takeRegisteredGPUIndex(ctx, tx, inc, node)
 }
 
 func recordAgentDeviceJoin(ctx context.Context, tx store.Tx, inc *types.Incident, sig types.Signal) error {

@@ -178,3 +178,30 @@ func TestQuiesceOfAMatchingPairKeepsEachGPUsMode(t *testing.T) {
 		t.Fatalf("modes %v, set %v; want GPU-0 on, GPU-3 off, nothing set", d.enabled, d.persistenceUUID)
 	}
 }
+
+// A quiesce that is tried again after the GPUs were numbered again goes on with
+// the GPU at its new index, and restore puts back what the first attempt found.
+func TestQuiesceOfAGPUThatHasANewIndexGoesOn(t *testing.T) {
+	run := &scripted{outputs: []string{"inactive", ""}}
+	e, d := persistenceByGPUExecutor(t, map[string]bool{"GPU-0": true, "GPU-3": false}, run)
+	first := acceleratorHostState{GPUIndex: 2, GPUUUID: "GPU-3", ServiceWasActive: true, PersistenceKnown: true, PersistenceWasEnabled: true}
+	if err := e.saveAcceleratorHostState("node-a", first); err != nil {
+		t.Fatal(err)
+	}
+	params := map[string]string{"gpu_uuid": "GPU-3", "gpu_index": "3", "host_state_key": "node-a"}
+	if err := e.dispatch(context.Background(), types.Action{ID: "q", Type: types.ActionQuiesceAcceleratorHost, Params: params}, &types.ActionResult{}); err != nil {
+		t.Fatalf("quiesce = %v", err)
+	}
+	if got, ok, err := e.loadAcceleratorHostState("node-a"); err != nil || !ok || got != first {
+		t.Fatalf("stored = %+v, %t, %v; want the first snapshot", got, ok, err)
+	}
+	if err := e.dispatch(context.Background(), types.Action{ID: "r", Type: types.ActionRestoreAcceleratorHost, Params: params}, &types.ActionResult{}); err != nil {
+		t.Fatalf("restore = %v", err)
+	}
+	if !d.enabled["GPU-3"] || !d.enabled["GPU-0"] || len(d.persistenceI) != 0 {
+		t.Fatalf("modes %v, set by index %v; want both on and none by index", d.enabled, d.persistenceI)
+	}
+	if last := run.calls[len(run.calls)-1]; !strings.Contains(last, "start") {
+		t.Fatalf("last command = %v, want the start of the service", last)
+	}
+}

@@ -155,7 +155,8 @@ type Tx interface {
 	UpdateIncident(ctx context.Context, inc *types.Incident) error
 	// PromoteIncidentTarget gives an incident that could only be addressed by
 	// PCI address the GPU UUID a later, more precise signal carried. It is the
-	// ONLY statement in this store that changes an incident's device identity,
+	// ONLY statement in this store that changes which device an incident is
+	// about (SetIncidentGPUIndex changes where on the node that device is),
 	// and it is fenced on the incident's version, on the UUID still being
 	// empty, and on the PCI address it was matched by, so a promotion happens
 	// exactly once even when two precise signals are ingested concurrently.
@@ -169,6 +170,11 @@ type Tx interface {
 	// drained for a human, although the exact device had been identified
 	// seconds after the fault.
 	PromoteIncidentTarget(ctx context.Context, inc *types.Incident, to types.Target) error
+	// SetIncidentGPUIndex stores the index that the node reports for the GPU
+	// of inc, whose UUID stays. It is fenced on the version and the UUID of
+	// inc and refuses a terminal row: ErrConflict and ErrNotFound are those of
+	// PromoteIncidentTarget. On success inc has the index and the new version.
+	SetIncidentGPUIndex(ctx context.Context, inc *types.Incident, index int) error
 	AuditTrail(ctx context.Context, incidentID string) ([]*types.AuditEntry, error)
 	// AuditEntries is AuditTrail limited to the entries with the given
 	// actions, for a check that does not need the whole trail.

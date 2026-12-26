@@ -66,7 +66,7 @@ func (e *Executor) saveAcceleratorHostState(key string, state acceleratorHostSta
 		// the incident died. Keep the original snapshot and proceed; only a change
 		// of device identity is a genuine conflict, because restore could not honor
 		// a key that now names a different GPU.
-		if previous.GPUIndex != state.GPUIndex || previous.GPUUUID != state.GPUUUID {
+		if !sameSnapshotGPU(previous, state) {
 			return fmt.Errorf("accelerator host state for %q conflicts with an earlier quiesce of a different GPU (stored index %d uuid %q, now index %d uuid %q)",
 				key, previous.GPUIndex, previous.GPUUUID, state.GPUIndex, state.GPUUUID)
 		}
@@ -74,6 +74,13 @@ func (e *Executor) saveAcceleratorHostState(key string, state acceleratorHostSta
 	}
 	stateFile.Nodes[key] = state
 	return e.writeAcceleratorHostStateFile(stateFile)
+}
+
+// sameSnapshotGPU says whether two host states are of one GPU. The UUID names
+// the GPU, and its index can change between two attempts; the index decides
+// only when neither state has a UUID.
+func sameSnapshotGPU(a, b acceleratorHostState) bool {
+	return a.GPUUUID == b.GPUUUID && (a.GPUUUID != "" || a.GPUIndex == b.GPUIndex)
 }
 
 func (e *Executor) deleteAcceleratorHostState(key string) error {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"sync"
 	"time"
 
@@ -30,6 +31,9 @@ const (
 	// node's agent lists the GPU the alert names. It is decided once: a GPU
 	// that drops off the list later does not take the incident back.
 	alertMatchedAction = "alert-matched"
+	// gpuIndexAction is the audit action of the row that records that the
+	// incident took another index of its GPU from the agent's list.
+	gpuIndexAction = "gpu-index-updated"
 	// signalSourceParam, on the open row, is the source of the signal that
 	// opened the incident. Releases before it did not write it.
 	signalSourceParam = "signal_source"
@@ -261,7 +265,7 @@ func (c *Controller) checkAlertedGPU(ctx context.Context, inc *types.Incident) (
 	match := matchAlert(inc, node, rec.before, now)
 	switch {
 	case match == alertMatched:
-		return false, c.recordAlertMatch(ctx, inc)
+		return false, c.recordAlertMatch(ctx, inc, node)
 	case match == alertNoReport && (rec.held == nil || now.Sub(rec.held.Time) < alertReportWait):
 		return true, c.holdForAlertReport(ctx, inc, node, rec, now)
 	}
@@ -270,13 +274,99 @@ func (c *Controller) checkAlertedGPU(ctx context.Context, inc *types.Incident) (
 	return true, c.quarantine(ctx, inc, alertMatchHandover(inc, match))
 }
 
-func (c *Controller) recordAlertMatch(ctx context.Context, inc *types.Incident) error {
-	return c.store.AppendAudit(ctx, &types.AuditEntry{
-		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
-		Actor: "system", Action: alertMatchedAction, DryRun: inc.DryRun,
-		Params: map[string]string{"gpu_uuid": inc.Target.GPUUUID},
-		Result: "The agent of this node lists the GPU that the metric alert names.",
-	})
+// recordAlertMatch records that node's agent lists the GPU the alert names,
+// and gives the incident the index that the agent lists it at.
+func (c *Controller) recordAlertMatch(ctx context.Context, inc *types.Incident, node *types.Node) error {
+	params := map[string]string{"gpu_uuid": inc.Target.GPUUUID}
+	if index, ok := listedGPUIndex(node, inc.Target.GPUUUID); ok {
+		params["gpu_index"] = strconv.Itoa(index)
+	}
+	matched := *inc
+	if err := c.store.WithTx(ctx, func(tx store.Tx) error {
+		matched = *inc
+		if err := takeRegisteredGPUIndex(ctx, tx, &matched, node); err != nil {
+			return err
+		}
+		return tx.AppendAudit(ctx, &types.AuditEntry{
+			IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+			Actor: "system", Action: alertMatchedAction, DryRun: inc.DryRun,
+			Params: params,
+			Result: "The agent of this node lists the GPU that the metric alert names.",
+		})
+	}); err != nil {
+		return err
+	}
+	*inc = matched
+	return nil
+}
+
+// listedGPUIndex is the index at which node's agent lists the GPU. It is not
+// ok for a list without the GPU, with its UUID more than once, or without an
+// index for it.
+func listedGPUIndex(node *types.Node, uuid string) (index int, ok bool) {
+	index, count := types.RegisteredGPUIndex(node.GPUs, uuid)
+	return index, count == 1 && index >= 0
+}
+
+// takeRegisteredGPUIndex gives inc the index at which node's agent lists its
+// GPU. Until then the index of an incident that an alert opened is what the
+// alert's sender wrote, or 0 when it wrote none, and the agent refuses a step
+// whose index is not the one of the GPU. When the list names no index, the
+// incident keeps its own.
+func takeRegisteredGPUIndex(ctx context.Context, tx store.Tx, inc *types.Incident, node *types.Node) error {
+	index, ok := listedGPUIndex(node, inc.Target.GPUUUID)
+	if !ok {
+		return nil
+	}
+	return takeGPUIndex(ctx, tx, inc, index)
+}
+
+func takeGPUIndex(ctx context.Context, tx store.Tx, inc *types.Incident, index int) error {
+	if index < 0 || index == inc.Target.GPUIndex {
+		return nil
+	}
+	return tx.SetIncidentGPUIndex(ctx, inc, index)
+}
+
+// refreshGPUIndex gives inc, before a step is sent to the agent, the index at
+// which a current report of the agent lists its GPU, and records a change. The
+// UUID says which GPU it is; an index can be out of date, because the GPUs were
+// numbered again or an earlier release stored what an alert said. Without a
+// current list that names one index the incident keeps its own, and the agent
+// refuses a step whose index is not the one of the GPU. A step that runs keeps
+// the index it was sent with.
+func (c *Controller) refreshGPUIndex(ctx context.Context, inc *types.Incident) error {
+	if inc.Target.GPUUUID == "" || inc.State == types.StateExecuting {
+		return nil
+	}
+	node, err := c.nodeRow(ctx, inc)
+	if err != nil {
+		return err
+	}
+	if !currentAgentReport(inc, node, time.Now()) {
+		return nil
+	}
+	index, ok := listedGPUIndex(node, inc.Target.GPUUUID)
+	if !ok || index == inc.Target.GPUIndex {
+		return nil
+	}
+	updated := *inc
+	if err := c.store.WithTx(ctx, func(tx store.Tx) error {
+		updated = *inc
+		if err := takeGPUIndex(ctx, tx, &updated, index); err != nil {
+			return err
+		}
+		return tx.AppendAudit(ctx, &types.AuditEntry{
+			IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+			Actor: "system", Action: gpuIndexAction, DryRun: inc.DryRun,
+			Params: map[string]string{"gpu_uuid": inc.Target.GPUUUID, "gpu_index": strconv.Itoa(index), "previous_gpu_index": strconv.Itoa(inc.Target.GPUIndex)},
+			Result: fmt.Sprintf("The agent of this node lists the GPU of this incident at index %d; the incident had index %d.", index, inc.Target.GPUIndex),
+		})
+	}); err != nil {
+		return err
+	}
+	*inc = updated
+	return nil
 }
 
 // holdForAlertReport records the hold, and records it again when a change of
@@ -356,27 +446,30 @@ func alertMatchHandover(inc *types.Incident, match alertMatch) handover {
 //     current report of that agent either;
 //   - any other alert names nothing that the agent could confirm.
 //
-// matched is true for the first of these, whose match is not yet in the trail.
-func (c *Controller) corroborates(ctx context.Context, inc *types.Incident, rec alertRecord) (ok, matched bool, err error) {
+// matched is the node whose agent lists the GPU for the first of these, whose
+// match is not yet in the trail, and nil otherwise.
+func (c *Controller) corroborates(ctx context.Context, inc *types.Incident, rec alertRecord) (ok bool, matched *types.Node, err error) {
 	if !rec.alertOnly || rec.ran {
-		return true, false, nil
+		return true, nil, nil
 	}
 	node, err := c.nodeRow(ctx, inc)
 	if err != nil {
-		return false, false, err
+		return false, nil, err
 	}
 	now := time.Now()
 	if inc.Class == types.ClassAgentDown {
-		return currentNodeRow(inc, node) && !currentAgentReport(inc, node, now), false, nil
+		return currentNodeRow(inc, node) && !currentAgentReport(inc, node, now), nil, nil
 	}
 	before := rec.before
 	if before == "" {
 		if before, err = c.firstReport(ctx, inc.Target.Node); err != nil {
-			return false, false, err
+			return false, nil, err
 		}
 	}
-	matched = matchAlert(inc, node, before, now) == alertMatched
-	return matched, matched, nil
+	if matchAlert(inc, node, before, now) != alertMatched {
+		return false, nil, nil
+	}
+	return true, node, nil
 }
 
 // alertCorroborated is corroborates with the trail as it is now. It keeps a
@@ -387,8 +480,8 @@ func (c *Controller) alertCorroborated(ctx context.Context, inc *types.Incident)
 		return false, err
 	}
 	ok, matched, err := c.corroborates(ctx, inc, readAlertRecord(trail))
-	if matched {
-		err = c.recordAlertMatch(ctx, inc)
+	if matched != nil {
+		err = c.recordAlertMatch(ctx, inc, matched)
 	}
 	return ok, err
 }
