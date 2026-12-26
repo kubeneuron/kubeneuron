@@ -385,9 +385,11 @@ var (
 	// incident set. A growing tail warns of store contention or an incident
 	// backlog long before signal-queue drops appear.
 	ReconcileSeconds = promauto.NewHistogram(prometheus.HistogramOpts{
-		Name:    "kubeneuron_reconcile_seconds",
-		Help:    "Duration of one reconcile pass: the successor sweeps and the walk over incidents from OPEN to VERIFYING.",
-		Buckets: prometheus.ExponentialBuckets(0.001, 4, 8), // 1ms .. ~65s
+		Name: "kubeneuron_reconcile_seconds",
+		Help: "Duration of one reconcile pass: the successor sweeps and the walk over incidents from OPEN to VERIFYING.",
+		// 5 is the limit of the alert KubeNeuronReconcileSlow. Without a bucket
+		// that ends there, passes of a little over 4.096s read as far over 5s.
+		Buckets: []float64{0.001, 0.004, 0.016, 0.064, 0.256, 1.024, 4.096, 5, 16.384},
 	})
 
 	// DecisionEvaluations is the bounded result distribution of the shared
