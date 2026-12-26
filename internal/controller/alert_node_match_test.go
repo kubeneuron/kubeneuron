@@ -304,8 +304,11 @@ func TestAlertWaitsForTheNextAgentReport(t *testing.T) {
 	if err != nil || until.Before(started.Add(5*time.Minute-2*time.Second)) || until.After(time.Now().Add(5*time.Minute)) {
 		t.Fatalf("until = %q (%v), want five minutes from now", holds[0].Params["until"], err)
 	}
-	if !strings.Contains(holds[0].Result, "waits for the next report of the agent on node node-a") || !strings.Contains(holds[0].Result, holds[0].Params["until"]) {
-		t.Fatalf("hold row = %q", holds[0].Result)
+	want := "playbook " + inc.Playbook + " held: only a metric alert reported this fault, and KubeNeuron waits for the next report of the agent on node node-a to check that it lists the GPU the alert names. " +
+		"If a report lists the GPU, this hold ends; if a report does not list it, KubeNeuron hands this incident to a person. " +
+		"If KubeNeuron still has no current report after " + holds[0].Params["until"] + ", it hands this incident to a person."
+	if holds[0].Result != want {
+		t.Fatalf("hold row = %q, want %q", holds[0].Result, want)
 	}
 
 	f.lists(t, "GPU-b", "GPU-a")
@@ -347,6 +350,67 @@ func TestAlertWithoutAConfirmingReportGoesToAPerson(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The texts are commands to copy: the node and the class are quoted for a
+// shell, and every text puts the resolve before the manual signal.
+func TestHandoverTextsOfTheAlertCheck(t *testing.T) {
+	const (
+		tail  = " This incident did not cordon the node and repaired nothing. "
+		again = "While the alert still fires, its next delivery then normally opens a new incident, which is checked in the same way. " +
+			"After you resolve this incident you can also run kubeneuronctl remediate 'node a' --class 'my class' --gpu-uuid <uuid>, with a UUID that kubeneuronctl nodes gpus 'node a' prints; " +
+			"an incident that this opens is not checked in this way. To resolve this incident, run kubeneuronctl resolve inc-1"
+	)
+	inc := &types.Incident{ID: "inc-1", Class: "my class", Target: types.Target{Node: "node a", GPUUUID: "GPU-a"}}
+	for match, want := range map[alertMatch]string{
+		alertGPUNotListed: "Only a metric alert reported this fault, for GPU GPU-a, and the agent of node node a does not list that GPU. The alert may come from another machine with the same node name, or the GPU may have dropped out or been replaced." + tail +
+			"Compare the GPU with the GPUs in the machine itself, and check at the sender which machine the alert names. If the fault is on this node, resolve this incident first. " + again,
+		alertNoGPUListed: "Only a metric alert reported this fault, for GPU GPU-a, and the agent of node node a lists no GPU at all. The alert may come from another machine with the same node name, or the agent cannot read the GPUs of the node." + tail +
+			"Compare the GPU with the GPUs in the machine itself, check the log of the agent, and check at the sender which machine the alert names. If the fault is on this node, get the agent to list its GPUs, then resolve this incident. " + again,
+		alertNoReport: "Only a metric alert reported this fault, for GPU GPU-a, and KubeNeuron has no current report from the agent of node node a that it can check the GPU against. The alert may come from another machine with the same node name, or the agent may not be running." + tail +
+			"Check the agent Pod on the node, compare the GPU with the GPUs in the machine itself, and check at the sender which machine the alert names. If the fault is on this node, get the agent to report again, then resolve this incident. " + again,
+		alertNamesNoGPU: "Only a metric alert reported this fault, and the alert names no GPU, so KubeNeuron cannot check with the agent that it is about node node a. The alert may come from another machine with the same node name." + tail +
+			"Check at the sender which machine the alert names and why it names no GPU: on such an alert alone KubeNeuron starts no step. If the fault is on this node, resolve this incident first, then run kubeneuronctl remediate 'node a' --class 'my class' --gpu-uuid <uuid>, with a UUID that kubeneuronctl nodes gpus 'node a' prints; an incident that this opens is not checked in this way. To resolve this incident, run kubeneuronctl resolve inc-1",
+	} {
+		if got := alertMatchHandover(inc, match).message(); got != want {
+			t.Errorf("text of %v:\n got %s\nwant %s", match, got, want)
+		}
+	}
+}
+
+// What the texts say about a manual signal: for the GPU of the alert it opens
+// an incident only after the handed-over one is resolved, and that incident
+// starts without the check.
+func TestManualSignalAfterTheAlertCheck(t *testing.T) {
+	f := newAlertFixture(t)
+	id := f.alert(t, "GPU-a")
+	f.lists(t)
+	inc := f.advances(t, id, 3)
+	f.requireHandedOver(t, inc, "agent_lists_no_gpu", "lists no GPU at all")
+	manual := signal(inc.Class, "node-a", "GPU-a")
+	manual.Source = types.SourceManual
+	send := func() []*types.Incident {
+		t.Helper()
+		if err := f.c.ingest(t.Context(), manual); err != nil {
+			t.Fatal(err)
+		}
+		all, err := f.st.ListIncidents(t.Context(), store.IncidentFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(all, func(i *types.Incident) bool { return i.State.Terminal() })
+	}
+	if open := send(); len(open) != 1 || open[0].ID != id || open[0].State != types.StateNeedsHuman {
+		t.Fatalf("%d open incidents, want only the one that was handed over", len(open))
+	}
+	if err := f.c.ResolveIncident(t.Context(), id, "token:alice", "checked by hand"); err != nil {
+		t.Fatal(err)
+	}
+	open := send()
+	if len(open) != 1 || open[0].ID == id {
+		t.Fatalf("%d open incidents, want a new one", len(open))
+	}
+	f.requireStarted(t, f.advances(t, open[0].ID, 4))
 }
 
 // The end of the wait counts from its first row, also in a new process.
@@ -755,6 +819,44 @@ func TestJanitorMarksForTheConfirmedIncident(t *testing.T) {
 				t.Fatalf("the mark names %q, want the class the agent reported", got)
 			}
 		})
+	}
+}
+
+// The node's own report of the class marks the node also when the agent does
+// not list the GPU, but not once a person has the incident.
+func TestNodeReportMarksForTheAlertIncident(t *testing.T) {
+	ctx := context.Background()
+	for name, source := range map[string]types.SignalSource{
+		"agent": types.SourceAgentEvent, "health profile": types.SourceNodeHealth,
+	} {
+		for when, handedOver := range map[string]bool{"open": false, "with a person": true} {
+			t.Run(name+", "+when, func(t *testing.T) {
+				c, node, post, p := alertTaintFixture(t)
+				id := post("GpuDoubleBitEccVolatile", "GPU-elsewhere")
+				if handedOver {
+					node(nil)
+					if inc := advanceStored(t, c, id); inc.State != types.StateNeedsHuman {
+						t.Fatalf("state = %s, want a person", inc.State)
+					}
+				}
+				c.reconcileDegradedTaints(ctx)
+				if _, marked := p.marked("node-a"); marked {
+					t.Fatal("the alert alone marked the node")
+				}
+				sig := signal(types.ClassECCDBE, "node-a", "GPU-elsewhere")
+				sig.Source = source
+				if err := c.ingest(ctx, sig); err != nil {
+					t.Fatal(err)
+				}
+				if all, err := c.store.ListIncidents(ctx, store.IncidentFilter{}); err != nil || len(all) != 1 {
+					t.Fatalf("%d incidents, err %v, want the alert's own", len(all), err)
+				}
+				c.reconcileDegradedTaints(ctx)
+				if _, marked := p.marked("node-a"); marked == handedOver {
+					t.Fatalf("marked = %v after the node's report", marked)
+				}
+			})
+		}
 	}
 }
 

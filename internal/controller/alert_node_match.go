@@ -12,6 +12,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/evidence"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
+	"github.com/kubeneuron/kubeneuron/internal/shell"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -297,7 +298,8 @@ func (c *Controller) holdForAlertReport(ctx context.Context, inc *types.Incident
 		Actor: "system", Action: recoveryHeldAction, DryRun: inc.DryRun,
 		Params: map[string]string{alertHoldParam: alertHoldValue, agentReportBeforeParam: reportIdentity(node), "until": until},
 		Result: fmt.Sprintf("playbook %s held: only a metric alert reported this fault, and KubeNeuron waits for the next report of the agent on node %s to check that it lists the GPU the alert names. "+
-			"If there is no such report by %s, KubeNeuron hands this incident to a person.", inc.Playbook, inc.Target.Node, until),
+			"If a report lists the GPU, this hold ends; if a report does not list it, KubeNeuron hands this incident to a person. "+
+			"If KubeNeuron still has no current report after %s, it hands this incident to a person.", inc.Playbook, inc.Target.Node, until),
 	})
 }
 
@@ -308,27 +310,37 @@ func alertMatchHandover(inc *types.Incident, match alertMatch) handover {
 	what, check, code := "", "", ""
 	gpu, node := inc.Target.GPUUUID, inc.Target.Node
 	const elsewhere = "The alert may come from another machine with the same node name"
+	// While this incident is open, a manual signal for the same GPU and class
+	// joins it and opens nothing, so each text puts the resolve first.
+	remediate := fmt.Sprintf("run kubeneuronctl remediate %s --class %s --gpu-uuid <uuid>, with a UUID that kubeneuronctl nodes gpus %s prints; an incident that this opens is not checked in this way.",
+		shell.Quote(node), shell.Quote(string(inc.Class)), shell.Quote(node))
+	again := "While the alert still fires, its next delivery then normally opens a new incident, which is checked in the same way. " +
+		"After you resolve this incident you can also " + remediate
 	switch match {
 	case alertNamesNoGPU:
 		code = "alert_names_no_gpu"
 		what = fmt.Sprintf("Only a metric alert reported this fault, and the alert names no GPU, so KubeNeuron cannot check with the agent that it is about node %s. %s.", node, elsewhere)
-		check = "Check the labels of the alert and the GPUs of the node."
+		check = "Check at the sender which machine the alert names and why it names no GPU: on such an alert alone KubeNeuron starts no step. " +
+			"If the fault is on this node, resolve this incident first, then " + remediate
 	case alertNoGPUListed:
 		code = "agent_lists_no_gpu"
 		what = fmt.Sprintf("Only a metric alert reported this fault, for GPU %s, and the agent of node %s lists no GPU at all. %s, or the agent cannot read the GPUs of the node.", gpu, node, elsewhere)
-		check = "Compare the GPU with the GPUs of the node, and check the labels of the alert and the log of the agent."
+		check = "Compare the GPU with the GPUs in the machine itself, check the log of the agent, and check at the sender which machine the alert names. " +
+			"If the fault is on this node, get the agent to list its GPUs, then resolve this incident. " + again
 	case alertGPUNotListed:
 		code = "agent_does_not_list_gpu"
 		what = fmt.Sprintf("Only a metric alert reported this fault, for GPU %s, and the agent of node %s does not list that GPU. %s, or the GPU may have dropped out or been replaced.", gpu, node, elsewhere)
-		check = "Compare the GPU with the GPUs of the node, and check the labels of the alert."
+		check = "Compare the GPU with the GPUs in the machine itself, and check at the sender which machine the alert names. " +
+			"If the fault is on this node, resolve this incident first. " + again
 	default:
 		code = "no_agent_report"
 		what = fmt.Sprintf("Only a metric alert reported this fault, for GPU %s, and KubeNeuron has no current report from the agent of node %s that it can check the GPU against. %s, or the agent may not be running.", gpu, node, elsewhere)
-		check = "Check the agent Pod on the node, compare the GPU with the GPUs of the node, and check the labels of the alert."
+		check = "Check the agent Pod on the node, compare the GPU with the GPUs in the machine itself, and check at the sender which machine the alert names. " +
+			"If the fault is on this node, get the agent to report again, then resolve this incident. " + again
 	}
 	return handover{
 		What:        what + " This incident did not cordon the node and repaired nothing.",
-		Check:       check + " Then run",
+		Check:       check + " To resolve this incident, run",
 		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"cause": code},
 	}
