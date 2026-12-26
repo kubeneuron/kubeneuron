@@ -642,6 +642,43 @@ func (c *Controller) markCordonHeld(ctx context.Context, janitor platform.Cordon
 	}
 }
 
+// nodePresenceReads keeps what one sweep read about the presence of nodes, so
+// that the incidents of one node share one read.
+//
+// A node that was not found is not kept: an incident ends on that answer, and
+// the node can be registered again while the sweep works on the incidents
+// before it. Each incident reads that again for itself. Of the other two
+// answers, one that is older only leaves an incident to the next sweep.
+type nodePresenceReads struct {
+	presence platform.NodePresence
+	found    map[string]bool
+	failed   map[string]error
+}
+
+func newNodePresenceReads(presence platform.NodePresence) *nodePresenceReads {
+	return &nodePresenceReads{presence: presence, found: map[string]bool{}, failed: map[string]error{}}
+}
+
+// exists is NodeExists, asked of the platform unless an earlier read of the
+// sweep found the node or failed. A failed read stays a failed read.
+func (r *nodePresenceReads) exists(ctx context.Context, node string) (bool, error) {
+	if r.found[node] {
+		return true, nil
+	}
+	if err := r.failed[node]; err != nil {
+		return false, err
+	}
+	exists, err := r.presence.NodeExists(ctx, node)
+	switch {
+	case err != nil:
+		r.failed[node] = err
+		return false, err
+	case exists:
+		r.found[node] = true
+	}
+	return exists, nil
+}
+
 // resolveIncidentsOnVanishedNodes closes non-cloud incidents whose node no
 // longer exists. Cloud recovery must instead verify the replacement: losing
 // the old node alone says nothing about restored accelerator capacity. An
@@ -670,6 +707,7 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 		return
 	}
 	c.forgetNodeMarks(incidents)
+	nodes := newNodePresenceReads(presence)
 	for _, inc := range incidents {
 		if inc.Target.Node == "" {
 			continue
@@ -680,7 +718,7 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 			// closing it from under a running step would only race that write.
 			continue
 		}
-		exists, err := presence.NodeExists(ctx, inc.Target.Node)
+		exists, err := nodes.exists(ctx, inc.Target.Node)
 		if err != nil {
 			c.log.Warn("checking whether an incident node exists failed, keeping the incident open", "incident", inc.ID, "node", inc.Target.Node, "err", err)
 			continue

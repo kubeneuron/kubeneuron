@@ -332,8 +332,8 @@ func TestSteadyRequestsNeedsHumanSameNodePresence(t *testing.T) {
 		inc.Target.Node = fleetNode(0)
 	}
 	f.seed(t)
-	// Each incident checks the same node.
-	f.checkPasses(t, f.c.resolveIncidentsOnVanishedNodes, liveRequests{nodeGets: waitingNodes})
+	// All incidents share one read of the node.
+	f.checkPasses(t, f.c.resolveIncidentsOnVanishedNodes, liveRequests{nodeGets: 1})
 }
 
 func TestSteadyRequestsLinkedInterruptionOriginalNodeAndEvents(t *testing.T) {
