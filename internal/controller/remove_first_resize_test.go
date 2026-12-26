@@ -639,3 +639,62 @@ func TestUnconfirmedReloadFailureWithUnreadPool(t *testing.T) {
 		t.Fatalf("resizes=%d plan %+v", resizes, inc.RemoveFirst)
 	}
 }
+
+type overdueResize struct {
+	resizeReads
+	check func(context.Context)
+}
+
+func (p overdueResize) ContinueRemoveFirst(ctx context.Context, pin cloud.NodeIdentity, plan cloud.RemoveFirstPlan) (cloud.RemoveFirstPlan, error) {
+	p.check(ctx)
+	return p.plannedPlatform.ContinueRemoveFirst(ctx, pin, plan)
+}
+
+func TestOverdueResizeRestoredOnRetry(t *testing.T) {
+	p, r, st, id := resizeNext(t)
+	r.gate.Pause()
+	endedAs(t, st, id, types.StateExecuting, 2*removeFirstDeadline)
+	p.set(func(p *plannedPlatform) { p.sizeErr = context.DeadlineExceeded })
+	reads, checks := 0, 0
+	r.platform = overdueResize{resizeReads{p, func(at string) {
+		if at == "pool" {
+			reads++
+			if reads == 2 {
+				p.set(func(p *plannedPlatform) { p.sizeErr, p.size = nil, p.before })
+			}
+		}
+	}}, func(ctx context.Context) {
+		checks++
+		if removefirst.MaySend(ctx) {
+			t.Error("held resize allowed to send")
+		}
+	}}
+	r.sweepRemoveFirst(t.Context())
+	got := mustIncident(t, st, id)
+	_, sent := p.calls(got.RemoveFirst.Operation)
+	if reads != 2 || checks != 1 || sent != 0 || got.State != types.StateExecuting || got.RemoveFirst.Outcome != types.RemoveFirstRestored ||
+		len(told(r, id)) != 0 || len(waitingNotices(t, st)) != 0 || strings.Contains(dump(trail(t, st, id)), "could not confirm") {
+		t.Fatalf("reads=%d checks=%d sent=%d state=%s record=%+v", reads, checks, sent, got.State, got.RemoveFirst)
+	}
+}
+
+func TestOverdueResizeWithNoFinalResult(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"pending", nil}, {"failed read", context.DeadlineExceeded}} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, r, st, id := resizeNext(t)
+			endedAs(t, st, id, types.StateExecuting, 2*removeFirstDeadline)
+			p.set(func(p *plannedPlatform) { p.size = p.before })
+			r.platform = &failingContinue{p, tc.err}
+			r.sweepRemoveFirst(t.Context())
+			got := mustIncident(t, st, id)
+			if got.State != types.StateNeedsHuman || got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator ||
+				!strings.Contains(got.RemoveFirst.Reason, "Pool gpu has 4 nodes, planned 4.") ||
+				!strings.Contains(got.RemoveFirst.Reason, "no final result") || len(told(r, id)) != 1 {
+				t.Fatalf("state=%s record=%+v", got.State, got.RemoveFirst)
+			}
+		})
+	}
+}

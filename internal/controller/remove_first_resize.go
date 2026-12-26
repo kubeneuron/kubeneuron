@@ -202,18 +202,18 @@ func (c *Controller) sweepResize(ctx context.Context, inc *types.Incident, plat 
 		return c.sweepUnapprovableResize(ctx, inc, plat, hold)
 	}
 	size, read := c.observePoolSize(ctx, inc)
+	overdue := time.Since(rec.PlannedAt) > removeFirstDeadline
+	if overdue && !read {
+		// Use the deadline's retry for the decision, not just the reason.
+		size, read = c.observePoolSize(ctx, inc)
+	}
 	if read && size.Current >= size.Planned {
-		// No zone is short: continuing ends the plan. It reads the pool
-		// again, and must not send the held resize if a zone is short by
-		// then.
+		// The total is back. Let the provider check the zones and the
+		// operation without allowing it to send the held resize.
 		return c.continueRemoveFirst(removefirst.WithoutSend(ctx), inc, plat, *inc.CloudIdentity)
 	}
-	if time.Since(rec.PlannedAt) > removeFirstDeadline {
-		if !read {
-			return c.removeFirstOverdue(ctx, inc, rec)
-		}
-		return c.parkRemoveFirst(ctx, inc, fmt.Sprintf("Pool %s has had %d of %d nodes for more than an hour: node %s was removed and the pool size was not set back.",
-			rec.Pool, size.Current, size.Planned, inc.Target.Node))
+	if overdue {
+		return c.parkRemoveFirst(ctx, inc, overdueResizeReason(inc.Target.Node, rec.Pool, size, read))
 	}
 	waitingFor, text := hold.heldFor(inc)
 	// A failed read keeps the reason and drops the counts it cannot show.
