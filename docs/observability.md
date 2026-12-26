@@ -203,7 +203,7 @@ in a store without `target_info` "Agents down" can count agents seen under
 the old labels as down. Apart from these three panels and the GPU
 temperature and TLS certificate charts, which draw one line per series, the
 panels of the "KubeNeuron" dashboard show totals, shares, percentiles, or
-one lowest or highest value, over all installations and clusters in the
+one lowest value, over all installations and clusters in the
 store.
 
 ## Whether an External store accepts the metrics
