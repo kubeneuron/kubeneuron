@@ -816,6 +816,27 @@ func (c *Controller) parkForApproval(ctx context.Context, inc *types.Incident, s
 	return c.parkRound(ctx, inc, step, note, nil)
 }
 
+// takeUnfenced gives inc, a pass's copy of an incident, everything that other
+// writers change without moving StateChangedAt. A writer that adopts the
+// version of the fresh row must take these from it too: the version guard no
+// longer protects them, and UpdateIncident would write the pass's older
+// values back. TestEveryIncidentFieldHasAnOwner names the owner of every field.
+func takeUnfenced(inc, fresh *types.Incident) {
+	// Ingest: each signal, the first vendor that one names, and the device or
+	// the index of the device that one identifies. UpdateIncident does not
+	// write the target; the caller goes on with this copy.
+	inc.SignalSeen = fresh.SignalSeen
+	inc.LastSignalAt = fresh.LastSignalAt
+	inc.Vendor = fresh.Vendor
+	inc.Target = fresh.Target
+	// Their own savers write these two, and write through.
+	inc.Successor = fresh.Successor
+	inc.RemoveFirst = fresh.RemoveFirst
+	// A late cloud match writes the identity.
+	inc.CloudIdentity = fresh.CloudIdentity
+	inc.Version = fresh.Version
+}
+
 // parkRound is parkForApproval with params on the park's audit entry, which
 // also names the round when there are any.
 func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *playbook.Step, note string, params map[string]string) error {
@@ -837,14 +858,7 @@ func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *p
 		if fresh.State != from || !fresh.StateChangedAt.Equal(fence) {
 			return store.ErrConflict
 		}
-		inc.SignalSeen = fresh.SignalSeen
-		inc.LastSignalAt = fresh.LastSignalAt
-		// Only saveSuccessor writes the successor, and it writes through.
-		inc.Successor = fresh.Successor
-		inc.RemoveFirst = fresh.RemoveFirst
-		// A late cloud match writes the identity without moving the fence.
-		inc.CloudIdentity = fresh.CloudIdentity
-		inc.Version = fresh.Version
+		takeUnfenced(inc, fresh)
 		inc.ApprovalEpoch = fresh.ApprovalEpoch + 1
 		if err := tx.UpdateIncident(ctx, inc); err != nil {
 			return err
@@ -1854,10 +1868,9 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 		// ListIncidents; while it ran, a concurrent ingest may have bumped
 		// SignalSeen. Writing the stale snapshot back would erase that count
 		// (and, under a READ COMMITTED backend, could regress state/StepIndex).
-		// The reconcile path owns state and playbook progress; the ingest path
-		// owns SignalSeen and late vendor identification — so take those fields
-		// and the current version from the fresh row, and fail closed if the
-		// state OR the fence moved out from under us.
+		// The reconcile path owns state and playbook progress; what other
+		// writers own comes from the fresh row (takeUnfenced), and the change
+		// fails closed if the state OR the fence moved out from under us.
 		fresh, err := tx.GetIncident(ctx, inc.ID)
 		if err != nil {
 			return err
@@ -1910,15 +1923,7 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 		if to.Halted() {
 			release = release && fresh.RemediationSlotHeld
 		}
-		inc.SignalSeen = fresh.SignalSeen
-		inc.LastSignalAt = fresh.LastSignalAt
-		// Only saveSuccessor writes the successor, and it writes through.
-		inc.Successor = fresh.Successor
-		inc.RemoveFirst = fresh.RemoveFirst
-		// A late cloud match writes the identity without moving the fence.
-		inc.CloudIdentity = fresh.CloudIdentity
-		inc.Vendor = fresh.Vendor
-		inc.Version = fresh.Version
+		takeUnfenced(inc, fresh)
 		if err := tx.UpdateIncident(ctx, inc); err != nil {
 			return err
 		}
