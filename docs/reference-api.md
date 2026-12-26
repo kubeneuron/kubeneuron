@@ -221,7 +221,7 @@ inventory without opening an incident.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert whose node is not in the controller's inventory is dropped. So is one whose node's record carries `deleted_at`, with one exception: an alert for a node whose machine an incident's replacement has removed can be recorded, once per fault class and device, in that incident's audit trail as `replaced-node-signal` while the incident is open and for two hours after it ended or went to `NEEDS_HUMAN`, and so can an alert for a node whose machine an incident's remove-first replacement is removing, while that incident is open and the deletion is not confirmed; without the operator API there is no inventory, and an alert whose node label cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is dropped. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
+| `POST /api/v1/webhooks/alertmanager` | webhook token | Alertmanager `webhook_config` receiver; firing alerts become signals. An alert whose node is not in the controller's inventory is dropped. So is one whose node's record carries `deleted_at`, with one exception: an alert for a node whose machine an incident's replacement has removed can be recorded, once per fault class and device, in that incident's audit trail as `replaced-node-signal` while the incident is open and for two hours after it ended or went to `NEEDS_HUMAN`, and so can an alert for a node whose machine an incident's remove-first replacement is removing, while that incident is open and the deletion is not confirmed; without the operator API there is no inventory, and an alert whose node label cannot be the name of a Kubernetes node (it is not a DNS-1123 subdomain) is dropped. An alert alone does not place a fault on the node ([incident evidence](#incident-evidence)), and it starts a step only after the node's agent lists the GPU it names ([Check an incoming Alertmanager alert](#check-an-incoming-alertmanager-alert)). The signal's evidence keeps the `alertname` label and the `summary`, `description` and `runbook_url` annotations, each cut to 512 bytes; other annotations are dropped |
 
 ### Check an incoming Alertmanager alert
 
@@ -238,6 +238,27 @@ while that incident is open and the deletion is not confirmed. An
 an entry (see [KubeNeuronAgentDown](runbooks.md#kubeneuronagentdown)). For a
 missing incident, check the node name with `kubeneuronctl nodes` and look
 for `dropping Alertmanager alert for unknown node` and `refusing an alert batch: the node of an alert could not be looked up` in the controller log.
+
+An incident that only a metric alert opened starts a step only after
+KubeNeuron has checked the alert against the node's agent: the next report of
+that agent, stored after the incident opened, must list the GPU that the
+alert's `UUID` label names. Both routes follow this rule, and so do alert
+names that a `GPUSignalMapping` maps. While KubeNeuron waits for that report
+the incident has a `recovery-held` entry and stays in `OPEN` or `EVALUATING`,
+or in `AWAITING_APPROVAL` when an earlier release had already asked for the
+approval of its first step. The wait is about five minutes from the first such
+entry; a node pause or a maintenance window holds first, so it can be longer.
+When the report lists other GPUs or none, when there is no current report
+after that time, or when the alert names no GPU, the incident goes to
+`NEEDS_HUMAN` with the cause `agent_does_not_list_gpu`, `agent_lists_no_gpu`,
+`no_agent_report` or `alert_names_no_gpu`, and no step runs. When the report
+lists the GPU, the audit trail gets an `alert-matched` entry and the steps
+start as the policy says. The check is not made for an incident whose playbook
+only observes, for one that the agent or the node's health profile reported
+for the same class on the node, for an incident opened by
+`kubeneuronctl remediate` or by a cloud interruption notice, or for one that
+had already started a step. The example below uses `GpuThermalThrottle`, which
+opens an incident that is only observed.
 
 To check the route on a default **DryRun** installation, start the
 [Quickstart port-forward](quickstart.md#install-in-dryrun-mode). Save this
@@ -458,7 +479,10 @@ Fault location, per class:
   agent or of the node's health profile for the same class on the same node
   joins the incident, the location is `this-node`, whether it comes before or
   after the evidence is recorded; the audit trail then has a `node-confirmed`
-  row. Further alerts do not change the location. An incident the agent
+  row, and the incident is not held for the check of the alert against the
+  agent's report
+  ([Check an incoming Alertmanager alert](#check-an-incoming-alertmanager-alert)).
+  Further alerts do not change the location. An incident the agent
   opened, which an alert joins later, is unchanged. If the step already waits
   for approval only because of this rule, the request is withdrawn: the round
   is closed with the decision `withdrawn` by `system`, the audit trail has an

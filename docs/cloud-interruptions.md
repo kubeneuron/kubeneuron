@@ -208,8 +208,7 @@ notice that gave none, and the time before which the step is not started.
 
 A `rebalance` hint is only recorded: no job is asked and the node is not
 cordoned, unless a notice that takes the node follows. The incident's step gets
-a `recovery-held` entry that says so. While an approval round is undecided,
-these entries are in the incident's history and no `waits:` line is shown.
+a `recovery-held` entry that says so.
 
 ### Other incidents on the node
 

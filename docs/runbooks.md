@@ -593,8 +593,14 @@ reliable signal.
 The agent process is alive and serving metrics, but the controller has
 never acknowledged its registration — so the faults only this agent
 reports are invisible and no agent step can execute on it, while the pod
-looks healthy. Metric alerts for the node still open incidents, and their
-cordon, drain and replace steps still run.
+looks healthy. Metric alerts for the node still open incidents, but no step starts from
+such an alert alone. Where the playbook of the incident has a step: for an
+alert that names a GPU, KubeNeuron waits about five minutes for a report of
+the agent and then hands the incident to a person, and the incident of an
+alert that names no GPU goes to a person at once. Until a report
+of the agent is stored, a step starts only when the node's health profile
+reports the same fault class on the node. An incident that had already
+started a step goes on.
 `KubeNeuronAgentDown` will NOT fire for this.
 
 1. Read the agent's own verdict:

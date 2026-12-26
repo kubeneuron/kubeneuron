@@ -2790,7 +2790,12 @@ contract, pinned by a unit test that evaluates the relabel rules:
   After a label changes on the nodes' series, or after a Prometheus starts or
   stops promoting the attribute, alerts under the old labels can fire for a
   live node for up to an hour. Clusters or installations whose series carry
-  the same labels, or none, are not told apart. A Prometheus keeps the
+  the same labels, or none, are not told apart.
+  The controller does not read these labels of an alert: it takes the node
+  from the labels of the alert and, before a step starts for an incident that
+  only the alert reported, checks the GPU the alert names against the report
+  of that node's agent.
+  A Prometheus keeps the
   installation name and the node name on `target_info` unless it is told to
   promote them. With neither promoted, the rules tell agents apart by the
   installation name, and exporters and controllers by `cluster` only. With the

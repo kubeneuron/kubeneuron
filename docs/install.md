@@ -964,6 +964,9 @@ taints that carry an XID or an NVIDIA fault code. The other Node conditions
 and DRA device taints, allocatable below capacity, and TPU health from Google
 Cloud Monitoring keep their class (see
 [accelerator health](accelerator-health.md#classes-from-a-gpusignalmapping)).
+An alert whose name a mapping gives a class starts a step on its own only when
+it carries a `UUID` label and the node's agent lists that GPU
+([reference](reference-api.md#check-an-incoming-alertmanager-alert)).
 To keep KubeNeuron from acting on the DRA device taints, leave
 `spec.safety.acceleratorHealth.dra.enabled` off, its default. KubeNeuron has
 no switch for the Node conditions: the policy of the signal's class decides

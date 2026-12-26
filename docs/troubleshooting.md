@@ -193,19 +193,21 @@ Checked in unit tests; it has not run on a live cluster.
 `kubeneuronctl incidents show <id>` — the audit trail states the reason in
 plain text. For a step that is held, a `waits:` line shows the latest hold
 recorded and when it was recorded; it can be printed only while the incident
-is in `EVALUATING` or waits with an approved or withdrawn round. The line can
+is in `OPEN` or `EVALUATING`, or waits in `AWAITING_APPROVAL` with a round
+that was not rejected. The line can
 stay for a time after its hold has ended; the recorded time shows how old the
 entry is. Common holds (all deliberate; each tick retries all of them
-except the two `NEEDS_HUMAN` holds, which wait for `kubeneuronctl resolve`):
+except the `NEEDS_HUMAN` holds, which wait for `kubeneuronctl resolve`):
 
 | Stuck in | Likely hold |
 |---|---|
-| `EVALUATING` with a `waits:` line | the line names the hold, such as the global pause, a per-node pause (`GPUNodeConfig`), an open maintenance window, a cooldown, a concurrency limit, accelerator health that is not read yet or another repairer's taint, a check on the node that cannot answer yet, or a wait of a cloud-interruption step |
+| `OPEN` or `EVALUATING` with a `waits:` line | the line names the hold, such as the wait for the next report of the node's agent after a metric alert, the global pause, a per-node pause (`GPUNodeConfig`), an open maintenance window, a cooldown, a concurrency limit, accelerator health that is not read yet or another repairer's taint, a check on the node that cannot answer yet, or a wait of a cloud-interruption step |
 | `EVALUATING` or `AWAITING_APPROVAL` with `agent-start-held` | the node's agent does not start for missing nvidia-smi (exit code 78); see [An agent Pod restarts with exit code 78 or 79](#an-agent-pod-restarts-with-exit-code-78-or-79) |
-| `AWAITING_APPROVAL` | nobody decided; check Slack/panel; after the deadline check `NEEDS_HUMAN` for a node already changed, or `EXPIRED` for an untouched node |
+| `AWAITING_APPROVAL` | nobody decided; check Slack/panel; a `waits:` line names a hold that was recorded for the step, and after an approval the controller checks the step again before it runs it; after the deadline check `NEEDS_HUMAN` for a node already changed, or `EXPIRED` for an untouched node |
 | `AWAITING_APPROVAL` with an approved round | the step was approved and is held: the `approval:` line says that the round was approved and when, and by whom when the audit entry is found, says that the step has not started yet and names `kubeneuronctl resolve <id>`; the `waits:` line names the hold |
 | `OBSERVING` | below the policy threshold — that's the design |
 | `NEEDS_HUMAN` | ladder exhausted, flap quarantine, or a rejected approval; fix the node, then `kubeneuronctl resolve <id>` |
+| `NEEDS_HUMAN` with the cause `agent_does_not_list_gpu`, `agent_lists_no_gpu`, `no_agent_report` or `alert_names_no_gpu` | only a metric alert reported the fault, and KubeNeuron could not check with the node's agent that the node has the GPU the alert names, or the alert names no GPU; this incident started no step. The notice says what to check and how to go on; then `kubeneuronctl resolve <id>` |
 | `NEEDS_HUMAN` with `verify-evidence` | a real incident could not be verified: no fresh agent heartbeat arrived after the last step ended, or — on a node an `AcceleratorRuntimeProfile` selects — the agent never posted a fresh accelerator report stamped by the agent more than a minute after it (check its logs). A node **no** profile selects can verify without a report when its identity and its heartbeat pass. Fix the agent, then `kubeneuronctl resolve <id>`. With the cause `the node identity could not be confirmed`, the controller could not match the Node of that name, the agent's registration or its accelerator report to the node UID the incident recorded, or could not rule out that another incident's replacement accounts for the Node: check whether the node was registered again under the same name and check it for the fault yourself, then `kubeneuronctl resolve <id>` |
 | `EXECUTING` for very long | a drain honoring PDBs, or (non-dry-run) an action waiting for the agent — check the actions queue and agent logs |
 
@@ -217,6 +219,14 @@ except the two `NEEDS_HUMAN` holds, which wait for `kubeneuronctl resolve`):
 - Alert path: node identity comes from `node`/`Hostname` labels (falling
   back to port-stripped `instance`); if these don't match agent-registered
   node names you get *two* incidents, not none — fix your relabeling.
+- An incident opens and no step starts: a metric alert alone starts a step
+  only after the next report of the node's agent lists the GPU that the
+  alert's `UUID` label names. This also holds for an alert name that a
+  `GPUSignalMapping` maps. Until that report the incident waits, about five
+  minutes, and then goes to a person; the incident of an alert without a
+  `UUID` label goes to a person at once. An incident whose playbook only
+  observes is not checked in this way. See
+  [An incident is stuck](#an-incident-is-stuck).
 - Queue overflow: check `kubeneuron_signals_dropped_total` — critical
   signals wait briefly for space, others drop with a counted log line.
 

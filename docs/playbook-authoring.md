@@ -659,7 +659,11 @@ carries the limits:
   `minUnhealthyNodes` of them, the step goes to a person. An open
   `ecc-dbe-history` incident does not count: it is a lifetime count of
   double-bit ECC errors, not a fault now. An open `cloud-interruption`
-  incident does not count either; the breaker of an interruption's cordon
+  incident does not count either. An open incident that only a metric
+  alert reported and that has started no step counts only once the node's
+  agent has listed the GPU the alert names; one whose alert names no GPU does
+  not count, except that of `KubeNeuronAgentDown` while the controller has no
+  current report of that agent. The breaker of an interruption's cordon
   counts only open `cloud-interruption` incidents, not nodes that are not
   Ready. The pool is the
   nodes that exist in the cluster now, by the labels they carry now; a node
@@ -683,7 +687,13 @@ carries the limits:
   a signal of the agent or of the node's health profile for the same class
   on the node joins it. When the agent or the node's health profile
   confirms, the approval request is withdrawn and the policy re-evaluates the
-  step. With an empty list, the policy's `AutomaticReplacement` condition is
+  step. Before the policy is asked at all, an incident that only a metric
+  alert opened waits until the node's agent lists the GPU the alert names;
+  without that it goes to a person and no step runs
+  ([reference](reference-api.md#check-an-incoming-alertmanager-alert)). After
+  the agent listed the GPU the location is still `unknown`, so a recycle can
+  run without approval on a listed profile, and a replacement cannot.
+  With an empty list, the policy's `AutomaticReplacement` condition is
   `False` with reason `NoQualifiedProfiles`.
   With RemoveFirst, cordon needs no approval and can run before the profile
   check; the step that first needs authorisation (drain in the supplied

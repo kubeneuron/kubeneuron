@@ -779,6 +779,8 @@ vendor-neutral fault codes — and is compiled by the operator into
 signals the controller reads from Node conditions and DRA device taints that
 carry an XID or an NVIDIA fault code; the other signals there keep the
 built-in classification (§2.4c).
+An alert with a mapped name starts a step on its own only when it carries a
+`UUID` label and the node's agent lists that GPU.
 
 The default response is the one the shipped policy packs bind: the cloud
 pack, which `deploy/install.sh` installs on a new installation, and the

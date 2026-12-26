@@ -93,7 +93,9 @@ are never throttled.
 (an idle guard found the device busy), `device_holders` (processes hold the GPU
 that KubeNeuron cannot release), `maintenance_window`, `node_paused` (a
 GPUNodeConfig pause), `global_pause` (the fleet-wide switch), `concurrency_cap`,
-`playbook_cooldown`, `automatic_limit` (an automatic policy's concurrency
+`playbook_cooldown`, `alert_node_report` (only a metric alert reported the
+fault, and the controller waits for the next report of the node's agent before
+a step starts), `automatic_limit` (an automatic policy's concurrency
 limit, cool-down or unreadable pool holds the step), `config_not_loaded`
 (the controller has not yet loaded the configuration the operator published), `recovery_unavailable`
 (the policy's replacement strategy or recycle setting does not allow the step;
