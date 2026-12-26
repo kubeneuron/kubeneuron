@@ -70,7 +70,7 @@ func TestStepNameIsNoNodeConfirmation(t *testing.T) {
 	if _, who := evidence.Confirmer([]*types.AuditEntry{e}); who != "" {
 		t.Errorf("reported %q", who)
 	}
-	appendRows(t, c, inc, e)
+	appendRows(t, c, inc, openRow(inc, types.SourceAlertmanager), e)
 	ctx := t.Context()
 	for range 2 {
 		if err := c.store.WithTx(ctx, func(tx store.Tx) error {

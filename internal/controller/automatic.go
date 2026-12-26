@@ -126,14 +126,23 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 	// an interruption's cordon counts only interruptions. A count of errors
 	// over a GPU's life (detect.LifetimeCount) is not a fault now either, and
 	// its incident can stay open for as long as the GPU does: it counts
-	// toward neither breaker.
+	// toward neither breaker. Nor does an incident that only a metric alert
+	// reported and nothing on the node confirms: the alert may be about
+	// another machine.
 	interruption := inc.Class == types.ClassCloudInterruption
 	unhealthy := map[string]bool{}
 	for _, other := range open {
 		if detect.LifetimeCount(other.Class) {
 			continue
 		}
-		if nodes.unhealthyMember(other) && (other.Class == types.ClassCloudInterruption) == interruption {
+		if unhealthy[other.Target.Node] || !nodes.unhealthyMember(other) || (other.Class == types.ClassCloudInterruption) != interruption {
+			continue
+		}
+		corroborated, err := c.alertCorroborated(ctx, other, false)
+		if err != nil {
+			return policyHold, fmt.Sprintf("open incidents cannot be read (%s)", c.ownReason(inc.ID, err))
+		}
+		if corroborated {
 			unhealthy[other.Target.Node] = true
 		}
 	}

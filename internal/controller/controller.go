@@ -1269,23 +1269,17 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 
 // recordNodeConfirmation records once that the node's own report of the
 // class joined the incident. For an incident a metric alert opened, it is
-// what places the fault on the node (evidence.Latest).
+// what places the fault on the node (evidence.Latest) and what lets its steps
+// start without a check of the alert's GPU (checkAlertedGPU).
 func recordNodeConfirmation(ctx context.Context, tx store.Tx, inc *types.Incident, sig types.Signal) error {
-	// Only the evidence and an earlier confirmation are read, not the trail:
+	// Only the open row and an earlier confirmation are read, not the trail:
 	// the agent reports often, and most incidents are not an alert's.
-	entries, err := tx.AuditEntries(ctx, inc.ID, evidence.AuditAction, evidence.ConfirmAction)
+	entries, err := tx.AuditEntries(ctx, inc.ID, openAction, evidence.ConfirmAction)
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if auditRow(entry).Control(evidence.ConfirmAction) {
-			return nil
-		}
-	}
-	// The evidence is recorded after the open commits: until it is, the
-	// report is recorded, as Latest reads it in either order.
-	if ev := evidence.Latest(entries); ev != nil && !evidence.AlertOnly(ev.Location) {
-		return nil // not an incident only an alert reported
+	if !readAlertRecord(entries).alertOnly {
+		return nil // not an alert's incident, or confirmed before
 	}
 	return tx.AppendAudit(ctx, &types.AuditEntry{
 		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
@@ -1392,8 +1386,8 @@ func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.
 	if err := tx.AppendAudit(ctx, &types.AuditEntry{
 		IncidentID: inc.ID, Time: now,
 		FromState: inc.State, ToState: inc.State,
-		Actor: opener, Action: "open",
-		Params: sig.Evidence, DryRun: inc.DryRun,
+		Actor: opener, Action: openAction,
+		Params: openParams(sig, node), DryRun: inc.DryRun,
 	}); err != nil {
 		return nil, 0, err
 	}

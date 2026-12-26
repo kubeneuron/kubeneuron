@@ -583,6 +583,10 @@ const (
 	// find nvidia-smi, so a playbook or step that needs the agent waits for it
 	// before the incident goes to a person.
 	DeferAgentNotStarted = "agent_not_started"
+	// DeferAlertNodeReport: only a metric alert reported the fault, so the
+	// playbook waits for the next report of the node's agent, to check that it
+	// lists the GPU the alert names, before the incident goes to a person.
+	DeferAlertNodeReport = "alert_node_report"
 	// DeferConfinement: the node is outside — or cannot be proven inside —
 	// spec.safety.destructiveExecution.nodeSelector, the declared blast radius.
 	DeferConfinement = "confinement"

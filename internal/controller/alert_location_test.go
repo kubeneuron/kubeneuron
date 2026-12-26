@@ -85,11 +85,37 @@ func alertFixtureWith(t *testing.T, class types.ProblemClass, settings *recovery
 	c.SetEngine(engine)
 	c.platform = &evidencePlatform{nodes: map[string]*evidence.Node{"n1": healthyEvidenceNode()}}
 	return c, st, notifier, func(id string) string {
+		// The agent's next report after the incident opened lists the GPU, as
+		// on a node that the alert is really about.
+		agentReports(t, st, "n1", "GPU-n1")
 		inc := step(t, c, st, id, 50)
 		if inc.State == types.StateAwaitingApproval {
 			return string(inc.State) + ": " + parkReason(t, st, id)
 		}
 		return string(inc.State)
+	}
+}
+
+// openRow is the row the controller writes when a signal of source opens inc.
+func openRow(inc *types.Incident, source types.SignalSource) *types.AuditEntry {
+	return &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), Actor: "system", Action: openAction,
+		FromState: types.StateOpen, ToState: types.StateOpen, Params: openParams(types.Signal{Source: source}, nil)}
+}
+
+// agentReports stores a new report of the node's agent that lists gpus, with
+// the rest of the node as it is.
+func agentReports(t *testing.T, st store.Store, name string, gpus ...string) {
+	t.Helper()
+	node, err := st.GetNode(context.Background(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.UID, node.AgentLastSeen, node.GPUs = "uid-"+name, time.Now(), nil
+	for i, uuid := range gpus {
+		node.GPUs = append(node.GPUs, types.GPUInfo{Index: i, UUID: uuid})
+	}
+	if err := st.UpsertNode(context.Background(), node); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -258,9 +284,9 @@ func TestOneWebhookAlertDoesNotReplaceTheNode(t *testing.T) {
 	}
 }
 
-// The node's report is recorded when it joins before the incident's
-// evidence, which is written after the open commits, and once only; an
-// incident whose evidence already places the fault records nothing.
+// The node's report is recorded when it joins an alert's incident, once
+// only, also before the evidence, which is written after the open commits; an
+// incident the agent opened records nothing.
 func TestNodeConfirmationBeforeTheEvidence(t *testing.T) {
 	ctx := context.Background()
 	st, err := sqlite.Open(":memory:")
@@ -294,18 +320,23 @@ func TestNodeConfirmationBeforeTheEvidence(t *testing.T) {
 		}
 	}
 	for name, tc := range map[string]struct {
-		node string
-		loc  *types.LocationEvidence
-		want int
+		node   string
+		source types.SignalSource
+		loc    *types.LocationEvidence
+		want   int
 	}{
-		"before the evidence": {"n1", nil, 1},
-		"after an alert's":    {"n2", &types.LocationEvidence{Location: types.LocationUnknown, Rule: alertRule}, 1},
-		"after the agent's":   {"n3", &types.LocationEvidence{Location: types.LocationThisNode, Rule: "evidence points to this node"}, 0},
+		"before an alert's evidence":  {"n1", types.SourceAlertmanager, nil, 1},
+		"after an alert's evidence":   {"n2", types.SourceAlertmanager, &types.LocationEvidence{Location: types.LocationUnknown, Rule: alertRule}, 1},
+		"before the agent's evidence": {"n3", types.SourceAgentEvent, nil, 0},
+		"after the agent's evidence":  {"n4", types.SourceAgentEvent, &types.LocationEvidence{Location: types.LocationThisNode, Rule: "evidence points to this node"}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inc := &types.Incident{ID: "inc-" + tc.node, Class: types.ClassECCDBE, State: types.StateEvaluating,
 				Target: types.Target{Node: tc.node}, OpenedAt: time.Now()}
 			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.AppendAudit(ctx, openRow(inc, tc.source)); err != nil {
 				t.Fatal(err)
 			}
 			if tc.loc != nil {

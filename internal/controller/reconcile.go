@@ -191,6 +191,14 @@ func (c *Controller) advanceOpen(ctx context.Context, inc *types.Incident) (err 
 	if err = c.captureTrainingWorkers(ctx, inc); err != nil {
 		return err
 	}
+	// Before the reopen is counted: an incident that waits here is not a new
+	// reopen at each pass. A paused node and a maintenance window hold the
+	// incident in EVALUATING, where the same check runs after they end.
+	if !c.onlyObserved(ctx, inc) && !c.nodeHeldByOperator(ctx, inc) {
+		if handled, err := c.checkAlertedGPU(ctx, inc); handled || err != nil {
+			return err
+		}
+	}
 	flapping := false
 	if c.flap != nil && c.gate != nil && c.gate.Uncounted() {
 		// The flap history is read back from the store with the count: until
@@ -236,6 +244,16 @@ func (c *Controller) advanceOpen(ctx context.Context, inc *types.Incident) (err 
 		return c.sendNotice(ctx, notice)
 	}
 	return c.transition(ctx, inc, types.StateEvaluating, "system", "evaluate", "", nil)
+}
+
+// nodeHeldByOperator reports whether the node is paused or in a maintenance
+// window, as advanceEvaluating holds for them.
+func (c *Controller) nodeHeldByOperator(ctx context.Context, inc *types.Incident) bool {
+	if held, _ := c.pauseHold(ctx, inc); held {
+		return true
+	}
+	_, active := c.activeMaintenanceWindow(ctx, inc.Target.Node)
+	return active
 }
 
 // onlyObserved reports whether advanceOpen sends inc to OBSERVING rather
@@ -355,6 +373,11 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 			c.deferPlaybook(ctx, inc, metrics.DeferPlaybookCooldown)
 			c.log.Debug("playbook in cooldown", "incident", inc.ID, "playbook", inc.Playbook, "remaining", remaining)
 			return nil
+		}
+		// The alert's node label alone does not say that the fault is on this
+		// node: its agent must list the GPU before anything is done there.
+		if handled, err := c.checkAlertedGPU(ctx, inc); handled || err != nil {
+			return err
 		}
 		// A playbook that needs the node's agent waits for an agent that does
 		// not start for missing host tooling, and goes to a person when it

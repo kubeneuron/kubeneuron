@@ -389,6 +389,13 @@ func TestWebhookPathOpensIncident(t *testing.T) {
 	}
 	h.postJSON(h.public.URL, "/api/v1/webhooks/alertmanager", payload, http.StatusAccepted)
 
+	// The incident waits for the agent's next report, which must list the GPU
+	// the alert names.
+	h.waitForIncident("gpu-node-1", types.StateOpen)
+	h.postJSON(h.agent.URL, types.AgentRegistrationPath, map[string]any{
+		"name": "gpu-node-1", "gpus": []map[string]any{{"index": 0, "uuid": "GPU-e2e-1"}},
+	}, http.StatusNoContent)
+
 	// row-remap-failure maps to the rma playbook, whose ticket step is a
 	// dry-run notify; the incident must reach at least EVALUATING with the
 	// port stripped from the node identity.

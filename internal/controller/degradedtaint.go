@@ -176,6 +176,9 @@ func (c *Controller) syncDegradedTaint(ctx context.Context, inc *types.Incident,
 		// the janitor happens to notice — which is the whole window this
 		// feature exists to close, re-opened at the moment somebody is actively
 		// working the incident.
+		if !c.placesDegradedTaint(ctx, inc) {
+			return
+		}
 		if err := tainter.ApplyDegradedTaint(ctx, inc.Target.Node, degradedTaintValue(inc), policy.Effect); err != nil {
 			c.degradedTaintChangeFailed("marking a node degraded failed; the janitor will retry",
 				inc.Target.Node, err, "incident", inc.ID)
@@ -284,10 +287,16 @@ func (c *Controller) reconcileTaintSnapshot(ctx context.Context, recorded map[st
 		c.releaseClosedTaint(ctx, tainter, node, "no open incident on it holds the mark any more")
 	}
 	for node, incidents := range open {
-		inc := incidents[0]
 		if isMarked[node] {
 			continue
 		}
+		// The first incident that may mark the node: an alert that nothing on
+		// the node confirms does not.
+		first := slices.IndexFunc(incidents, func(inc *types.Incident) bool { return c.placesDegradedTaint(ctx, inc) })
+		if first < 0 {
+			continue
+		}
+		inc := incidents[first]
 		// The live gate, matching the fast path. PLACING a mark is a
 		// cluster-wide scheduling change and the mode governs it.
 		//

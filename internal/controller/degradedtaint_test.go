@@ -29,22 +29,23 @@ type taintPlatform struct {
 	platform.Platform
 	mu      sync.Mutex
 	marks   map[string]string // node -> effect
+	values  map[string]string // node -> value of the last mark
 	listErr error
 	applied int
 	removed int
 }
 
 func newTaintPlatform() *taintPlatform {
-	return &taintPlatform{marks: map[string]string{}}
+	return &taintPlatform{marks: map[string]string{}, values: map[string]string{}}
 }
 
 func (p *taintPlatform) Name() string { return "taint-test" }
 
-func (p *taintPlatform) ApplyDegradedTaint(_ context.Context, node, _, effect string) error {
+func (p *taintPlatform) ApplyDegradedTaint(_ context.Context, node, value, effect string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.applied++
-	p.marks[node] = effect
+	p.marks[node], p.values[node] = effect, value
 	return nil
 }
 
@@ -74,6 +75,12 @@ func (p *taintPlatform) mark(node, effect string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.marks[node] = effect
+}
+
+func (p *taintPlatform) value(node string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.values[node]
 }
 
 func (p *taintPlatform) marked(node string) (string, bool) {

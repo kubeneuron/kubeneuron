@@ -39,6 +39,7 @@ var allDeferralReasons = []string{
 	metrics.DeferNodePaused, metrics.DeferConcurrencyCap, metrics.DeferPlaybookCooldown,
 	metrics.DeferUnarmedAgent, metrics.DeferAgentNotStarted, metrics.DeferConfinement, metrics.DeferRecycleNotViable,
 	metrics.DeferGlobalPause, metrics.DeferAcceleratorEvidence, metrics.DeferCheckpointWait,
+	metrics.DeferAlertNodeReport,
 }
 
 func snapshotDeferrals() map[string]float64 {
