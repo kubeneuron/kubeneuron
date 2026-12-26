@@ -382,6 +382,27 @@ func (q *Queries) ListOperationalAudit(ctx context.Context, kind types.Operation
 	return out, rows.Err()
 }
 
+// HasOperationalAudit implements store.OperationalStore. The parameters are
+// stored as one JSON object of strings. A quote inside a string is escaped
+// there, so no value can contain the text of a whole member. Parameter names
+// are the code's own, and none of them contains a quote.
+func (q *Queries) HasOperationalAudit(ctx context.Context, kind types.OperationalResourceKind, resourceID, action, param, value string) (bool, error) {
+	object, err := json.Marshal(map[string]string{param: value})
+	if err != nil {
+		return false, fmt.Errorf("marshal operational audit params: %w", err)
+	}
+	member := strings.TrimSuffix(strings.TrimPrefix(string(object), "{"), "}")
+	var id int64
+	err = q.db.QueryRowContext(ctx, `
+		SELECT id FROM operational_audit
+		WHERE kind=? AND resource_id=? AND action=? AND replace(params, ?, '') <> params
+		ORDER BY id DESC LIMIT 1`, string(kind), resourceID, action, member).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // ListOperationalAuditEvents is the bounded, cursor-paged audit explorer
 // query. Individual resource chains stay available through
 // ListOperationalAudit; this broader query intentionally does not attempt to

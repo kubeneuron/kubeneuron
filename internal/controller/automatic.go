@@ -432,7 +432,11 @@ type nodeReadiness interface {
 	NodeReady(ctx context.Context, node string) (bool, error)
 }
 
-const breakerTripAction = "circuit-breaker-tripped"
+// The audit event of a trip and its parameter that names the policy revision.
+const (
+	breakerTripAction    = "circuit-breaker-tripped"
+	breakerRevisionParam = "revision"
+)
 
 // tripBreaker records, durably, that the policy's breaker tripped for its
 // current revision. It stays tripped until the policy changes.
@@ -444,7 +448,7 @@ func (c *Controller) tripBreaker(ctx context.Context, pol playbook.Policy, inc *
 	return ops.AppendOperationalAudit(ctx, &types.OperationalAuditEvent{
 		Kind: types.ResourceRecoveryPolicy, ResourceID: pol.Name, Time: time.Now().UTC(),
 		Actor: "system", Action: breakerTripAction, Result: reason,
-		Params: map[string]string{"revision": pol.Automatic.TripKey(), "incident": inc.ID},
+		Params: map[string]string{breakerRevisionParam: pol.Automatic.TripKey(), "incident": inc.ID},
 	})
 }
 
@@ -456,16 +460,8 @@ func (c *Controller) breakerTripped(ctx context.Context, pol playbook.Policy) (b
 	if !ok {
 		return true, nil
 	}
-	events, err := ops.ListOperationalAudit(ctx, types.ResourceRecoveryPolicy, pol.Name, 0)
-	if err != nil {
-		return false, err
-	}
-	for _, e := range events {
-		if e.Action == breakerTripAction && e.Params["revision"] == pol.Automatic.TripKey() {
-			return true, nil
-		}
-	}
-	return false, nil
+	return ops.HasOperationalAudit(ctx, types.ResourceRecoveryPolicy, pol.Name,
+		breakerTripAction, breakerRevisionParam, pol.Automatic.TripKey())
 }
 
 // logOnceStepUnavailable records why a step is held as unavailable: one log

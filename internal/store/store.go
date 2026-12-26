@@ -583,6 +583,9 @@ type OperationalStore interface {
 	AppendOperationalAudit(ctx context.Context, event *types.OperationalAuditEvent) error
 	ListOperationalAudit(ctx context.Context, kind types.OperationalResourceKind, resourceID string, limit int) ([]*types.OperationalAuditEvent, error)
 	ListOperationalAuditEvents(ctx context.Context, filter types.OperationalAuditFilter) ([]*types.OperationalAuditEvent, error)
+	// HasOperationalAudit reports whether the resource has an event of the
+	// action whose parameter param is exactly value, however many events it has.
+	HasOperationalAudit(ctx context.Context, kind types.OperationalResourceKind, resourceID, action, param, value string) (bool, error)
 }
 
 // OperationalTx is the transaction-scoped view of an OperationalStore. It
