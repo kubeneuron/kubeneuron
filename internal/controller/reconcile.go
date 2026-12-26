@@ -251,11 +251,31 @@ func (c *Controller) advanceOpen(ctx context.Context, inc *types.Incident) (err 
 // nodeHeldByOperator reports whether the node is paused or in a maintenance
 // window, as advanceEvaluating holds for them.
 func (c *Controller) nodeHeldByOperator(ctx context.Context, inc *types.Incident) bool {
-	if held, _ := c.pauseHold(ctx, inc); held {
-		return true
+	reason, _ := c.operatorHold(ctx, inc)
+	return reason != ""
+}
+
+// holdForOperator is nodeHeldByOperator for a pass that goes no further while
+// the hold lasts, so the incident's record gets it.
+func (c *Controller) holdForOperator(ctx context.Context, inc *types.Incident) bool {
+	reason, cause := c.operatorHold(ctx, inc)
+	if reason == "" {
+		return false
 	}
-	_, active := c.activeMaintenanceWindow(ctx, inc.Target.Node)
-	return active
+	c.deferPlaybookFor(ctx, inc, reason, cause)
+	return true
+}
+
+// operatorHold returns the hold that a person put on the incident's node: its
+// pause, or an active maintenance window. The reason is empty without one.
+func (c *Controller) operatorHold(ctx context.Context, inc *types.Incident) (reason string, cause holdCause) {
+	if held, unreadable := c.pauseHold(ctx, inc); held {
+		return metrics.DeferNodePaused, holdCause{pauseUnreadable: unreadable}
+	}
+	if window, active := c.activeMaintenanceWindow(ctx, inc.Target.Node); active {
+		return metrics.DeferMaintenanceWindow, holdCause{window: window}
+	}
+	return "", holdCause{}
 }
 
 // onlyObserved reports whether advanceOpen sends inc to OBSERVING rather
@@ -344,15 +364,8 @@ func (c *Controller) advanceObserving(ctx context.Context, inc *types.Incident) 
 // advanceEvaluating picks the next step and either parks the incident for
 // approval or reserves a safety slot and starts execution.
 func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident) error {
-	if held, unreadable := c.pauseHold(ctx, inc); held {
-		c.deferPlaybookFor(ctx, inc, metrics.DeferNodePaused, holdCause{pauseUnreadable: unreadable})
-		return nil // per-node pause: hold position, retry next tick
-	}
-	if window, active := c.activeMaintenanceWindow(ctx, inc.Target.Node); active {
-		c.deferPlaybookFor(ctx, inc, metrics.DeferMaintenanceWindow, holdCause{window: window})
-		c.log.Debug("maintenance window active, holding incident",
-			"incident", inc.ID, "node", inc.Target.Node, "window", window)
-		return nil
+	if c.holdForOperator(ctx, inc) {
+		return nil // hold position, retry next tick
 	}
 	// Whatever brought an observe-only class here (an incident that opened
 	// before this build, a hand-made binding), no step runs for it.

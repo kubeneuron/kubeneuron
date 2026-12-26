@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -473,21 +474,23 @@ func TestCustomAlertMappingIsChecked(t *testing.T) {
 	}
 }
 
-// A paused node and a maintenance window hold the incident as before; the
-// check runs when they end. A pause of the whole fleet does not skip it.
-func TestAlertCheckRunsAfterAnOperatorsHold(t *testing.T) {
-	ctx := context.Background()
-	window := func(f *resetlessFixture, on bool) {
+// operatorsHolds are the holds that a person puts on one node.
+var operatorsHolds = map[string]func(t *testing.T, f *resetlessFixture, on bool){
+	"node pause": func(t *testing.T, f *resetlessFixture, on bool) { setNodePaused(t, f.st, "node-a", on) },
+	"window": func(_ *testing.T, f *resetlessFixture, on bool) {
 		var windows []config.MaintenanceWindow
 		if on {
 			windows = []config.MaintenanceWindow{{Name: "w", StartsAt: time.Now().Add(-time.Hour), EndsAt: time.Now().Add(time.Hour)}}
 		}
 		f.c.SetMaintenanceWindows(windows)
-	}
-	for name, hold := range map[string]func(t *testing.T, f *resetlessFixture, on bool){
-		"node pause": func(t *testing.T, f *resetlessFixture, on bool) { setNodePaused(t, f.st, "node-a", on) },
-		"window":     func(_ *testing.T, f *resetlessFixture, on bool) { window(f, on) },
-	} {
+	},
+}
+
+// A paused node and a maintenance window hold the incident as before; the
+// check runs when they end. A pause of the whole fleet does not skip it.
+func TestAlertCheckRunsAfterAnOperatorsHold(t *testing.T) {
+	ctx := context.Background()
+	for name, hold := range operatorsHolds {
 		t.Run(name, func(t *testing.T) {
 			f := newAlertFixture(t)
 			hold(t, f, true)
@@ -1325,6 +1328,71 @@ func TestAlertWaitOfAParkedRound(t *testing.T) {
 	g.decide(t, id, types.ApprovalApproved)
 	g.heldSince(t, id, alertReportWait)
 	g.requireHandedOver(t, g.advance(t, id), "no_agent_report", "no current report from the agent")
+}
+
+// A paused node and a maintenance window hold a parked round too: it neither
+// waits for a report nor goes to a person, and an approved step does not
+// start. The check runs when they end.
+func TestAParkedRoundIsCheckedAfterAnOperatorsHold(t *testing.T) {
+	want := map[string]string{"node pause": "the node is paused", "window": "maintenance window w is open"}
+	for name, hold := range operatorsHolds {
+		for _, approved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, approved %v", name, approved), func(t *testing.T) {
+				f := newAlertFixture(t)
+				id := f.parked(t, "GPU-elsewhere", olderAlert).ID
+				if approved {
+					f.decide(t, id, types.ApprovalApproved)
+				}
+				hold(t, f, true)
+				if inc := f.advances(t, id, 3); inc.State != types.StateAwaitingApproval {
+					t.Fatalf("state = %s, want the round to stay during the hold", inc.State)
+				}
+				holds := entriesOf(trail(t, f.st, id), "recovery-held")
+				if len(holds) != 1 || holds[0].Params["held_for"] != "" || !strings.Contains(holds[0].Result, want[name]) {
+					t.Fatalf("hold rows = %s, want one that names the operator's hold", dump(holds))
+				}
+				f.requireUntouched(t)
+				hold(t, f, false)
+				f.advance(t, id)
+				f.lists(t, "GPU-a")
+				f.requireHandedOver(t, f.advance(t, id), "agent_does_not_list_gpu", "does not list that GPU")
+			})
+		}
+	}
+}
+
+// pauseEnds reads node-a as paused once, as when a person lifts the pause
+// during a pass.
+type pauseEnds struct {
+	*sqlite.Store
+	reads int
+}
+
+func (s *pauseEnds) GetNode(ctx context.Context, name string) (*types.Node, error) {
+	n, err := s.Store.GetNode(ctx, name)
+	if err == nil {
+		s.reads++
+		n.Paused = s.reads == 1
+	}
+	return n, err
+}
+
+// A pause that ends during the pass does not let the approved step start
+// without the check.
+func TestAPauseThatEndsDuringThePassDoesNotSkipTheAlertCheck(t *testing.T) {
+	f := newAlertFixture(t)
+	id := f.parked(t, "GPU-elsewhere", olderAlert).ID
+	f.decide(t, id, types.ApprovalApproved)
+	f.c.store = &pauseEnds{Store: f.st}
+	f.advances(t, id, 2)
+	entries := trail(t, f.st, id)
+	if hold := types.CurrentHold(entries); hold == nil || slices.ContainsFunc(entries, func(e *types.AuditEntry) bool { return e.ToState == types.StateExecuting }) {
+		t.Fatalf("hold = %v, want the round held and no step started: %s", hold, dump(entries))
+	}
+	f.requireUntouched(t)
+	f.advance(t, id)
+	f.lists(t, "GPU-a")
+	f.requireHandedOver(t, f.advance(t, id), "agent_does_not_list_gpu", "does not list that GPU")
 }
 
 // A round of an incident that the node itself reported, or whose alert was

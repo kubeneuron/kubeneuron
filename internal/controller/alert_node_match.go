@@ -246,6 +246,12 @@ func (c *Controller) checkAlertedGPU(ctx context.Context, inc *types.Incident) (
 	if !rec.alertOnly || rec.ran {
 		return false, nil
 	}
+	// The other states look at the operator's holds before they come here. The
+	// pass ends here even if the hold ends meanwhile: the approved step must
+	// not start before the check.
+	if inc.State == types.StateAwaitingApproval && c.holdForOperator(ctx, inc) {
+		return true, nil
+	}
 	node, err := c.nodeRow(ctx, inc)
 	if err != nil {
 		return true, err
