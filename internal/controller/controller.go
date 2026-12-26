@@ -1221,12 +1221,16 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 		}); err != nil {
 			return ingestOutcome{}, err
 		}
+		device := inc.Target.GPUUUID
+		if sig.GPUIndexKnown() {
+			device += fmt.Sprintf(" (index %d)", inc.Target.GPUIndex)
+		}
 		if err := tx.AppendAudit(ctx, &types.AuditEntry{
 			IncidentID: inc.ID, Time: time.Now(),
 			FromState: inc.State, ToState: inc.State,
 			Actor: "system", Action: "promote-target",
-			Result: fmt.Sprintf("device at PCI %s identified as %s (index %d); the incident is no longer unattributed",
-				inc.Target.PCIAddr, inc.Target.GPUUUID, inc.Target.GPUIndex),
+			Result: fmt.Sprintf("device at PCI %s identified as %s; the incident is no longer unattributed",
+				inc.Target.PCIAddr, device),
 			DryRun: inc.DryRun,
 		}); err != nil {
 			return ingestOutcome{}, err
@@ -1397,7 +1401,7 @@ func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.
 	// agent does not start is read after the commit and added to it then.
 	notice, err := c.addNotice(ctx, tx, &store.PendingNotice{
 		Kind: string(notify.EventOpened), IncidentID: inc.ID, Node: inc.Target.Node, State: inc.State,
-		DedupKey: inc.ID + "/" + string(notify.EventOpened), Message: openingNotice(inc, "", replacement),
+		DedupKey: inc.ID + "/" + string(notify.EventOpened), Message: openingNotice(inc, sig, "", replacement),
 	})
 	if err != nil {
 		return nil, 0, err
@@ -1428,10 +1432,10 @@ func (c *Controller) afterSignalCommitted(ctx context.Context, sig types.Signal,
 	c.recordEvidence(ctx, opened, sig.Source, refusal)
 	metrics.IncidentsOpened.WithLabelValues(string(opened.Class)).Inc()
 	notice := &storedNotice{
-		ev:         notify.NotifyEvent{Kind: notify.EventOpened, Incident: opened, Message: openingNotice(opened, refusal, outcome.replacement)},
+		ev:         notify.NotifyEvent{Kind: notify.EventOpened, Incident: opened, Message: openingNotice(opened, sig, refusal, outcome.replacement)},
 		incidentID: opened.ID, to: opened.State, id: outcome.notice,
 	}
-	if ps, ok := c.store.(store.PendingNoticeStore); ok && notice.id != 0 && notice.ev.Message != openingNotice(opened, "", outcome.replacement) {
+	if ps, ok := c.store.(store.PendingNoticeStore); ok && notice.id != 0 && notice.ev.Message != openingNotice(opened, sig, "", outcome.replacement) {
 		if err := ps.SetPendingNoticeMessage(ctx, notice.id, notice.ev.Message); err != nil {
 			// Sent now with it; sent again, if it must be, without it.
 			c.log.Warn("could not add to the stored notice of an opened incident", "incident", opened.ID, "err", err)
@@ -1440,20 +1444,20 @@ func (c *Controller) afterSignalCommitted(ctx context.Context, sig types.Signal,
 	return c.sendNotice(ctx, notice)
 }
 
-func openingNotice(inc *types.Incident, refusal, replacement string) string {
+func openingNotice(inc *types.Incident, sig types.Signal, refusal, replacement string) string {
 	if replacement != "" {
 		return fmt.Sprintf("The cloud announced an interruption on %s. Incident %s handles removal of the machine. This incident handles the interruption only and runs no repair.", inc.Target.Node, replacement)
 	}
-	return openedMessage(inc, refusal)
+	return openedMessage(inc, sig, refusal)
 }
 
-// openedMessage is the notification of a new incident. For an observe-only
-// class with advice it also names the GPU, says why nothing runs and what a
-// person can do: such an incident can stay open for months, and this
-// notification is the one message it sends until it resolves. An agent-down
-// incident whose agent does not start for refusal (see agentDownRefusal)
-// says why, and what to check.
-func openedMessage(inc *types.Incident, refusal string) string {
+// openedMessage is the notification of a new incident that sig opened. For an
+// observe-only class with advice it also names the GPU, with its index only
+// when sig gave one, says why nothing runs and what a person can do: such an
+// incident can stay open for months, and this notification is the one message
+// it sends until it resolves. An agent-down incident whose agent does not
+// start for refusal (see agentDownRefusal) says why, and what to check.
+func openedMessage(inc *types.Incident, sig types.Signal, refusal string) string {
 	message := fmt.Sprintf("incident opened: %s on %s (playbook: %s)", inc.Class, inc.Target.Node, orNone(inc.Playbook))
 	reason, _ := detect.ObserveOnly(inc.Class)
 	advice := detect.ObserveOnlyAdvice(inc.Class)
@@ -1463,8 +1467,12 @@ func openedMessage(inc *types.Incident, refusal string) string {
 	if advice == "" {
 		return message
 	}
-	if inc.Target.IsGPU() {
+	switch {
+	case !inc.Target.IsGPU():
+	case sig.GPUIndexKnown():
 		message += fmt.Sprintf(", GPU %d (%s)", inc.Target.GPUIndex, inc.Target.GPUUUID)
+	default:
+		message += ", GPU " + inc.Target.GPUUUID
 	}
 	return fmt.Sprintf("%s. %s%s. KubeNeuron takes no action on the node. %s",
 		message, strings.ToUpper(reason[:1]), reason[1:], advice)

@@ -317,3 +317,40 @@ func TestPromotionKeepsTheSafetyGateSlotUnderItsStablePCIKey(t *testing.T) {
 			"no incident is visibly responsible for", err)
 	}
 }
+
+// The audit row of the identification names the index only when the signal
+// that identified the GPU carried one: -1 is an agent's way to say none.
+func TestPromotionRowNamesOnlyAKnownGPUIndex(t *testing.T) {
+	for index, want := range map[int]string{
+		-1: "device at PCI 0000:3b:00 identified as GPU-abc; the incident is no longer unattributed",
+		0:  "device at PCI 0000:3b:00 identified as GPU-abc (index 0); the incident is no longer unattributed",
+	} {
+		c, st := newIngestTestController(t)
+		ctx := context.Background()
+		for _, ev := range []types.AgentEvent{
+			{Node: "n1", GPUIndex: -1, PCIAddr: "0000:3b:00", XID: 79, Timestamp: time.Now()},
+			{Node: "n1", GPUIndex: index, GPUUUID: "GPU-abc", PCIAddr: "0000:3b:00", XID: 79, Timestamp: time.Now()},
+		} {
+			if err := c.ingest(ctx, agentEventSignal(t, ev)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		incidents, err := st.ListIncidents(ctx, store.IncidentFilter{})
+		if err != nil || len(incidents) != 1 {
+			t.Fatalf("index %d: incidents = %v, %v; want one", index, incidents, err)
+		}
+		trail, err := st.AuditTrail(ctx, incidents[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range trail {
+			if e.Action == "promote-target" {
+				got = append(got, e.Result)
+			}
+		}
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("index %d: rows %q, want %q", index, got, want)
+		}
+	}
+}

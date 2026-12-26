@@ -673,7 +673,7 @@ func (c *Controller) ingestInterruption(ctx context.Context, sig types.Signal, n
 			recorded, responseIncident = &notice, inc
 			message := interruptionSummary(notice)
 			if outcome.opened != nil {
-				message += ". " + openingNotice(inc, "", linked)
+				message += ". " + openingNotice(inc, sig, "", linked)
 			}
 			if err := appendInterruptionNotice(ctx, tx, inc, notice, message, mark); err != nil {
 				return err

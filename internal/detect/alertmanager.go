@@ -196,11 +196,11 @@ func signalFromAlertWithClass(a Alert, class types.ProblemClass, defaultSeverity
 		}
 	}
 
-	gpuIndex := 0
+	gpuIndex, indexKnown := 0, false
 	if s := a.Labels["gpu"]; s != "" {
 		// 32 bits, as PostgreSQL stores it.
 		if n, err := strconv.ParseInt(s, 10, 32); err == nil {
-			gpuIndex = int(n)
+			gpuIndex, indexKnown = int(n), true
 		}
 	}
 
@@ -238,6 +238,8 @@ func signalFromAlertWithClass(a Alert, class types.ProblemClass, defaultSeverity
 		Source:     types.SourceAlertmanager,
 		Evidence:   evidence,
 		ObservedAt: a.StartsAt,
+
+		GPUIndexUnknown: !indexKnown,
 	}, true
 }
 

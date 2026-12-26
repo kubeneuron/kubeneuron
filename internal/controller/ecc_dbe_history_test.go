@@ -68,6 +68,69 @@ func historyFixture(t *testing.T) (*Controller, *sqlite.Store, *recordingNotifie
 	return c, st, notifier
 }
 
+// openedNoticeOf returns the text of the one notification that sig sends. The
+// stored copy, which goes out when the sending fails, must hold the same text.
+func openedNoticeOf(t *testing.T, sig types.Signal) string {
+	t.Helper()
+	c, st, notifier := historyFixture(t)
+	c.store = noticeKeepingStore{st}
+	if err := c.ingest(context.Background(), sig); err != nil {
+		t.Fatal(err)
+	}
+	if len(notifier.events) != 1 || notifier.events[0].Kind != notify.EventOpened {
+		t.Fatalf("notifications = %+v, want only the opened one", notifier.events)
+	}
+	stored := waitingNotices(t, st)
+	if len(stored) != 1 || stored[0].Message != notifier.events[0].Message {
+		t.Fatalf("stored notices = %+v, want one with the sent text %q", stored, notifier.events[0].Message)
+	}
+	return notifier.events[0].Message
+}
+
+// An alert can name a GPU by UUID and carry no usable index. The notice then
+// names the GPU by UUID only: index 0 would be another GPU. An index that the
+// source did send stays, 0 included.
+func TestOpenedNoticeNamesOnlyAKnownGPUIndex(t *testing.T) {
+	const opened = "incident opened: ecc-dbe-history on n1 (playbook: drain-and-reset), "
+	for _, tc := range []struct {
+		name string
+		gpu  string // the alert's gpu label; "none" leaves the label out
+		want string
+	}{
+		{"no label", "none", "GPU GPU-1. The"},
+		{"empty label", "", "GPU GPU-1. The"},
+		{"no number", "nvidia0", "GPU GPU-1. The"},
+		{"beyond 32 bits", "4294967296", "GPU GPU-1. The"},
+		{"negative", "-1", "GPU GPU-1. The"},
+		{"zero", "0", "GPU 0 (GPU-1). The"},
+		{"three", "3", "GPU 3 (GPU-1). The"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			labels := map[string]string{"alertname": "GpuDoubleBitEccAggregate", "node": "n1", "UUID": "GPU-1", "gpu": tc.gpu}
+			if tc.gpu == "none" {
+				delete(labels, "gpu")
+			}
+			sig, ok := detect.SignalFromAlert(detect.Alert{Status: "firing", Labels: labels, StartsAt: time.Now()})
+			if !ok {
+				t.Fatal("GpuDoubleBitEccAggregate maps to no class")
+			}
+			if got := openedNoticeOf(t, sig); !strings.HasPrefix(got, opened+tc.want) {
+				t.Errorf("notice %q, want it to start with %q", got, opened+tc.want)
+			}
+		})
+	}
+	// An agent says -1 when it names no GPU by index.
+	for index, want := range map[int]string{-1: "GPU GPU-1. The", 0: "GPU 0 (GPU-1). The"} {
+		sig := types.Signal{
+			Target: types.Target{Node: "n1", GPUUUID: "GPU-1", GPUIndex: index},
+			Class:  types.ClassECCDBEHistory, Source: types.SourceAgentEvent, ObservedAt: time.Now(),
+		}
+		if got := openedNoticeOf(t, sig); !strings.HasPrefix(got, opened+want) {
+			t.Errorf("agent index %d: notice %q, want it to start with %q", index, got, opened+want)
+		}
+	}
+}
+
 // Alertmanager repeats the alert every 4 hours for as long as the count stays
 // above the threshold. A day of repeats joins one incident that stays in
 // OBSERVING, past the policy's threshold, and sends one notification. Once

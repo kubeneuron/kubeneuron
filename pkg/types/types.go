@@ -274,6 +274,15 @@ type Signal struct {
 	Source     SignalSource      `json:"source"`
 	Evidence   map[string]string `json:"evidence,omitempty"` // e.g. xid, raw kmsg line, alert labels
 	ObservedAt time.Time         `json:"observed_at"`
+	// GPUIndexUnknown says the source named the GPU of Target without a usable
+	// index, and Target.GPUIndex is 0 only for want of one. It is not stored.
+	GPUIndexUnknown bool `json:"-"`
+}
+
+// GPUIndexKnown reports whether Target.GPUIndex is an index that the signal's
+// source gave. An agent sends -1 when it names no GPU by index.
+func (s Signal) GPUIndexKnown() bool {
+	return !s.GPUIndexUnknown && s.Target.GPUIndex >= 0
 }
 
 // Vendor is the accelerator vendor this signal names, or "" when it says

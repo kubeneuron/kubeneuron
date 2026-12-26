@@ -65,9 +65,12 @@ func FuzzSignalFromAlert(f *testing.F) {
 			t.Fatalf("severity label %q: severity = %q, want %q", severity, sig.Severity, wantSeverity)
 		}
 
-		wantIndex := 0
+		wantIndex, wantKnown := 0, false
 		if n, err := strconv.Atoi(gpu); err == nil && n == int(int32(n)) {
-			wantIndex = n
+			wantIndex, wantKnown = n, n >= 0
+		}
+		if sig.GPUIndexKnown() != wantKnown {
+			t.Fatalf("gpu label %q: index known = %v, want %v", gpu, sig.GPUIndexKnown(), wantKnown)
 		}
 		wantUUID := uuid
 		if len(uuid) > maxEventDevice || strings.Contains(uuid, "\x00") {
