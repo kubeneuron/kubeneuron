@@ -215,7 +215,7 @@ Useful read-only starting points for all of them:
 
 - The **Fail-slow Radar** and **Health & Errors** dashboards
   (`deploy/grafana/`) show the firing series next to its peers; the
-  **Remediation & Recovered Capacity** board has a "Model/node/UUID · shadow
+  **Remediation & Recovered Capacity** board has a "Cluster/model/node/UUID · shadow
   alerts" panel reading `ALERTS{kubeneuron_shadow="true"}`.
 - `kubeneuronctl incidents --node <node>` tells you whether a
   controller-facing rule or the agent has *also* seen something on the node.
