@@ -766,7 +766,7 @@
       },
       "targets": [
         {
-          "expr": "max(kubeneuron_cordon_state_unreadable_nodes)",
+          "expr": "sum(kubeneuron_cordon_state_unreadable_nodes and timestamp(kubeneuron_cordon_state_unreadable_nodes) > scalar(max(timestamp(kubeneuron_cordon_state_unreadable_nodes))) - 180)",
           "legendFormat": "unreadable",
           "refId": "A",
           "datasource": {

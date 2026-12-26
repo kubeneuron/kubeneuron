@@ -52,7 +52,6 @@ func processGauges(expr string) [][]int {
 var oneNumber = map[string]bool{
 	`count(max by (from_node, cluster) (label_replace(label_replace(up{job="kubeneuron-agent"} == 0,"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)")) or (time() - max by (from_node, cluster) (label_replace(label_replace(label_replace(label_replace(max_over_time((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"!=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name!=""}) or timestamp(target_info{job="kubeneuron-agent"}) or timestamp(kubeneuron_agent_spool_depth{job="kubeneuron-agent",node!=""}) or ((timestamp(kubeneuron_agent_spool_depth{"service.name"="kubeneuron-agent","k8s.node.name"=""}) or timestamp(kubeneuron_agent_spool_depth{service_name="kubeneuron-agent",k8s_node_name=""})) unless on() present_over_time(target_info{job="kubeneuron-agent"}[1h])))[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) > 120 unless on (from_node, cluster) max by (from_node) (label_replace(label_replace(label_replace(label_replace(max_over_time(timestamp(target_info{job="kubeneuron-agent",cluster!=""})[1h:1m]),"from_node","$1","instance","(.+)"),"from_node","$1","node","(.+)"),"from_node","$1","k8s.node.name","(.+)"),"from_node","$1","k8s_node_name","(.+)"))) or on() vector(0)`: true,
 	`(min(kubeneuron_tls_certificate_not_after_seconds) - time()) / 86400`: true,
-	`max(kubeneuron_cordon_state_unreadable_nodes)`:                        true,
 }
 
 // adds reports whether an aggregation around the text at index i of expr adds
@@ -304,7 +303,7 @@ func TestTwoPushesFindsTheForm(t *testing.T) {
 		"sum of a product":       {`sum(1 * kubeneuron_incidents)`, false, true},
 		"sum over time":          {`sum by (state) (last_over_time(kubeneuron_incidents[5m]))`, false, true},
 		"next to a sum":          {`sum(up) > 0 and kubeneuron_incidents > 0`, false, false},
-		"listed":                 {`max(kubeneuron_cordon_state_unreadable_nodes)`, true, false},
+		"listed":                 {`(min(kubeneuron_tls_certificate_not_after_seconds) - time()) / 86400`, true, false},
 		"counter":                {`sum(rate(kubeneuron_steps_total[5m]))`, true, false},
 		"exporter series":        {`count(kubeneuron_gpu_temperature_celsius)`, true, false},
 		"different series":       {strings.Replace(good, "(kubeneuron_incidents and", `(kubeneuron_incidents{state="X"} and`, 1), true, true},

@@ -1087,6 +1087,55 @@ tests:
           - labels: '{}'
             value: 8191
 
+  # Two clusters with the same installation and node names. In "east" n2 takes
+  # over from n1 at 5m and finds the same two nodes.
+  - name: a panel adds the unreadable cordons of two clusters
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_cordon_state_unreadable_nodes{cluster="east","kubeneuron.installation"="a","k8s.node.name"="n1"}'
+        values: "2x10"
+      - series: 'kubeneuron_cordon_state_unreadable_nodes{cluster="east","kubeneuron.installation"="a","k8s.node.name"="n2"}'
+        values: "_x10 2x30"
+      - series: 'kubeneuron_cordon_state_unreadable_nodes{cluster="west","kubeneuron.installation"="a","k8s.node.name"="n1"}'
+        values: "3x41"
+    promql_expr_test:
+      - expr: 'sum(kubeneuron_cordon_state_unreadable_nodes and timestamp(kubeneuron_cordon_state_unreadable_nodes) > scalar(max(timestamp(kubeneuron_cordon_state_unreadable_nodes))) - 180)'
+        eval_time: 4m30s
+        exp_samples:
+          - labels: '{}'
+            value: 5
+      # Both leaders of "east" are readable until n1 is three minutes behind.
+      - expr: 'sum(kubeneuron_cordon_state_unreadable_nodes and timestamp(kubeneuron_cordon_state_unreadable_nodes) > scalar(max(timestamp(kubeneuron_cordon_state_unreadable_nodes))) - 180)'
+        eval_time: 7m30s
+        exp_samples:
+          - labels: '{}'
+            value: 7
+      - expr: 'sum(kubeneuron_cordon_state_unreadable_nodes and timestamp(kubeneuron_cordon_state_unreadable_nodes) > scalar(max(timestamp(kubeneuron_cordon_state_unreadable_nodes))) - 180)'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 5
+      - expr: 'sum(kubeneuron_cordon_state_unreadable_nodes and timestamp(kubeneuron_cordon_state_unreadable_nodes) > scalar(max(timestamp(kubeneuron_cordon_state_unreadable_nodes))) - 180)'
+        eval_time: 15m
+        exp_samples:
+          - labels: '{}'
+            value: 5
+
+  # The second controller is a standby: it is scraped too and reports 0.
+  - name: a panel adds the unreadable cordons in a store without the cluster label
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_cordon_state_unreadable_nodes{job="kubeneuron-controller",instance="10.0.0.1:9090"}'
+        values: "4x20"
+      - series: 'kubeneuron_cordon_state_unreadable_nodes{job="kubeneuron-controller",instance="10.0.0.2:9090"}'
+        values: "0x20"
+    promql_expr_test:
+      - expr: 'sum(kubeneuron_cordon_state_unreadable_nodes and timestamp(kubeneuron_cordon_state_unreadable_nodes) > scalar(max(timestamp(kubeneuron_cordon_state_unreadable_nodes))) - 180)'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 4
+
   # The controller on n1 has a clock four minutes ahead, so the store holds
   # samples of it later than the query time. The others still count.
   - name: a clock that is ahead hides no other process
