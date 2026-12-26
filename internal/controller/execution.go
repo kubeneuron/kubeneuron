@@ -370,7 +370,9 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 			}
 		}
 	}
-	if handled, err := c.recheckHostTooling(ctx, inc); handled || err != nil {
+	// The audit lookup can itself outlast a change of agent or publication.
+	startCtx := c.withDecisionNodeContext(ctx, inc.Target.Node)
+	if handled, err := c.recheckHostTooling(startCtx, inc); handled || err != nil {
 		undoAdmission()
 		return err
 	}
@@ -394,7 +396,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	if also != nil {
 		alsoEntries = []*types.AuditEntry{also}
 	}
-	if err := c.transitionWithAudit(ctx, inc, types.StateExecuting, actor, step.Name,
+	if err := c.transitionWithAudit(startCtx, inc, types.StateExecuting, actor, step.Name,
 		auditStepStartResult(step.Action), stepStartParams(inc, step), wire, false, alsoEntries); err != nil {
 		if warning {
 			return err

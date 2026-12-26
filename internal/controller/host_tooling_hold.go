@@ -56,14 +56,9 @@ func (c *Controller) holdForHostTooling(ctx context.Context, inc *types.Incident
 		return ctx, false, nil
 	}
 	a, reused := c.checkHostTooling(ctx, inc.Target.Node, time.Now(), c.facts.current())
-	if reused {
-		switch a.verdict {
-		case hostToolingNone:
-			// Keep evaluating. Only a start or park needs another read.
-			return context.WithValue(ctx, borrowedTooling{}, step), false, nil
-		case hostToolingHandOver:
-			a.refusal, a.verdict = c.nodeHostToolingRefusal(ctx, inc.Target.Node, time.Now())
-		}
+	if reused && a.verdict == hostToolingNone {
+		// Keep evaluating. Only a start or park needs another read.
+		return context.WithValue(ctx, borrowedTooling{}, step), false, nil
 	}
 	handled, err := c.applyHostTooling(ctx, inc, step, a)
 	return ctx, handled, err
@@ -82,6 +77,16 @@ func (c *Controller) recheckHostTooling(ctx context.Context, inc *types.Incident
 }
 
 func (c *Controller) applyHostTooling(ctx context.Context, inc *types.Incident, step *playbook.Step, a agentAssessment) (bool, error) {
+	var hold nodeHold
+	var note string
+	if a.verdict == hostToolingHandOver {
+		// The agent can recover while we read the node and the trail for
+		// the handover. Only the final reading decides what to do.
+		ctx = c.withDecisionNodeContext(ctx, inc.Target.Node)
+		hold = c.incidentHold(ctx, inc)
+		note = c.removingSignalNote(ctx, inc)
+		a.refusal, a.verdict = c.nodeHostToolingRefusal(ctx, inc.Target.Node, time.Now())
+	}
 	refusal := a.refusal
 	switch a.verdict {
 	case hostToolingWait:
@@ -90,7 +95,8 @@ func (c *Controller) applyHostTooling(ctx context.Context, inc *types.Incident, 
 	case hostToolingHandOver:
 		c.log.Info("handing over: the node's agent does not start for missing host tooling",
 			"incident", inc.ID, "node", inc.Target.Node, "playbook", inc.Playbook, "restarts", refusal.Restarts)
-		return true, c.quarantine(ctx, inc, hostToolingHandover(inc, step, refusal, c.incidentHold(ctx, inc)))
+		h := hostToolingHandover(inc, step, refusal, hold)
+		return true, c.quarantine(ctx, inc, h.withSignalNote(note))
 	}
 	return false, nil
 }

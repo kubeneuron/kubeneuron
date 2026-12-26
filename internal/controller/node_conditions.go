@@ -17,6 +17,18 @@ type nodeConditionReader interface {
 	NodeConditions(context.Context, string) (*types.NodeConditionSnapshot, error)
 }
 
+type nodeAuditKey struct{ node string }
+
+// withDecisionNodeContext collects the audit observation before a final
+// live check. Scope the result to this decision, never to the running step.
+func (c *Controller) withDecisionNodeContext(ctx context.Context, node string) context.Context {
+	key := nodeAuditKey{node}
+	if ctx.Value(key) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, key, c.decisionNodeContext(ctx, node, nil))
+}
+
 // decisionNodeContext attaches observations to the audit only. Bound the
 // lookup outside the store transaction so a slow API cannot hold its locks.
 //
@@ -29,6 +41,14 @@ func (c *Controller) decisionNodeContext(ctx context.Context, node string, param
 		params = maps.Clone(params)
 		delete(params, "node_conditions")
 		delete(params, "node_conditions_unavailable")
+	}
+	if saved, ok := ctx.Value(nodeAuditKey{node}).(map[string]string); ok {
+		if saved == nil {
+			return params
+		}
+		result := maps.Clone(saved)
+		maps.Copy(result, params)
+		return result
 	}
 	reader, ok := c.platform.(nodeConditionReader)
 	if !ok || node == "" {

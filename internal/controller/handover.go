@@ -86,14 +86,25 @@ func (c *Controller) withRemovingSignals(ctx context.Context, inc *types.Inciden
 	if h.removingSignalsNamed {
 		return h
 	}
+	return h.withSignalNote(c.removingSignalNote(ctx, inc))
+}
+
+func (h handover) withSignalNote(note string) handover {
 	h.removingSignalsNamed = true
+	if note != "" {
+		h.What = strings.TrimSpace(h.What) + note
+	}
+	return h
+}
+
+func (c *Controller) removingSignalNote(ctx context.Context, inc *types.Incident) string {
 	if inc.RemoveFirst == nil || removedMachine(inc) != nil {
-		return h
+		return ""
 	}
 	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		c.log.Warn("reading the signals recorded during the removal failed; the hand-over does not name them", "incident", inc.ID, "err", stepLogError(err))
-		return h
+		return ""
 	}
 	var classes []string
 	for _, entry := range trail {
@@ -109,11 +120,10 @@ func (c *Controller) withRemovingSignals(ctx context.Context, inc *types.Inciden
 		}
 	}
 	if len(classes) == 0 {
-		return h
+		return ""
 	}
-	h.What = strings.TrimSpace(h.What) + fmt.Sprintf(" Before the cloud confirmed the deletion of the machine, these signals from %s were recorded on this incident and opened no incident of their own: %s. If the machine is still in service, check them too.",
+	return fmt.Sprintf(" Before the cloud confirmed the deletion of the machine, these signals from %s were recorded on this incident and opened no incident of their own: %s. If the machine is still in service, check them too.",
 		inc.Target.Node, strings.Join(classes, ", "))
-	return h
 }
 
 // recurringHandover is what KubeNeuron tells a person when it hands over an
