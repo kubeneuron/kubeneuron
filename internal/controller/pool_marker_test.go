@@ -16,6 +16,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
@@ -208,12 +209,85 @@ func TestALeftTagAtTheRequestHoldsWithoutTheTimeout(t *testing.T) {
 	}
 }
 
-// A pool whose tags cannot be read holds nothing: the provider still refuses
-// a replacement while another one's tag is there.
-func TestUnreadablePoolTagsHoldNothing(t *testing.T) {
+// A pool whose tags could not be read is not a pool without a tag, in either
+// order: the replacement waits, says so, asks a person for nothing and leaves
+// its node alone. It keeps that answer for a minute, then reads the tags again
+// and goes on by what they say.
+func TestUnreadablePoolTagsHoldTheReplacement(t *testing.T) {
+	const unread = "whether an earlier replacement left its tag on the node's pool could not be read: "
+	for _, strategy := range []recoverymode.Strategy{recoverymode.AddFirst, recoverymode.RemoveFirst} {
+		for _, failure := range []struct {
+			name string
+			err  error
+			says string
+		}{
+			{"timeout of the read", context.DeadlineExceeded, unread},
+			{"refused read", errors.New("azure: AuthorizationFailed"), unread + "the controller log has the error"},
+		} {
+			for _, tagged := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/tagged=%v", strategy, failure.name, tagged), func(t *testing.T) {
+					p := newSuccessorPlatform()
+					c, st, notifier := successorFixture(t, recoverymode.Automatic, p, strategy)
+					p.markerErr = failure.err
+					id := openOn(t, c, "n1")
+					step(t, c, st, id, 5)
+					rows := trail(t, st, id)
+					if !auditHas(rows, "recovery-unavailable", failure.says) || !auditHas(rows, "recovery-unavailable", "the node is not cordoned or drained") {
+						t.Fatalf("want the replacement held by the unread tags%s", dump(rows))
+					}
+					if strings.Contains(dump(rows), "AuthorizationFailed") {
+						t.Fatalf("the provider's text is on the record%s", dump(rows))
+					}
+					if n := notices(notifier, unread); n != 0 {
+						t.Fatalf("%d notifications ask a person about a read that is made again", n)
+					}
+
+					// The tags are readable now, but the minute has not passed.
+					p.mu.Lock()
+					p.markerErr = nil
+					if tagged {
+						p.markers = []poolmarker.Marker{leftTag(t, st, false, true)}
+					}
+					p.mu.Unlock()
+					reads := p.tagReads()
+					step(t, c, st, id, 2)
+					if got := p.tagReads(); got != reads || p.cordonedNode("n1") {
+						t.Fatalf("%d reads within the minute, cordoned %v; want the kept failure to hold the step", got-reads, p.cordonedNode("n1"))
+					}
+
+					expireMarkerCheck(c)
+					registerSuccessorAgent(t, st, 8)
+					step(t, c, st, id, 3)
+					rows = trail(t, st, id)
+					if held := auditHas(rows, "recovery-unavailable", "carries the kubeneuron-successor tag"); held != tagged {
+						t.Fatalf("held by a tag: %v, want %v%s", held, tagged, dump(rows))
+					}
+					if gone := auditHas(rows, "recovery-available-again", ""); gone == tagged {
+						t.Fatalf("went on: %v, want %v%s", gone, !tagged, dump(rows))
+					}
+					if tagged && p.cordonedNode("n1") {
+						t.Fatal("cordoned under a tag")
+					}
+				})
+			}
+		}
+	}
+}
+
+// withoutPoolTags is a platform that cannot read a pool's tags: its method of
+// that name is another one.
+type withoutPoolTags struct{ *successorPlatform }
+
+func (withoutPoolTags) PoolMarkers() {}
+
+// A platform that reads no tags holds no replacement for them.
+func TestPlatformWithoutPoolTagsHoldsNoReplacement(t *testing.T) {
 	p := newSuccessorPlatform()
-	p.markerErr = context.DeadlineExceeded
 	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
+	c.platform = withoutPoolTags{p}
+	if _, reads := c.platform.(platform.PoolMarkerReader); reads {
+		t.Fatal("the platform of this test reads tags")
+	}
 	id := openOn(t, c, "n1")
 	registerSuccessorAgent(t, st, 8)
 	inc := waitSettled(t, c, st, id, func(i *types.Incident) bool { return i.State.Halted() || i.State == types.StateVerifying })

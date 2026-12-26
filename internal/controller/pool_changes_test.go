@@ -112,7 +112,7 @@ func TestPoolsShowAPoolWithoutTheTagKubeNeuronRemoved(t *testing.T) {
 	p.mu.Lock()
 	p.finishErr = nil
 	p.mu.Unlock()
-	if left := c.leftMarkerOf(context.Background(), replacementOn()); left != nil || len(tagRemovals(t, st)) != 1 || len(p.poolTags()) != 0 {
+	if left, err := c.leftMarkerOf(context.Background(), replacementOn()); left != nil || err != nil || len(tagRemovals(t, st)) != 1 || len(p.poolTags()) != 0 {
 		t.Fatalf("left %+v, tags %+v; want the replacement's read to remove the tag%s", left, p.poolTags(), dump(trail(t, st, "old")))
 	}
 	if row := poolsPass(t, c); row.ReplacementReasonCode != "" || row.ReplacementStatus == "unavailable" || row.Status != "available" {
@@ -191,8 +191,8 @@ func TestPoolsReadAPoolAgainOnlyAfterAChange(t *testing.T) {
 	}
 	reads := p.tagReads()
 	poolsPass(t, c)
-	if c.leftMarkerOf(context.Background(), replacementOn()) != nil {
-		t.Fatal("want no tag left")
+	if left, err := c.leftMarkerOf(context.Background(), replacementOn()); left != nil || err != nil {
+		t.Fatalf("want no tag left: %+v, %v", left, err)
 	}
 	reads++ // the replacement's own read
 	poolsPass(t, c)

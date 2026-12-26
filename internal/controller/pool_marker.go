@@ -61,9 +61,12 @@ type poolMarks struct {
 	untag sync.Mutex
 }
 
+// poolMarkCheck is one read of a pool's markers: what was left there, or why
+// that is not known.
 type poolMarkCheck struct {
 	at   time.Time
 	left *leftMarker
+	err  error
 }
 
 type markerOwner struct {
@@ -88,18 +91,19 @@ type leftMarker struct {
 }
 
 // leftMarkerOf is a marker no open replacement owns on the pool of inc's
-// node, read at most once a minute per attempt. A pool whose markers cannot
-// be read has none: the provider still refuses the replacement, as before.
-func (c *Controller) leftMarkerOf(ctx context.Context, inc *types.Incident) *leftMarker {
+// node, read at most once a minute per attempt. An error means that the
+// markers could not be read, which is not the same as a pool without one: it
+// is kept for the same minute. A provider that writes no markers leaves none.
+func (c *Controller) leftMarkerOf(ctx context.Context, inc *types.Incident) (*leftMarker, error) {
 	if inc.CloudIdentity == nil {
-		return nil
+		return nil, nil
 	}
 	key := successorOperation(inc)
 	c.poolMarks.mu.Lock()
 	entry, cached := c.poolMarks.checks[key]
 	c.poolMarks.mu.Unlock()
 	if cached && time.Since(entry.at) < addFirstCheckTTL {
-		return entry.left
+		return entry.left, entry.err
 	}
 	marking, err := c.poolMarking(ctx, *inc.CloudIdentity)
 	if err != nil && c.logOnce.first("pool-markers/"+inc.ID+"/"+err.Error()) {
@@ -108,8 +112,14 @@ func (c *Controller) leftMarkerOf(ctx context.Context, inc *types.Incident) *lef
 	if err == nil {
 		c.notePoolMarking(inc.Target.Node, marking.left)
 	}
-	c.rememberLeftMarker(inc, marking.left)
-	return marking.left
+	c.rememberLeftMarker(inc, marking.left, err)
+	return marking.left, err
+}
+
+// poolTagsUnread is the hold of a replacement when leftMarkerOf fails with
+// err. It asks a person for nothing: the tags are read again.
+func (c *Controller) poolTagsUnread(inc *types.Incident, err error, suffix string) string {
+	return poolHoldMessage("whether an earlier replacement left its tag on the node's pool could not be read: "+c.ownReason(inc.ID, err), suffix)
 }
 
 // notePoolMarking has the pools table read the pool of node again when what
@@ -145,8 +155,9 @@ func (c *Controller) poolReplacementEnded(pool string) {
 	}
 }
 
-// rememberLeftMarker keeps what the pool's markers say for inc's attempt.
-func (c *Controller) rememberLeftMarker(inc *types.Incident, left *leftMarker) {
+// rememberLeftMarker keeps what the pool's markers say for inc's attempt, or
+// the error that kept them from being read.
+func (c *Controller) rememberLeftMarker(inc *types.Incident, left *leftMarker, err error) {
 	c.poolMarks.mu.Lock()
 	defer c.poolMarks.mu.Unlock()
 	if c.poolMarks.checks == nil {
@@ -157,7 +168,7 @@ func (c *Controller) rememberLeftMarker(inc *types.Incident, left *leftMarker) {
 			delete(c.poolMarks.checks, k)
 		}
 	}
-	c.poolMarks.checks[successorOperation(inc)] = poolMarkCheck{at: time.Now(), left: left}
+	c.poolMarks.checks[successorOperation(inc)] = poolMarkCheck{at: time.Now(), left: left, err: err}
 }
 
 // poolMarking reads the markers of the pinned node's pool and names their
@@ -415,7 +426,7 @@ func (m poolMarking) runningNote() string {
 // touched.
 func (c *Controller) holdSuccessorRequest(ctx context.Context, inc *types.Incident, left *leftMarker) error {
 	c.notePoolMarking(inc.Target.Node, left)
-	c.rememberLeftMarker(inc, left)
+	c.rememberLeftMarker(inc, left, nil)
 	rec := inc.Successor.Clone()
 	rec.RequestedAt = time.Time{}
 	if err := c.saveSuccessor(ctx, inc, rec, "successor-not-requested", fmt.Sprintf("operation %s: %s", rec.Operation, left.reason())); err != nil {

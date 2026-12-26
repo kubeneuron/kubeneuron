@@ -157,12 +157,16 @@ func (c *Controller) addFirstHold(ctx context.Context, inc *types.Incident, step
 	if !c.successorStep(ctx, inc, step) {
 		return "recovery unavailable: " + addFirstUnavailable + "; the node is not cordoned or drained", ""
 	}
-	if left := c.leftMarkerOf(ctx, inc); left != nil {
-		hold := "recovery unavailable: " + left.reason() + "; the node is not cordoned or drained"
+	const notDisrupted = "; the node is not cordoned or drained"
+	left, err := c.leftMarkerOf(ctx, inc)
+	if err != nil {
+		return c.poolTagsUnread(inc, err, notDisrupted), ""
+	}
+	if left != nil {
+		hold := "recovery unavailable: " + left.reason() + notDisrupted
 		return hold, holdNotificationMessage(hold, left.holdAction(nil))
 	}
 	if err := c.addFirstAvailable(ctx, inc); err != nil {
-		const notDisrupted = "; the node is not cordoned or drained"
 		var refusal *cloud.PoolRefusal
 		switch {
 		case errors.As(err, &refusal):
@@ -306,13 +310,17 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 		return c.removeFirstReadFailure(inc, err, suffix), ""
 	}
 	held := c.poolHeldForOperator(ctx, inc, pool)
-	if left := c.leftMarkerOf(ctx, inc); left != nil {
+	left, unread := c.leftMarkerOf(ctx, inc)
+	if left != nil {
 		hold := "recovery unavailable: " + left.reason() + suffix
 		return hold, holdNotificationMessage(hold, left.holdAction(held))
 	}
 	if held != nil {
 		hold := "recovery unavailable: " + poolWaitsForOperator(pool, held) + suffix
 		return hold, holdNotificationMessage(hold, "This replacement continues once that outcome is recorded; KubeNeuron checks again every minute.")
+	}
+	if unread != nil {
+		return c.poolTagsUnread(inc, unread, suffix), ""
 	}
 	if c.poolSizeRecorder() != nil {
 		// Until the size is recorded the provider would take the pool for a
