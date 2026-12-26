@@ -409,8 +409,12 @@ func TestSteadyRequestsRemoveFirstHeldPoolNodeAndEvents(t *testing.T) {
 				if err := f.st.CreateIncident(t.Context(), other); err != nil {
 					t.Fatal(err)
 				}
-				// The list supplies every node's pool without a separate event lookup.
-				f.checkPasses(t, f.c.reconcile, liveRequests{nodeLists: 1})
+				// Every incident's check is due in each of these passes. The list
+				// supplies every node's pool without a separate event lookup.
+				f.checkPasses(t, func(ctx context.Context) {
+					turnsDue(f.c)
+					f.c.reconcile(ctx)
+				}, liveRequests{nodeLists: 1})
 				if result == "listed" {
 					f.wantReason(t, "pool train waits for an operator")
 				} else {

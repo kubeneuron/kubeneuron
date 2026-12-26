@@ -22,11 +22,11 @@ import (
 // cordon, drain and eviction of a ladder without one. Such a step waits here,
 // where no approval was asked for it yet, not at admission, after one.
 func (c *Controller) holdUnavailableCloudRecovery(ctx context.Context, inc *types.Incident, step *playbook.Step) (held bool, skip string, err error) {
-	if !c.cloudRecoveryLadder(ctx, inc.Playbook) && !cloudRecoveryAction(step.Action) &&
-		(inc.CloudIdentity == nil || !takesNodeOutOfService(step.Action)) {
+	if !c.asksProvider(ctx, inc, step) {
 		return false, "", nil
 	}
-	// This cache only paces waiting assessments. requireCloudRecovery always
+	// This cache only paces waiting assessments outside a reconcile pass, whose
+	// turns decide when to ask again (checkTurns). requireCloudRecovery always
 	// queries the provider again immediately before a disruptive action.
 	c.cloudAssessmentMu.Lock()
 	defer c.cloudAssessmentMu.Unlock()
@@ -39,10 +39,7 @@ func (c *Controller) holdUnavailableCloudRecovery(ctx context.Context, inc *type
 			delete(c.cloudAssessments, id)
 		}
 	}
-	key := cloudAssessmentKey{state: inc.State, step: stepContentHash(inc.Playbook, step), runtime: c.runtimeConfig(ctx)}
-	if inc.CloudIdentity != nil {
-		key.pin = *inc.CloudIdentity
-	}
+	key := c.assessmentKey(ctx, inc, step)
 	entry := c.cloudAssessments[inc.ID]
 	waiting := inc.State == types.StateEvaluating || inc.State == types.StateAwaitingApproval
 	if entry != nil && entry.key == key && waiting && now.Sub(entry.at) < time.Minute {

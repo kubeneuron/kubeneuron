@@ -54,6 +54,7 @@ func TestAPoolLeftForAnOperatorHoldsTheNextReplacementBeforeCordon(t *testing.T)
 			if err := c.ResolveIncident(ctx, held.ID, "operator", "looked at it"); err != nil {
 				t.Fatal(err)
 			}
+			turnsDue(c)
 			inc = step(t, c, st, id, 10)
 			if inc.StepIndex != 0 || p.cordonedNode("n1") || notices(notifier, "waits for an operator") != 1 {
 				t.Fatalf("after a plain resolve: step=%d cordoned=%v, %d notifications; want still held, told once", inc.StepIndex, p.cordonedNode("n1"), notices(notifier, "waits for an operator"))
@@ -65,6 +66,7 @@ func TestAPoolLeftForAnOperatorHoldsTheNextReplacementBeforeCordon(t *testing.T)
 			if _, _, err := c.ResolveSettledCloudOperation(ctx, held.ID, "operator", "set the pool back", 0, "settle"); err != nil {
 				t.Fatal(err)
 			}
+			turnsDue(c)
 			inc = waitSettled(t, c, st, id, planEnded)
 			if deletes, _ := p.calls(inc.RemoveFirst.Operation); deletes != 1 || inc.RemoveFirst.Outcome != types.RemoveFirstRestored || !auditHas(trail(t, st, id), "recovery-available-again", "") {
 				t.Fatalf("deletes=%d plan %+v, want the replacement to go on once the outcome is recorded%s", deletes, inc.RemoveFirst, dump(trail(t, st, id)))
@@ -116,6 +118,7 @@ func TestATagAndAnUnsettledRecordHoldTogether(t *testing.T) {
 	if _, _, err := c.ResolveSettledCloudOperation(ctx, "old", "operator", "set the pool back", 0, "settle"); err != nil {
 		t.Fatal(err)
 	}
+	turnsDue(c)
 	registerSuccessorAgent(t, st, 8)
 	inc = waitSettled(t, c, st, id, func(i *types.Incident) bool { return i.State.Halted() || i.State == types.StateVerifying })
 	if _, _, replaced, plain, _ := p.counts(); inc.State.Halted() && inc.State != types.StateResolved || replaced+plain != 1 {

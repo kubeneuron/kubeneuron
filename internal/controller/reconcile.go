@@ -85,6 +85,8 @@ func (c *Controller) reconcile(ctx context.Context) {
 	}(time.Now())
 	c.facts.begin()
 	defer c.facts.end()
+	c.turns.begin()
+	defer c.turns.end()
 	c.recountGate(ctx)
 	c.sweepSuccessors(ctx)
 	c.sweepPoolSizes(ctx)
@@ -109,27 +111,12 @@ func (c *Controller) reconcile(ctx context.Context) {
 		}
 	}
 	c.holds.keep(held)
+	c.turns.keep(held)
+	through := c.checkDue(ctx, incidents)
+	c.turns.chooseStarter()
 	for _, inc := range incidents {
-		if c.isInFlight(inc.ID) {
-			continue
-		}
-		// The state this pass read: a refused transition has already moved
-		// inc.State in memory.
-		state := inc.State
-		if err := c.advance(ctx, inc); err != nil {
-			if errors.Is(err, store.ErrConflict) {
-				// Another writer changed the incident after the listing above:
-				// the janitors, which run beside this walk on the same tick
-				// (closing the incident of a node that is not in the cluster),
-				// or an operator through the API. Each write re-reads the row
-				// and refuses a stale one, so the change was not written; the
-				// next pass works from the incident as it is now.
-				c.log.Info("reconcile: the incident changed after this pass read it; the change was not written, and the next pass reads the incident again",
-					"incident", inc.ID, "state", state)
-				continue
-			}
-			c.log.Error("reconcile: advancing incident failed",
-				"incident", inc.ID, "state", state, "err", stepLogError(err))
+		if !through[inc.ID] && !c.isInFlight(inc.ID) {
+			c.advanceOne(ctx, inc)
 		}
 	}
 	// Health-check completion is a read of the existing durable action queue;
@@ -144,6 +131,31 @@ func (c *Controller) reconcile(ctx context.Context) {
 			c.log.Error("reconcile: autonomy plans", "err", err)
 		}
 	}
+}
+
+// advanceOne advances one incident of a pass.
+func (c *Controller) advanceOne(ctx context.Context, inc *types.Incident) {
+	// The state this pass read: a refused transition has already moved
+	// inc.State in memory. The step this starts owns inc.
+	id, state := inc.ID, inc.State
+	err := c.advance(ctx, inc)
+	if err == nil {
+		c.turns.settle(id)
+		return
+	}
+	if errors.Is(err, store.ErrConflict) {
+		// Another writer changed the incident after the pass listed it: the
+		// janitors, which run beside this walk on the same tick (closing the
+		// incident of a node that is not in the cluster), or an operator
+		// through the API. Each write re-reads the row and refuses a stale
+		// one, so the change was not written; the next pass works from the
+		// incident as it is now.
+		c.log.Info("reconcile: the incident changed after this pass read it; the change was not written, and the next pass reads the incident again",
+			"incident", id, "state", state)
+		return
+	}
+	c.log.Error("reconcile: advancing incident failed",
+		"incident", id, "state", state, "err", stepLogError(err))
 }
 
 func (c *Controller) advance(ctx context.Context, inc *types.Incident) error {

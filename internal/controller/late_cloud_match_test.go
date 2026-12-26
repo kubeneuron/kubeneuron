@@ -157,7 +157,7 @@ func TestLostCloudMatchIsMatchedAgainWhileEvaluating(t *testing.T) {
 		Actor: "system", Action: "cloud-instance-matched", Result: "cloud instance matched after the incident opened"}); err != nil {
 		t.Fatal(err)
 	}
-	c.cloudAssessments[id].at = time.Now().Add(-time.Minute)
+	askProviderAgain(c, id)
 	p.readErr = nil
 	got := step(t, c, st, id, 200)
 	if got.CloudIdentity == nil || got.CloudIdentity.NodeUID != "uid-n1" || p.matches != 2 {

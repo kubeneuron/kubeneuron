@@ -122,7 +122,7 @@ func TestLateCloudMatchResumesUnderOriginalPolicy(t *testing.T) {
 			if held.CloudIdentity != nil || held.State != types.StateEvaluating || held.StepIndex != 0 || p.matches != 1 {
 				t.Fatalf("held=%+v reads=%d", held, p.matches)
 			}
-			c.cloudAssessments[id].at = time.Now().Add(-time.Minute)
+			askProviderAgain(c, id)
 			p.readErr = nil
 			got := step(t, c, st, id, 200)
 			want := types.StateAwaitingApproval

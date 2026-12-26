@@ -33,6 +33,9 @@ type heldNote struct {
 	// or a configuration not loaded yet. holdText words every other one.
 	text   string
 	params map[string]string
+	// ifNone: the note is for an incident that shows no hold yet, and gives
+	// way to any other.
+	ifNone bool
 }
 
 // holdCause is what a deferral knows beyond its metric label.
@@ -125,6 +128,16 @@ func (h *holdTrail) take(id string) (heldNote, bool) {
 	return n, ok
 }
 
+// met is the note the running advance has left for id, or nil.
+func (h *holdTrail) met(id string) *heldNote {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n, ok := h.pending[id]; ok {
+		return &n
+	}
+	return nil
+}
+
 func (h *holdTrail) last(id string) (heldRow, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -202,6 +215,9 @@ func (c *Controller) noteHold(inc *types.Incident, step *playbook.Step, label st
 // incident is still in the state the pass read and its readers do not
 // already show that hold (types.CurrentHold).
 func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state types.IncidentState) {
+	if mark := checkingFirst(ctx); mark != nil && mark.passed {
+		return // the walk still advances the incident and records what holds it
+	}
 	n, ok := c.holds.take(inc.ID)
 	if !ok {
 		// A pass without a hold may have written a row that ends the last
@@ -250,6 +266,9 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 			}
 		}
 	}
+	if n.ifNone && (ok && row.key == key && row.text != "" || c.showsRecoveryHeld(ctx, inc, key)) {
+		return
+	}
 	if ok && row.key == key && (row.text == text && row.since == since || now.Sub(row.at) < holdRowInterval) {
 		return
 	}
@@ -260,7 +279,28 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 		c.log.Error("recovery-held audit append failed", "incident", inc.ID, "err", stepLogError(err))
 		return
 	}
-	c.holds.remember(inc.ID, heldRow{key: key, text: text, since: since, at: now})
+	written := heldRow{key: key, text: text, since: since, at: now}
+	if n.ifNone {
+		written.at = time.Time{} // the first other hold is not kept waiting by it
+	}
+	c.holds.remember(inc.ID, written)
+}
+
+// showsRecoveryHeld reports whether inc's trail shows that the provider, the
+// policy's recovery scope or another repair holds it, or cannot be read. The
+// answer is remembered, so a queue of incidents does not read its trails on
+// every pass.
+func (c *Controller) showsRecoveryHeld(ctx context.Context, inc *types.Incident, key string) bool {
+	trail, err := c.decisionTrail(ctx, inc.ID)
+	if err != nil {
+		return true
+	}
+	last := types.RecoveryAvailabilityFromAudit(trail)
+	if last == nil || last.Status != "unavailable" {
+		return false
+	}
+	c.holds.remember(inc.ID, heldRow{key: key, text: last.Reason})
+	return true
 }
 
 // withoutHoldEnds is the trail without the rows that end a hold and change

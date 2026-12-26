@@ -105,7 +105,9 @@ func (c *Controller) leftMarkerOf(ctx context.Context, inc *types.Incident) (*le
 	if cached && time.Since(entry.at) < addFirstCheckTTL {
 		return entry.left, entry.err
 	}
-	marking, err := c.poolMarking(ctx, *inc.CloudIdentity)
+	marking, err := answerInTime(ctx, func(ctx context.Context) (poolMarking, error) {
+		return c.poolMarking(ctx, *inc.CloudIdentity)
+	})
 	if err != nil && c.logOnce.first("pool-markers/"+inc.ID+"/"+err.Error()) {
 		c.log.Warn("could not read the replacement tags of the node's pool", "incident", inc.ID, "err", stepLogError(err))
 	}

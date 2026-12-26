@@ -137,10 +137,29 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	// admit now. A step it would not admit is held below, so many incidents
 	// that wait for one remediation slot ask nothing.
 	denied := c.gateWouldDeny(ctx, inc, step)
+	asks := c.asksProvider(ctx, inc, step)
+	checkCtx := withCheckDeadline(ctx)
+	var check *startCheck
+	if denied != nil {
+		c.turns.leaveStart(inc.ID)
+	} else if asks {
+		if !c.turns.mayRecheck(inc.ID) {
+			c.holds.note(inc.ID, heldNote{step: step.Name, action: step.Action, text: step.Name + waitingForStartCheck})
+			return nil
+		}
+		check = &startCheck{turns: &c.turns, id: inc.ID, began: c.turns.clock()}
+		defer check.end()
+	}
 	if denied == nil && !c.simulating(ctx, inc) {
-		if err := c.requireCloudRecovery(ctx, inc, step); err != nil {
+		err := c.requireCloudRecovery(checkCtx, inc, step)
+		check.answered(nil)
+		if err != nil {
 			if errors.Is(err, cloud.ErrIdentityChanged) {
 				return c.supersedeCloudTarget(ctx, inc, err)
+			}
+			var refusal *providerRefusal
+			if errors.As(err, &refusal) {
+				check.answered(&turnHold{})
 			}
 
 			var health *healthRefusal
@@ -166,7 +185,8 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	// A step the policy would skip is not started either: skipping is the
 	// boundary's move, here it holds.
 	if denied == nil {
-		if hold, skip, notice := c.policyRecoveryPreflight(ctx, inc, step, nil); hold != "" || skip != "" {
+		if hold, skip, notice := c.policyRecoveryPreflight(checkCtx, inc, step, nil); hold != "" || skip != "" {
+			check.answered(&turnHold{counted: true})
 			c.deferStep(inc, step, metrics.DeferRecoveryUnavailable)
 			if notice != "" && !c.simulating(ctx, inc) {
 				return c.notifyAddFirstHold(ctx, inc, step.Name, hold, notice)
@@ -174,6 +194,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 			c.logOnceStepUnavailable(inc, step, firstNonBlank(hold, "recovery unavailable: "+skip))
 			return nil
 		}
+		check.answered(nil)
 	}
 	if refusal := c.policyAuthorisationRefusal(ctx, inc, step, actor); refusal != "" {
 		return c.parkForApproval(ctx, inc, step, "not starting the step: "+refusal)

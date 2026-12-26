@@ -11,7 +11,6 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -96,7 +95,7 @@ func TestCloudEligibilityRestoredOnlyForPinnedIdentity(t *testing.T) {
 	p.err = errors.New("temporary read failure")
 	check(true)
 	p.err = nil
-	c.cloudAssessments[inc.ID].at = time.Now().Add(-time.Minute)
+	askProviderAgain(c, inc.ID)
 	p.verdict = cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairOff, ReplaceAllowed: true}
 	check(false)
 	check(false)
@@ -264,7 +263,7 @@ func TestCloudWaitingAssessmentCacheDoesNotCacheExecutionGate(t *testing.T) {
 	if err := c.requireCloudRecovery(ctx, inc, step); err == nil {
 		t.Fatal("cached eligibility bypassed fresh gate")
 	}
-	c.cloudAssessments[inc.ID].at = time.Now().Add(-time.Minute)
+	askProviderAgain(c, inc.ID)
 	held, _, err := c.holdUnavailableCloudRecovery(ctx, inc, step)
 	if !held || err != nil {
 		t.Fatalf("held=%v err=%v", held, err)
@@ -349,7 +348,7 @@ func TestUnconfirmedCloudRecoveryHoldsWithoutApprovalAndNotifiesOnce(t *testing.
 	}
 	for i := range 2 {
 		if i > 0 {
-			c.cloudAssessments[inc.ID].at = time.Now().Add(-time.Minute)
+			askProviderAgain(c, inc.ID)
 		}
 		if err := c.authorizeAndStartStep(ctx, inc, &cordon); err != nil {
 			t.Fatal(err)

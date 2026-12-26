@@ -1,0 +1,1119 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/safety"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+)
+
+// turnsDue makes every incident's next check due.
+func turnsDue(c *Controller) {
+	c.turns.mu.Lock()
+	defer c.turns.mu.Unlock()
+	for _, e := range c.turns.entries {
+		e.at = time.Now().Add(-checkTurnAge)
+	}
+}
+
+// checkedEachPass is until, for a wait whose passes each find the incident's
+// check due.
+func checkedEachPass(c *Controller, until func(*types.Incident) bool) func(*types.Incident) bool {
+	return func(inc *types.Incident) bool {
+		turnsDue(c)
+		return until(inc)
+	}
+}
+
+// passClock is the clock of the turns in a test: the stand-in provider moves
+// it by what a check takes, and passEvery by the time between two passes.
+type passClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (k *passClock) now() time.Time {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.t
+}
+
+func (k *passClock) add(d time.Duration) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.t = k.t.Add(d)
+}
+
+// pacedCloud answers for the provider: each answer takes takes on the clock of
+// the turns, and answer, when set, gives the answer to one node's nth question.
+type pacedCloud struct {
+	clock  *passClock
+	takes  time.Duration
+	answer func(node string, n int) (reason string, err error)
+
+	mu    sync.Mutex
+	log   []string
+	count map[string]int
+}
+
+// pacedAuto and pacedSuccessor are the platforms of autoFixture and
+// successorFixture with a pacedCloud for their provider's answers.
+type pacedAuto struct {
+	*autoCloudPlatform
+	cloud *pacedCloud
+}
+
+type pacedSuccessor struct {
+	*successorPlatform
+	cloud *pacedCloud
+}
+
+func (p pacedAuto) RecoveryEligibility(_ context.Context, pin cloud.NodeIdentity) (cloud.RecoveryEligibility, error) {
+	return p.cloud.eligibility(pin)
+}
+
+func (p pacedSuccessor) RecoveryEligibility(_ context.Context, pin cloud.NodeIdentity) (cloud.RecoveryEligibility, error) {
+	return p.cloud.eligibility(pin)
+}
+
+func (p *pacedCloud) eligibility(pin cloud.NodeIdentity) (cloud.RecoveryEligibility, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.count == nil {
+		p.count = map[string]int{}
+	}
+	p.log = append(p.log, pin.Node)
+	p.count[pin.Node]++
+	p.clock.add(p.takes)
+	reason, err := "", error(nil)
+	if p.answer != nil {
+		reason, err = p.answer(pin.Node, p.count[pin.Node])
+	}
+	return cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairOff, ReplaceAllowed: reason == "" && err == nil,
+		RecycleAllowed: reason == "" && err == nil, Reason: reason}, err
+}
+
+// pass runs one reconcile pass, ten seconds after the one before it began,
+// and returns the nodes the provider was asked about in it, in order.
+func (p *pacedCloud) pass(c *Controller, began *time.Time) []string {
+	*began = began.Add(10 * time.Second)
+	p.clock.mu.Lock()
+	if p.clock.t.Before(*began) {
+		p.clock.t = *began
+	}
+	p.clock.mu.Unlock()
+	p.mu.Lock()
+	p.log = nil
+	p.mu.Unlock()
+	c.reconcile(context.Background())
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.log)
+}
+
+// paceChecks puts a pacedCloud in front of c's platform and its clock under
+// c's turns.
+func paceChecks(c *Controller, takes time.Duration, answer func(string, int) (string, error)) (*pacedCloud, *time.Time) {
+	clock := &passClock{t: time.Now()}
+	p := &pacedCloud{clock: clock, takes: takes, answer: answer}
+	switch under := c.platform.(type) {
+	case *autoCloudPlatform:
+		c.platform = pacedAuto{under, p}
+	case *successorPlatform:
+		c.platform = pacedSuccessor{under, p}
+	default:
+		panic(fmt.Sprintf("no paced platform for %T", under))
+	}
+	c.turns.now = clock.now
+	began := clock.t
+	return p, &began
+}
+
+// storeWithoutPeers lists incidents only by node: an incident that opens
+// compares itself with no other one, which takes long for hundreds.
+type storeWithoutPeers struct{ *sqlite.Store }
+
+func (s storeWithoutPeers) ListIncidents(ctx context.Context, f store.IncidentFilter) ([]*types.Incident, error) {
+	if f.Node == "" {
+		return nil, nil
+	}
+	return s.Store.ListIncidents(ctx, f)
+}
+
+// waitingIncidents opens n incidents on nodes of their own, and evaluates
+// them: the next pass asks the provider. The dry-run gate has slots places
+// for remediations.
+func waitingIncidents(t *testing.T, mode recoverymode.Mode, n, slots int) (*Controller, *sqlite.Store, []string) {
+	t.Helper()
+	settings := autoSettings()
+	settings.MaxConcurrentNodes, settings.MaxUnhealthyPercent = 0, 100
+	c, st, _ := autoFixture(t, mode, settings, 0)
+	c.gate = safety.NewGate(safety.Limits{MaxConcurrentRemediations: slots, MaxConcurrentReboots: slots, DryRun: true})
+	c.flap = safety.NewFlapDetector(100000, time.Hour)
+	ids := make([]string, n)
+	c.store = storeWithoutPeers{st}
+	for i := range n {
+		if err := st.UpsertNode(context.Background(), &types.Node{Name: turnNode(i), Labels: map[string]string{"pool": "train"}}); err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = openOn(t, c, turnNode(i))
+	}
+	c.store = st
+	c.reconcile(context.Background())
+	return c, st, ids
+}
+
+// shownHold is the hold that kubeneuronctl status and the panel show for id.
+func shownHold(t *testing.T, st *sqlite.Store, id string) string {
+	t.Helper()
+	entries := trail(t, st, id)
+	if a := types.RecoveryAvailabilityFromAudit(entries); a != nil && a.Status == "unavailable" {
+		return a.Reason
+	}
+	if h := types.CurrentHold(entries); h != nil {
+		return h.Result
+	}
+	return ""
+}
+
+// The time of a pass and the wait it makes for each number of waiting
+// incidents, in the figures the documents and the task state.
+func TestCheckTurnsWaitAtMostTheStatedTime(t *testing.T) {
+	if passCheckBudget != 2*time.Second || checkTurnAge != time.Minute || providerCheckTimeout != 30*time.Second {
+		t.Fatalf("budget %s, age %s, limit of one check %s; want 2s, 1m0s, 30s", passCheckBudget, checkTurnAge, providerCheckTimeout)
+	}
+	for _, tc := range []struct {
+		held    int
+		takes   time.Duration
+		perPass int
+		wait    time.Duration
+	}{
+		{200, 20 * time.Millisecond, 100, 70 * time.Second},
+		{500, 20 * time.Millisecond, 100, 70 * time.Second},
+		{200, 100 * time.Millisecond, 20, 100 * time.Second},
+		{500, 100 * time.Millisecond, 20, 250 * time.Second},
+		{200, 500 * time.Millisecond, 4, 500 * time.Second},
+		{500, 500 * time.Millisecond, 4, 1250 * time.Second},
+	} {
+		t.Run(fmt.Sprintf("%d held, %s a check", tc.held, tc.takes), func(t *testing.T) {
+			start := time.Unix(0, 0)
+			clock := &passClock{t: start}
+			turns := &checkTurns{now: clock.now}
+			key := cloudAssessmentKey{step: "cordon", state: types.StateEvaluating}
+			lastPass := make([]int, tc.held)
+			for i := range lastPass {
+				lastPass[i] = -1
+			}
+			longest, most := 0, 0
+			for pass := range 400 {
+				// Passes do not start to the millisecond: a check that is a
+				// little less than a minute old waits for the next one.
+				late := time.Duration(1-pass/6%2) * 5 * time.Millisecond
+				if next := start.Add(time.Duration(pass)*10*time.Second + late); clock.t.Before(next) {
+					clock.t = next
+				}
+				given := 0
+				ask := func(i int) {
+					id := turnNode(i)
+					if v, _, _ := turns.ask(id, key, turnJump{}); v != turnNow {
+						return
+					}
+					given++
+					if last := lastPass[i]; last >= 0 {
+						longest = max(longest, pass-last)
+					}
+					lastPass[i] = pass
+					began := clock.now()
+					clock.add(tc.takes)
+					turns.done(id, key, turnJump{}, began, false, turnHold{})
+				}
+				turns.begin()
+				for _, id := range turns.due() {
+					if !turns.room() {
+						break
+					}
+					var i int
+					if _, err := fmt.Sscanf(id, "node-%d", &i); err != nil {
+						t.Fatal(err)
+					}
+					ask(i)
+				}
+				for i := range tc.held {
+					ask(i)
+				}
+				turns.end()
+				most = max(most, given)
+			}
+			for i, last := range lastPass {
+				if last < 0 {
+					t.Fatalf("incident %d never had a turn", i)
+				}
+				longest = max(longest, 400-1-last)
+			}
+			if most != tc.perPass {
+				t.Errorf("%d checks in one pass, want %d", most, tc.perPass)
+			}
+			if got := time.Duration(longest) * 10 * time.Second; got != tc.wait {
+				t.Errorf("the longest wait between two checks of one incident is %s, want %s", got, tc.wait)
+			}
+		})
+	}
+}
+
+// What the time of a pass and the queue do for one incident, on the turns
+// alone.
+func TestCheckTurnsQueue(t *testing.T) {
+	key := cloudAssessmentKey{step: "cordon", state: types.StateEvaluating}
+	fixture := func() (*checkTurns, *passClock) {
+		clock := &passClock{t: time.Unix(0, 0)}
+		return &checkTurns{now: clock.now}, clock
+	}
+	turn := func(t *testing.T, turns *checkTurns, clock *passClock, id string, jump turnJump, takes time.Duration) {
+		t.Helper()
+		if v, _, _ := turns.ask(id, key, jump); v != turnNow {
+			t.Fatalf("%s has verdict %d, want a check now", id, v)
+		}
+		began := clock.now()
+		clock.add(takes)
+		turns.done(id, key, jump, began, false, turnHold{})
+	}
+
+	t.Run("the first turn of a pass is given after refusals used its time", func(t *testing.T) {
+		turns, clock := fixture()
+		turns.begin()
+		began := clock.now()
+		clock.add(3 * time.Second)
+		(&startCheck{turns: turns, id: "starting", began: began, took: 3 * time.Second, refused: &turnHold{}}).end()
+		if !turns.room() {
+			t.Error("a pass without a turn yet has no room for one")
+		}
+		turn(t, turns, clock, "first", turnJump{}, 0)
+		if v, _, _ := turns.ask("second", key, turnJump{}); v != turnQueued {
+			t.Errorf("the second incident has verdict %d, want it queued", v)
+		}
+	})
+
+	t.Run("an incident goes before the others once for one reason", func(t *testing.T) {
+		turns, clock := fixture()
+		inRemediation := turnJump{step: "cordon"}
+		turns.begin()
+		turn(t, turns, clock, "waits", turnJump{}, time.Second)
+		turn(t, turns, clock, "in-remediation", inRemediation, 3*time.Second)
+		turns.end()
+
+		clock.add(2 * checkTurnAge)
+		turns.begin()
+		turn(t, turns, clock, "slow", turnJump{}, 3*time.Second)
+		for id, jump := range map[string]turnJump{"in-remediation": inRemediation, "waits": {}} {
+			if v, _, _ := turns.ask(id, key, jump); v != turnQueued {
+				t.Fatalf("%s has verdict %d, want it queued", id, v)
+			}
+		}
+		if got := turns.due(); !slices.Equal(got, []string{"waits", "in-remediation"}) {
+			t.Errorf("the turns come in the order %v, want the one checked longest ago first", got)
+		}
+		if v, _, _ := turns.ask("in-remediation", key, turnJump{step: "drain"}); v != turnQueued {
+			t.Fatalf("in-remediation has verdict %d, want it queued", v)
+		}
+		if got := turns.due(); !slices.Equal(got, []string{"in-remediation", "waits"}) {
+			t.Errorf("the turns come in the order %v, want the one at a new step first", got)
+		}
+	})
+
+	t.Run("incidents that go before the others leave them every second turn", func(t *testing.T) {
+		turns, clock := fixture()
+		turns.begin()
+		turn(t, turns, clock, "slow", turnJump{}, 3*time.Second)
+		if v, _, _ := turns.ask("waits", key, turnJump{}); v != turnQueued {
+			t.Fatalf("the incident has verdict %d, want it queued", v)
+		}
+		turns.end()
+		// One check a pass, and one more decided round in each.
+		var got []string
+		for pass := range 4 {
+			clock.add(10 * time.Second)
+			decided := turnJump{step: "cordon", epoch: 1, decided: true}
+			turns.mu.Lock()
+			for _, id := range []string{"a", "b"} {
+				turns.entries[fmt.Sprint(id, pass)] = &checkTurn{queued: true, due: clock.now(), jump: true, jumpAt: clock.now()}
+			}
+			turns.mu.Unlock()
+			turns.begin()
+			id := turns.due()[0]
+			jump := turnJump{}
+			if id != "waits" {
+				jump = decided
+			}
+			turn(t, turns, clock, id, jump, 3*time.Second)
+			got = append(got, id)
+			turns.end()
+		}
+		if want := []string{"a0", "waits", "b0", "a1"}; !slices.Equal(got, want) {
+			t.Errorf("the turns went to %v, want %v", got, want)
+		}
+	})
+
+	t.Run("a place for the check right before the step passes on", func(t *testing.T) {
+		turns, clock := fixture()
+		pass := func(takes time.Duration) {
+			clock.add(10 * time.Second)
+			turns.begin()
+			turn(t, turns, clock, fmt.Sprint("slow", clock.now().Unix()), turnJump{}, takes)
+			turns.chooseStarter()
+		}
+		refuse := func(id string) {
+			(&startCheck{turns: turns, id: id, began: clock.now(), refused: &turnHold{}}).end()
+		}
+		turns.begin()
+		for _, id := range []string{"a", "b", "c"} {
+			began := clock.now()
+			if v, _, _ := turns.ask(id, key, turnJump{}); v != turnNow {
+				t.Fatalf("%s has verdict %d, want a check now", id, v)
+			}
+			turns.done(id, key, turnJump{}, began, true, turnHold{})
+		}
+		turns.end()
+		pass(3 * time.Second)
+		if !turns.mayRecheck("c") {
+			t.Fatal("the first check right before a step was refused")
+		}
+		refuse("c")
+		if turns.mayRecheck("a") || turns.mayRecheck("b") {
+			t.Fatal("a second check right before a step after the time was used up")
+		}
+		turns.end()
+
+		// a has the place, but the gate would not admit its step now.
+		pass(3 * time.Second)
+		if turns.mayRecheck("b") {
+			t.Error("b was asked about before a, which waits as long and comes first")
+		}
+		turns.leaveStart("a")
+		if !turns.mayRecheck("b") {
+			t.Error("the place of an incident that the gate would not admit is lost to the others")
+		}
+		refuse("b")
+		if turns.mayRecheck("a") {
+			t.Error("a was asked about after the check of the pass was used")
+		}
+		turns.end()
+
+		// a has the place and does not come to its step.
+		pass(3 * time.Second)
+		turns.end()
+		pass(3 * time.Second)
+		if !turns.mayRecheck("b") {
+			t.Error("a keeps the place from the others though it did not come to its step")
+		}
+		turns.end()
+	})
+
+	t.Run("an incident whose check expired in the pass keeps its place for the check right before the step", func(t *testing.T) {
+		turns, clock := fixture()
+		pass := func(ids ...string) {
+			turns.begin()
+			for _, id := range ids {
+				if v, _, _ := turns.ask(id, key, turnJump{}); v != turnNow {
+					t.Fatalf("%s has verdict %d, want a check now", id, v)
+				}
+				turns.done(id, key, turnJump{}, clock.now(), true, turnHold{})
+			}
+			turn(t, turns, clock, fmt.Sprint("slow", clock.now().Unix()), turnJump{}, 3*time.Second)
+			turns.chooseStarter()
+		}
+		start := func(id string) bool {
+			if !turns.mayRecheck(id) {
+				return false
+			}
+			(&startCheck{turns: turns, id: id, began: clock.now()}).end()
+			return true
+		}
+		pass("a", "b", "c")
+		if !start("c") || start("a") {
+			t.Fatal("want the first check right before a step for c, and none for a")
+		}
+		clock.add(time.Second)
+		if start("b") {
+			t.Fatal("a second check right before a step after the time was used up")
+		}
+		turns.end()
+
+		// The last check of a stands when the pass begins and not when the
+		// walk comes to it.
+		clock.add(50 * time.Second)
+		pass()
+		clock.add(10 * time.Second)
+		if v, _, _ := turns.ask("a", key, turnJump{}); v != turnQueued {
+			t.Fatalf("a has verdict %d, want it queued", v)
+		}
+		if !start("d") {
+			t.Error("the check that a cannot use is lost to the others")
+		}
+		turns.end()
+
+		clock.add(10 * time.Second)
+		pass("a", "b")
+		if start("b") || !start("a") {
+			t.Error("a lost its place to b, which waits less long")
+		}
+		turns.end()
+	})
+
+	t.Run("only an incident not checked at its step waits for a first check", func(t *testing.T) {
+		turns, clock := fixture()
+		turns.begin()
+		turn(t, turns, clock, "checked", turnJump{}, 0)
+		turns.end()
+
+		clock.add(2 * checkTurnAge)
+		turns.begin()
+		turn(t, turns, clock, "slow", turnJump{}, 3*time.Second)
+		if v, _, first := turns.ask("checked", key, turnJump{}); v != turnQueued || first {
+			t.Errorf("the checked incident has verdict %d, first %t, want it queued and not for its first check", v, first)
+		}
+		next := key
+		next.step = "drain"
+		if v, _, first := turns.ask("checked", next, turnJump{}); v != turnQueued || !first {
+			t.Errorf("at its next step the incident has verdict %d, first %t, want it queued for the first check", v, first)
+		}
+		if v, _, first := turns.ask("new", key, turnJump{}); v != turnQueued || !first {
+			t.Errorf("a new incident has verdict %d, first %t, want it queued for the first check", v, first)
+		}
+	})
+}
+
+// 200 incidents that wait, at 100 ms a check: every pass asks about 20 of
+// them, the ones that waited longest, whether the provider's answer is a
+// refusal or an error, and each shows a hold from the first pass on.
+func TestWaitingIncidentsAreCheckedInTurn(t *testing.T) {
+	c, st, ids := waitingIncidents(t, recoverymode.Automatic, 200, 0)
+	cleared := false
+	p, began := paceChecks(c, 100*time.Millisecond, func(node string, n int) (string, error) {
+		switch {
+		case cleared:
+			return "", nil
+		case strings.HasSuffix(node, "7"):
+			return "", errors.New("throttled")
+		}
+		return "the node's group is being changed", nil
+	})
+	var first []string
+	for pass := range 10 {
+		asked := p.pass(c, began)
+		if len(asked) != 20 {
+			t.Fatalf("pass %d asked the provider %d times, want 20", pass, len(asked))
+		}
+		first = append(first, asked...)
+		if pass > 0 {
+			continue
+		}
+		for _, id := range ids {
+			if shownHold(t, st, id) == "" {
+				t.Fatalf("incident %s shows no hold after the first pass:\n%s", id, dump(trail(t, st, id)))
+			}
+		}
+	}
+	requireEachOnce(t, first, 200)
+	var second []string
+	for range 10 {
+		second = append(second, p.pass(c, began)...)
+	}
+	if !slices.Equal(first, second) {
+		t.Errorf("the second round is not in the order of the first:\n%v\n%v", first, second)
+	}
+	cleared = true
+	var third []string
+	for range 10 {
+		third = append(third, p.pass(c, began)...)
+	}
+	if !slices.Equal(first, third) {
+		t.Errorf("the third round is not in the order of the first:\n%v\n%v", first, third)
+	}
+	for _, id := range ids {
+		if a := types.RecoveryAvailabilityFromAudit(trail(t, st, id)); a != nil && a.Status == "unavailable" {
+			t.Fatalf("incident %s still shows %q ten passes after the provider allowed it", id, a.Reason)
+		}
+	}
+}
+
+func requireEachOnce(t *testing.T, asked []string, n int) {
+	t.Helper()
+	seen := map[string]int{}
+	for _, node := range asked {
+		seen[node]++
+	}
+	for i := range n {
+		if seen[turnNode(i)] != 1 {
+			t.Fatalf("the provider was asked %d times about %s, want once", seen[turnNode(i)], turnNode(i))
+		}
+	}
+	if len(seen) != n {
+		t.Fatalf("the provider was asked about %d nodes, want %d", len(seen), n)
+	}
+}
+
+// Many rounds approved at once go before the incidents that only wait, in
+// every second turn at least, and still share the time of a pass.
+func TestApprovedRoundsShareTheTimeOfAPass(t *testing.T) {
+	const approved, waiting = 24, 12
+	c, st, ids := waitingIncidents(t, recoverymode.Approval, approved+waiting, 1000)
+	p, began := paceChecks(c, 0, func(node string, n int) (string, error) {
+		if node >= turnNode(approved) {
+			return "the node's group is being changed", nil
+		}
+		return "", nil
+	})
+	ctx := context.Background()
+	for _, id := range ids[:approved] {
+		waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State == types.StateAwaitingApproval })
+	}
+	p.takes = 500 * time.Millisecond
+	*began = began.Add(5 * time.Minute) // every check is due
+	for _, id := range ids[:approved] {
+		if err := c.DecideApproval(ctx, id, "bob", "test", types.ApprovalApproved, 0, "ok", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	decided, others := map[string]bool{}, 0
+	for pass := 0; len(decided) < approved; pass++ {
+		if pass == 12 {
+			t.Fatalf("only %d of %d approved incidents were checked in %d passes", len(decided), approved, pass)
+		}
+		asked := p.pass(c, began)
+		if len(asked) == 0 || len(asked) > 4 {
+			t.Fatalf("pass %d asked the provider %d times, want 1 to 4", pass, len(asked))
+		}
+		for _, node := range asked {
+			if node < turnNode(approved) {
+				decided[node] = true
+			} else if others++; others > len(decided) {
+				t.Fatalf("pass %d asked about %s, the %dth that only waits, when %d of %d approved incidents had their turn",
+					pass, node, others, len(decided), approved)
+			}
+		}
+	}
+	for range 40 {
+		if asked := p.pass(c, began); len(asked) > 4 {
+			t.Fatalf("a later pass asked the provider %d times, want at most 4", len(asked))
+		}
+	}
+	for _, id := range ids[approved:] {
+		if shownHold(t, st, id) == "" {
+			t.Errorf("incident %s shows no hold", id)
+		}
+	}
+}
+
+// addTurnNodes puts n nodes more into the pool of a successorFixture and
+// opens an incident on each.
+func addTurnNodes(t *testing.T, c *Controller, st *sqlite.Store, n int) []string {
+	t.Helper()
+	ids := make([]string, n)
+	for i := range n {
+		if err := st.UpsertNode(context.Background(), &types.Node{Name: turnNode(i), Labels: map[string]string{"pool": "train"}}); err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = openVendorIncident(t, c, turnNode(i), types.AcceleratorVendorNVIDIA)
+	}
+	c.reconcile(context.Background())
+	return ids
+}
+
+func isCordoned(p *successorPlatform, node string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.cordoned[node]) > 0
+}
+
+// The answer an incident got in its turn starts nothing: the provider is
+// asked again right before the node is cordoned, and what it says then holds
+// the step. The next question comes a minute later.
+func TestStepIsCheckedAgainRightBeforeItStarts(t *testing.T) {
+	platform := newSuccessorPlatform()
+	c, st, _ := successorFixture(t, recoverymode.Approval, platform, recoverymode.RemoveFirst)
+	p, began := paceChecks(c, 100*time.Millisecond, func(node string, n int) (string, error) {
+		if n%2 == 0 && n < 5 {
+			return "the node's group is being changed", nil
+		}
+		return "", nil
+	})
+	id := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+	c.reconcile(context.Background())
+	// The refusal comes 100 ms into its pass, so the pass that starts a minute
+	// after that one is too early for it.
+	for pass, want := range []int{2, 0, 0, 0, 0, 0, 0, 2} {
+		if asked := p.pass(c, began); len(asked) != want {
+			t.Fatalf("pass %d asked the provider %d times, want %d\n%s", pass, len(asked), want, dump(trail(t, st, id)))
+		}
+		if isCordoned(platform, "n1") {
+			t.Fatalf("pass %d cordoned the node on an answer that the provider had taken back", pass)
+		}
+		if shownHold(t, st, id) == "" {
+			t.Fatalf("pass %d: the incident shows no hold\n%s", pass, dump(trail(t, st, id)))
+		}
+	}
+	waitSettled(t, c, st, id, func(*types.Incident) bool {
+		p.pass(c, began)
+		return isCordoned(platform, "n1")
+	})
+}
+
+// waitingForOneSlot is two incidents, on n2 and n3, whose step the gate
+// refuses: the incident on n1 has the only remediation slot.
+func waitingForOneSlot(t *testing.T) (*Controller, *sqlite.Store, []string) {
+	t.Helper()
+	platform := newSuccessorPlatform()
+	c, st, _ := successorFixture(t, recoverymode.Approval, platform, recoverymode.RemoveFirst)
+	one := safety.Limits{MaxConcurrentRemediations: 1, MaxConcurrentReboots: 1}
+	config := *c.runtimeConfig(context.Background())
+	config.SafetyLimits = &one
+	if err := c.InstallRuntimeConfig(config); err != nil {
+		t.Fatal(err)
+	}
+	holder := openVendorIncident(t, c, "n1", types.AcceleratorVendorNVIDIA)
+	parkedAt(t, c, st, holder, "drain")
+	ids := []string{openVendorIncident(t, c, "n2", types.AcceleratorVendorNVIDIA), openVendorIncident(t, c, "n3", types.AcceleratorVendorNVIDIA)}
+	c.reconcile(context.Background())
+	return c, st, ids
+}
+
+// Incidents that the provider allows and that wait for the one remediation
+// slot ask it once a minute, not again on every pass.
+func TestIncidentsWaitingForASlotAskOnlyInTheirTurn(t *testing.T) {
+	c, st, ids := waitingForOneSlot(t)
+	platform := c.platform.(*successorPlatform)
+	p, began := paceChecks(c, 100*time.Millisecond, nil)
+	for pass := range 12 {
+		asked := slices.DeleteFunc(p.pass(c, began), func(node string) bool { return node == "n1" })
+		want := 0
+		if pass%6 == 0 {
+			want = len(ids)
+		}
+		if len(asked) != want {
+			t.Fatalf("pass %d asked the provider about %v, want %d questions", pass, asked, want)
+		}
+	}
+	for _, id := range ids {
+		if got := shownHold(t, st, id); !strings.Contains(got, "the limit on targets in repair at once is reached") {
+			t.Errorf("incident %s shows %q, want the remediation limit", id, got)
+		}
+	}
+	if isCordoned(platform, "n2") || isCordoned(platform, "n3") {
+		t.Error("a node was cordoned without a slot")
+	}
+}
+
+// Approved incidents that wait for the one remediation slot ask the provider
+// once a minute too.
+func TestApprovedIncidentsBehindOneSlotAskOnlyInTheirTurn(t *testing.T) {
+	c, st, platform, ids := approvedBehindOneSlot(t, 8)
+	p, began := paceChecks(c, 10*time.Millisecond, nil)
+	last := map[string]int{}
+	for pass := range 20 {
+		for _, node := range p.pass(c, began) {
+			if at, asked := last[node]; asked && node != "n1" && pass-at < 6 {
+				t.Errorf("the provider was asked about %s in passes %d and %d, less than a minute apart", node, at, pass)
+			}
+			last[node] = pass
+		}
+	}
+	for i := range ids {
+		if n := p.count[turnNode(i)]; n < 2 || n > 4 {
+			t.Errorf("the provider was asked %d times about %s in 20 passes, want 2 to 4", n, turnNode(i))
+		}
+	}
+	requireHeldForTheSlot(t, st, platform, ids)
+}
+
+// Checks right before the step that refuse it use the time of the pass too.
+func TestRefusalsRightBeforeTheStepShareTheTimeOfAPass(t *testing.T) {
+	platform := newSuccessorPlatform()
+	c, st, _ := successorFixture(t, recoverymode.Approval, platform, recoverymode.RemoveFirst)
+	ids := addTurnNodes(t, c, st, 8)
+	p, began := paceChecks(c, 500*time.Millisecond, nil)
+	inTurn := map[string]bool{}
+	p.answer = func(node string, n int) (string, error) {
+		// The first question about a node in a pass is its turn or, when it
+		// had that in an earlier pass, the one right before the step.
+		if !inTurn[node] {
+			inTurn[node] = true
+			return "", nil
+		}
+		return "the node's group is being changed", nil
+	}
+	for pass := range 12 {
+		asked := p.pass(c, began)
+		if len(asked) > 5 {
+			t.Fatalf("pass %d asked the provider %d times, want at most 5: %v", pass, len(asked), asked)
+		}
+		for _, id := range ids {
+			if shownHold(t, st, id) == "" {
+				t.Fatalf("pass %d: incident %s shows no hold\n%s", pass, id, dump(trail(t, st, id)))
+			}
+		}
+	}
+	for i := range ids {
+		if p.count[turnNode(i)] < 2 {
+			t.Errorf("the provider was asked %d times about %s, want its turn and the check before the step", p.count[turnNode(i)], turnNode(i))
+		}
+		if isCordoned(platform, turnNode(i)) {
+			t.Errorf("%s was cordoned", turnNode(i))
+		}
+	}
+}
+
+// Every incident gets the check right before its step in the end, also when
+// each pass has time for one such check only and those that are refused come
+// first in the walk: the one that waits longest for it is asked about.
+func TestChecksRightBeforeTheStepGoRound(t *testing.T) {
+	platform := newSuccessorPlatform()
+	c, st, _ := successorFixture(t, recoverymode.Approval, platform, recoverymode.RemoveFirst)
+	ids := addTurnNodes(t, c, st, 16)
+	p, began := paceChecks(c, time.Second, nil)
+	var mu sync.Mutex
+	last := map[string]int{}
+	pass := 0
+	p.answer = func(node string, _ int) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		for i, id := range ids {
+			if turnNode(i) == node && !c.turns.waiting(id) {
+				last[node] = pass
+				if i == 0 {
+					return "", nil
+				}
+				return "the node's group is being changed", nil
+			}
+		}
+		return "", nil
+	}
+	const passes = 100
+	checked, putOff := map[string]bool{}, false
+	for pass = range passes {
+		if asked := p.pass(c, began); len(asked) > 5 {
+			t.Fatalf("pass %d asked the provider %d times, want at most 5: %v", pass, len(asked), asked)
+		} else {
+			for _, node := range asked {
+				checked[node] = true
+			}
+		}
+		for i, id := range ids {
+			held := shownHold(t, st, id)
+			if checked[turnNode(i)] && strings.Contains(held, "cordon"+waitingForFirstCheck) {
+				t.Fatalf("pass %d: %s was checked and shows %q", pass, turnNode(i), held)
+			}
+			putOff = putOff || strings.Contains(held, "cordon"+waitingForStartCheck)
+		}
+		if pass < 40 {
+			continue
+		}
+		for i := 1; i < len(ids); i++ {
+			if at, ok := last[turnNode(i)]; !ok || pass-at > 40 {
+				t.Fatalf("pass %d: the last check right before the step of %s was in pass %d (%t), want one in 40 passes", pass, turnNode(i), at, ok)
+			}
+		}
+	}
+	if !isCordoned(platform, turnNode(0)) {
+		t.Errorf("%s was not cordoned: the provider let its step start", turnNode(0))
+	}
+	if !putOff {
+		t.Error("no incident showed that it waits for the check right before its step")
+	}
+}
+
+// The same when each pass begins so late that the last checks stand no longer:
+// the turns renew them first, two in a pass. An incident that has no turn in a
+// pass cannot use that pass's check right before a step and keeps its place.
+func TestChecksRightBeforeTheStepGoRoundInSlowPasses(t *testing.T) {
+	for _, tc := range []struct {
+		nodes  int
+		within int // passes between two such checks of one incident
+	}{{2, 3}, {8, 9}} {
+		t.Run(fmt.Sprintf("%d nodes", tc.nodes), func(t *testing.T) {
+			const passes = 100
+			platform := newSuccessorPlatform()
+			c, st, _ := successorFixture(t, recoverymode.Approval, platform, recoverymode.RemoveFirst)
+			ids := addTurnNodes(t, c, st, tc.nodes)
+			p, began := paceChecks(c, time.Second, nil)
+			var mu sync.Mutex
+			pass, live := 0, 0
+			last, longest := make([]int, tc.nodes), make([]int, tc.nodes)
+			p.answer = func(node string, _ int) (string, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				for i, id := range ids {
+					if turnNode(i) == node && !c.turns.waiting(id) {
+						live++
+						longest[i], last[i] = max(longest[i], pass-last[i]), pass
+						return "the node's group is being changed", nil
+					}
+				}
+				return "", nil
+			}
+			for range passes {
+				mu.Lock()
+				pass++
+				mu.Unlock()
+				p.pass(c, began)
+				p.clock.add(61 * time.Second)
+			}
+			if live < 90 || live > passes {
+				t.Errorf("%d checks right before a step in %d passes, want about one in each", live, passes)
+			}
+			for i := range ids {
+				if longest[i] = max(longest[i], pass-last[i]); longest[i] > tc.within {
+					t.Errorf("%s waited %d passes for its check right before the step, want at most %d", turnNode(i), longest[i], tc.within)
+				}
+			}
+		})
+	}
+}
+
+// A check right before a step counts against the pass, also when the provider
+// let the step start and something else held it.
+func TestCheckWithoutAStartCountsAgainstThePass(t *testing.T) {
+	platform := newSuccessorPlatform()
+	c, st, _ := successorFixture(t, recoverymode.Approval, platform, recoverymode.RemoveFirst)
+	ids := addTurnNodes(t, c, st, 20)
+	kube := fake.NewSimpleClientset()
+	c.ConfigurePublishedConfig(kube.CoreV1().ConfigMaps("kube-neuron"), "kn")
+	loadDigest(t, c, "loaded")
+	publishDigest(t, kube, "loaded")
+	p, began := paceChecks(c, 50*time.Millisecond, nil)
+	byNode := map[string]string{}
+	for i, id := range ids {
+		byNode[turnNode(i)] = id
+	}
+	live := 0
+	p.answer = func(node string, _ int) (string, error) {
+		if c.turns.waiting(byNode[node]) {
+			return "", nil
+		}
+		// Right before the step, a changed configuration is published: the
+		// pass read the earlier one, so only the last check before the start
+		// sees it.
+		live++
+		p.clock.add(250 * time.Millisecond)
+		publishDigest(t, kube, "changed")
+		return "", nil
+	}
+	p.pass(c, began)
+	// Six turns of 50 ms and six checks of 300 ms are 2.1 s.
+	if live != 6 {
+		t.Errorf("the provider was asked %d times right before a step that did not start, want 6 times", live)
+	}
+	published, first := 0, 0
+	for _, id := range ids {
+		switch held := shownHold(t, st, id); {
+		case strings.Contains(held, "has not yet loaded the published configuration"):
+			published++
+		case strings.Contains(held, waitingForFirstCheck):
+			first++
+		}
+	}
+	if published != 6 || first != 14 {
+		t.Errorf("%d incidents are held for the published configuration and %d wait for their first check, want 6 and 14", published, first)
+	}
+	for i := range 20 {
+		if isCordoned(platform, turnNode(i)) {
+			t.Errorf("%s was cordoned", turnNode(i))
+		}
+	}
+}
+
+// An incident queued for its next check stays in the hold it has, however long
+// ago the last check was; one that is not queued leaves it.
+func TestQueuedIncidentKeepsItsProviderHold(t *testing.T) {
+	c, st, ids := waitingIncidents(t, recoverymode.Automatic, 12, 0)
+	p, began := paceChecks(c, 0, func(string, int) (string, error) {
+		return "", &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Reason: "the group could not be read"}
+	})
+	p.pass(c, began)
+	lines := func() string {
+		var all []string
+		for _, l := range c.ProviderHolds(context.Background()) {
+			all = append(all, l.Line)
+		}
+		return strings.Join(all, "\n")
+	}
+	if got := lines(); !strings.Contains(got, "12 incidents wait") {
+		t.Fatalf("status shows %q, want 12 incidents", got)
+	}
+	// At one check a pass, eleven stay queued.
+	p.takes = 3 * time.Second
+	*began = began.Add(time.Minute)
+	if asked := p.pass(c, began); len(asked) != 1 {
+		t.Fatalf("the provider was asked %d times, want once", len(asked))
+	}
+	c.providerHoldMu.Lock()
+	for _, s := range c.providerHolds {
+		s.at = time.Now().Add(-time.Hour)
+	}
+	c.providerHoldMu.Unlock()
+	if got := lines(); !strings.Contains(got, "11 incidents wait") {
+		t.Errorf("status shows %q, want the 11 queued incidents", got)
+	}
+	for _, id := range ids {
+		if shownHold(t, st, id) == "" {
+			t.Errorf("incident %s shows no hold", id)
+		}
+	}
+}
+
+// An incident that waits for its first check says so once, not on every pass
+// and not again after a restart, and the first check's answer replaces it.
+func TestFirstCheckIsAnnouncedOnce(t *testing.T) {
+	c, st, ids := waitingIncidents(t, recoverymode.Automatic, 3, 0)
+	p, began := paceChecks(c, 3*time.Second, func(string, int) (string, error) { return "the node's group is being changed", nil })
+	asked := p.pass(c, began)
+	if len(asked) != 1 {
+		t.Fatalf("the provider was asked %d times, want once", len(asked))
+	}
+	waitRows := func(id string) int {
+		n := 0
+		for _, row := range holdRows(t, st, id) {
+			if strings.HasSuffix(row.Result, waitingForFirstCheck) {
+				n++
+			}
+		}
+		return n
+	}
+	for i, id := range ids {
+		want := 1
+		if turnNode(i) == asked[0] {
+			want = 0
+		}
+		if got := waitRows(id); got != want {
+			t.Errorf("incident on %s has %d rows about its first check, want %d", turnNode(i), got, want)
+		}
+	}
+	// A new leader knows no turns and no holds: every incident is queued
+	// again, and shows the hold it has.
+	c.turns.reset()
+	c.holds.reset()
+	if asked := p.pass(c, began); len(asked) != 1 {
+		t.Fatalf("the provider was asked %d times, want once", len(asked))
+	}
+	for range 4 {
+		p.pass(c, began)
+	}
+	for i, id := range ids {
+		if got := waitRows(id); got > 1 || (got == 1) == (turnNode(i) == asked[0]) {
+			t.Errorf("incident on %s has %d rows about its first check", turnNode(i), got)
+		}
+		if got := shownHold(t, st, id); !strings.Contains(got, "the node's group is being changed") {
+			t.Errorf("incident on %s shows %q, want the provider's answer", turnNode(i), got)
+		}
+	}
+	// An incident that shows the provider's answer keeps it while a new
+	// leader has not checked it yet.
+	var before []int
+	for _, id := range ids {
+		before = append(before, waitRows(id))
+	}
+	c.turns.reset()
+	c.holds.reset()
+	for pass := range 2 {
+		if asked := p.pass(c, began); len(asked) != 1 {
+			t.Fatalf("pass %d asked the provider %d times, want once", pass, len(asked))
+		}
+		for _, id := range ids {
+			ageHoldRow(c, id, holdRowInterval)
+		}
+	}
+	for i, id := range ids {
+		if got := waitRows(id); got != before[i] {
+			t.Errorf("incident on %s has %d rows about its first check after a restart, want %d as before", turnNode(i), got, before[i])
+		}
+	}
+}
+
+// The row about the first check does not delay the row of what holds the
+// incident once it was checked.
+func TestFirstCheckRowGivesWayToTheNextHold(t *testing.T) {
+	c, st, ids := waitingForOneSlot(t)
+	p, began := paceChecks(c, 3*time.Second, nil)
+	p.pass(c, began)
+	waited := 0
+	for _, id := range ids {
+		if strings.HasSuffix(shownHold(t, st, id), waitingForFirstCheck) {
+			waited++
+		}
+	}
+	if waited == 0 {
+		t.Fatal("no incident waits for its first check")
+	}
+	for range 3 {
+		p.pass(c, began)
+	}
+	for _, id := range ids {
+		if got := shownHold(t, st, id); !strings.Contains(got, "the limit on targets in repair at once is reached") {
+			t.Errorf("incident %s shows %q, want the remediation limit", id, got)
+		}
+	}
+}
+
+// A provider that does not answer in time holds the step with a reason that
+// says so, whatever the client makes of the ended call.
+func TestProviderCheckEndsAtItsLimit(t *testing.T) {
+	ctx := context.WithValue(context.Background(), checkDeadlineKey{}, time.Now().Add(10*time.Millisecond))
+	for name, end := range map[string]func(context.Context) error{
+		"the context's error":  func(ctx context.Context) error { return ctx.Err() },
+		"an error of its own":  func(context.Context) error { return errors.New("request canceled") },
+		"a wrapped cause":      func(ctx context.Context) error { return fmt.Errorf("get: %w", context.Cause(ctx)) },
+		"a hold of the client": func(context.Context) error { return &cloud.RecoveryHold{Code: cloud.HoldReadFailed} },
+		"a late success":       func(context.Context) error { return nil },
+	} {
+		got, err := answerInTime(ctx, func(ctx context.Context) (string, error) { <-ctx.Done(); return "late", end(ctx) })
+		if err != errProviderNoAnswer || got != "" {
+			t.Errorf("%s: %q, %v, want no answer and %v", name, got, err, errProviderNoAnswer)
+		}
+	}
+	if err := answerErrInTime(context.Background(), func(ctx context.Context) error {
+		if at, ok := ctx.Deadline(); !ok || time.Until(at) > providerCheckTimeout || time.Until(at) < providerCheckTimeout-5*time.Second {
+			t.Errorf("a call without a check's limit ends at %v (%v), want in %s", at, ok, providerCheckTimeout)
+		}
+		return nil
+	}); err != nil {
+		t.Error(err)
+	}
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := answerErrInTime(stopped, func(ctx context.Context) error { return ctx.Err() }); !errors.Is(err, context.Canceled) {
+		t.Errorf("a controller that stops: %v, want %v", err, context.Canceled)
+	}
+}
+
+// The hold of a check that the limit ended says that the provider did not
+// answer, it is shown as a read that failed, and the next check is a turn like
+// any other.
+func TestUnansweredCheckIsHeldAsUnanswered(t *testing.T) {
+	c, st, ids := waitingIncidents(t, recoverymode.Automatic, 1, 0)
+	p, began := paceChecks(c, 30*time.Second, func(string, int) (string, error) { return "", errProviderNoAnswer })
+	if asked := p.pass(c, began); len(asked) != 1 {
+		t.Fatalf("the provider was asked %d times, want once", len(asked))
+	}
+	if got := shownHold(t, st, ids[0]); !strings.Contains(got, "did not answer the check within 30 seconds") {
+		t.Errorf("the incident shows %q, want that the provider did not answer", got)
+	}
+	if lines := c.ProviderHolds(context.Background()); len(lines) != 1 || !slices.Equal(lines[0].Codes, []string{cloud.HoldReadFailed}) {
+		t.Errorf("status shows %+v, want the one hold with the reason code %s", lines, cloud.HoldReadFailed)
+	}
+	if asked := p.pass(c, began); len(asked) != 0 {
+		t.Errorf("the next pass asked the provider again: %v", asked)
+	}
+}

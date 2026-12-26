@@ -49,6 +49,7 @@ func leftTag(t *testing.T, st *sqlite.Store, replacing, recorded bool) poolmarke
 
 // expireMarkerCheck lets the next pass read the pool's tags again.
 func expireMarkerCheck(c *Controller) {
+	turnsDue(c)
 	c.poolMarks.mu.Lock()
 	defer c.poolMarks.mu.Unlock()
 	for k, e := range c.poolMarks.checks {
@@ -222,6 +223,7 @@ func TestUnreadablePoolTagsHoldTheReplacement(t *testing.T) {
 			says string
 		}{
 			{"timeout of the read", context.DeadlineExceeded, unread},
+			{"no answer in time", errProviderNoAnswer, unread + errProviderNoAnswer.Error()},
 			{"refused read", errors.New("azure: AuthorizationFailed"), unread + "the controller log has the error"},
 		} {
 			for _, tagged := range []bool{false, true} {

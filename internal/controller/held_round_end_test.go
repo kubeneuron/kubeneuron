@@ -4,6 +4,8 @@ package controller
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -272,9 +274,10 @@ func parkedOn(t *testing.T, c *Controller, st *sqlite.Store, action string) *typ
 // askProvider forgets the provider's last answers, so the next pass asks again.
 func askProvider(c *Controller) {
 	c.cloudAssessmentMu.Lock()
-	defer c.cloudAssessmentMu.Unlock()
-	for k := range c.cloudAssessments {
-		c.cloudAssessments[k].at = time.Now().Add(-time.Hour)
+	ids := slices.Collect(maps.Keys(c.cloudAssessments))
+	c.cloudAssessmentMu.Unlock()
+	for _, id := range ids {
+		askProviderAgain(c, id)
 	}
 }
 

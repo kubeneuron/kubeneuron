@@ -1048,6 +1048,7 @@ func TestAddFirstUnavailablePoolHoldsWithTheReason(t *testing.T) {
 	}
 	// Advance the cached observation past its TTL without changing the incident.
 	expireCheck := func() {
+		turnsDue(c)
 		c.addFirst.mu.Lock()
 		defer c.addFirst.mu.Unlock()
 		key := successorOperation(inc)

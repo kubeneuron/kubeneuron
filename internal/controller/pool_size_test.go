@@ -817,7 +817,7 @@ func TestRemoveFirstWaitsForThePoolSize(t *testing.T) {
 		t.Fatalf("the replacement went on while the size is open%s", dump(trail(t, st, id)))
 	}
 	p.change(func() { p.waiting = false })
-	waitSettled(t, c, st, id, planEnded)
+	waitSettled(t, c, st, id, checkedEachPass(c, planEnded))
 	if got := mustIncident(t, st, inc.ID).Successor.PoolSize; got.State != types.PoolSizeSet || p.writes() != 1 {
 		t.Fatalf("size %+v, %d writes", got, p.writes())
 	}
@@ -914,7 +914,7 @@ func TestAddFirstWaitsForThePoolSize(t *testing.T) {
 		t.Fatalf("%d plans, %d requests while the size is open%s", plans, requests, dump(trail(t, st, id)))
 	}
 	p.change(func() { p.waiting = false })
-	waitSettled(t, c, st, id, sizeState(types.PoolSizeSet))
+	waitSettled(t, c, st, id, checkedEachPass(c, sizeState(types.PoolSizeSet)))
 	if requests, _, replaced, _, _ := p.counts(); requests != 1 || replaced != 1 || p.writes() != 2 {
 		t.Fatalf("%d requests, %d replacements, %d writes%s", requests, replaced, p.writes(), dump(trail(t, st, id)))
 	}

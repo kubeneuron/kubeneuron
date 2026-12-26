@@ -45,32 +45,35 @@ func (c *Controller) authorizeAndStartStep(ctx context.Context, inc *types.Incid
 	if recycle := c.rungRecycle(ctx, inc); recycle != nil {
 		assess = recycle
 	}
-	held, skip, err := c.holdUnavailableCloudRecovery(ctx, inc, assess)
-	if held || err != nil {
-		return err
+	checked := false
+	if c.asksProvider(ctx, inc, assess) {
+		verdict, turn := c.takeTurn(ctx, inc, assess, step)
+		switch verdict {
+		case turnHeld, turnQueued:
+			return nil
+		case turnNow:
+			if held, err := c.checkWithProvider(ctx, turn, step); held || err != nil {
+				return err
+			}
+		}
+		checked = true
 	}
-	if skip != "" {
-		return c.skipRecycle(ctx, inc, step, skip)
+	if stopAfterCheck(ctx) {
+		return nil
 	}
 	// A parked round resumes under its own checks: startStep applies the
 	// policy's recovery settings again before anything runs.
 	if inc.State == types.StateAwaitingApproval {
 		return c.resumeAwaitingApproval(ctx, inc)
 	}
-	if handled, err := c.holdOrSkipByPolicy(ctx, inc, step); handled || err != nil {
-		return err
+	if !checked {
+		if held, err := c.checkPolicyRecovery(ctx, inc, step); held || err != nil {
+			return err
+		}
 	}
 	if c.stepNeedsApproval(ctx, inc, step) {
 		note := "step requires human approval"
 		if c.successorStep(ctx, inc, step) && !c.simulating(ctx, inc) {
-			// Planning reads the pool and changes nothing; it names the pool
-			// the person is asked to add a node to.
-			if err := c.planSuccessor(ctx, inc); err != nil {
-				reason := "recovery unavailable: " + c.addFirstReason(inc.ID, err) + "; the node is not cordoned or drained"
-				c.deferStep(inc, step, metrics.DeferRecoveryUnavailable)
-				c.logOnceStepUnavailable(inc, step, reason)
-				return nil
-			}
 			note = successorApprovalNote(inc)
 		}
 		pol, automatic := c.automaticPolicyFor(ctx, inc)
@@ -95,6 +98,49 @@ func (c *Controller) authorizeAndStartStep(ctx context.Context, inc *types.Incid
 		return err
 	}
 	return c.startStep(ctx, inc, step, "system")
+}
+
+// checkWithProvider is the turn of an incident: what the provider and the
+// policy's recovery settings say of its step. A turn that does not hold the
+// step ends before the incident goes on: a step that starts owns it.
+func (c *Controller) checkWithProvider(ctx context.Context, turn *checkTurnHandle, step *playbook.Step) (held bool, err error) {
+	defer turn.finish(false)
+	ctx, inc := withCheckDeadline(ctx), turn.inc
+	held, skip, err := c.holdUnavailableCloudRecovery(ctx, inc, turn.step)
+	if held || err != nil {
+		return true, err
+	}
+	if skip != "" {
+		return true, c.skipRecycle(ctx, inc, step, skip)
+	}
+	if inc.State != types.StateAwaitingApproval {
+		if held, err := c.checkPolicyRecovery(ctx, inc, step); held || err != nil {
+			turn.counted = err == nil
+			return true, err
+		}
+	}
+	turn.finish(true)
+	return false, nil
+}
+
+// checkPolicyRecovery holds or skips a step by the policy's recovery
+// settings and, for a step that adds a node first, plans that node before
+// anybody is asked for it. Planning reads the pool and changes nothing; it
+// names the pool the person is asked to add a node to.
+func (c *Controller) checkPolicyRecovery(ctx context.Context, inc *types.Incident, step *playbook.Step) (held bool, err error) {
+	if handled, err := c.holdOrSkipByPolicy(ctx, inc, step); handled || err != nil {
+		return true, err
+	}
+	if !c.successorStep(ctx, inc, step) || c.simulating(ctx, inc) {
+		return false, nil
+	}
+	if err := c.planSuccessor(ctx, inc); err != nil {
+		reason := "recovery unavailable: " + c.addFirstReason(inc.ID, err) + "; the node is not cordoned or drained"
+		c.deferStep(inc, step, metrics.DeferRecoveryUnavailable)
+		c.logOnceStepUnavailable(inc, step, reason)
+		return true, nil
+	}
+	return false, nil
 }
 
 // stopsWork reports whether a step of the action stops the work running on

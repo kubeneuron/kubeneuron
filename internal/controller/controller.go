@@ -123,6 +123,8 @@ type Controller struct {
 	holds holdTrail
 	// facts keeps what a pass has read from the trails of open incidents.
 	facts passFacts
+	// turns bounds the provider checks of waiting incidents in one pass.
+	turns checkTurns
 	// firstReports is each node's last agent report when Run started.
 	firstReports firstReports
 	// inventory is what the Kubernetes inventory sync last wrote.
@@ -597,6 +599,7 @@ func (c *Controller) runWalk(ctx context.Context) {
 	c.health.reset()
 	c.holds.reset()
 	c.facts.reset()
+	c.turns.reset()
 	c.firstReports.reset()
 	if _, err := c.firstReport(ctx, ""); err != nil {
 		c.log.Warn("cannot read the last reports of the agents; the first check that needs them reads them again", "err", stepLogError(err))

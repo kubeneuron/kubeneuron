@@ -44,8 +44,9 @@ const (
 const holdPoolBusy = "pool"
 
 // providerHoldFresh is how long a check of a hold stands. A waiting incident
-// is checked every minute, so a hold not checked for longer has ended, or the
-// controller no longer checks it.
+// is checked about once a minute, so a hold not checked for longer has ended,
+// or the controller no longer checks it, unless the incident is queued for
+// its next check (holdStands).
 const providerHoldFresh = 2 * time.Minute
 
 // providerHoldText is what an operator is told about one kind of provider
@@ -238,8 +239,8 @@ func providerHoldFromAudit(trail []*types.AuditEntry, round int) *providerHoldSt
 }
 
 // providerHoldLocked is inc's hold as the controller knows it. It reads the
-// incident's audit only when the controller has not checked the hold within
-// providerHoldFresh: when the incident enters the hold, and on the first
+// incident's audit only when the controller knows of no hold that stands
+// (holdStands): when the incident enters the hold, and on the first
 // check after a restart or a change of leader. providerHoldMu must be held.
 func (c *Controller) providerHoldLocked(ctx context.Context, inc *types.Incident, now time.Time) (*providerHoldState, error) {
 	if c.providerHolds == nil {
@@ -247,13 +248,13 @@ func (c *Controller) providerHoldLocked(ctx context.Context, inc *types.Incident
 	}
 	if now.Sub(c.providerHoldSwept) > time.Minute {
 		for id, s := range c.providerHolds {
-			if now.Sub(s.at) > providerHoldFresh {
+			if !c.holdStands(id, s, now) {
 				delete(c.providerHolds, id)
 			}
 		}
 		c.providerHoldSwept = now
 	}
-	if s := c.providerHolds[inc.ID]; s != nil && now.Sub(s.at) <= providerHoldFresh {
+	if s := c.providerHolds[inc.ID]; s != nil && c.holdStands(inc.ID, s, now) {
 		return s, nil
 	}
 	trail, err := c.decisionTrail(ctx, inc.ID)
@@ -428,19 +429,26 @@ func (c *Controller) forgetProviderHold(id string) {
 	c.providerHoldMu.Unlock()
 }
 
+// holdStands reports whether the hold last checked at s.at is still the
+// incident's: it was checked within providerHoldFresh, or the incident waits
+// for its next check.
+func (c *Controller) holdStands(id string, s *providerHoldState, now time.Time) bool {
+	return now.Sub(s.at) <= providerHoldFresh || c.turns.waiting(id)
+}
+
 // ProviderHolds is one line for each kind of provider hold that incidents
 // wait in, with how many wait in it, for kubeneuronctl status and the panel.
-// It counts the holds this controller checked within providerHoldFresh and
-// never reads the store, which would take a query for every incident on
-// every call: after a restart or a change of leader, an incident is counted
-// from its first check, within a minute.
+// It counts the holds that stand (holdStands) and never reads the store,
+// which would take a query for every incident on every call: after a restart
+// or a change of leader, an incident is counted from its first check, which
+// comes later when many incidents wait for one.
 func (c *Controller) ProviderHolds(context.Context) []types.ProviderHoldLine {
 	type group struct{ ids, codes []string }
 	groups := map[string]*group{}
 	now := time.Now()
 	c.providerHoldMu.Lock()
 	for id, s := range c.providerHolds {
-		if !s.held() || now.Sub(s.at) > providerHoldFresh {
+		if !s.held() || !c.holdStands(id, s, now) {
 			continue
 		}
 		code := s.last.Params["code"]
@@ -482,6 +490,8 @@ func (c *Controller) providerHoldCode(inc *types.Incident, v cloud.RecoveryEligi
 		return holdUnmatched
 	case errors.As(err, &hold):
 		return hold.Code
+	case errors.Is(err, errProviderNoAnswer):
+		return cloud.HoldReadFailed
 	case v.Mode == cloud.RepairOn:
 		return cloud.HoldNativeRepair
 	case inc.CloudIdentity == nil && err == nil:

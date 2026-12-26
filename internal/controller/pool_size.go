@@ -12,6 +12,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -565,7 +566,9 @@ func (c *Controller) nodePool(ctx context.Context, inc *types.Incident, pass *pa
 		}
 		return pool, nil
 	}
-	ref, err := observer.CloudNode(ctx, node)
+	ref, err := answerInTime(ctx, func(ctx context.Context) (cloud.NodeRef, error) {
+		return observer.CloudNode(ctx, node)
+	})
 	if err != nil {
 		return "", err
 	}

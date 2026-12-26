@@ -587,10 +587,15 @@ func checkSuperseded(t *testing.T, c *Controller, st *sqlite.Store, p *poolPlatf
 // provider's answer about id, so the next pass asks again.
 func askProviderAgain(c *Controller, id string) {
 	c.cloudAssessmentMu.Lock()
-	defer c.cloudAssessmentMu.Unlock()
 	if a := c.cloudAssessments[id]; a != nil {
 		a.at = time.Now().Add(-time.Minute)
 	}
+	c.cloudAssessmentMu.Unlock()
+	c.turns.mu.Lock()
+	if e := c.turns.entries[id]; e != nil {
+		e.at = time.Now().Add(-checkTurnAge)
+	}
+	c.turns.mu.Unlock()
 }
 
 // notifications counts the notifications of kind about id whose message is

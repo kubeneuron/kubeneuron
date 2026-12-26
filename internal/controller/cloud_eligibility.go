@@ -97,7 +97,14 @@ func (c *Controller) cloudRecoveryEligibility(ctx context.Context, inc *types.In
 		v.Reason = "platform has no guarded cloud recovery contract"
 		return v, nil
 	}
-	return guard.RecoveryEligibility(ctx, v.Identity)
+	answer, err := answerInTime(ctx, func(ctx context.Context) (cloud.RecoveryEligibility, error) {
+		return guard.RecoveryEligibility(ctx, v.Identity)
+	})
+	if errors.Is(err, errProviderNoAnswer) {
+		v.Reason = err.Error()
+		return v, err
+	}
+	return answer, err
 }
 
 // A refusal at the final boundary must hold the same step, never escalate.

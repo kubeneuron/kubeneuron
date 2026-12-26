@@ -25,6 +25,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/shell"
 	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/topology"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -258,18 +259,18 @@ func (c *Controller) addFirstAvailable(ctx context.Context, inc *types.Incident)
 	if cached && time.Since(entry.at) < addFirstCheckTTL {
 		return entry.err
 	}
-	var err error
-	if aware, ok := plat.(interface {
-		AddFirstAvailableInZone(context.Context, cloud.NodeIdentity, recoverymode.SuccessorZone, *[]string) error
-	}); ok {
-		err = aware.AddFirstAvailableInZone(ctx, *inc.CloudIdentity, zone, nil)
-	} else {
-		err = plat.AddFirstAvailable(ctx, *inc.CloudIdentity)
-	}
+	err := answerErrInTime(ctx, func(ctx context.Context) error {
+		if aware, ok := plat.(interface {
+			AddFirstAvailableInZone(context.Context, cloud.NodeIdentity, recoverymode.SuccessorZone, *[]string) error
+		}); ok {
+			return aware.AddFirstAvailableInZone(ctx, *inc.CloudIdentity, zone, nil)
+		}
+		return plat.AddFirstAvailable(ctx, *inc.CloudIdentity)
+	})
 	var refusal *cloud.PoolRefusal
 	if errors.As(err, &refusal) {
 		err = refusal
-	} else if err != nil {
+	} else if err != nil && !errors.Is(err, errProviderNoAnswer) {
 		err = c.cloudMutationFailure(inc.ID, "checking add-first availability", err)
 	}
 	if err == nil || refusal != nil {
@@ -335,11 +336,13 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 	c.removeFirst.mu.Unlock()
 	err = entry.err
 	if !cached || time.Since(entry.at) >= addFirstCheckTTL {
-		err = plat.RemoveFirstAvailable(ctx, *inc.CloudIdentity)
+		err = answerErrInTime(ctx, func(ctx context.Context) error {
+			return plat.RemoveFirstAvailable(ctx, *inc.CloudIdentity)
+		})
 		var refusal *removefirst.PoolRestriction
 		if errors.As(err, &refusal) {
 			err = refusal
-		} else if err != nil {
+		} else if err != nil && !errors.Is(err, errProviderNoAnswer) {
 			err = c.cloudMutationFailure(inc.ID, "checking remove-first availability", err)
 		}
 		if err == nil || refusal != nil {
@@ -434,7 +437,12 @@ func (c *Controller) planSuccessor(ctx context.Context, inc *types.Incident) err
 	if c.incidentPolicy(ctx, inc).SuccessorZone == recoverymode.AnyPoolZone {
 		request.State = map[string]string{"successor_zone": string(recoverymode.AnyPoolZone)}
 	}
-	planned, err := plat.PrepareSuccessor(ctx, pin, request)
+	planned, err := answerInTime(ctx, func(ctx context.Context) (cloud.Successor, error) {
+		return plat.PrepareSuccessor(ctx, pin, request)
+	})
+	if errors.Is(err, errProviderNoAnswer) {
+		return err
+	}
 	if err != nil {
 		return c.cloudMutationFailure(inc.ID, planningReplacement, err)
 	}
@@ -443,7 +451,9 @@ func (c *Controller) planSuccessor(ctx context.Context, inc *types.Incident) err
 	}
 	rec := &types.SuccessorRecord{Successor: planned, Expected: expected, ExpectedGPUs: gpus}
 	if request.State["successor_zone"] == string(recoverymode.AnyPoolZone) {
-		old, err := plat.SuccessorNode(ctx, pin.ProviderID)
+		old, err := answerInTime(ctx, func(ctx context.Context) (platform.SuccessorNode, error) {
+			return plat.SuccessorNode(ctx, pin.ProviderID)
+		})
 		if err != nil {
 			return err
 		}
@@ -482,7 +492,11 @@ func (c *Controller) expectedAccelerators(ctx context.Context, inc *types.Incide
 	if !ok {
 		return nil, 0, owntext.Errorf("%w: the platform cannot read node resources", cloud.ErrAddFirstUnavailable)
 	}
-	res, found, err := observer.NodeResources(ctx, node)
+	found := false
+	res, err := answerInTime(ctx, func(ctx context.Context) (res topology.Resources, err error) {
+		res, found, err = observer.NodeResources(ctx, node)
+		return res, err
+	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("reading the resources of %s: %w", node, err)
 	}
