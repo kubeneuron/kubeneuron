@@ -68,7 +68,8 @@ func TestTrailsReadInAPassGrowWithTheIncidents(t *testing.T) {
 }
 
 // Within a pass, what was read stays, except for an incident that changed
-// since. A failed read is no answer, and nothing stays after the pass.
+// since and for an alert that nothing confirmed five seconds ago. A failed
+// read is no answer, and nothing stays after the pass.
 func TestPassFactsEndWithTheIncidentVersionAndThePass(t *testing.T) {
 	ctx := context.Background()
 	c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 1)
@@ -115,6 +116,18 @@ func TestPassFactsEndWithTheIncidentVersionAndThePass(t *testing.T) {
 	require("after a failed read", false, false, 1)
 	agentReports(t, st, "n1", "GPU-n1")
 	require("later in the same pass", false, false, 0)
+	age := func(by time.Duration) {
+		id := openedIncident(t, st, "n1").ID
+		facts := c.facts.pass.byID[id]
+		facts.readAt = time.Now().Add(-by)
+		c.facts.pass.byID[id] = facts
+	}
+	age(4 * time.Second)
+	require("four seconds later in the same pass", false, false, 0)
+	age(5 * time.Second)
+	require("five seconds later in the same pass", true, false, 1)
+	age(time.Hour)
+	require("long after the agent confirmed it in the same pass", true, false, 0)
 	c.facts.end()
 	require("outside a pass", true, false, 4)
 

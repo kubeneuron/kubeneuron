@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	// nodeReadAge is how old the list of the nodes and their readiness may be
-	// for a decision. A pass can last longer than that.
+	// nodeReadAge is how old the list of the nodes, their readiness, and the
+	// answer that nothing confirms an alert may be for a decision. A pass can
+	// last longer than that.
 	nodeReadAge = 5 * time.Second
 	// changedIncidentsByID is up to how many changed incidents are read by
 	// their IDs. Above it, all open ones are read in one list.
@@ -31,6 +32,17 @@ type trailFacts struct {
 	recoveries map[string]policyStart
 	// corroborated is the answer of corroborates, once it is asked for.
 	corroborated *bool
+	// readAt is when the read of the trail began.
+	readAt time.Time
+}
+
+// expired reports whether the facts are too old for a decision. A report of
+// the agent that confirms an alert does not change the incident's version, so
+// "not confirmed" holds for nodeReadAge only. The other answer stays for the
+// pass: at worst the circuit breaker counts a node too many, and holds or trips
+// too early.
+func (f trailFacts) expired() bool {
+	return f.corroborated != nil && !*f.corroborated && time.Since(f.readAt) >= nodeReadAge
 }
 
 // passFacts keeps what the decisions of one reconcile pass read. Each
@@ -84,7 +96,7 @@ func (r *passReads) get(inc *types.Incident) (trailFacts, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	facts, ok := r.byID[inc.ID]
-	return facts, ok && facts.version == inc.Version
+	return facts, ok && facts.version == inc.Version && !facts.expired()
 }
 
 func (r *passReads) put(id string, facts trailFacts) {
@@ -202,18 +214,19 @@ func (c *Controller) poolNodeReady(ctx context.Context, platform nodeReadiness, 
 }
 
 // trailFactsOf reads the trail of inc, once in a pass while the incident does
-// not change. inc must come from the store after the pass began. A failed read
-// is not kept.
+// not change and the facts have not expired. inc must come from the store after
+// the pass began. A failed read is not kept.
 func (c *Controller) trailFactsOf(ctx context.Context, inc *types.Incident) (trailFacts, error) {
 	pass := c.facts.current()
 	if facts, ok := pass.get(inc); ok {
 		return facts, nil
 	}
+	readAt := time.Now()
 	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return trailFacts{}, err
 	}
-	facts := trailFacts{version: inc.Version, alert: readAlertRecord(trail), recoveries: policyStarts(trail)}
+	facts := trailFacts{version: inc.Version, readAt: readAt, alert: readAlertRecord(trail), recoveries: policyStarts(trail)}
 	pass.put(inc.ID, facts)
 	return facts, nil
 }
