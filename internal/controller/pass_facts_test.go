@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// trailCounter counts the audit trails that are read, and can refuse them.
+type trailCounter struct {
+	*sqlite.Store
+	reads int
+	err   error
+}
+
+func (s *trailCounter) AuditTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
+	s.reads++
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.Store.AuditTrail(ctx, id)
+}
+
+// The trails that a pass reads grow with the number of open incidents, not
+// with its square: each decision of an Automatic policy looks at all of them.
+func TestTrailsReadInAPassGrowWithTheIncidents(t *testing.T) {
+	ctx := context.Background()
+	reads := func(nodes int) int {
+		settings := autoSettings()
+		settings.MaxConcurrentNodes, settings.MaxUnhealthyPercent = 0, 100
+		c, st, _ := autoFixture(t, recoverymode.Automatic, settings, nodes)
+		for i := 1; i <= nodes; i++ {
+			agentReports(t, st, nodeName(i), "GPU-other")
+			if err := c.ingest(ctx, alertSignal(types.ClassFellOffBus, nodeName(i))); err != nil {
+				t.Fatal(err)
+			}
+			agentReports(t, st, nodeName(i), "GPU-"+nodeName(i))
+		}
+		for range 4 {
+			c.reconcile(ctx)
+			time.Sleep(2 * time.Millisecond)
+		}
+		counter := &trailCounter{Store: st}
+		c.store = counter
+		c.reconcile(ctx)
+		for i := 1; i <= nodes; i++ {
+			inc := openedIncident(t, st, nodeName(i))
+			if len(entriesOf(trail(t, st, inc.ID), recoveryHeldAction)) != 1 || inc.State != types.StateEvaluating {
+				t.Fatalf("incident on %s is in %s, so its drain did not wait for the policy in this pass", nodeName(i), inc.State)
+			}
+		}
+		return counter.reads
+	}
+	if two, eight := reads(2), reads(8); two < 2 || eight != 4*two {
+		t.Fatalf("a pass read %d trails for 2 incidents and %d for 8, want four times as many", two, eight)
+	}
+}
+
+// Within a pass, what was read stays, except for an incident that changed
+// since. A failed read is no answer, and nothing stays after the pass.
+func TestPassFactsEndWithTheIncidentVersionAndThePass(t *testing.T) {
+	ctx := context.Background()
+	c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 1)
+	counter := &trailCounter{Store: st, err: errors.New("connection refused")}
+	c.store = counter
+	agentReports(t, st, "n1", "GPU-other")
+	if err := c.ingest(ctx, alertSignal(types.ClassFellOffBus, "n1")); err != nil {
+		t.Fatal(err)
+	}
+	actor := policyActor(autoPolicy)
+	require := func(when string, unhealthy, started bool, reads int) {
+		t.Helper()
+		counter.reads = 0
+		inc := openedIncident(t, st, "n1")
+		for range 2 {
+			ok, err := c.countsAsUnhealthy(ctx, inc)
+			if err != nil {
+				t.Fatalf("%s: %v", when, err)
+			}
+			facts, err := c.trailFactsOf(ctx, inc)
+			if err != nil {
+				t.Fatalf("%s: %v", when, err)
+			}
+			if ok != unhealthy || facts.recoveries[actor].authorised != started {
+				t.Fatalf("%s: unhealthy = %v, started = %v, want %v, %v", when, ok, facts.recoveries[actor].authorised, unhealthy, started)
+			}
+		}
+		if counter.reads != reads {
+			t.Fatalf("%s: %d reads of the trail, want %d", when, counter.reads, reads)
+		}
+	}
+
+	c.facts.begin()
+	if _, err := c.countsAsUnhealthy(ctx, openedIncident(t, st, "n1")); err == nil {
+		t.Fatal("an unreadable trail gave an answer")
+	}
+	counter.err = nil
+	require("after a failed read", false, false, 1)
+	agentReports(t, st, "n1", "GPU-n1")
+	require("later in the same pass", false, false, 0)
+	c.facts.end()
+	require("outside a pass", true, false, 4)
+
+	c.facts.begin()
+	require("in the next pass", true, false, 1)
+	inc := openedIncident(t, st, "n1")
+	from := inc.State
+	inc.State = types.StateExecuting
+	if err := st.WithTx(ctx, func(tx store.Tx) error {
+		if err := tx.UpdateIncident(ctx, inc); err != nil {
+			return err
+		}
+		return tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), FromState: from,
+			ToState: types.StateExecuting, Actor: actor, Action: "cordon"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	require("after a step started in the same pass", true, true, 1)
+}

@@ -822,7 +822,7 @@ func TestAlertCheckWithoutTheStoreDecidesNothing(t *testing.T) {
 			if handled, err := f.c.checkAlertedGPU(ctx, inc); !handled || !errors.Is(err, unreadable) {
 				t.Fatalf("handled = %v, err = %v, want the pass to end with the error", handled, err)
 			}
-			if ok, err := f.c.alertCorroborated(ctx, inc, true); ok || !errors.Is(err, unreadable) {
+			if ok, err := f.c.alertCorroborated(ctx, inc); ok || !errors.Is(err, unreadable) {
 				t.Fatalf("corroborated = %v, err = %v, want no answer", ok, err)
 			}
 			if f.c.placesDegradedTaint(ctx, inc) {
@@ -902,7 +902,7 @@ func TestIncidentThatRanAStepIsNotCheckedAgain(t *testing.T) {
 	if handled, err := f.c.checkAlertedGPU(ctx, inc); handled || err != nil {
 		t.Fatalf("handled = %v, err = %v, want the incident to go on", handled, err)
 	}
-	if ok, err := f.c.alertCorroborated(ctx, inc, false); !ok || err != nil {
+	if ok, err := f.c.countsAsUnhealthy(ctx, inc); !ok || err != nil {
 		t.Fatalf("corroborated = %v, err = %v, want the incident to count", ok, err)
 	}
 }
@@ -987,7 +987,7 @@ func TestMarkOfAMatchedAlertStaysDecided(t *testing.T) {
 	c, node, post, p := alertTaintFixture(t)
 	id := post("GpuTempCritical", "GPU-node-a")
 	node(nil)
-	if ok, err := c.alertCorroborated(ctx, incidentOf(t, c, id), false); !ok || err != nil {
+	if ok, err := c.countsAsUnhealthy(ctx, incidentOf(t, c, id)); !ok || err != nil {
 		t.Fatalf("corroborated = %v, err = %v", ok, err)
 	}
 	advanceStored(t, c, id)

@@ -83,6 +83,8 @@ func (c *Controller) reconcile(ctx context.Context) {
 	defer func(start time.Time) {
 		metrics.ReconcileSeconds.Observe(time.Since(start).Seconds())
 	}(time.Now())
+	c.facts.begin()
+	defer c.facts.end()
 	c.recountGate(ctx)
 	c.sweepSuccessors(ctx)
 	c.sweepPoolSizes(ctx)

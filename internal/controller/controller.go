@@ -121,6 +121,8 @@ type Controller struct {
 	logOnce *lru
 	// holds records why an incident waits at a hold, one row per hold.
 	holds holdTrail
+	// facts keeps what a pass has read from the trails of open incidents.
+	facts passFacts
 	// inventory is what the Kubernetes inventory sync last wrote.
 	inventory inventorySync
 	// health is the confirmation state of the accelerator health signals.

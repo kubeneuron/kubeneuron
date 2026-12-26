@@ -289,47 +289,51 @@ func alertMatchHandover(inc *types.Incident, match alertMatch) handover {
 	}
 }
 
-// alertCorroborated reports whether KubeNeuron's own data agrees with an
-// incident about its node. That is so for every incident that an alert did
-// not open, that the node's agent or health profile confirmed, or that has
-// run a step. Of the others:
+// corroborates reports whether KubeNeuron's own data agrees with an incident
+// about its node; rec is what the incident's trail says. That is so for every
+// incident that an alert did not open, that the node's agent or health
+// profile confirmed, or that has run a step. Of the others:
 //
 //   - an alert about a GPU agrees when the agent lists the GPU;
 //   - an alert that the agent is down agrees when the controller has no
 //     current report of that agent either;
 //   - any other alert names nothing that the agent could confirm.
 //
-// record keeps a match in the audit trail.
-func (c *Controller) alertCorroborated(ctx context.Context, inc *types.Incident, record bool) (bool, error) {
+// matched is true for the first of these, whose match is not yet in the trail.
+func (c *Controller) corroborates(ctx context.Context, inc *types.Incident, rec alertRecord) (ok, matched bool, err error) {
+	if !rec.alertOnly || rec.ran {
+		return true, false, nil
+	}
+	node, err := c.nodeRow(ctx, inc)
+	if err != nil {
+		return false, false, err
+	}
+	now := time.Now()
+	if inc.Class == types.ClassAgentDown {
+		return currentNodeRow(inc, node) && !currentAgentReport(inc, node, now), false, nil
+	}
+	matched = matchAlert(inc, node, rec.before, now) == alertMatched
+	return matched, matched, nil
+}
+
+// alertCorroborated is corroborates with the trail as it is now. It keeps a
+// match in the trail.
+func (c *Controller) alertCorroborated(ctx context.Context, inc *types.Incident) (bool, error) {
 	trail, err := c.store.AuditTrail(ctx, inc.ID)
 	if err != nil {
 		return false, err
 	}
-	rec := readAlertRecord(trail)
-	if !rec.alertOnly || rec.ran {
-		return true, nil
+	ok, matched, err := c.corroborates(ctx, inc, readAlertRecord(trail))
+	if matched {
+		err = c.recordAlertMatch(ctx, inc)
 	}
-	node, err := c.nodeRow(ctx, inc)
-	if err != nil {
-		return false, err
-	}
-	now := time.Now()
-	if inc.Class == types.ClassAgentDown {
-		return currentNodeRow(inc, node) && !currentAgentReport(inc, node, now), nil
-	}
-	if matchAlert(inc, node, rec.before, now) != alertMatched {
-		return false, nil
-	}
-	if record {
-		return true, c.recordAlertMatch(ctx, inc)
-	}
-	return true, nil
+	return ok, err
 }
 
 // placesDegradedTaint reports whether the incident may mark its node: an
 // alert that nothing on the node confirms may be about another machine.
 func (c *Controller) placesDegradedTaint(ctx context.Context, inc *types.Incident) bool {
-	ok, err := c.alertCorroborated(ctx, inc, true)
+	ok, err := c.alertCorroborated(ctx, inc)
 	if err != nil {
 		c.log.Warn("cannot tell whether the node confirms the alert of an incident; leaving its degraded taint to the janitor",
 			"node", inc.Target.Node, "incident", inc.ID, "err", stepLogError(err))

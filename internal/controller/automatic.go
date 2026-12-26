@@ -138,7 +138,7 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 		if unhealthy[other.Target.Node] || !nodes.unhealthyMember(other) || (other.Class == types.ClassCloudInterruption) != interruption {
 			continue
 		}
-		corroborated, err := c.alertCorroborated(ctx, other, false)
+		corroborated, err := c.countsAsUnhealthy(ctx, other)
 		if err != nil {
 			return policyHold, fmt.Sprintf("open incidents cannot be read (%s)", c.ownReason(inc.ID, err))
 		}
@@ -178,15 +178,16 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 		if other.ID == inc.ID || other.Target.Node == inc.Target.Node {
 			continue
 		}
-		authorised, recorded, err := c.policyRecovery(ctx, other.ID, actor)
+		facts, err := c.trailFactsOf(ctx, other)
 		if err != nil {
 			return policyHold, fmt.Sprintf("audit trail cannot be read (%s)", c.ownReason(inc.ID, err))
 		}
-		if !authorised {
+		start := facts.recoveries[actor]
+		if !start.authorised {
 			continue
 		}
 		total++
-		if nodes.recovering(other.Target.Node, recorded, auto.PoolLabel, pool) {
+		if nodes.recovering(other.Target.Node, start.pool, auto.PoolLabel, pool) {
 			inPool++
 		}
 	}
@@ -330,28 +331,31 @@ type recordedPool struct{ label, pool string }
 // params record the pool the step was authorised in.
 const policyAuthorisedAction = "policy-authorised"
 
-// policyRecovery reports whether actor authorised a step of the incident, as
+// policyStart says that a policy authorised a step of an incident, as
 // authorisedBy does, and the pool the latest such step was authorised in,
 // when it was recorded.
-func (c *Controller) policyRecovery(ctx context.Context, incidentID, actor string) (bool, *recordedPool, error) {
-	trail, err := c.store.AuditTrail(ctx, incidentID)
-	if err != nil {
-		return false, nil, err
-	}
-	authorised := false
-	var recorded *recordedPool
+type policyStart struct {
+	authorised bool
+	pool       *recordedPool
+}
+
+// policyStarts reads trail for the policies that authorised a step, by actor.
+func policyStarts(trail []*types.AuditEntry) map[string]policyStart {
+	starts := map[string]policyStart{}
 	for _, e := range trail {
-		if e.Actor != actor {
+		if !strings.HasPrefix(e.Actor, policyActorPrefix) {
 			continue
 		}
+		start := starts[e.Actor]
 		if e.ToState == types.StateExecuting && e.FromState != types.StateExecuting {
-			authorised = true
+			start.authorised = true
 		}
 		if pool, ok := e.Params["pool"]; ok && e.Action == policyAuthorisedAction {
-			recorded = &recordedPool{label: e.Params["pool_label"], pool: pool}
+			start.pool = &recordedPool{label: e.Params["pool_label"], pool: pool}
 		}
+		starts[e.Actor] = start
 	}
-	return authorised, recorded, nil
+	return starts
 }
 
 // authorisedPool is the pool of the incident's node under the policy, as the
