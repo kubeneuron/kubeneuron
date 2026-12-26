@@ -46,6 +46,7 @@ const (
 	DefaultTimeout = 10 * time.Second
 	// ShutdownTimeout bounds the final flush when the caller's context has
 	// no deadline of its own.
+	// part of the exit-time sum in TestExitEndsWellBeforeThePodIsKilled
 	ShutdownTimeout = 5 * time.Second
 	// errorLogInterval rate-limits export error logs; the failure counter
 	// still counts every failure.

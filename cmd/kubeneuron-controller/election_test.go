@@ -18,6 +18,8 @@ import (
 	"k8s.io/client-go/tools/leaderelection"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 
+	"github.com/kubeneuron/kubeneuron/internal/controller"
+	"github.com/kubeneuron/kubeneuron/internal/operator"
 	"github.com/kubeneuron/kubeneuron/internal/telemetry"
 )
 
@@ -115,6 +117,77 @@ func (r *term) wantOver(t *testing.T) {
 	if r.self.lease.lead.Load() != nil {
 		t.Error("the replica still keeps the leadership")
 	}
+}
+
+// main waits for a leader's work before it exits: until that work returned,
+// for no longer than the limit, and not at all on a replica that never led.
+func TestExitWaitsForTheWorkOfALeader(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		leads            bool
+		late, wantWaited time.Duration
+	}{
+		{"never led", false, 0, 0},
+		{"the work returns", true, time.Second, time.Second},
+		{"the work goes on", true, time.Minute, 8 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newTerm(t, nil, func(_ *term, leadCtx context.Context) error {
+					<-leadCtx.Done()
+					time.Sleep(tc.late)
+					return nil
+				})
+				if tc.leads {
+					ended := r.start(t)
+					await(t, "the walk", r.walks)
+					r.names("other")
+					r.wantOver(t)
+					defer func() { <-ended }()
+				}
+				from := time.Now()
+				r.self.waitEnded(controller.StopTimeout)
+				if waited := time.Since(from); waited != tc.wantWaited {
+					t.Fatalf("waited %v, want %v", waited, tc.wantWaited)
+				}
+			})
+		})
+	}
+}
+
+// The controller's exit is a row of waits, each with a limit of its own. A
+// wait added to it belongs in this sum: all of them have to end well before
+// the kubelet kills the Pod. The HTTP servers stop next to it, unwaited. A
+// leader that gives the Lease up does not get that long: its lock ends the
+// process, whatever still runs.
+func TestExitEndsWellBeforeThePodIsKilled(t *testing.T) {
+	exit := controller.StopTimeout + // the work in progress
+		backupStopTimeout + // a backup download, SQLite only
+		telemetry.ShutdownTimeout // the last flush of the metrics
+	if exit != 18*time.Second {
+		t.Errorf("the waits of the exit take up to %v together, want 18s", exit)
+	}
+	if left := operator.ControllerTerminationGrace - exit; left < 10*time.Second {
+		t.Errorf("the exit leaves %v of the Pod's %v, want at least 10s", left, operator.ControllerTerminationGrace)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		r := newTerm(t, nil, func(_ *term, leadCtx context.Context) error {
+			<-leadCtx.Done()
+			time.Sleep(time.Minute)
+			return nil
+		})
+		ended := r.start(t)
+		defer func() { <-ended }()
+		await(t, "the walk", r.walks)
+		from := time.Now()
+		if err := r.election.Lock.Update(t.Context(), resourcelock.LeaderElectionRecord{}); err != nil {
+			t.Fatal(err)
+		}
+		<-r.halted
+		if took := time.Since(from); took != 1500*time.Millisecond {
+			t.Errorf("a leader that gave the Lease up ended after %v, want 1.5s", took)
+		}
+	})
 }
 
 // The times of the election decide how long a cluster is without a leader,

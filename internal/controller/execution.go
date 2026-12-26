@@ -390,13 +390,13 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	// compute done/not-done against a generation that never admitted this
 	// step. The next advance re-reads fresh.
 	engine := c.runtimeConfig(ctx).Engine
-	go func() {
+	c.background.Go(func() {
 		defer c.setInFlight(inc.ID, false)
 		if !warning {
 			defer c.gate.StepDone(inc.Target, action, 0)
 		}
 		c.runStep(ctx, engine, inc, step)
-	}()
+	})
 	return nil
 }
 

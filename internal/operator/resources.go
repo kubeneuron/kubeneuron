@@ -44,6 +44,10 @@ const (
 	storageClassIntentAnnotation = "kubeneuron.io/storage-class-intent"
 )
 
+// ControllerTerminationGrace is the time the controller's Pod gets to stop.
+// The waits of the controller's exit are held against it.
+const ControllerTerminationGrace = defaultTerminationGrace * time.Second
+
 // An agent token lives twenty minutes, so a copy of it is of use only
 // briefly. The kubelet renews it by its own clock once 80% of that has passed,
 // and the agent reads the file again for every request. Ten minutes, the least
@@ -924,7 +928,7 @@ func controllerDeployment(installation *kubeneuronv1alpha1.KubeNeuron, snapshot 
 					DeprecatedServiceAccount:      installation.Name + "-controller",
 					Affinity:                      controllerAffinity(installation),
 					RestartPolicy:                 corev1.RestartPolicyAlways,
-					TerminationGracePeriodSeconds: ptr.To(int64(defaultTerminationGrace)),
+					TerminationGracePeriodSeconds: ptr.To(int64(ControllerTerminationGrace / time.Second)),
 					DNSPolicy:                     corev1.DNSClusterFirst,
 					// The controller image runs as the distroless nonroot user;
 					// fsGroup makes CSI-provisioned volumes (EBS and friends,

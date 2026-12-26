@@ -69,6 +69,11 @@ type Controller struct {
 	inFlightMu sync.Mutex
 	inFlight   map[string]bool
 
+	// background counts the goroutines that Run and its walk start: the walk
+	// itself, the janitors, the receiver of the cloud's notices and the
+	// steps. Run waits for them.
+	background sync.WaitGroup
+
 	// policyAssessed remembers, per incident, the last policy-scope
 	// assessment in the audit trail: the denial text, or "" once recovery is
 	// available again. Absent means not loaded yet. It keeps those rows
@@ -529,8 +534,46 @@ func (c *Controller) sawFirstJanitorPass() bool {
 	}
 }
 
-// Run starts the reconcile loop and blocks until ctx is done.
+// StopTimeout is how long Run waits, once its context ended, for the
+// goroutines it started. It is one of the waits of the controller's exit,
+// which together stay well inside the time its Pod gets to stop. A leader
+// that gives the Lease up has less: its lock ends the process earlier.
+// part of the exit-time sum in TestExitEndsWellBeforeThePodIsKilled
+const StopTimeout = 8 * time.Second
+
+// waitBackground waits up to StopTimeout for the goroutines Run started, the
+// walk among them. Most end with their context. What they do on purpose after
+// it ended, such as the record of a delete the cloud accepted, would be cut
+// off if the process ended first.
+func (c *Controller) waitBackground() {
+	done := make(chan struct{})
+	go func() {
+		c.background.Wait()
+		close(done)
+	}()
+	timeout := time.NewTimer(StopTimeout)
+	defer timeout.Stop()
+	select {
+	case <-done:
+	case <-timeout.C:
+		c.log.Warn("work in progress did not end in time; stopping without it", "waited", StopTimeout.String())
+	}
+}
+
+// Run starts the reconcile loop and blocks until ctx is done and the
+// goroutines it started ended, for which it waits up to StopTimeout. The loop
+// is one of them: a pass can be inside a call that does not end with ctx, and
+// Run then returns without it.
 func (c *Controller) Run(ctx context.Context) error {
+	c.background.Go(func() { c.runWalk(ctx) })
+	<-ctx.Done()
+	c.waitBackground()
+	return nil
+}
+
+// runWalk is the reconcile loop: the walk over the open incidents, and the
+// signals and stored events that arrive between two passes.
+func (c *Controller) runWalk(ctx context.Context) {
 	tick := time.NewTicker(c.reconcileEvery)
 	defer tick.Stop()
 	outboxTick := time.NewTicker(eventOutboxLeaseDuration)
@@ -558,14 +601,14 @@ func (c *Controller) Run(ctx context.Context) error {
 	// are already safe: janitors skip inFlight incidents and every store write
 	// is guarded by optimistic versioning, so a racing update degrades to one
 	// side's ErrConflict and a retry next tick.
-	go c.runJanitors(ctx)
+	c.background.Go(func() { c.runJanitors(ctx) })
 	if q, ok := c.platform.(cloudInterruptionQueue); ok && q.CloudInterruptionQueueConfigured() {
-		go c.receiveCloudInterruptions(ctx, q)
+		c.background.Go(func() { c.receiveCloudInterruptions(ctx, q) })
 	}
 	for {
 		select {
 		case <-ctx.Done():
-			return nil
+			return
 		case sig := <-c.signals:
 			if err := c.ingest(ctx, sig); err != nil {
 				c.log.Error("signal ingestion failed", "err", err, "class", sig.Class, "node", sig.Target.Node)

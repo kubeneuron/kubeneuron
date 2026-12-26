@@ -127,13 +127,13 @@ func (c *Controller) resumeQueuedStep(ctx context.Context, inc *types.Incident) 
 		ctx = context.WithValue(ctx, pinnedSimulateKey{}, false)
 	}
 	c.setInFlight(inc.ID, true)
-	go func() {
+	c.background.Go(func() {
 		defer c.setInFlight(inc.ID, false)
 		if held && c.gate != nil {
 			defer c.gate.StepDone(slot.target, slot.action, 0)
 		}
 		c.runStep(ctx, engine, inc, step)
-	}()
+	})
 	return true, nil
 }
 

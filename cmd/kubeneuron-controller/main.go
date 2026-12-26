@@ -86,6 +86,7 @@ const (
 	// backupStopTimeout is how long the controller waits at exit for a
 	// backup to end. An interrupted snapshot ends at once; a download stuck
 	// on its client leaves nothing behind.
+	// part of the exit-time sum in TestExitEndsWellBeforeThePodIsKilled
 	backupStopTimeout = 5 * time.Second
 )
 
@@ -901,6 +902,7 @@ func run(log *slog.Logger, listenAddr string, agentServer agentServerConfig, pat
 				leader.observe(ctx, holder)
 			}
 		}))
+		self.waitEnded(controller.StopTimeout)
 		if err := self.term.err(); err != nil {
 			return err
 		}

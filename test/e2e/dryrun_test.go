@@ -130,7 +130,11 @@ func newHarness(t *testing.T) *harness {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { _ = ctrl.Run(ctx) }()
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		_ = ctrl.Run(ctx)
+	}()
 
 	h := &harness{
 		t:          t,
@@ -143,6 +147,8 @@ func newHarness(t *testing.T) *harness {
 		cancel()
 		h.public.Close()
 		h.agent.Close()
+		// The clean-ups that follow close the store and remove its directory.
+		<-ran
 	})
 	return h
 }

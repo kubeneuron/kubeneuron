@@ -32,12 +32,16 @@ type serving struct {
 	// export of a leader runs after the process was told to stop, and still
 	// reads the store.
 	collectBase context.Context
+	// began is set once this replica took the lead; ended is closed when what
+	// it did as the leader has returned.
+	began atomic.Bool
+	ended chan struct{}
 }
 
 // newServing returns the replica of a process that runs until ctx ends, which
 // stop brings about.
 func newServing(ctx context.Context, stop func(), lease *leaseHold, log *slog.Logger) *serving {
-	s := &serving{log: log, lease: lease, term: newTermFailure(stop), collectBase: ctx}
+	s := &serving{log: log, lease: lease, term: newTermFailure(stop), collectBase: ctx, ended: make(chan struct{})}
 	s.leading.Store(!lease.elected)
 	if lease.elected {
 		s.export = leaderexport.New(ctx, s.leading.Load)
@@ -64,6 +68,20 @@ func (s *serving) collectContext(budget time.Duration) (context.Context, context
 	return ctx, cancel, s.leading.Load()
 }
 
+// waitEnded waits up to limit for the work of a leader to return. The
+// leader-election library does not wait for it. The wait does not keep a
+// leader past its time: the lock ends the process before another replica can
+// take the Lease.
+func (s *serving) waitEnded(limit time.Duration) {
+	if !s.began.Load() {
+		return
+	}
+	select {
+	case <-s.ended:
+	case <-time.After(limit):
+	}
+}
+
 // election is the leader election with lock. A new leader runs takeLead, then
 // serves as the leader and runs walk; an error of either ends its term, and
 // so does the end of the leadership. exit ends the process at once.
@@ -81,6 +99,8 @@ func (s *serving) election(lock resourcelock.Interface, exit func(int), takeLead
 		ReleaseOnCancel: true,
 		Callbacks: leaderelection.LeaderCallbacks{
 			OnStartedLeading: func(leadCtx context.Context) {
+				s.began.Store(true)
+				defer close(s.ended)
 				leadCtx = watched.Lead(leadCtx, drop, func() {
 					s.log.Error("the leader Lease was not renewed in time or names another replica; no longer acting as the leader")
 					s.term.stop()
