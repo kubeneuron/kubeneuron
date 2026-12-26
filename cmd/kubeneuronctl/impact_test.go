@@ -164,6 +164,17 @@ func TestIncidentsImpactAgainstAControllerWithoutPreviews(t *testing.T) {
 	}
 }
 
+// withoutHoldRead drops the read of the incident's hold that comes right
+// before every approve, and fails when it is not there.
+func withoutHoldRead(t *testing.T, seen []impactRequest) []impactRequest {
+	t.Helper()
+	n := len(seen)
+	if n < 2 || seen[n-2].method != http.MethodGet || seen[n-2].path != "/api/v1/incidents/inc-1" || seen[n-1].method != http.MethodPost {
+		t.Fatalf("requests = %+v, want the read of the incident right before the approve", seen)
+	}
+	return append(append([]impactRequest(nil), seen[:n-2]...), seen[n-1])
+}
+
 // An approve pinned to a round never binds itself to whatever preview is
 // current: without the digest the human read it prints the preview, names
 // the exact bound command and stops, so a preview recomputed between the
@@ -184,20 +195,22 @@ func TestApproveWithRoundNeverBindsToAPreviewItDidNotRead(t *testing.T) {
 		t.Fatalf("output should show the preview and the error the bound command:\n%s\n%v", out, err)
 	}
 
-	// An explicit digest is sent as given, without a read.
+	// An explicit digest is sent as given, without a read of the preview.
 	seen = nil
 	if _, err := runCommand(t, server.URL, "approve", "inc-1", "--actor", "alice", "--round", "2", "--impact-digest", "sha256:mine"); err != nil {
 		t.Fatal(err)
 	}
+	seen = withoutHoldRead(t, seen)
 	if len(seen) != 1 || seen[0].body["impact_digest"] != "sha256:mine" {
 		t.Fatalf("requests = %+v, want one approve carrying the given digest", seen)
 	}
 
-	// Without --round nothing is fetched and no digest is sent.
+	// Without --round no preview is fetched and no digest is sent.
 	seen = nil
 	if _, err := runCommand(t, server.URL, "approve", "inc-1", "--actor", "alice"); err != nil {
 		t.Fatal(err)
 	}
+	seen = withoutHoldRead(t, seen)
 	if len(seen) != 1 {
 		t.Fatalf("requests = %+v, want one unbound approve", seen)
 	}
@@ -222,6 +235,7 @@ func TestApproveAgainstAControllerWithoutPreviewsStaysUnbound(t *testing.T) {
 	if _, err := runCommand(t, server.URL, "approve", "inc-1", "--actor", "alice", "--round", "2"); err != nil {
 		t.Fatalf("approve must survive a 404 on the preview route: %v", err)
 	}
+	seen = withoutHoldRead(t, seen)
 	if len(seen) != 2 || seen[1].body["park_epoch"] != float64(2) {
 		t.Fatalf("requests = %+v", seen)
 	}
@@ -342,7 +356,7 @@ func TestApproveGoesOutUnboundOnlyWhenThereIsNoPreview(t *testing.T) {
 			if err != nil {
 				t.Fatalf("approve: %v", err)
 			}
-			requests := seen()
+			requests := withoutHoldRead(t, seen())
 			if len(requests) != 2 || requests[1].method != http.MethodPost || requests[1].path != "/api/v1/incidents/inc-1/approve" {
 				t.Fatalf("requests = %+v, want the preview read then the approve", requests)
 			}
@@ -372,6 +386,7 @@ func TestApproveAsPrintedBindsTheDigestThatWasShown(t *testing.T) {
 	if _, err := runCommand(t, server.URL, append(strings.Fields(printed), "--actor", "alice")...); err != nil {
 		t.Fatal(err)
 	}
+	seen = withoutHoldRead(t, seen)
 	if len(seen) != 1 || seen[0].method != http.MethodPost || seen[0].body["impact_digest"] != "sha256:cur" || seen[0].body["park_epoch"] != float64(2) {
 		t.Fatalf("requests = %+v, want one approve bound to round 2 and sha256:cur", seen)
 	}

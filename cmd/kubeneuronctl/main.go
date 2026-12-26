@@ -1228,6 +1228,12 @@ func decisionCommand(use, short, route string, withRound bool) *cobra.Command {
 				body["impact_digest"] = digest
 			}
 		}
+		// Read before the approval is sent: once it is recorded, it ends the
+		// hold shown until then. A failed read does not stop the approval.
+		var held *types.AuditEntry
+		if route == "/approve" {
+			held = undecidedHold(cl, args[0])
+		}
 		if err := cl.do("POST", "/api/v1/incidents/"+url.PathEscape(args[0])+route, body, nil); err != nil {
 			return closedIncidentResult(cmd, args[0], err, false)
 		}
@@ -1236,6 +1242,11 @@ func decisionCommand(use, short, route string, withRound bool) *cobra.Command {
 		case "/approve":
 			if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Approval recorded. The controller will check the step again before it runs it."); err != nil {
 				return err
+			}
+			if held != nil {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "waits:     %s (recorded %s, read before the approval was sent)\n", held.Result, humanTime(held.Time)); err != nil {
+					return err
+				}
 			}
 		case "/reject":
 			if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Rejection recorded. The controller will stop this repair and hand the incident to the operator."); err != nil {
@@ -1585,11 +1596,8 @@ func statusHold(c *client, inc *types.Incident) (*types.AuditEntry, error) {
 		(inc.State != types.StateAwaitingApproval || inc.ApprovalEpoch <= 0)) {
 		return nil, nil
 	}
-	var d httpapi.IncidentDetail
-	path := "/api/v1/incidents/" + url.PathEscape(inc.ID)
-	if err := holdsObject(c.do("GET", path, nil, singleAnswer{&d}), "GET", path, "incident", func() bool {
-		return d.Incident != nil && d.Incident.ID != ""
-	}); err != nil {
+	d, err := incidentDetail(c, inc.ID)
+	if err != nil {
 		return nil, err
 	}
 	if got := d.Incident; got.ID != inc.ID || got.State != inc.State ||
@@ -1598,6 +1606,29 @@ func statusHold(c *client, inc *types.Incident) (*types.AuditEntry, error) {
 		return nil, nil
 	}
 	return currentHold(d.Incident, d.Decision, d.Audit), nil
+}
+
+// incidentDetail reads one incident with its decision and its audit trail.
+func incidentDetail(c *client, id string) (*httpapi.IncidentDetail, error) {
+	var d httpapi.IncidentDetail
+	path := "/api/v1/incidents/" + url.PathEscape(id)
+	if err := holdsObject(c.do("GET", path, nil, singleAnswer{&d}), "GET", path, "incident", func() bool {
+		return d.Incident != nil && d.Incident.ID != ""
+	}); err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+// undecidedHold is the current hold of an approval round nobody has decided.
+// It is nil when there is none, and also when the read fails: whoever approves
+// is told what was read, and an approval does not depend on that read.
+func undecidedHold(c *client, id string) *types.AuditEntry {
+	d, err := incidentDetail(c, id)
+	if err != nil || d.Incident.ID != id || d.Incident.State != types.StateAwaitingApproval || d.Decision != "" {
+		return nil
+	}
+	return currentHold(d.Incident, d.Decision, d.Audit)
 }
 
 // currentHold is the hold recorded for the step the incident waits at: in

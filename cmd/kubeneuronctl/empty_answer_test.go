@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -288,7 +289,11 @@ func TestCommandsWithoutAnAnswerBodyStillSucceed(t *testing.T) {
 			}))
 			stdout, stderr, err := runCLI(server.URL, strings.Fields(tc.args)...)
 			server.Close()
-			if err != nil || stdout != tc.want || stderr != "" || len(requests) != 1 || requests[0] != tc.request {
+			want := []string{tc.request}
+			if tc.args == "approve inc-1" {
+				want = []string{"GET /api/v1/incidents/inc-1", tc.request}
+			}
+			if err != nil || stdout != tc.want || stderr != "" || !slices.Equal(requests, want) {
 				t.Errorf("kubeneuronctl %s, answer %q: %v, stdout %q, stderr %q, requests %v", tc.args, answer, err, stdout, stderr, requests)
 			}
 		}
