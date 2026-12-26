@@ -119,6 +119,10 @@ type alertRecord struct {
 	holds bool
 }
 
+// settled reports whether this check has nothing left to ask. No later row
+// changes that.
+func (r alertRecord) settled() bool { return !r.alertOnly || r.ran }
+
 // readAlertRecord reads trail. An incident without an open row is not an
 // alert's: the controller writes that row in the transaction that creates
 // the incident.
@@ -245,12 +249,11 @@ func (c *Controller) firstReport(ctx context.Context, node string) (string, erro
 // when the incident waits for the agent's next report or went to a person.
 // An incident that has already run a step keeps its course.
 func (c *Controller) checkAlertedGPU(ctx context.Context, inc *types.Incident) (handled bool, err error) {
-	trail, err := c.decisionTrail(ctx, inc.ID)
+	rec, err := c.alertRecordOf(ctx, inc)
 	if err != nil {
 		return true, err
 	}
-	rec := readAlertRecord(trail)
-	if !rec.alertOnly || rec.ran {
+	if rec.settled() {
 		return false, nil
 	}
 	// The other states look at the operator's holds before they come here. The
@@ -455,7 +458,7 @@ func alertMatchHandover(inc *types.Incident, match alertMatch) handover {
 // matched is the node whose agent lists the GPU for the first of these, whose
 // match is not yet in the trail, and nil otherwise.
 func (c *Controller) corroborates(ctx context.Context, inc *types.Incident, rec alertRecord) (ok bool, matched *types.Node, err error) {
-	if !rec.alertOnly || rec.ran {
+	if rec.settled() {
 		return true, nil, nil
 	}
 	node, err := c.nodeRow(ctx, inc)

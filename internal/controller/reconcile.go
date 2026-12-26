@@ -101,6 +101,7 @@ func (c *Controller) reconcile(ctx context.Context) {
 		c.log.Error("reconcile: listing incidents failed", "err", err)
 		return
 	}
+	c.facts.current().keep(incidents)
 	held := map[string]bool{}
 	for _, inc := range incidents {
 		if inc.State == types.StateEvaluating || inc.State == types.StateAwaitingApproval {

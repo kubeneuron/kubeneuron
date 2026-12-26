@@ -31,9 +31,11 @@ func (s *trailCounter) DecisionTrail(ctx context.Context, id string) ([]*types.A
 
 // The trails that a pass reads grow with the number of open incidents, not
 // with its square: each decision of an Automatic policy looks at all of them.
+// A pass reads none of an incident that the pass before it knows and that has
+// not changed.
 func TestTrailsReadInAPassGrowWithTheIncidents(t *testing.T) {
 	ctx := context.Background()
-	reads := func(nodes int) int {
+	reads := func(nodes int) (first, next int) {
 		settings := autoSettings()
 		settings.MaxConcurrentNodes, settings.MaxUnhealthyPercent = 0, 100
 		c, st, _ := autoFixture(t, recoverymode.Automatic, settings, nodes)
@@ -50,26 +52,35 @@ func TestTrailsReadInAPassGrowWithTheIncidents(t *testing.T) {
 		}
 		counter := &trailCounter{Store: st}
 		c.store = counter
+		c.facts.reset()
 		c.reconcile(ctx)
 		if c.facts.current() != nil {
-			t.Fatal("the facts of the pass are still there after it")
+			t.Fatal("the pass is still there after it")
 		}
+		first, counter.reads = counter.reads, 0
+		c.reconcile(ctx)
 		for i := 1; i <= nodes; i++ {
 			inc := openedIncident(t, st, nodeName(i))
 			if len(entriesOf(trail(t, st, inc.ID), recoveryHeldAction)) != 1 || inc.State != types.StateEvaluating {
 				t.Fatalf("incident on %s is in %s, so its drain did not wait for the policy in this pass", nodeName(i), inc.State)
 			}
 		}
-		return counter.reads
+		return first, counter.reads
 	}
-	if two, eight := reads(2), reads(8); two < 2 || eight != 4*two {
+	two, twoNext := reads(2)
+	eight, eightNext := reads(8)
+	if two < 2 || eight != 4*two {
 		t.Fatalf("a pass read %d trails for 2 incidents and %d for 8, want four times as many", two, eight)
+	}
+	if twoNext != 0 || eightNext != 0 {
+		t.Fatalf("the next pass read %d trails for 2 incidents and %d for 8, want none", twoNext, eightNext)
 	}
 }
 
 // Within a pass, what was read stays, except for an incident that changed
 // since and for an alert that nothing confirmed five seconds ago. A failed
-// read is no answer, and nothing stays after the pass.
+// read is no answer, and what an agent has not confirmed in the trail does not
+// stay after the pass.
 func TestPassFactsEndWithTheIncidentVersionAndThePass(t *testing.T) {
 	ctx := context.Background()
 	c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 1)
@@ -146,6 +157,141 @@ func TestPassFactsEndWithTheIncidentVersionAndThePass(t *testing.T) {
 		t.Fatal(err)
 	}
 	require("after a step started in the same pass", true, true, 1)
+}
+
+// Facts that no later row changes stay for the next passes while the incident
+// is open and in the same version, and until the next leadership begins.
+func TestSettledTrailFactsStayBetweenPasses(t *testing.T) {
+	ctx := context.Background()
+	c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 3)
+	counter := &trailCounter{Store: st}
+	c.store = counter
+	agentReports(t, st, "n1", "GPU-n1")
+	agentReports(t, st, "n2", "GPU-other")
+	agentReports(t, st, "n3", "GPU-other")
+	own := alertSignal(types.ClassFellOffBus, "n1")
+	own.Source, own.Evidence = types.SourceAgentEvent, nil
+	for _, sig := range []types.Signal{own, alertSignal(types.ClassFellOffBus, "n2"), alertSignal(types.ClassFellOffBus, "n3")} {
+		if err := c.ingest(ctx, sig); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(when, node string, settled bool, want int) {
+		t.Helper()
+		counter.reads = 0
+		inc := openedIncident(t, st, node)
+		facts, err := c.trailFactsOf(ctx, inc)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		rec, err := c.alertRecordOf(ctx, inc)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if facts.alert.settled() != settled || rec.settled() != settled || counter.reads != want {
+			t.Fatalf("%s: settled = %v and %v with %d reads, want %v with %d", when, facts.alert.settled(), rec.settled(), counter.reads, settled, want)
+		}
+	}
+	pass := func(check func()) {
+		t.Helper()
+		c.facts.begin()
+		check()
+		c.facts.end()
+	}
+
+	pass(func() {
+		read("own report, first pass", "n1", true, 1)
+		read("alert, first pass", "n2", false, 2)
+	})
+	pass(func() {
+		read("own report, second pass", "n1", true, 0)
+		// What the check reads of an open question is not kept: the next
+		// decision of the pass reads the trail itself.
+		if rec, err := c.alertRecordOf(ctx, openedIncident(t, st, "n2")); err != nil || rec.settled() {
+			t.Fatalf("before the match: record = %+v, err = %v", rec, err)
+		}
+		read("alert, second pass", "n2", false, 2)
+		// The match changes no version here, because the index is the same. The
+		// check sees it at once and keeps it.
+		inc := openedIncident(t, st, "n2")
+		node, err := c.nodeRow(ctx, inc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		version := inc.Version
+		if err := c.recordAlertMatch(ctx, inc, node); err != nil {
+			t.Fatal(err)
+		}
+		if got := openedIncident(t, st, "n2").Version; got != version {
+			t.Fatalf("the match changed the version from %d to %d", version, got)
+		}
+		counter.reads = 0
+		if rec, err := c.alertRecordOf(ctx, openedIncident(t, st, "n2")); err != nil || !rec.settled() || counter.reads != 1 {
+			t.Fatalf("after the match: record = %+v, err = %v, %d reads", rec, err, counter.reads)
+		}
+		read("after the match in the same pass", "n2", true, 0)
+	})
+	pass(func() {
+		read("own report, third pass", "n1", true, 0)
+		read("matched alert, third pass", "n2", true, 0)
+	})
+
+	// A step that ran settles the check of an alert without a match.
+	inc := openedIncident(t, st, "n3")
+	from := inc.State
+	inc.State = types.StateExecuting
+	if err := st.WithTx(ctx, func(tx store.Tx) error {
+		if err := tx.UpdateIncident(ctx, inc); err != nil {
+			return err
+		}
+		return tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), FromState: from,
+			ToState: types.StateExecuting, Actor: "operator", Action: "cordon"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pass(func() { read("alert with a step", "n3", true, 1) })
+	pass(func() { read("alert with a step, next pass", "n3", true, 0) })
+
+	// A new version is read again, in the pass and after it.
+	inc = openedIncident(t, st, "n1")
+	if err := st.UpdateIncident(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	pass(func() { read("changed incident", "n1", true, 1) })
+	pass(func() { read("changed incident, next pass", "n1", true, 0) })
+
+	// Only the open incidents of the pass keep their facts.
+	pass(func() { c.facts.current().keep([]*types.Incident{openedIncident(t, st, "n1")}) })
+	if len(c.facts.lasting) != 1 {
+		t.Fatalf("%d facts stay, want those of the one open incident", len(c.facts.lasting))
+	}
+	pass(func() { read("still open", "n1", true, 0) })
+
+	c.facts.reset()
+	pass(func() { read("after a reset", "n1", true, 1) })
+}
+
+// A reconcile pass forgets the facts of closed incidents, and a controller
+// that begins to lead starts without any.
+func TestTrailFactsOfClosedIncidentsGo(t *testing.T) {
+	ctx := context.Background()
+	c, _, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 1)
+	known := func() {
+		c.facts.lasting = map[string]trailFacts{"closed": {version: 1}}
+	}
+	known()
+	c.reconcile(ctx)
+	if len(c.facts.lasting) != 0 {
+		t.Fatalf("facts = %v after a pass without open incidents, want none", c.facts.lasting)
+	}
+	known()
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	c.runWalk(ended)
+	c.waitBackground()
+	if len(c.facts.lasting) != 0 {
+		t.Fatalf("facts = %v when the walk begins, want none", c.facts.lasting)
+	}
 }
 
 // Only an entry into EXECUTING by a policy is a start of that policy, and only

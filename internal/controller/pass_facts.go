@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"time"
 
@@ -38,20 +39,27 @@ type trailFacts struct {
 
 // expired reports whether the facts are too old for a decision. A report of
 // the agent that confirms an alert does not change the incident's version, so
-// "not confirmed" holds for nodeReadAge only. The other answer stays for the
-// pass: at worst the circuit breaker counts a node too many, and holds or trips
-// too early.
+// "not confirmed" holds for nodeReadAge only. The other answer stays as long as
+// the facts do, for lasting ones also in later passes: at worst the circuit
+// breaker counts a node too many, and holds or trips too early.
 func (f trailFacts) expired() bool {
 	return f.corroborated != nil && !*f.corroborated && time.Since(f.readAt) >= nodeReadAge
 }
 
+// lasting reports whether the facts are true for as long as the incident is in
+// this version, also in a later pass.
+func (f trailFacts) lasting() bool { return f.alert.settled() }
+
 // passFacts keeps what the decisions of one reconcile pass read. Each
 // decision looks at every open incident and at every node of the pool; without
 // this, the reads of a pass grow with the square of the number of open
-// incidents. Outside a pass it keeps nothing.
+// incidents. From one pass to the next it keeps only the lasting trail facts,
+// and outside a pass nothing uses them.
 type passFacts struct {
 	mu   sync.Mutex
 	pass *passReads
+	// lasting are the trail facts for the next pass.
+	lasting map[string]trailFacts
 }
 
 // passReads belongs to one pass. A read that ends after its pass is kept here
@@ -74,12 +82,32 @@ func (p *passFacts) begin() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.pass = &passReads{byID: map[string]trailFacts{}, incidents: map[string]*types.Incident{}}
+	maps.Copy(p.pass.byID, p.lasting)
 }
 
 func (p *passFacts) end() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.pass == nil {
+		return
+	}
+	p.pass.mu.Lock()
+	defer p.pass.mu.Unlock()
+	p.lasting = map[string]trailFacts{}
+	for id, facts := range p.pass.byID {
+		if facts.lasting() {
+			p.lasting[id] = facts
+		}
+	}
 	p.pass = nil
+}
+
+// reset forgets what earlier passes read. The store may have been replaced
+// under another leader, and a version would then not mean the same.
+func (p *passFacts) reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lasting = nil
 }
 
 // current is the running pass, or nil outside a pass.
@@ -97,6 +125,20 @@ func (r *passReads) get(inc *types.Incident) (trailFacts, bool) {
 	defer r.mu.Unlock()
 	facts, ok := r.byID[inc.ID]
 	return facts, ok && facts.version == inc.Version && !facts.expired()
+}
+
+// keep forgets the facts about incidents that are not in open.
+func (r *passReads) keep(open []*types.Incident) {
+	if r == nil {
+		return
+	}
+	ids := make(map[string]bool, len(open))
+	for _, inc := range open {
+		ids[inc.ID] = true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	maps.DeleteFunc(r.byID, func(id string, _ trailFacts) bool { return !ids[id] })
 }
 
 func (r *passReads) put(id string, facts trailFacts) {
@@ -214,21 +256,49 @@ func (c *Controller) poolNodeReady(ctx context.Context, platform nodeReadiness, 
 }
 
 // trailFactsOf reads the trail of inc, once in a pass while the incident does
-// not change and the facts have not expired. inc must come from the store after
-// the pass began. A failed read is not kept.
+// not change and the facts have not expired, and not at all while lasting facts
+// from an earlier pass are there. inc must come from the store after the pass
+// began. A failed read is not kept.
 func (c *Controller) trailFactsOf(ctx context.Context, inc *types.Incident) (trailFacts, error) {
 	pass := c.facts.current()
 	if facts, ok := pass.get(inc); ok {
 		return facts, nil
 	}
+	facts, err := c.readTrailFacts(ctx, inc)
+	if err != nil {
+		return trailFacts{}, err
+	}
+	pass.put(inc.ID, facts)
+	return facts, nil
+}
+
+func (c *Controller) readTrailFacts(ctx context.Context, inc *types.Incident) (trailFacts, error) {
 	readAt := time.Now()
 	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return trailFacts{}, err
 	}
-	facts := trailFacts{version: inc.Version, readAt: readAt, alert: readAlertRecord(trail), recoveries: policyStarts(trail)}
-	pass.put(inc.ID, facts)
-	return facts, nil
+	return trailFacts{version: inc.Version, readAt: readAt, alert: readAlertRecord(trail), recoveries: policyStarts(trail)}, nil
+}
+
+// alertRecordOf is what the trail of inc says now about the check of its
+// alert. A row that settles the check need not change the incident's version,
+// so only a settled record comes from the pass or is kept for it. As for
+// trailFactsOf, inc must come from the store after the pass began: a version
+// that a rolled-back write left in memory must not get here.
+func (c *Controller) alertRecordOf(ctx context.Context, inc *types.Incident) (alertRecord, error) {
+	pass := c.facts.current()
+	if facts, ok := pass.get(inc); ok && facts.lasting() {
+		return facts.alert, nil
+	}
+	facts, err := c.readTrailFacts(ctx, inc)
+	if err != nil {
+		return alertRecord{}, err
+	}
+	if facts.lasting() {
+		pass.put(inc.ID, facts)
+	}
+	return facts.alert, nil
 }
 
 // countsAsUnhealthy is corroborates for the circuit breaker, which writes

@@ -596,6 +596,7 @@ func (c *Controller) runWalk(ctx context.Context) {
 	c.inventory.reset()
 	c.health.reset()
 	c.holds.reset()
+	c.facts.reset()
 	c.firstReports.reset()
 	if _, err := c.firstReport(ctx, ""); err != nil {
 		c.log.Warn("cannot read the last reports of the agents; the first check that needs them reads them again", "err", stepLogError(err))
