@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -495,5 +498,138 @@ func TestVerifyStepReadsTheDeviceThatIsStoredNow(t *testing.T) {
 	err := c.verifyStepEvidence(ctx, inc, step, since, "", false)
 	if err == nil || !strings.Contains(stepFailureDetail(err), "the affected GPU is missing") {
 		t.Fatalf("evidence = %v, want the GPU missing from the report", err)
+	}
+}
+
+// unreadIncidentStore fails the read of an incident while its verify step
+// runs, with the text of a database.
+type unreadIncidentStore struct {
+	*sqlite.Store
+	reads atomic.Int32
+}
+
+func (s *unreadIncidentStore) GetIncident(ctx context.Context, id string) (*types.Incident, error) {
+	inc, err := s.Store.GetIncident(ctx, id)
+	if err == nil && inc.State == types.StateExecuting && inc.StepIndex == 1 {
+		s.reads.Add(1)
+		return nil, errors.New("private database error")
+	}
+	return inc, err
+}
+
+// The verify step cannot read which device the incident has: it does not pass
+// on the heartbeat, and at its timeout the incident is handed over in
+// KubeNeuron's own words.
+func TestVerifyStepDoesNotPassOnAnUnreadIncident(t *testing.T) {
+	t.Parallel()
+	c, st, sent := executionRig(t, []playbook.Step{
+		{Name: "cordon", Action: "platform.cordon"},
+		{Name: "verify", Action: "verify.gpu_health", Timeout: playbook.Duration(verifyStepTimeout)},
+		{Name: "uncordon", Action: "platform.uncordon"},
+	})
+	unread := &unreadIncidentStore{Store: st}
+	c.store, c.platform = unread, &basePlatform{}
+	register(t, c, "boot-1")
+	inc := rigIncident()
+	if err := st.CreateIncident(context.Background(), inc); err != nil {
+		t.Fatal(err)
+	}
+	keepRegistering(t, c, func() string { return "boot-1" })
+
+	got := driveVerify(t, c, st, inc.ID)
+
+	if unread.reads.Load() == 0 {
+		t.Fatal("the step did not read the incident; this test checks nothing")
+	}
+	failedOnVerify(t, st, got, "the step did not finish in time")
+	if got.State != types.StateNeedsHuman || !slices.Contains(sent.kinds(), notify.EventNeedsHuman) {
+		t.Fatalf("state = %s, notices %v, want a hand-over", got.State, sent.kinds())
+	}
+	if record := dump(trail(t, st, inc.ID)); strings.Contains(record, "private") || sent.hasMessage("private") {
+		t.Fatalf("the hand-over has the store's error text: %s", record)
+	}
+}
+
+// pollActuator runs hook before each check of a verify step, with its number.
+type pollActuator struct {
+	refusingActuator
+	hook  func(poll int)
+	polls int
+}
+
+func (a *pollActuator) Healthy(context.Context, types.Node) error {
+	a.polls++
+	a.hook(a.polls)
+	return nil
+}
+
+// A verify step of an incident without a device waits for a heartbeat. When a
+// signal names the device meanwhile, the step goes on to wait for a report
+// that lists it. When none does, the heartbeat is enough.
+func TestVerifyStepWaitsForTheDeviceNamedMeanwhile(t *testing.T) {
+	poll := verifyStepPoll
+	verifyStepPoll = 10 * time.Millisecond
+	t.Cleanup(func() { verifyStepPoll = poll })
+	for _, tc := range []struct {
+		name  string
+		named bool
+		polls int
+	}{
+		{"a signal names the device", true, 4},
+		{"no signal names the device", false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
+			defer stop()
+			since := time.Now().Add(-time.Minute)
+			c, st, inc := verifyEvidenceRig(t, since, nil)
+			inc.Target.PCIAddr, inc.Target.GPUIndex = olderSignalPCI, -1
+			inc.Vendor = types.AcceleratorVendorNVIDIA
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			heartbeat := func(at time.Time) {
+				if err := st.UpsertNode(ctx, &types.Node{Name: "n1", AgentLastSeen: at}); err != nil {
+					t.Error(err)
+				}
+			}
+			report := func(after time.Duration, gpu string) {
+				if err := st.UpsertAcceleratorReport(ctx, &types.AgentAcceleratorReport{
+					Node: "n1", Vendor: types.AcceleratorVendorNVIDIA, ObservedAt: since.Add(verifyDriverClockMargin + after),
+					Readiness: types.AcceleratorReadinessReady, DriverVersion: "570.42", RuntimeVersion: "gpu-operator-25.3", TopologySafety: types.AcceleratorTopologyVerifiedUnpartitioned,
+					Devices: []types.AgentAcceleratorDevice{{ID: gpu, Kind: types.AcceleratorDevicePhysical, Family: types.AcceleratorFamilyGPU}},
+				}); err != nil {
+					t.Error(err)
+				}
+			}
+			heartbeat(since.Add(-time.Second))
+			report(time.Second, "GPU-b")
+			probe := &pollActuator{hook: func(poll int) {
+				switch poll {
+				case 1:
+					if tc.named {
+						sig := signal(inc.Class, "n1", "GPU-a")
+						sig.Target.PCIAddr, sig.Target.GPUIndex = olderSignalPCI, 0
+						if err := c.ingest(ctx, sig); err != nil {
+							t.Error(err)
+						}
+					}
+					heartbeat(time.Now())
+				case 4:
+					report(2*time.Second, "GPU-a")
+				}
+			}}
+			c.actuator = probe
+			result, err := c.verifyStep(ctx, inc, &playbook.Step{Name: "verify", Action: "verify.gpu_health"})
+			if err != nil || result == nil || !result.OK {
+				t.Fatalf("verify = %+v, %v, want it to pass", result, err)
+			}
+			if probe.polls != tc.polls {
+				t.Fatalf("the step passed at check %d, want %d", probe.polls, tc.polls)
+			}
+			if named := mustIncident(t, st, inc.ID).Target.GPUUUID == "GPU-a"; named != tc.named {
+				t.Fatalf("the stored incident has the device: %t, want %t", named, tc.named)
+			}
+		})
 	}
 }
