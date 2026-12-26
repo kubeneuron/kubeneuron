@@ -32,7 +32,9 @@ const (
 	// that drops off the list later does not take the incident back.
 	alertMatchedAction = "alert-matched"
 	// gpuIndexAction is the audit action of the row that records that the
-	// incident took another index of its GPU from the agent's list.
+	// incident took another index of its GPU from the node: from the agent's
+	// list, or from the signal that confirmed the incident. The index that
+	// comes with an alert's match is in the alertMatchedAction row.
 	gpuIndexAction = "gpu-index-updated"
 	// signalSourceParam, on the open row, is the source of the signal that
 	// opened the incident. Releases before it did not write it.
@@ -278,14 +280,17 @@ func (c *Controller) checkAlertedGPU(ctx context.Context, inc *types.Incident) (
 // and gives the incident the index that the agent lists it at.
 func (c *Controller) recordAlertMatch(ctx context.Context, inc *types.Incident, node *types.Node) error {
 	params := map[string]string{"gpu_uuid": inc.Target.GPUUUID}
-	if index, ok := listedGPUIndex(node, inc.Target.GPUUUID); ok {
+	index, listed := listedGPUIndex(node, inc.Target.GPUUUID)
+	if listed {
 		params["gpu_index"] = strconv.Itoa(index)
 	}
 	matched := *inc
 	if err := c.store.WithTx(ctx, func(tx store.Tx) error {
 		matched = *inc
-		if err := takeRegisteredGPUIndex(ctx, tx, &matched, node); err != nil {
-			return err
+		if listed && index != inc.Target.GPUIndex {
+			if err := tx.SetIncidentGPUIndex(ctx, &matched, index); err != nil {
+				return err
+			}
 		}
 		return tx.AppendAudit(ctx, &types.AuditEntry{
 			IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
@@ -308,24 +313,34 @@ func listedGPUIndex(node *types.Node, uuid string) (index int, ok bool) {
 	return index, count == 1 && index >= 0
 }
 
-// takeRegisteredGPUIndex gives inc the index at which node's agent lists its
-// GPU. Until then the index of an incident that an alert opened is what the
-// alert's sender wrote, or 0 when it wrote none, and the agent refuses a step
-// whose index is not the one of the GPU. When the list names no index, the
-// incident keeps its own.
-func takeRegisteredGPUIndex(ctx context.Context, tx store.Tx, inc *types.Incident, node *types.Node) error {
+// takeListedGPUIndex gives inc the index at which node's agent lists its GPU.
+// When the list names no index, the incident keeps its own.
+func takeListedGPUIndex(ctx context.Context, tx store.Tx, inc *types.Incident, node *types.Node) error {
 	index, ok := listedGPUIndex(node, inc.Target.GPUUUID)
 	if !ok {
 		return nil
 	}
-	return takeGPUIndex(ctx, tx, inc, index)
+	return changeGPUIndex(ctx, tx, inc, index, "The agent of this node lists")
 }
 
-func takeGPUIndex(ctx context.Context, tx store.Tx, inc *types.Incident, index int) error {
-	if index < 0 || index == inc.Target.GPUIndex {
+// changeGPUIndex gives inc another index of its GPU together with the row
+// that names the old one and the new one, so that the trail says why a step
+// was sent with that index. told starts the row's text: who named the index.
+// The same index writes nothing.
+func changeGPUIndex(ctx context.Context, tx store.Tx, inc *types.Incident, index int, told string) error {
+	previous := inc.Target.GPUIndex
+	if index == previous {
 		return nil
 	}
-	return tx.SetIncidentGPUIndex(ctx, inc, index)
+	if err := tx.SetIncidentGPUIndex(ctx, inc, index); err != nil {
+		return err
+	}
+	return tx.AppendAudit(ctx, &types.AuditEntry{
+		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+		Actor: "system", Action: gpuIndexAction, DryRun: inc.DryRun,
+		Params: map[string]string{"gpu_uuid": inc.Target.GPUUUID, "gpu_index": strconv.Itoa(index), "previous_gpu_index": strconv.Itoa(previous)},
+		Result: fmt.Sprintf("%s the GPU of this incident at index %d; the incident had index %d.", told, index, previous),
+	})
 }
 
 // refreshGPUIndex gives inc, before a step is sent to the agent, the index at
@@ -346,22 +361,13 @@ func (c *Controller) refreshGPUIndex(ctx context.Context, inc *types.Incident) e
 	if !currentAgentReport(inc, node, time.Now()) {
 		return nil
 	}
-	index, ok := listedGPUIndex(node, inc.Target.GPUUUID)
-	if !ok || index == inc.Target.GPUIndex {
-		return nil
+	if index, ok := listedGPUIndex(node, inc.Target.GPUUUID); !ok || index == inc.Target.GPUIndex {
+		return nil // no transaction for a step that changes nothing
 	}
 	updated := *inc
 	if err := c.store.WithTx(ctx, func(tx store.Tx) error {
 		updated = *inc
-		if err := takeGPUIndex(ctx, tx, &updated, index); err != nil {
-			return err
-		}
-		return tx.AppendAudit(ctx, &types.AuditEntry{
-			IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
-			Actor: "system", Action: gpuIndexAction, DryRun: inc.DryRun,
-			Params: map[string]string{"gpu_uuid": inc.Target.GPUUUID, "gpu_index": strconv.Itoa(index), "previous_gpu_index": strconv.Itoa(inc.Target.GPUIndex)},
-			Result: fmt.Sprintf("The agent of this node lists the GPU of this incident at index %d; the incident had index %d.", index, inc.Target.GPUIndex),
-		})
+		return takeListedGPUIndex(ctx, tx, &updated, node)
 	}); err != nil {
 		return err
 	}

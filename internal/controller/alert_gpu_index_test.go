@@ -14,6 +14,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/agent/executor"
 	"github.com/kubeneuron/kubeneuron/internal/agent/nvml"
 	"github.com/kubeneuron/kubeneuron/internal/config"
+	"github.com/kubeneuron/kubeneuron/internal/evidence"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -150,6 +151,7 @@ func TestNodeReportGivesAnAlertsIncidentItsIndex(t *testing.T) {
 	}{
 		"index of the report":      {uuid: "GPU-a", index: 4, want: 4},
 		"real index 0":             {uuid: "GPU-a", index: 0, want: 0},
+		"the same index":           {uuid: "GPU-a", index: 1, want: 1},
 		"report without an index":  {uuid: "GPU-a", index: -1, want: 3},
 		"no index in either":       {uuid: "GPU-a", index: -1, want: 1, listedAt: -1},
 		"no index and no node":     {uuid: "GPU-a", index: -1, want: 1, noNode: true},
@@ -197,8 +199,75 @@ func TestNodeReportGivesAnAlertsIncidentItsIndex(t *testing.T) {
 			if got := mustIncident(t, st, inc.ID).Target.GPUIndex; got != tc.want {
 				t.Fatalf("index = %d after a second report, want %d", got, tc.want)
 			}
+			rows := entriesOf(trail(t, st, inc.ID), "gpu-index-updated")
+			if tc.want == 1 {
+				if len(rows) != 0 {
+					t.Fatalf("rows of a change = %s, want none", dump(rows))
+				}
+				return
+			}
+			told := "The node's own signal names"
+			if tc.index < 0 {
+				told = "The agent of this node lists"
+			}
+			if len(rows) != 1 || rows[0].Params["gpu_uuid"] != "GPU-a" || rows[0].Params["gpu_index"] != strconv.Itoa(tc.want) ||
+				rows[0].Params["previous_gpu_index"] != "1" || !strings.HasPrefix(rows[0].Result, told) || rows[0].FromState != rows[0].ToState {
+				t.Fatalf("rows of a change = %s, want one from 1 to %d that starts with %q", dump(rows), tc.want, told)
+			}
 		})
 	}
+}
+
+// A confirmation whose rows cannot be stored leaves the incident as it was,
+// index and version included, and the next signal is counted from there.
+func TestConfirmationThatIsNotRecordedChangesNoIndex(t *testing.T) {
+	ctx := context.Background()
+	f := newAlertFixture(t)
+	id := postAlert(t, f.c, f.st, "alertmanager", indexedAlert("")).ID
+	before := mustIncident(t, f.st, id)
+	sig := types.Signal{Target: types.Target{Node: before.Target.Node, GPUUUID: before.Target.GPUUUID, GPUIndex: 4},
+		Class: before.Class, Source: types.SourceAgentEvent, ObservedAt: time.Now()}
+	for _, action := range []string{gpuIndexAction, evidence.ConfirmAction} {
+		failed := errors.New("connection refused")
+		f.c.store = &refusesRow{Store: f.st, action: action, err: failed}
+		if err := f.c.ingest(ctx, sig); !errors.Is(err, failed) {
+			t.Fatalf("%s: err = %v, want the error of the row", action, err)
+		}
+		f.c.store = f.st
+		if got := mustIncident(t, f.st, id); got.Target.GPUIndex != before.Target.GPUIndex || got.Version != before.Version || got.SignalSeen != before.SignalSeen {
+			t.Fatalf("%s: index %d version %d signals %d, want %d, %d and %d", action, got.Target.GPUIndex, got.Version, got.SignalSeen,
+				before.Target.GPUIndex, before.Version, before.SignalSeen)
+		}
+	}
+	if err := f.c.ingest(ctx, sig); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustIncident(t, f.st, id); got.Target.GPUIndex != 4 || got.SignalSeen != before.SignalSeen+1 {
+		t.Fatalf("index %d signals %d, want 4 and %d", got.Target.GPUIndex, got.SignalSeen, before.SignalSeen+1)
+	}
+}
+
+// refusesRow fails to store the audit rows of one action.
+type refusesRow struct {
+	store.Store
+	action string
+	err    error
+}
+
+func (s *refusesRow) WithTx(ctx context.Context, fn func(store.Tx) error) error {
+	return s.Store.WithTx(ctx, func(tx store.Tx) error { return fn(refusesRowTx{tx, s}) })
+}
+
+type refusesRowTx struct {
+	store.Tx
+	s *refusesRow
+}
+
+func (tx refusesRowTx) AppendAudit(ctx context.Context, e *types.AuditEntry) error {
+	if e.Action == tx.s.action {
+		return tx.s.err
+	}
+	return tx.Tx.AppendAudit(ctx, e)
 }
 
 // The index and the row of the match are stored together or not at all.
