@@ -191,6 +191,11 @@ func (c *Controller) sweepResize(ctx context.Context, inc *types.Incident, plat 
 			fmt.Sprintf("operation %s: setting node pool %s back to its size", rec.Operation, rec.Pool)); err != nil {
 			return err
 		}
+		// Preflight and clearing a previous hold can outlast the
+		// publication that allowed this resize.
+		if held, _, _ := c.unloadedConfig(ctx, inc.ID, c.stepForLog(ctx, inc, "platform.replace_node"), nil); held != "" {
+			return nil
+		}
 		return c.continueRemoveFirst(ctx, inc, plat, *inc.CloudIdentity)
 	}
 	if hold.kind == holdApproval {

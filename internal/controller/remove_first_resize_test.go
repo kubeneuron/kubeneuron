@@ -54,6 +54,89 @@ func resizeNext(t *testing.T) (*plannedPlatform, *Controller, *sqlite.Store, str
 	return p, restartWith(t, c, st, p), st, id
 }
 
+type automaticResizeRead struct {
+	*plannedPlatform
+	change func()
+}
+
+func (p automaticResizeRead) CloudNode(ctx context.Context, node string) (cloud.NodeRef, error) {
+	p.change()
+	return p.plannedPlatform.CloudNode(ctx, node)
+}
+
+type resizeHoldStore struct {
+	*sqlite.Store
+	afterSave func()
+}
+
+func (s resizeHoldStore) WithTx(ctx context.Context, fn func(store.Tx) error) error {
+	if err := s.Store.WithTx(ctx, fn); err != nil {
+		return err
+	}
+	s.afterSave()
+	return nil
+}
+
+func TestAutomaticResizeAfterPublicationChange(t *testing.T) {
+	for _, at := range []string{"preflight", "hold lifted"} {
+		t.Run(at, func(t *testing.T) {
+			p, r, st, id := resizeNext(t)
+			kube := fake.NewSimpleClientset()
+			maps := kube.CoreV1().ConfigMaps("kube-neuron")
+			r.ConfigurePublishedConfig(maps, "kn")
+			loadDigest(t, r, "automatic")
+			publishDigest(t, kube, "automatic")
+			r.facts.begin()
+			defer r.facts.end()
+			if reason, _, _ := r.unloadedConfig(t.Context(), id, "replace", r.facts.current()); reason != "" {
+				t.Fatal(reason)
+			}
+			changed := false
+			if at == "preflight" {
+				r.platform = automaticResizeRead{p, func() {
+					changed = true
+					publishDigest(t, kube, "dry-run")
+				}}
+			} else {
+				r.gate.Pause()
+				r.sweepRemoveFirst(t.Context())
+				r.gate.Resume()
+				r.store = resizeHoldStore{st, func() {
+					if changed || !strings.Contains(dump(trail(t, st, id)), "remove-first-hold-lifted") {
+						return
+					}
+					changed = true
+					if err := maps.Delete(t.Context(), "kn-runtime", metav1.DeleteOptions{}); err != nil {
+						t.Fatal(err)
+					}
+				}}
+			}
+			r.sweepRemoveFirst(t.Context())
+			got := mustIncident(t, st, id)
+			if _, sent := p.calls(got.RemoveFirst.Operation); !changed || sent != 0 || !got.RemoveFirst.Open() || types.RemoveFirstHeld(got) != "" {
+				t.Fatalf("changed=%t resizes=%d record=%+v", changed, sent, got.RemoveFirst)
+			}
+
+			// The next sweep records the new hold. A matching publication
+			// later lets the same operation restore the pool once.
+			r.store, r.platform = st, p
+			r.sweepRemoveFirst(t.Context())
+			got = mustIncident(t, st, id)
+			if _, sent := p.calls(got.RemoveFirst.Operation); sent != 0 || !got.RemoveFirst.Open() ||
+				got.RemoveFirst.State[types.RemoveFirstHeldFor] != "the published configuration to be loaded" {
+				t.Fatalf("held: resizes=%d record=%+v", sent, got.RemoveFirst)
+			}
+			publishDigest(t, kube, "automatic")
+			r.sweepRemoveFirst(t.Context()) // Send and record the operation.
+			r.sweepRemoveFirst(t.Context()) // Confirm restoration.
+			got = mustIncident(t, st, id)
+			if _, sent := p.calls(got.RemoveFirst.Operation); sent != 1 || got.RemoveFirst.Outcome != types.RemoveFirstRestored {
+				t.Fatalf("retry: resizes=%d record=%+v", sent, got.RemoveFirst)
+			}
+		})
+	}
+}
+
 // A resize the sweep would send after a restart is held like the step:
 // nothing is sent, the pool's size is read, and the record says what it
 // waits for and how to restore the capacity.
