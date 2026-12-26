@@ -36,6 +36,9 @@ const (
 	// list, or from the signal that confirmed the incident. The index that
 	// comes with an alert's match is in the alertMatchedAction row.
 	gpuIndexAction = "gpu-index-updated"
+	// vendorAction is the audit action of the row that records that an open
+	// incident without a vendor took one from the node's own signal.
+	vendorAction = "vendor-identified"
 	// signalSourceParam, on the open row, is the source of the signal that
 	// opened the incident. Releases before it did not write it.
 	signalSourceParam = "signal_source"

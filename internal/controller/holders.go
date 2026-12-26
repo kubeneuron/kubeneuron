@@ -345,7 +345,7 @@ func (c *Controller) resetVendorAbsentFromNode(ctx context.Context, inc *types.I
 
 // resetVendorMismatch reports the vendor a playbook's reset is scoped to when
 // the incident is about a DIFFERENT vendor's device. An incident with no
-// vendor (an XID, an alert, or a row predating the column) constrains nothing
+// vendor (an alert, a manual trigger, or a row predating the column) constrains nothing
 // and never mismatches, so this cannot refuse anything that worked before the
 // field existed.
 func resetVendorMismatch(inc *types.Incident, book *playbook.Playbook) (types.AcceleratorVendor, bool) {

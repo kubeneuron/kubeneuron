@@ -1250,9 +1250,9 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 	inc.LastSignalAt = inc.UpdatedAt
 	// Backfill the vendor from a later signal. AMD and NVIDIA deliberately
 	// SHARE problem classes (internal/detect/fault.go), and the open-incident
-	// lookup is keyed by (target, class) — so an incident opened by an XID, an
-	// Alertmanager alert or a manual operator trigger, none of which names a
-	// vendor, can later be joined by a neutral fault envelope that does. Taking
+	// lookup is keyed by (target, class) — so an incident opened by an
+	// Alertmanager alert or a manual operator trigger, neither of which names a
+	// vendor, can later be joined by the agent's own event that does. Taking
 	// that identification is what lets the reset preflight tell an impossible
 	// device action from one still waiting for evidence.
 	//
@@ -1260,9 +1260,10 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 	// (node, GPU, class) would mean the target itself is wrong, and silently
 	// flipping the answer under a running remediation is worse than keeping
 	// the one the incident was reasoned about with.
-	if !inc.Vendor.Valid() {
-		if vendor := sig.Vendor(); vendor.Valid() {
-			inc.Vendor = vendor
+	if vendor := sig.Vendor(); !inc.Vendor.Valid() && vendor.Valid() {
+		inc.Vendor = vendor
+		if err := recordVendor(ctx, tx, inc); err != nil {
+			return ingestOutcome{}, err
 		}
 	}
 	if err := tx.UpdateIncident(ctx, inc); err != nil {
@@ -1274,6 +1275,19 @@ func (c *Controller) ingestTx(ctx context.Context, tx store.Tx, sig types.Signal
 		}
 	}
 	return outcome, nil
+}
+
+// recordVendor records that inc, open until now without a vendor, took one from
+// the node's own signal. The vendor decides which policy, reset and
+// verification fit the incident, so the trail says when it became known. An
+// incident that opened with a vendor has no such row.
+func recordVendor(ctx context.Context, tx store.Tx, inc *types.Incident) error {
+	return tx.AppendAudit(ctx, &types.AuditEntry{
+		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+		Actor: "system", Action: vendorAction, DryRun: inc.DryRun,
+		Params: map[string]string{"vendor": string(inc.Vendor)},
+		Result: fmt.Sprintf("The node's own signal names the vendor of this incident's accelerator: %s; the incident had none.", inc.Vendor),
+	})
 }
 
 // recordNodeConfirmation records once that the node's own report of the
@@ -1375,7 +1389,7 @@ func (c *Controller) openIncidentTx(ctx context.Context, tx store.Tx, sig types.
 		StateChangedAt: now,
 		LastSignalAt:   now,
 	}
-	// The fault envelope names its vendor; XIDs and alerts do not. Carrying
+	// The agent's events name their vendor; other signals do not. Carrying
 	// it onto the incident is what lets the reset preflight distinguish an
 	// impossible device action from one still waiting for evidence.
 	if vendor := sig.Vendor(); vendor.Valid() {
