@@ -1287,8 +1287,9 @@ func TestShowDecidedRoundAttribution(t *testing.T) {
 }
 
 // show names the hold recorded for the step the incident waits at, once, with
-// the time it was recorded: in OPEN, in EVALUATING and in an approved or withdrawn
-// round, from rows written since the last state change or decision only.
+// the time it was recorded: in OPEN, in EVALUATING and in a round that was not
+// rejected, so that a person who decides sees the wait too, from rows written
+// since the last state change or decision only.
 func TestShowNamesTheCurrentHold(t *testing.T) {
 	at := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	const (
@@ -1329,7 +1330,8 @@ func TestShowNamesTheCurrentHold(t *testing.T) {
 		{"approved round, no hold since the decision", types.StateAwaitingApproval, "approved", round("approved"), ""},
 		{"withdrawn round", types.StateAwaitingApproval, "withdrawn", append(round("withdrawn"),
 			row(4, types.StateAwaitingApproval, types.StateAwaitingApproval, "recovery-held", window)), "waits:     " + window + " (recorded 2026-12-09T10:04:00Z)\n"},
-		{"undecided round", types.StateAwaitingApproval, "", round("approved")[:3], ""},
+		{"undecided round", types.StateAwaitingApproval, "", round("approved")[:3], "waits:     " + window + " (recorded 2026-12-09T10:02:00Z)\n"},
+		{"undecided round, no hold since the request", types.StateAwaitingApproval, "", round("approved")[:2], ""},
 		{"evaluating, waiting for the repair of another incident", types.StateEvaluating, "", append(append([]types.AuditEntry{}, evaluating...),
 			row(3, types.StateEvaluating, types.StateEvaluating, "wait-for-node-repair", "waiting for the repair of the node by another incident")), ""},
 		{"rejected round", types.StateAwaitingApproval, "rejected", append(round("rejected"),
@@ -1445,10 +1447,10 @@ func TestStatusNamesIncidentsAndTheirCurrentHolds(t *testing.T) {
 	if strings.Count(out, "wait reasons of ") != 1 || !strings.Contains(out, "wait reasons of 1 incident could not be read; run kubeneuronctl incidents show <id> for one of them\n") {
 		t.Errorf("want one unreadable detail, got %s", out)
 	}
-	if strings.Count(out, " waits: ") != 4 {
-		t.Fatalf("want only four current holds, got %s", out)
+	if strings.Count(out, " waits: ") != 5 {
+		t.Fatalf("want only five current holds, got %s", out)
 	}
-	for _, id := range []string{"open", "evaluating", "approved", "withdrawn"} {
+	for _, id := range []string{"open", "evaluating", "approved", "withdrawn", "pending"} {
 		if !strings.Contains(out, "incident "+id+" waits: reason for "+id+"\n") {
 			t.Errorf("missing hold for %s in %s", id, out)
 		}
@@ -1486,7 +1488,7 @@ func TestStatusCountsUnreadableWaitReasons(t *testing.T) {
 				if id == "pending" {
 					d.Decision = ""
 				}
-				if id != "no-hold" {
+				if id == "changed" {
 					d.Audit = []*types.AuditEntry{{Action: "recovery-held", Result: "stale"}}
 				}
 				_ = json.NewEncoder(w).Encode(d)

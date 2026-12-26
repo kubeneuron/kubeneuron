@@ -887,7 +887,7 @@ function resetPage(){
   cache = emptyCache();
   filter = keptFilter();
   for(const seen of [panelReads, latestIncidents, decidedRounds, decisionsOnTheWay, impactReads, decisionResults, drawnResults]) seen.clear();
-  for(const seen of [topoSeen, impactSeen, impactShowAll]) for(const key of Object.keys(seen)) delete seen[key];
+  for(const seen of [topoSeen, impactSeen, impactShowAll, holdsSeen]) for(const key of Object.keys(seen)) delete seen[key];
   pendingRows = new Map();
   drawerRequest++;
   drawerIncident = impactNotice = readinessLoading = null;
@@ -975,6 +975,10 @@ let focusWhenShown = "";
    no preview route), failed with the error when the read failed otherwise,
    and shown once the drawer displayed it. */
 const impactSeen = {};
+/* The hold the drawer last showed for an incident's approval round, by
+   incident#round and as holdMark names it. */
+const holdsSeen = {};
+const holdMark = held => held ? JSON.stringify([held.time, held.result]) : "";
 // The newest read of each preview not answered yet, by the same key: the
 // function that tells whether its caller still waits for it.
 const impactReads = new Map();
@@ -1125,7 +1129,9 @@ window.addEventListener("resize", reachResults);
 /* An approve binds to the preview the human read. One that was not read yet
    (the list row) opens the drawer to show it, and one that could not be read
    is not sent. It goes out unbound only when the round has no preview, and
-   says so. A reject never waits for the preview. */
+   says so. Nor is it sent while a hold is recorded for the round that the
+   drawer did not show: the step would wait for something the person has not
+   seen. A reject never waits for either. */
 async function decide(id, verb, round, pressed){
   if(!(round > 0)) return;
   const asked = latestIncidents.get(id), key = id + "#" + round, place = pressed.closest("#incRows,#dActions");
@@ -1201,6 +1207,11 @@ async function decide(id, verb, round, pressed){
       if(seen.digest) body.impact_digest = seen.digest; // and to the preview the human read
       else unbound = seen.off ? `the controller has no impact preview for round ${round}`
         : `round ${round} has no computed impact preview` + (seen.doc && seen.doc.unavailable.reason ? ` (${seen.doc.unavailable.reason})` : "");
+      const held = pendingRows.get(id)?.held;
+      if(held && held !== holdsSeen[key]){
+        await explain({id, verb, round, held: true}, () => notSent());
+        return;
+      }
     }
     decisionsOnTheWay.set(key, press);
     try { await api(`/api/v1/incidents/${encodeURIComponent(id)}/${verb}`, "POST", body); }
@@ -1327,6 +1338,7 @@ async function loadRowApprovals(rows){
     if(pendingRows !== sessionRows) return;
     const confirmed = observeDetail(id, detail);
     const matches = sameIncident(confirmed, inc) && currentIncident(inc);
+    entry.held = matches ? holdMark(currentHold(detail)) : "";
     if(pendingRows.get(id) === entry && (entry.pending !== matches || entry.error !== error)){
       // A drawer error, vote, or change of round may have retired this read.
       entry.error = error;
@@ -2373,8 +2385,8 @@ const HOLD_SUPERSEDING_ACTIONS = new Set(["agent-start-held", "escalate", "provi
    as in types.CurrentHold. */
 const AGENT_REPORT_WAIT_ENDS = new Set(["alert-matched", "node-confirmed"]);
 /* currentHold is the hold recorded for the step the incident waits at: in
-   OPEN, in EVALUATING, or in AWAITING_APPROVAL once the round is approved or
-   withdrawn, the last recovery-held row since the incident last changed
+   OPEN, in EVALUATING, or in AWAITING_APPROVAL unless the round was
+   rejected, the last recovery-held row since the incident last changed
    state, had a decision recorded or wrote a row of
    HOLD_SUPERSEDING_ACTIONS or, for the wait for the agent's report, of
    AGENT_REPORT_WAIT_ENDS; null otherwise. A hold that has ended writes no
@@ -2382,9 +2394,9 @@ const AGENT_REPORT_WAIT_ENDS = new Set(["alert-matched", "node-confirmed"]);
 function currentHold(d){
   const inc = d.incident;
   if(inc.state !== "OPEN" && inc.state !== "EVALUATING" && !(inc.state === "AWAITING_APPROVAL" && Number(inc.approval_epoch) > 0 &&
-      (d.decision === "approved" || d.decision === "withdrawn"))) return null;
+      d.decision !== "rejected")) return null;
   let held = null;
-  for(const e of (d.audit || [])){
+  for(const e of (Array.isArray(d.audit) ? d.audit : [])){
     if(!e) continue;
     if(e.from_state !== e.to_state){ held = null; continue; }
     // Same-state step rows can also carry a hold or approval action as their name.
@@ -2535,7 +2547,8 @@ function noticeHolds(inc, decision){
   const notice = impactNotice, asked = inc.state === "AWAITING_APPROVAL" && !decision;
   const same = inc.approval_epoch === notice.round;
   if(notice.decided) return same;
-  if(!asked || notice.unread && !same) return false;
+  if(!asked || (notice.unread || notice.held) && !same) return false;
+  if(notice.held) return !!holdsSeen[inc.id + "#" + notice.round];
   const seen = notice.unread && impactSeen[inc.id + "#" + notice.round];
   if(seen) notice.unread = seen.failed ? "failed" : "unshown";
   return !seen || !!(seen.failed || seen.digest); // nothing to read when the round has no preview
@@ -2568,6 +2581,9 @@ function drawNotice(inc, decision){
     notice.innerHTML = impactNotice.unread === "failed"
       ? `<b>approve not sent.</b> The impact preview of round ${esc(String(impactNotice.round))} could not be read, and an approval is bound to the preview you read. Read it below (Retry), then click Approve again.`
       : `<b>approve not sent.</b> Read the impact preview of round ${esc(String(impactNotice.round))} below, then click Approve again: the approval is bound to that preview.`;
+  } else if(impactNotice && impactNotice.id === inc.id && impactNotice.held){
+    notice.style.display = "block";
+    notice.innerHTML = "<b>approve not sent.</b> A hold is recorded for this incident. Read “Waits” at the top of the incident details. If you still want to approve, click Approve again.";
   } else if(impactNotice && impactNotice.id === inc.id){
     notice.style.display = "block";
     notice.innerHTML = `<b>${esc(impactNotice.verb || "decision")} not recorded.</b> The approval request or its impact preview changed since it was displayed. The preview below was reloaded from the controller — review it and click Approve or Reject again. Nothing was resubmitted.<span class="mono">${esc(impactNotice.text || "")}</span>`;
@@ -2613,11 +2629,17 @@ async function drawIncident(id, request, listRead){
   $("dState").textContent = inc.state.replace("_"," ");
   $("dId").textContent = inc.id;
   $("dActions").innerHTML = rowActions(inc, true, d.decision) + healthCheckControl(inc);
-  $("dMeta").innerHTML = [
+  const held = currentHold(d), undecided = inc.state === "AWAITING_APPROVAL" && !d.decision;
+  const approval = undecided && d.approval_step && d.approval_deadline
+    ? [["Approval request", `Step ${esc(d.approval_step)} does not run until someone approves it. Without a decision by ${esc(utcTime(d.approval_deadline))}, the step will not run.`]] : [];
+  const waits = held ? [["Waits", `${esc(held.result || "")} <span class="dimmer">(recorded ${esc(utcTime(held.time))})</span>`]] : [];
+  // Who decides on a step that is held reads both first.
+  const first = undecided && held;
+  $("dMeta").innerHTML = (first ? approval.concat(waits) : []).concat([
     ["Class", `<span class="mono">${esc(inc.class)}</span>`],
     ["Node", `<span class="mono">${esc(inc.target.node)}</span>`],
     ["Node conditions", nodeConditionsSummary(d)],
-  ].concat(evidenceRows(d), trainingJobRows(d), targetRows(inc)).concat([
+  ]).concat(evidenceRows(d), trainingJobRows(d), targetRows(inc)).concat([
     ["Playbook", playbookCell(inc, true)],
     ["Mode", inc.dry_run ? "dry-run (no real side effects)" : "live"],
   ]).concat(successorRows(d), removeFirstNoticeRows(d), cloudSettlementRows(d), replacementRows(d)).concat(d.observe_only ? [["Observe only", esc(d.observe_only)]] : []).concat([
@@ -2627,11 +2649,11 @@ async function drawIncident(id, request, listRead){
       : '<span class="dimmer">unknown — no recorded assessment</span>'],
     ["Signals", String(inc.signals_seen)],
     ["Opened", `<span class="mono">${esc(utcTime(inc.opened_at))}</span>`],
-  ]).concat(inc.state === "AWAITING_APPROVAL" && !d.decision && d.approval_step && d.approval_deadline
-    ? [["Approval request", `Step ${esc(d.approval_step)} does not run until someone approves it. Without a decision by ${esc(utcTime(d.approval_deadline))}, the step will not run.`]] : [])
+  ]).concat(first ? [] : approval)
    .concat(d.decision ? [["Decision", decisionBinding(d)]] : [])
-   .concat((h => h ? [["Waits", `${esc(h.result || "")} <span class="dimmer">(recorded ${esc(utcTime(h.time))})</span>`]] : [])(currentHold(d)))
+   .concat(first ? [] : waits)
    .map(([k,v]) => `<div class="k">${k}</div><div>${v}</div>`).join("");
+  holdsSeen[inc.id + "#" + inc.approval_epoch] = holdMark(held);
 
   drawNotice(inc, d.decision);
 

@@ -354,8 +354,8 @@ func panelReadState(t *testing.T, page string) string {
 	return panelFunction(t, page, "utcTime") + "\n" + state
 }
 
-// panelScript runs script with node after the panel's esc and ACTIVE and the
-// named top-level functions, passes input as JSON in process.argv[1], and
+// panelScript runs script with node after the panel's esc and ACTIVE, what
+// tells the current hold of an incident, and the named top-level functions, passes input as JSON in process.argv[1], and
 // decodes what the script writes into out.
 func panelScript(t *testing.T, functions []string, script string, input, out any) {
 	t.Helper()
@@ -365,8 +365,9 @@ func panelScript(t *testing.T, functions []string, script string, input, out any
 	}
 	page := string(raw)
 	node := lookNode(t, "the panel functions are not run")
-	source := []string{panelReadState(t, page)}
-	for _, decl := range []string{`(?m)^const esc = .*$`, `(?m)^const ACTIVE = .*$`} {
+	source := []string{panelReadState(t, page), panelFunction(t, page, "currentHold"), panelFunction(t, page, "sameStateStep")}
+	for _, decl := range []string{`(?m)^const esc = .*$`, `(?m)^const ACTIVE = .*$`, `(?s)\nconst HOLD_SUPERSEDING_ACTIONS = .*?\]\);\n`,
+		`(?m)^const AGENT_REPORT_WAIT_ENDS = .*$`, `(?m)^const holdsSeen = .*$`, `(?m)^const holdMark = .*$`} {
 		line := regexp.MustCompile(decl).FindString(page)
 		if line == "" {
 			t.Fatalf("panel has no %s", decl)
@@ -647,7 +648,8 @@ func TestPanelDrawerOfADecidedRound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `.concat(inc.state === "AWAITING_APPROVAL" && !d.decision && d.approval_step && d.approval_deadline`) {
+	if page := string(raw); !strings.Contains(page, `undecided = inc.state === "AWAITING_APPROVAL" && !d.decision;`) ||
+		!strings.Contains(page, `const approval = undecided && d.approval_step && d.approval_deadline`) {
 		t.Error("the drawer shows the approval request of a decided round")
 	}
 	var got map[string]map[string]string
@@ -2029,7 +2031,7 @@ func TestPanelReadinessShowsTheHintsUnderTheReasons(t *testing.T) {
 }
 
 // The drawer names the hold recorded for the step the incident waits at, as
-// incidents show does: in OPEN, in EVALUATING and in an approved or withdrawn round,
+// incidents show does: in OPEN, in EVALUATING and in a round that was not rejected,
 // from rows written since the last state change or decision, once, escaped,
 // with the time it was recorded. A same-state row that says the incident
 // waits for something else, or moved to another step, ends the hold before
@@ -2040,7 +2042,8 @@ func TestPanelNamesTheCurrentHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := string(raw)
-	if !strings.Contains(page, ".concat((h => h ? [[\"Waits\", `${esc(h.result || \"\")} <span class=\"dimmer\">(recorded ${esc(utcTime(h.time))})</span>`]] : [])(currentHold(d)))") {
+	if !strings.Contains(page, "const held = currentHold(d),") ||
+		!strings.Contains(page, "[[\"Waits\", `${esc(held.result || \"\")} <span class=\"dimmer\">(recorded ${esc(utcTime(held.time))})</span>`]]") {
 		t.Fatal("renderDrawer does not add the Waits row from currentHold, escaped")
 	}
 	node := lookNode(t, "the hold is not computed")
@@ -2096,7 +2099,7 @@ process.stdout.write(JSON.stringify({
 	}
 	want := map[string]any{"open": "a", "outcome": nil, "cleared": "a", "parked": nil, "evaluating": "b", "moved": nil, "approved": "after", "approvedNone": nil,
 		"reason": nil, "reasonOfSystem": nil, "request": "before",
-		"withdrawn": "after", "undecided": nil, "rejected": nil, "rc": nil}
+		"withdrawn": "after", "undecided": "before", "rejected": nil, "rc": nil}
 	for k, v := range want {
 		if got[k] != v {
 			t.Fatalf("%s: hold %v, want %v", k, got[k], v)

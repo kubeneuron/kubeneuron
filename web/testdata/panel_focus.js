@@ -2146,6 +2146,174 @@ const cases = {
     await settle(); await settle();
     assert.equal(notice(p), "", "no preview");
   },
+  // A person must not approve inside a wait they cannot see: with a hold
+  // recorded for a round that waits for its decision, the first Approve in
+  // the list opens the drawer, which names the wait, and sends nothing. The
+  // same with a preview, with previews off and with none for the round.
+  async "an approve in the list shows the wait first"(html) {
+    const at = m => `2026-12-22T13:0${m}:00Z`, A = "AWAITING_APPROVAL";
+    const asked = {time: at(1), from_state: "EVALUATING", to_state: A, actor: "system", action: "cordon", result: ""};
+    const holds = (m, result) => ({time: at(m), from_state: A, to_state: A, actor: "system", action: "recovery-held", result});
+    // Every answer is a new object, as from the controller.
+    const shows = (p, audit, more = {}) => {
+      p.routes.incidents = p.routes.incidents.map(i => ({...i}));
+      p.routes["incidents/inc-1"] = {incident: p.routes.incidents[0], audit, impact_preview_digest: p.routes.digest,
+      approval_step: "cordon", approval_deadline: at(9), ...more};
+    };
+    const start = async (impact, audit, more) => {
+      const p = await panel(html, "incidents", {impact, digest: impact.digest});
+      shows(p, audit, more);
+      await p.poll();
+      return p;
+    };
+    const press = async (p, box, verb = "approve") => {
+      await p.click(p.$(box).querySelectorAll("button").find(b => b.dataset.decision === verb && b.dataset.id === "inc-1"));
+      await settle(); await settle();
+    };
+    const notice = p => p.$("dImpactNotice").style.display === "block" ? p.$("dImpactNotice").textContent : "";
+    const names = p => p.$("dMeta").querySelectorAll(".k").map(k => k.textContent);
+    const off = {"previews off": 404, "none for the round": {schema: "impact-preview/v1", digest: "", unavailable: {reason: "earlier"}}};
+    const preview = {schema: "impact-preview/v1", digest: "sha256:cur", unavailable: null};
+    for (const [name, impact] of [...Object.entries(off), ["a preview", preview]]) for (const again of ["incRows", "dActions"]) {
+      const when = name + ", then " + again, p = await start(impact, [asked, holds(2, "wait <a>")]);
+      await press(p, "incRows");
+      assert.equal(p.sent.length, 0, when);
+      assert(p.isOpen(), when);
+      assert.equal(told(p, "incRows"), notSent("approve"), when);
+      assert.deepEqual(names(p).slice(0, 3), ["Approval request", "Waits", "Class"], when);
+      assert.equal(names(p).filter(k => k === "Waits" || k === "Approval request").length, 2, when);
+      assert.match(p.$("dMeta").textContent, /wait <a> \(recorded /, when);
+      assert.match(notice(p), name === "a preview" ? /not sent.*Read the impact preview of round 2/ : /not sent.*hold.*“Waits” at the top.*click Approve again/, when);
+      await press(p, again);
+      assert.deepEqual(p.sent.map(s => [s.route, s.body.park_epoch]), [["incidents/inc-1/approve", 2]], when);
+      assert.equal(notice(p), "", when);
+    }
+    // Seen in the drawer before: the list sends at once. A later hold is
+    // another wait, and is shown again, also after the preview was read.
+    for (const [name, impact] of [...Object.entries(off), ["a preview", preview]]) {
+      const p = await start(impact, [asked, holds(2, "first")]);
+      await openByKey(p);
+      await settle(); await settle();
+      await p.press("Escape");
+      shows(p, [asked, holds(2, "first"), holds(3, "second")]);
+      await p.poll();
+      await press(p, "incRows");
+      assert.equal(p.sent.length, 0, name);
+      assert.match(p.$("dMeta").textContent, /second \(recorded /, name);
+      assert.match(notice(p), /not sent.*hold.*Waits/, name);
+      await p.press("Escape");
+      await p.poll();
+      await press(p, "incRows");
+      assert.equal(p.sent.length, 1, name);
+    }
+    // Reject, a round without a hold, and one whose hold ended before the
+    // press go out on the first click.
+    for (const [name, verb, audit] of [["reject", "reject", [asked, holds(2, "a")]], ["no hold", "approve", [asked]],
+      ["hold of the step before", "approve", [{...holds(0, "a"), from_state: "EVALUATING", to_state: "EVALUATING"}, asked]],
+      ["ended", "approve", [asked, {...holds(2, "a"), params: {held_for: "alert-node-report"}}, {...holds(3, ""), action: "alert-matched"}]]]) {
+      const p = await start(404, audit);
+      await press(p, "incRows", verb);
+      assert.deepEqual(p.sent.map(s => s.route), ["incidents/inc-1/" + verb], name);
+      assert(!p.isOpen(), name);
+    }
+    // So does a round whose hold the drawer showed and that has ended since.
+    {
+      const p = await start(404, [asked, holds(2, "a")]);
+      await openByKey(p);
+      await p.press("Escape");
+      shows(p, [asked, holds(2, "a"), {...holds(3, ""), action: "wait-for-node-repair"}]);
+      await p.poll();
+      await press(p, "incRows");
+      assert.equal(p.sent.length, 1);
+    }
+    // The details cannot be read: the wait was not shown, so nothing is sent,
+    // now or after a refresh, until the drawer has shown it.
+    let p = await start(404, [asked, holds(2, "a")]);
+    p.routes["incidents/inc-1"] = 503;
+    await press(p, "incRows");
+    assert.equal(p.sent.length, 0);
+    assert.equal(notice(p), "");
+    await p.press("Escape");
+    shows(p, [asked, holds(2, "a")]);
+    await p.poll();
+    await press(p, "incRows");
+    assert.equal(p.sent.length, 0);
+    assert.match(notice(p), /hold/);
+    await press(p, "incRows");
+    assert.equal(p.sent.length, 1);
+    // The notice goes with the hold and with the round.
+    for (const [name, audit, more] of [["ended", [asked, {...holds(3, ""), action: "wait-for-node-repair"}], {}], ["decided", [asked, holds(2, "a")], {decision: "approved"}]]) {
+      p = await start(404, [asked, holds(2, "a")]);
+      await press(p, "incRows");
+      assert.match(notice(p), /hold/, name);
+      shows(p, audit, more);
+      await p.poll();
+      assert.equal(notice(p), "", name);
+    }
+    p = await start(404, [asked, holds(2, "a")]);
+    await press(p, "incRows");
+    p.routes.incidents = [{...p.routes.incidents[0], approval_epoch: 3, resource_version: 4}, ...p.routes.incidents.slice(1)];
+    shows(p, [asked, holds(2, "a"), asked, holds(3, "b")]);
+    await p.poll();
+    assert.match(p.$("dMeta").textContent, /b \(recorded /);
+    assert.equal(notice(p), "", "another round");
+    // What the next person signs in to was not shown to them.
+    p = await start(404, [asked, holds(2, "a")]);
+    await openByKey(p);
+    p.context.resetPage();
+    assert.equal(vm.runInContext("Object.keys(holdsSeen).length", p.context), 0);
+    // A hold that the panel reads only after the press stops nothing: the
+    // controller holds an approved round too. The approval goes out once, a
+    // later read opens no drawer and takes no focus from the list, and the
+    // details name the wait.
+    for (const [name, impact] of [...Object.entries(off), ["a preview", preview]]) for (const box of ["incRows", "dActions"]) {
+      const when = name + ", " + box;
+      p = await start(impact, [asked]);
+      await openByKey(p);
+      await settle(); await settle();
+      if (box === "incRows") await p.press("Escape");
+      shows(p, [asked, holds(2, "late")]);
+      const late = p.routes["incidents/inc-1"];
+      let answer;
+      p.routes["incidents/inc-1"] = new Promise(resolve => { answer = resolve; });
+      await p.poll();
+      await press(p, box);
+      assert.deepEqual(p.sent.map(s => s.route), ["incidents/inc-1/approve"], when);
+      await p.press("Tab");
+      const focus = p.focus;
+      assert.equal(focus.tagName, "BUTTON", when);
+      answer(late);
+      p.routes["incidents/inc-1"] = late;
+      await settle(); await settle();
+      const quiet = text => {
+        assert.equal(p.sent.length, 1, when + text);
+        assert.equal(p.isOpen(), box === "dActions", when + text);
+        if (box === "incRows") assert.equal(describe(p.focus), describe(focus), when + text);
+        assert.equal(notice(p), "", when + text);
+      };
+      quiet(", the late read");
+      shows(p, [asked, holds(2, "late"), {...holds(3, ""), action: "approval-approved"}, holds(4, "after it")], {decision: "approved"});
+      await p.poll();
+      await settle(); await settle();
+      quiet(", the next read");
+      if (box === "incRows") await openByKey(p);
+      assert.match(p.$("dMeta").textContent, /after it \(recorded /, when);
+    }
+    // Without a hold, with a decision and in OPEN the order stays.
+    for (const [audit, decision] of [[[asked], ""], [[asked, holds(2, "a")], "approved"]]) {
+      p = await start(404, audit, {decision});
+      await openByKey(p);
+      assert.equal(names(p)[0], "Class", decision);
+      assert(names(p).includes(decision ? "Waits" : "Approval request"), decision);
+    }
+    p = await start(404, []);
+    p.routes.incidents = [incident("inc-1", {state: "OPEN", resource_version: 4}), ...p.routes.incidents.slice(1)];
+    shows(p, [{...holds(2, "a"), from_state: "OPEN", to_state: "OPEN"}], {approval_step: "", approval_deadline: ""});
+    await p.poll();
+    await openByKey(p);
+    assert.equal(names(p)[0], "Class");
+    assert.equal(names(p).at(-1), "Waits");
+  },
   // Cancel in the box for the reason sends nothing; an empty answer does.
   async "Cancel on acknowledge"(html) { await cancel(html, "acknowledge"); },
   async "Cancel on resolve"(html) { await cancel(html, "resolve"); },

@@ -1601,15 +1601,15 @@ func statusHold(c *client, inc *types.Incident) (*types.AuditEntry, error) {
 }
 
 // currentHold is the hold recorded for the step the incident waits at: in
-// OPEN, in EVALUATING, or in AWAITING_APPROVAL once the round is approved or
-// withdrawn, the last hold recorded since the incident last changed state or
-// had a decision recorded; nil otherwise. An older controller records fewer
-// holds, so it shows fewer.
+// OPEN, in EVALUATING, or in AWAITING_APPROVAL unless the round was rejected,
+// the last hold recorded since the incident last changed state or had a
+// decision recorded; nil otherwise. A round without a decision shows it too:
+// who approves should see what the step will wait for. An older controller
+// records fewer holds, so it shows fewer.
 func currentHold(inc *types.Incident, decision string, trail []*types.AuditEntry) *types.AuditEntry {
 	switch {
 	case inc.State == types.StateOpen, inc.State == types.StateEvaluating:
-	case inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 &&
-		(decision == string(types.ApprovalApproved) || decision == string(types.ApprovalWithdrawn)):
+	case inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 && decision != string(types.ApprovalRejected):
 	default:
 		return nil
 	}
