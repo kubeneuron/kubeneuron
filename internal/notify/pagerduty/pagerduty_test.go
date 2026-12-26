@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -136,6 +137,88 @@ func TestSummaryIsCutOnACharacterBoundary(t *testing.T) {
 	}
 }
 
+// Every event that puts the message of a notice into its summary has it whole
+// in custom details too: with a long node name the summary loses the command
+// at the end of the message.
+func TestTheWholeMessageRidesInCustomDetails(t *testing.T) {
+	node := strings.Repeat("n", 253)
+	command := "kubeneuronctl resolve ecc-dbe-" + node + "-0a1b2c3d"
+	message := "The same problem (ecc-dbe) keeps coming back on " + node + ". " + strings.Repeat("Check the node. ", 30) + "Then run " + command
+	inc := &types.Incident{ID: "ecc-dbe-" + node + "-0a1b2c3d", Class: types.ClassECCDBE, State: types.StateNeedsHuman, Target: types.Target{Node: node}}
+	for kind := range eventSeverity {
+		t.Run(string(kind), func(t *testing.T) {
+			n, got, done := capture(t)
+			defer done()
+			ev := notify.NotifyEvent{Kind: kind, Message: message, Incident: inc, Node: node, IncidentID: inc.ID}
+			if err := n.Notify(context.Background(), ev); err != nil {
+				t.Fatal(err)
+			}
+			if got.Payload == nil {
+				t.Fatalf("event = %+v", got)
+			}
+			if s := got.Payload.Summary; len(s) > 1024 || !strings.HasSuffix(s, "…") || strings.Contains(s, command) {
+				t.Fatalf("the summary is not cut before the command: %d bytes, %q", len(s), s)
+			}
+			if d := got.Payload.CustomDetails["message"]; d != message {
+				t.Fatalf("message in custom details = %v, want %q", d, message)
+			}
+		})
+	}
+}
+
+// A kind without a severity of its own is sent the same way, and an event
+// without a message has no empty field for it.
+func TestAnUnknownKindCarriesItsMessageAndAnEmptyOneNoField(t *testing.T) {
+	n, got, done := capture(t)
+	defer done()
+	inc := &types.Incident{ID: "inc-1", Target: types.Target{Node: "n1"}}
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: "later", Incident: inc, Message: "whole"}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Payload.CustomDetails["message"] != "whole" {
+		t.Fatalf("custom details = %v", got.Payload.CustomDetails)
+	}
+	*got = event{}
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: "later", Incident: inc}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.Payload.CustomDetails["message"]; ok {
+		t.Fatalf("custom details = %v, want no message", got.Payload.CustomDetails)
+	}
+}
+
+// A note in a playbook can be as long as its ConfigMap lets it. The event
+// stays under 512 KB even when each byte of the message takes six encoded.
+func TestALongMessageKeepsTheEventUnderItsLimit(t *testing.T) {
+	var size int
+	var got event
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read: %v", err)
+		}
+		size = len(body)
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Errorf("decode: %v", err)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	n := New("rk-123")
+	n.Endpoint = server.URL
+	inc := &types.Incident{ID: "inc-1", Target: types.Target{Node: "n1"}}
+	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc, Message: strings.Repeat("<", 1<<20)}); err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Repeat("<", 65533) + "…"; got.Payload.CustomDetails["message"] != want {
+		t.Fatalf("message is %d bytes, want %d ending in the cut mark", len(fmt.Sprint(got.Payload.CustomDetails["message"])), len(want))
+	}
+	if size >= 512_000 {
+		t.Fatalf("the event is %d bytes, want less than 512,000", size)
+	}
+	t.Logf("the event is %d bytes", size)
+}
+
 func TestRejectionSurfacesAsError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"status":"invalid event"}`, http.StatusBadRequest)
@@ -169,8 +252,8 @@ func TestNodeKeptNoticePagesWithoutAnIncident(t *testing.T) {
 		p.Source != "n1" || p.Severity != "critical" || p.Component != "" {
 		t.Fatalf("payload = %+v", p)
 	}
-	if len(p.CustomDetails) != 1 || p.CustomDetails["incident_id"] != "inc-old" {
-		t.Fatalf("custom details = %v, want only the incident ID", p.CustomDetails)
+	if len(p.CustomDetails) != 2 || p.CustomDetails["incident_id"] != "inc-old" || p.CustomDetails["message"] != "Node n1 carries a KubeNeuron cordon" {
+		t.Fatalf("custom details = %v, want only the incident ID and the message", p.CustomDetails)
 	}
 }
 
@@ -256,7 +339,7 @@ func TestStoreOlderNoticePages(t *testing.T) {
 	if got.EventAction != "trigger" || got.DedupKey != "store-older" || got.Payload == nil {
 		t.Fatalf("event = %+v", got)
 	}
-	if p := got.Payload; p.Summary != notify.StoreOlderMessage || p.Source != "kubeneuron-controller" || p.Severity != "critical" || len(p.CustomDetails) != 0 {
+	if p := got.Payload; p.Summary != notify.StoreOlderMessage || p.Source != "kubeneuron-controller" || p.Severity != "critical" || len(p.CustomDetails) != 1 || p.CustomDetails["message"] != notify.StoreOlderMessage {
 		t.Fatalf("payload = %+v", p)
 	}
 }
@@ -270,7 +353,7 @@ func TestStoreOtherNoticePages(t *testing.T) {
 	if got.EventAction != "trigger" || got.DedupKey != "store-other" || got.Payload == nil {
 		t.Fatalf("event = %+v", got)
 	}
-	if p := got.Payload; p.Summary != notify.StoreOtherMessage || p.Source != "kubeneuron-controller" || p.Severity != "critical" || len(p.CustomDetails) != 0 {
+	if p := got.Payload; p.Summary != notify.StoreOtherMessage || p.Source != "kubeneuron-controller" || p.Severity != "critical" || len(p.CustomDetails) != 1 || p.CustomDetails["message"] != notify.StoreOtherMessage {
 		t.Fatalf("payload = %+v", p)
 	}
 }
@@ -287,7 +370,7 @@ func TestConfigNotLoadedNoticeIsAWarning(t *testing.T) {
 	if got.EventAction != "trigger" || got.DedupKey != "config-not-loaded" || got.Payload == nil {
 		t.Fatalf("event = %+v", got)
 	}
-	if p := got.Payload; p.Summary != message || p.Source != "kubeneuron-controller" || p.Severity != "warning" || len(p.CustomDetails) != 0 {
+	if p := got.Payload; p.Summary != message || p.Source != "kubeneuron-controller" || p.Severity != "warning" || len(p.CustomDetails) != 1 || p.CustomDetails["message"] != message {
 		t.Fatalf("payload = %+v", p)
 	}
 }
@@ -438,7 +521,7 @@ func TestValuesArePlainText(t *testing.T) {
 	if want := "KubeNeuron needs_human: " + flat + " on " + flat + " (" + flat + ")"; got.Payload.Summary != want {
 		t.Fatalf("summary = %q, want %q", got.Payload.Summary, want)
 	}
-	if got.Payload.Source != flat || got.Payload.Component != flat || got.Payload.CustomDetails["class"] != flat || got.Payload.CustomDetails["playbook"] != flat {
+	if got.Payload.Source != flat || got.Payload.Component != flat || got.Payload.CustomDetails["class"] != flat || got.Payload.CustomDetails["playbook"] != flat || got.Payload.CustomDetails["message"] != flat {
 		t.Fatalf("payload = %+v", got.Payload)
 	}
 

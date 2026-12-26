@@ -84,19 +84,28 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 	if ev.Kind == notify.EventStoreOlder {
 		return n.post(ctx, event{
 			EventAction: "trigger", DedupKey: "store-older",
-			Payload: &payload{Summary: summaryText(ev.Message), Source: "kubeneuron-controller", Severity: eventSeverity[ev.Kind]},
+			Payload: &payload{
+				Summary: summaryText(ev.Message), Source: "kubeneuron-controller", Severity: eventSeverity[ev.Kind],
+				CustomDetails: withMessage(nil, ev.Message),
+			},
 		})
 	}
 	if ev.Kind == notify.EventStoreOther {
 		return n.post(ctx, event{
 			EventAction: "trigger", DedupKey: "store-other",
-			Payload: &payload{Summary: summaryText(ev.Message), Source: "kubeneuron-controller", Severity: eventSeverity[ev.Kind]},
+			Payload: &payload{
+				Summary: summaryText(ev.Message), Source: "kubeneuron-controller", Severity: eventSeverity[ev.Kind],
+				CustomDetails: withMessage(nil, ev.Message),
+			},
 		})
 	}
 	if ev.Kind == notify.EventConfigNotLoaded {
 		return n.post(ctx, event{
 			EventAction: "trigger", DedupKey: "config-not-loaded",
-			Payload: &payload{Summary: summaryText(ev.Message), Source: "kubeneuron-controller", Severity: eventSeverity[ev.Kind]},
+			Payload: &payload{
+				Summary: summaryText(ev.Message), Source: "kubeneuron-controller", Severity: eventSeverity[ev.Kind],
+				CustomDetails: withMessage(nil, ev.Message),
+			},
 		})
 	}
 	if ev.Kind == notify.EventNodeKept {
@@ -106,7 +115,7 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 				Summary:       summaryText(fmt.Sprintf("KubeNeuron: node %s needs an operator: %s", ev.Node, ev.Message)),
 				Source:        detail(ev.Node),
 				Severity:      eventSeverity[ev.Kind],
-				CustomDetails: map[string]any{"incident_id": detail(ev.IncidentID)},
+				CustomDetails: withMessage(map[string]any{"incident_id": detail(ev.IncidentID)}, ev.Message),
 			},
 		})
 	}
@@ -124,7 +133,7 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 			Payload: &payload{
 				Summary: summaryText(fmt.Sprintf("KubeNeuron: a node replacement of incident %s needs an operator: %s", ev.Incident.ID, ev.Message)),
 				Source:  detail(ev.Incident.Target.Node), Severity: eventSeverity[ev.Kind],
-				CustomDetails: map[string]any{"incident_id": detail(ev.Incident.ID)},
+				CustomDetails: withMessage(map[string]any{"incident_id": detail(ev.Incident.ID)}, ev.Message),
 			},
 		})
 	}
@@ -144,7 +153,7 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 			RoutingKey: n.RoutingKey, EventAction: "trigger", DedupKey: key + ev.Incident.ID + "/" + operation,
 			Payload: &payload{
 				Summary: summary, Source: detail(ev.Incident.Target.Node), Severity: eventSeverity[ev.Kind],
-				CustomDetails: map[string]any{"incident_id": detail(ev.Incident.ID)},
+				CustomDetails: withMessage(map[string]any{"incident_id": detail(ev.Incident.ID)}, ev.Message),
 			},
 		})
 	}
@@ -157,11 +166,10 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 	if severity == "" {
 		severity = "info"
 	}
-	return n.post(ctx, event{
-		EventAction: "trigger", DedupKey: ev.Incident.ID,
-		Payload: n.eventPayload(ev.Incident, severity,
-			fmt.Sprintf("KubeNeuron %s: %s on %s (%s)", ev.Kind, ev.Incident.Class, ev.Incident.Target.Node, ev.Message)),
-	})
+	p := n.eventPayload(ev.Incident, severity,
+		fmt.Sprintf("KubeNeuron %s: %s on %s (%s)", ev.Kind, ev.Incident.Class, ev.Incident.Target.Node, ev.Message))
+	p.CustomDetails = withMessage(p.CustomDetails, ev.Message)
+	return n.post(ctx, event{EventAction: "trigger", DedupKey: ev.Incident.ID, Payload: p})
 }
 
 // RequestApproval implements notify.Notifier. An approval request pages:
@@ -199,18 +207,39 @@ const summaryLimit = 1024
 // cutMark ends a summary that was cut, so a reader sees that it was.
 const cutMark = "…"
 
+// messageLimit bounds the message in custom details, in bytes. Encoding can
+// make six bytes of one, so such a message still fits an event of 512 KB. Text
+// from a playbook, such as a note, can be longer.
+const messageLimit = 64 << 10
+
 // summaryText is s as one line of plain text within the summary limit: a
 // longer one is cut on a character boundary and ends in cutMark.
-func summaryText(s string) string {
-	s = notify.PlainText(s, false)
-	if len(s) <= summaryLimit {
+func summaryText(s string) string { return cutText(notify.PlainText(s, false), summaryLimit) }
+
+// cutText is s within limit bytes: a longer one is cut on a character
+// boundary and ends in cutMark.
+func cutText(s string, limit int) string {
+	if len(s) <= limit {
 		return s
 	}
-	cut := summaryLimit - len(cutMark)
+	cut := limit - len(cutMark)
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
 	return s[:cut] + cutMark
+}
+
+// withMessage is details with the message of a notice. The summary can lose
+// the end of the message, where the command to run stands.
+func withMessage(details map[string]any, message string) map[string]any {
+	if message == "" {
+		return details
+	}
+	if details == nil {
+		details = map[string]any{}
+	}
+	details["message"] = cutText(detail(message), messageLimit)
+	return details
 }
 
 // detail is a value of custom details or of a payload field: one line of
