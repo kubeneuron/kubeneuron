@@ -15,6 +15,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/poolmarker"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
@@ -43,8 +44,8 @@ func (a *lateActuator) Execute(ctx context.Context, _ types.Node, _ types.Action
 	return nil, ctx.Err()
 }
 
-// stopDuringStep starts a step through start, ends the context of Run and
-// returns how long Run then took, and whether the step had finished by then.
+// stopDuringStep starts a step, ends the context of Run and returns how long
+// Run then took, and whether the step had finished by then.
 func stopDuringStep(t *testing.T, late time.Duration) (took time.Duration, finished bool) {
 	t.Helper()
 	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{"collect": {
@@ -78,6 +79,13 @@ func stopDuringStep(t *testing.T, late time.Duration) (took time.Duration, finis
 	if err := c.DecideApproval(t.Context(), "inc-stop", "alice", "cli", types.ApprovalApproved, 0, "", ""); err != nil {
 		t.Fatal(err)
 	}
+	return stopInStep(t, c, act)
+}
+
+// stopInStep runs c until act has started, ends the context of Run and
+// returns how long Run then took, and whether act had finished by then.
+func stopInStep(t *testing.T, c *Controller, act *lateActuator) (took time.Duration, finished bool) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	ran := make(chan struct{})
@@ -114,15 +122,117 @@ func TestRunWaitsForTheStepInProgress(t *testing.T) {
 	})
 }
 
+// A step resumed after a restart is started apart from the others, and Run
+// waits for it as well.
+func TestRunWaitsForAResumedStep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st, err := sqlite.Open(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = st.Close() }()
+		f := &resumeFixture{t: t, st: st, sink: st, db: st.SQL, book: diagBook, mode: recoverymode.Approval}
+		f.seed()
+		c, _ := f.controller()
+		f.startThenDie(c, true, func(inc *types.Incident) { f.queued(inc) })
+
+		c, _ = f.controller()
+		act := &lateActuator{started: make(chan struct{}), finished: make(chan struct{}), late: time.Second}
+		c.actuator = act
+		_, finished := stopInStep(t, c, act)
+		if len(f.entries("resume")) != 1 {
+			t.Fatal("the step was not resumed")
+		}
+		if !finished {
+			t.Fatal("Run returned while the resumed step was still at work")
+		}
+	})
+}
+
 // A step that does not end does not hold the exit up for longer than the Pod
 // gets to stop.
 func TestRunStopsWaiting(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		took, finished := stopDuringStep(t, time.Minute)
-		if finished || took != StopTimeout {
-			t.Fatalf("Run returned after %v, step finished %v; want %v and false", took, finished, StopTimeout)
+		if finished || took != 8*time.Second {
+			t.Fatalf("Run returned after %v, step finished %v; want 8s and false", took, finished)
 		}
 	})
+}
+
+// lateCall is a call to the platform that ends a second after its context.
+type lateCall struct{ entered, ended chan struct{} }
+
+func (l *lateCall) wait(ctx context.Context) {
+	close(l.entered)
+	<-ctx.Done()
+	time.Sleep(time.Second)
+	close(l.ended)
+}
+
+// lateHolds makes the call from the janitors.
+type lateHolds struct {
+	*interruptionPlatform
+	*lateCall
+}
+
+func (p *lateHolds) SnapshotDegradedOwners(ctx context.Context) map[string][]string {
+	p.wait(ctx)
+	return nil
+}
+
+// lateQueue makes the call from the receiver of the cloud's notices.
+type lateQueue struct {
+	*queuePlatform
+	*lateCall
+}
+
+func (p *lateQueue) ReceiveCloudInterruptions(ctx context.Context) (bool, error) {
+	p.wait(ctx)
+	return false, ctx.Err()
+}
+
+// The janitors and the receiver of the cloud's notices read and write the
+// store too, so Run waits for each of them as for a step.
+func TestRunWaitsForItsBackgroundLoops(t *testing.T) {
+	for name, on := range map[string]func(*lateCall) platform.Platform{
+		"janitors": func(l *lateCall) platform.Platform { return &lateHolds{&interruptionPlatform{}, l} },
+		"receiver of the cloud's notices": func(l *lateCall) platform.Platform {
+			return &lateQueue{&queuePlatform{interruptionPlatform: &interruptionPlatform{}}, l}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st, err := sqlite.Open(":memory:")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = st.Close() }()
+				late := &lateCall{entered: make(chan struct{}), ended: make(chan struct{})}
+				c := New(st, st, nil, safety.NewGate(safety.Limits{}), nil, on(late), nil, &recordingNotifier{}, slog.New(slog.DiscardHandler))
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				ran := make(chan struct{})
+				go func() {
+					defer close(ran)
+					_ = c.Run(ctx)
+				}()
+				select {
+				case <-late.entered:
+				case <-time.After(time.Minute):
+					t.Fatal("the loop did not make the call")
+				}
+				cancel()
+				<-ran
+				select {
+				case <-late.ended:
+				default:
+					t.Error("Run returned while the loop was still at work")
+					<-late.ended
+				}
+			})
+		})
+	}
 }
 
 // slowFinish answers the walk's request to remove a leftover tag only after
