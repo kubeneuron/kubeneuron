@@ -625,6 +625,80 @@ func (p *livePoolPlatform) RecyclePinnedNode(context.Context, cloud.NodeIdentity
 
 func (p *livePoolPlatform) ReplacePinnedNode(context.Context, cloud.NodeIdentity) error { return nil }
 
+// poolAPI counts live node requests. Other resources can be served by extra.
+func poolAPI(t *testing.T, list corev1.NodeList, extra func(*http.Request) any) (*kubernetes.Platform, func(func()) (lists, gets int)) {
+	t.Helper()
+	var mu sync.Mutex
+	lists, gets := 0, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("sendInitialEvents") != "" {
+			// A server without this answers so, and the client lists.
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
+				Status: metav1.StatusFailure, Reason: metav1.StatusReasonInvalid, Code: http.StatusUnprocessableEntity})
+			return
+		}
+		if r.URL.Query().Get("watch") != "" {
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		if extra != nil {
+			if reply := extra(r); reply != nil {
+				if err := json.NewEncoder(w).Encode(reply); err != nil {
+					t.Error(err)
+				}
+				return
+			}
+		}
+		if node, ok := strings.CutPrefix(r.URL.Path, "/api/v1/nodes"); ok && r.Method == http.MethodGet {
+			mu.Lock()
+			defer mu.Unlock()
+			if node == "" {
+				lists++
+				_ = json.NewEncoder(w).Encode(list)
+				return
+			}
+			for _, n := range list.Items {
+				if "/"+n.Name == node {
+					gets++
+					_ = json.NewEncoder(w).Encode(n)
+					return
+				}
+			}
+		}
+		t.Errorf("unexpected request %s %s", r.Method, r.URL)
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
+			Status: metav1.StatusFailure, Reason: metav1.StatusReasonNotFound, Code: http.StatusNotFound})
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(srv.CloseClientConnections)
+	kubeconfig := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(kubeconfig, fmt.Appendf(nil, `{"apiVersion":"v1","kind":"Config","current-context":"a",
+				"clusters":[{"name":"a","cluster":{"server":%q}}],"users":[{"name":"a","user":{}}],
+				"contexts":[{"name":"a","context":{"cluster":"a","user":"a"}}]}`, srv.URL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	live, err := kubernetes.New(kubeconfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	requests := func(do func()) (int, int) {
+		mu.Lock()
+		lists, gets = 0, 0
+		mu.Unlock()
+		do()
+		mu.Lock()
+		defer mu.Unlock()
+		return lists, gets
+	}
+	return live, requests
+}
+
 // The requests to the API server for the readiness of a pool do not grow with
 // the incidents that wait in a pass, nor with the nodes of the pool.
 func TestReadinessOfThePoolIsOneRequestInAPass(t *testing.T) {
@@ -642,67 +716,9 @@ func TestReadinessOfThePoolIsOneRequestInAPass(t *testing.T) {
 					Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
 				})
 			}
-			var mu sync.Mutex
-			lists, gets := 0, 0
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Query().Get("sendInitialEvents") != "" {
-					// A server without this answers so, and the client lists.
-					w.WriteHeader(http.StatusUnprocessableEntity)
-					_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
-						Status: metav1.StatusFailure, Reason: metav1.StatusReasonInvalid, Code: http.StatusUnprocessableEntity})
-					return
-				}
-				if r.URL.Query().Get("watch") != "" {
-					w.(http.Flusher).Flush()
-					<-r.Context().Done()
-					return
-				}
-				if node, ok := strings.CutPrefix(r.URL.Path, "/api/v1/nodes"); ok && r.Method == http.MethodGet {
-					mu.Lock()
-					defer mu.Unlock()
-					if node == "" {
-						lists++
-						_ = json.NewEncoder(w).Encode(list)
-						return
-					}
-					for _, n := range list.Items {
-						if "/"+n.Name == node {
-							gets++
-							_ = json.NewEncoder(w).Encode(n)
-							return
-						}
-					}
-				}
-				w.WriteHeader(http.StatusNotFound)
-				_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
-					Status: metav1.StatusFailure, Reason: metav1.StatusReasonNotFound, Code: http.StatusNotFound})
-			}))
-			defer srv.Close()
-			defer srv.CloseClientConnections()
-			kubeconfig := filepath.Join(t.TempDir(), "config")
-			if err := os.WriteFile(kubeconfig, fmt.Appendf(nil, `{"apiVersion":"v1","kind":"Config","current-context":"a",
-				"clusters":[{"name":"a","cluster":{"server":%q}}],"users":[{"name":"a","user":{}}],
-				"contexts":[{"name":"a","context":{"cluster":"a","user":"a"}}]}`, srv.URL), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("KUBERNETES_SERVICE_HOST", "")
-			live, err := kubernetes.New(kubeconfig)
-			if err != nil {
-				t.Fatal(err)
-			}
-
+			live, requests := poolAPI(t, list, nil)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			requests := func(do func()) (int, int) {
-				mu.Lock()
-				lists, gets = 0, 0
-				mu.Unlock()
-				do()
-				mu.Lock()
-				defer mu.Unlock()
-				return lists, gets
-			}
 			live.StartNodeCache(ctx)
 			eventually(t, "the node cache is synced", func() bool {
 				lists, _ := requests(func() { _, _ = live.NodeInventory(ctx) })
