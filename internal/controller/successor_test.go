@@ -1101,7 +1101,7 @@ func TestRemoveFirstRefusedHoldsBeforeTheCordon(t *testing.T) {
 	if inc.State != types.StateEvaluating || inc.StepIndex != 0 || p.cordonedNode("n1") {
 		t.Fatalf("state=%s step=%d cordoned=%v, want held before the cordon%s", inc.State, inc.StepIndex, p.cordonedNode("n1"), dump(entries))
 	}
-	if !auditHas(entries, "recovery-unavailable", "fixed-size") || !auditHas(entries, "recovery-unavailable", "not cordoned or drained") {
+	if !auditHas(entries, "recovery-unavailable", "fixed-size") || !auditHas(entries, "recovery-unavailable", "KubeNeuron does not start this step") {
 		t.Fatalf("the hold does not carry the provider's reason%s", dump(entries))
 	}
 	if _, _, replaced, plain, drained := p.counts(); replaced != 0 || plain != 0 || drained != 0 {
@@ -1549,7 +1549,7 @@ func TestZoneConstraintsAtApprovalPark(t *testing.T) {
 func TestPoolHoldPlacesLogHintAfterConsequence(t *testing.T) {
 	for _, tc := range []struct{ reason, consequence, want string }{
 		{"the node's pool cannot replace the node by removing it first", "; nothing is removed", "recovery unavailable: the node's pool cannot replace the node by removing it first; nothing is removed. See the controller log for the full provider message."},
-		{"whether the node's pool can add a replacement first could not be read: cloud operation failed", "; the node is not cordoned or drained", "recovery unavailable: whether the node's pool can add a replacement first could not be read: cloud operation failed; the node is not cordoned or drained. See the controller log for the full provider message."},
+		{"whether the node's pool can add a replacement first could not be read: cloud operation failed", "; KubeNeuron does not start this step", "recovery unavailable: whether the node's pool can add a replacement first could not be read: cloud operation failed; KubeNeuron does not start this step. See the controller log for the full provider message."},
 	} {
 		if got := poolHoldMessage(tc.reason+cloudLogHint, tc.consequence); got != tc.want {
 			t.Errorf("got %q, want %q", got, tc.want)

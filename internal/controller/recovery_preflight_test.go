@@ -100,7 +100,7 @@ func TestNoUsableRecoveryHoldsBeforeCordon(t *testing.T) {
 				}
 				if e.Action == "recovery-unavailable" {
 					held++
-					if !strings.Contains(e.Result, "the node is not cordoned or drained") || !strings.Contains(e.Result, "add-first") {
+					if !strings.Contains(e.Result, "KubeNeuron does not start this step") || !strings.Contains(e.Result, "add-first") {
 						t.Fatalf("result=%q, want the reason and that the node was left alone", e.Result)
 					}
 				}

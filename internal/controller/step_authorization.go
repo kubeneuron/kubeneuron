@@ -135,7 +135,7 @@ func (c *Controller) checkPolicyRecovery(ctx context.Context, inc *types.Inciden
 		return false, nil
 	}
 	if err := c.planSuccessor(ctx, inc); err != nil {
-		reason := "recovery unavailable: " + c.addFirstReason(inc.ID, err) + "; the node is not cordoned or drained"
+		reason := poolHoldMessage(c.addFirstReason(inc.ID, err), heldStepEnding(step))
 		c.deferStep(inc, step, metrics.DeferRecoveryUnavailable)
 		c.logOnceStepUnavailable(inc, step, reason)
 		return true, nil

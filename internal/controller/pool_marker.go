@@ -434,7 +434,7 @@ func (c *Controller) holdSuccessorRequest(ctx context.Context, inc *types.Incide
 	if err := c.saveSuccessor(ctx, inc, rec, "successor-not-requested", fmt.Sprintf("operation %s: %s", rec.Operation, left.reason())); err != nil {
 		return fmt.Errorf("add-first replacement: %w", err)
 	}
-	return fmt.Errorf("%w: %s; the node is not cordoned or drained", errCloudRecoveryUnavailable, left.reason())
+	return fmt.Errorf("%w: %s; "+stepLeftNode, errCloudRecoveryUnavailable, left.reason(), inc.Target.Node)
 }
 
 // markerChecker reads the markers of a pool through its representative node;

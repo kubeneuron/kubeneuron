@@ -105,7 +105,7 @@ func TestALeftPoolTagHoldsTheNextReplacementBeforeCordon(t *testing.T) {
 			id := openOn(t, c, "n1")
 			inc := step(t, c, st, id, 20)
 			entries := trail(t, st, id)
-			hold := "recovery unavailable: " + tc.reason + "; the node is not cordoned or drained"
+			hold := "recovery unavailable: " + tc.reason + "; KubeNeuron does not start this step"
 			if inc.State != types.StateEvaluating || inc.StepIndex != 0 || inc.Successor != nil || inc.RemediationSlotHeld || p.cordonedNode("n1") || !auditHas(entries, "recovery-unavailable", hold) {
 				t.Fatalf("state=%s step=%d slot=%v, want held before the cordon with %q%s", inc.State, inc.StepIndex, inc.RemediationSlotHeld, hold, dump(entries))
 			}
@@ -234,7 +234,7 @@ func TestUnreadablePoolTagsHoldTheReplacement(t *testing.T) {
 					id := openOn(t, c, "n1")
 					step(t, c, st, id, 5)
 					rows := trail(t, st, id)
-					if !auditHas(rows, "recovery-unavailable", failure.says) || !auditHas(rows, "recovery-unavailable", "the node is not cordoned or drained") {
+					if !auditHas(rows, "recovery-unavailable", failure.says) || !auditHas(rows, "recovery-unavailable", "KubeNeuron does not start this step") {
 						t.Fatalf("want the replacement held by the unread tags%s", dump(rows))
 					}
 					if strings.Contains(dump(rows), "AuthorizationFailed") {

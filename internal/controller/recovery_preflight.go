@@ -21,7 +21,7 @@ import (
 // outcomes besides "go on":
 //
 //   - hold: nothing on the incident's cloud recovery path may run under the
-//     policy, so the node is not cordoned or drained for a recovery that
+//     policy, so its steps do not cordon or drain the node for a recovery that
 //     cannot follow. No approval is asked; a person's approval cannot make
 //     the step available.
 //   - skip: a recycle the policy or the provider does not allow is not
@@ -81,6 +81,21 @@ const (
 	recycleNotEnabled   = "the policy does not enable the restart through the cloud API (recycle.enabled)"
 )
 
+// heldStepEnding ends the reason of a hold written before the step starts. It
+// speaks about this step alone: a person, an earlier step, attempt or playbook
+// of the incident, or another incident may have cordoned or drained the node.
+func heldStepEnding(step *playbook.Step) string {
+	if step.Action == "platform.replace_node" {
+		return "; nothing is removed"
+	}
+	return "; KubeNeuron does not start this step"
+}
+
+// stepLeftNode is what a step that prepared the replacement and ended before
+// its own work on the node says about it. Like heldStepEnding, it speaks about
+// this step alone. It takes the node's name.
+const stepLeftNode = "this step did not cordon or drain node %s"
+
 // policyRecoveryPreflight returns a hold reason or a skip reason for the
 // step, or neither.
 func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Incident, step *playbook.Step, pass *passReads) (hold, skip string, notice string) {
@@ -118,7 +133,7 @@ func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Inc
 				return hold, "", notifyAction
 			}
 		case path.recycle && !path.replace && !pol.RecycleEnabled:
-			return "recovery unavailable: " + recycleNotEnabled + ", and the path has no replace step; the node is not cordoned or drained", "", ""
+			return "recovery unavailable: " + recycleNotEnabled + ", and the path has no replace step" + heldStepEnding(step), "", ""
 		}
 		if !pol.RecycleEnabled && c.rungRecycle(ctx, inc) != nil {
 			return "", recycleNotEnabled, ""

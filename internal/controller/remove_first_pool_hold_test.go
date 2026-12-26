@@ -42,7 +42,7 @@ func TestAPoolLeftForAnOperatorHoldsTheNextReplacementBeforeCordon(t *testing.T)
 			held := leaveForOperator(t, c, st, "n3", "gpu")
 			id := openOn(t, c, "n1")
 			inc := step(t, c, st, id, 20)
-			hold := poolWaitsText("gpu", held, "; the node is not cordoned or drained")
+			hold := poolWaitsText("gpu", held, "; KubeNeuron does not start this step")
 			entries := trail(t, st, id)
 			if inc.State != types.StateEvaluating || inc.StepIndex != 0 || inc.RemoveFirst != nil || inc.RemediationSlotHeld || p.cordonedNode("n1") || !auditHas(entries, "recovery-unavailable", hold) {
 				t.Fatalf("state=%s step=%d slot=%v, want held before the cordon with %q%s", inc.State, inc.StepIndex, inc.RemediationSlotHeld, hold, dump(entries))
@@ -92,7 +92,7 @@ func TestATagAndAnUnsettledRecordHoldTogether(t *testing.T) {
 	}
 	id := openOn(t, c, "n1")
 	step(t, c, st, id, 20)
-	tagHold := "recovery unavailable: agent pool train carries the kubeneuron-replacing tag aks-train-3:4 of the remove-first replacement of incident old (NEEDS_HUMAN), which ended without removing it; no replacement starts in this pool while the tag is there; the node is not cordoned or drained"
+	tagHold := "recovery unavailable: agent pool train carries the kubeneuron-replacing tag aks-train-3:4 of the remove-first replacement of incident old (NEEDS_HUMAN), which ended without removing it; no replacement starts in this pool while the tag is there; KubeNeuron does not start this step"
 	both := tagHold + ". This replacement continues once the tag is gone and the outcome of incident old is recorded with " + settlementCommand("old") +
 		`; KubeNeuron checks again every minute. Check the pool's size and machines against incident old, then remove the tag as described under "When a pool needs an operator" in docs/cloud-azure.md.`
 	if got := notices(notifier, both); got != 1 || notices(notifier, "continues once the tag is gone;") != 0 {
@@ -104,7 +104,7 @@ func TestATagAndAnUnsettledRecordHoldTogether(t *testing.T) {
 	p.mu.Unlock()
 	expireMarkerCheck(c)
 	inc := step(t, c, st, id, 20)
-	hold := poolWaitsText("train", old, "; the node is not cordoned or drained")
+	hold := poolWaitsText("train", old, "; KubeNeuron does not start this step")
 	if inc.StepIndex != 0 || p.cordonedNode("n1") || !auditHas(trail(t, st, id), "recovery-unavailable", hold) {
 		t.Fatalf("after the tag is removed: step=%d cordoned=%v, want held by the record%s", inc.StepIndex, p.cordonedNode("n1"), dump(trail(t, st, id)))
 	}
@@ -130,9 +130,9 @@ func TestATagAndAnUnsettledRecordHoldTogether(t *testing.T) {
 // that would disrupt the node.
 func TestRemoveFirstHoldOfAPoolLeftForAnOperator(t *testing.T) {
 	steps := map[string]string{
-		"platform.cordon":             "; the node is not cordoned or drained",
-		"platform.drain":              "; the node is not cordoned or drained",
-		"platform.evict_gpu_workload": "; the node is not cordoned or drained",
+		"platform.cordon":             "; KubeNeuron does not start this step",
+		"platform.drain":              "; KubeNeuron does not start this step",
+		"platform.evict_gpu_workload": "; KubeNeuron does not start this step",
 		"platform.replace_node":       "; nothing is removed",
 	}
 	for _, tc := range []struct {

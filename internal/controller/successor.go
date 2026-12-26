@@ -155,29 +155,29 @@ func (c *Controller) addFirstHold(ctx context.Context, inc *types.Incident, step
 		}
 		return "recovery unavailable: no prepared replacement is ready for this node, and the policy does not name remove-first", ""
 	}
+	ending := heldStepEnding(step)
 	if !c.successorStep(ctx, inc, step) {
-		return "recovery unavailable: " + addFirstUnavailable + "; the node is not cordoned or drained", ""
+		return "recovery unavailable: " + addFirstUnavailable + ending, ""
 	}
-	const notDisrupted = "; the node is not cordoned or drained"
 	left, err := c.leftMarkerOf(ctx, inc)
 	if err != nil {
-		return c.poolTagsUnread(inc, err, notDisrupted), ""
+		return c.poolTagsUnread(inc, err, ending), ""
 	}
 	if left != nil {
-		hold := "recovery unavailable: " + left.reason() + notDisrupted
+		hold := "recovery unavailable: " + left.reason() + ending
 		return hold, holdNotificationMessage(hold, left.holdAction(nil))
 	}
 	if err := c.addFirstAvailable(ctx, inc); err != nil {
 		var refusal *cloud.PoolRefusal
 		switch {
 		case errors.As(err, &refusal):
-			return poolRefusalHold(refusal, notDisrupted)
+			return poolRefusalHold(refusal, ending)
 		case errors.Is(err, cloud.ErrAddFirstUnavailable):
-			said := "recovery unavailable: " + errorKind(err) + notDisrupted
-			return poolHoldMessage(c.addFirstReason(inc.ID, err), notDisrupted),
+			said := "recovery unavailable: " + errorKind(err) + ending
+			return poolHoldMessage(c.addFirstReason(inc.ID, err), ending),
 				holdNotificationMessage(said, "Make this pool eligible for add-first, or set RemoveFirst in the remediation policy that applies to these nodes.") + " " + detailsHint(inc.ID)
 		}
-		return poolHoldMessage(c.addFirstReason(inc.ID, err), notDisrupted), ""
+		return poolHoldMessage(c.addFirstReason(inc.ID, err), ending), ""
 	}
 	return "", ""
 }
@@ -299,11 +299,8 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 		return "", ""
 	}
 	// Normally this answers before the cordon; a pool that changed since is
-	// refused at the replacement, which removes nothing.
-	suffix := "; the node is not cordoned or drained"
-	if step.Action == "platform.replace_node" {
-		suffix = "; nothing is removed"
-	}
+	// refused at a later step, or at the replacement, which removes nothing.
+	suffix := heldStepEnding(step)
 	// A replacement in the pool left for an operator holds the pool until
 	// its outcome is recorded, with the tag or without it.
 	pool, err := c.nodePool(ctx, inc, pass)
@@ -682,7 +679,7 @@ func (c *Controller) awaitSuccessor(ctx context.Context, inc *types.Incident, st
 					continue
 				}
 			}
-			return fmt.Errorf("add-first replacement: %s; %s was not cordoned or drained (%s)", why, inc.Target.Node, inc.Successor.Reason)
+			return fmt.Errorf("add-first replacement: %s; "+stepLeftNode+" (%s)", why, inc.Target.Node, inc.Successor.Reason)
 		}
 		if err := c.advanceSuccessor(ctx, inc, plat, pin, rec, step); err != nil {
 			if !inc.Successor.UnrequestedPlan() {
@@ -782,7 +779,7 @@ func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, 
 			}
 			c.refusals.reread()
 		}
-		stepErr := fmt.Errorf("add-first replacement: replacement capacity unavailable: %w: %s Node %s was not cordoned or drained", cloud.ErrReplacementCapacity, why, inc.Target.Node)
+		stepErr := fmt.Errorf("add-first replacement: replacement capacity unavailable: %w: %s This step did not cordon or drain node %s", cloud.ErrReplacementCapacity, why, inc.Target.Node)
 		if inc.Successor.Outcome != types.SuccessorCapacityDenied {
 			return stepErr
 		}
@@ -796,7 +793,7 @@ func (c *Controller) advanceSuccessor(ctx context.Context, inc *types.Incident, 
 		if serr := c.handOverSuccessor(ctx, inc, err); serr != nil {
 			return serr
 		}
-		return cloudMutationError{message: fmt.Sprintf("add-first replacement: %s; %s was not cordoned or drained%s", cloud.ErrNeedsOperator, inc.Target.Node, cloudLogHint), cause: err, logged: true}
+		return cloudMutationError{message: fmt.Sprintf("add-first replacement: %s; "+stepLeftNode+"%s", cloud.ErrNeedsOperator, inc.Target.Node, cloudLogHint), cause: err, logged: true}
 	case err != nil:
 		var refused *poolmarker.Refused
 		if errors.As(err, &refused) {

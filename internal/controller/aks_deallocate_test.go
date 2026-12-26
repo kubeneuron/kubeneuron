@@ -155,14 +155,14 @@ func TestAKSRemoveFirstAfterRestart(t *testing.T) {
 
 func TestAKSDeallocatePreflightNotice(t *testing.T) {
 	const why = "This AKS pool has scale-down mode Deallocate. A removal can leave the old machine in the pool, and a later scale-up can start it again."
-	const notice = "recovery unavailable: This AKS pool has scale-down mode Deallocate. A removal can leave the old machine in the pool, and a later scale-up can start it again. The node is not cordoned or drained. Check the pool configuration."
+	const notice = "recovery unavailable: This AKS pool has scale-down mode Deallocate. A removal can leave the old machine in the pool, and a later scale-up can start it again. KubeNeuron does not start this step. Check the pool configuration."
 	checkAKSPreflightNotice(t, recoverymode.AddFirst, why, notice)
 	checkAKSPreflightNotice(t, recoverymode.RemoveFirst, why, notice)
 }
 
 func TestAKSIdentityPreflightNotice(t *testing.T) {
 	const why = "KubeNeuron could not match the original machine to a single machine in the AKS pool."
-	const notice = "recovery unavailable: KubeNeuron could not match the original machine to a single machine in the AKS pool. The node is not cordoned or drained. Check the pool configuration."
+	const notice = "recovery unavailable: KubeNeuron could not match the original machine to a single machine in the AKS pool. KubeNeuron does not start this step. Check the pool configuration."
 	checkAKSPreflightNotice(t, recoverymode.RemoveFirst, why, notice)
 }
 
