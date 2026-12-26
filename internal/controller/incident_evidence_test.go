@@ -6,8 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/evidence"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
@@ -353,3 +356,58 @@ func incidentOn(t *testing.T, st *sqlite.Store, node string) string {
 }
 
 const manualRule = "a manual signal names the class but does not locate a fault on the node"
+
+// Each incident that joins a fault location adds a row to every other one of
+// it. A decision reads the last such row, not all of them, and finds the same
+// location in it as in the whole trail.
+func TestDecisionsReadOneRegroupingRow(t *testing.T) {
+	const nodes = 6
+	c, st, _ := autoFixture(t, recoverymode.Approval, nil, nodes)
+	ctx := context.Background()
+	var ids []string
+	for i := 1; i <= nodes; i++ {
+		ids = append(ids, openOn(t, c, fmt.Sprintf("n%d", i)))
+	}
+	regroupings := func(trail []*types.AuditEntry) (n int) {
+		for _, e := range trail {
+			if e.Params["fault_location"] != "" {
+				n++
+			}
+		}
+		return n
+	}
+	for i, id := range ids {
+		whole, err := st.AuditTrail(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := c.decisionTrail(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		later := nodes - 1 - i
+		if got := regroupings(whole); got != later {
+			t.Fatalf("incident %d: %d regrouping rows in the whole trail, want %d", i, got, later)
+		}
+		if got := regroupings(read); got != min(later, 1) || len(whole)-len(read) != later-got {
+			t.Fatalf("incident %d: %d regrouping rows and %d of %d rows read", i, got, len(read), len(whole))
+		}
+		want, got := evidence.Latest(whole), evidence.Latest(read)
+		if want == nil || len(want.Location.Members) != nodes || !reflect.DeepEqual(got, want) {
+			t.Fatalf("incident %d: evidence %+v, want %+v", i, got, want)
+		}
+	}
+
+	// The last row does not decode: the one before it counts.
+	if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: ids[0], Time: time.Now(), FromState: types.StateOpen, ToState: types.StateOpen,
+		Actor: "system", Action: EvidenceAction, Params: map[string]string{"fault_location": "{"}}); err != nil {
+		t.Fatal(err)
+	}
+	read, err := c.decisionTrail(ctx, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := evidence.Latest(read); got == nil || len(got.Location.Members) != nodes {
+		t.Fatalf("after a row that does not decode: evidence %+v", got)
+	}
+}

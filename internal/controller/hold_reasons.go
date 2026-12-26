@@ -236,7 +236,7 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 		// trail says which hold was written last and when: the same hold is
 		// not written again, and another waits out the interval from that
 		// row.
-		if trail, err := c.store.AuditTrail(ctx, inc.ID); err == nil {
+		if trail, err := c.decisionTrail(ctx, inc.ID); err == nil {
 			if cur := types.CurrentHold(trail); cur != nil {
 				row, ok = heldRow{key: key, text: cur.Result, since: cur.Params["config_reload_failed_since"], at: cur.Time}, true
 			} else if ended := types.CurrentHold(withoutHoldEnds(trail)); ended != nil {

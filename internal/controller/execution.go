@@ -1598,7 +1598,7 @@ func (c *Controller) ladderEnd(ctx context.Context, inc *types.Incident, reason 
 	if reason.denied == nil {
 		return h
 	}
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		c.log.Warn("reading the audit trail for the handover failed", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 		return h

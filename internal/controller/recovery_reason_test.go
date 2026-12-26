@@ -92,9 +92,9 @@ type trailReads struct {
 	reads int
 }
 
-func (s *trailReads) AuditTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
+func (s *trailReads) DecisionTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
 	s.reads++
-	return s.Store.AuditTrail(ctx, id)
+	return s.Store.DecisionTrail(ctx, id)
 }
 
 // A failed successor retry reads the incident's trail once for the detail

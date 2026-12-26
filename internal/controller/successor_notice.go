@@ -261,7 +261,7 @@ func (c *Controller) noticeDropped(ctx context.Context, kind notify.EventKind, i
 		s := inc.Successor
 		return s == nil || s.Operation != operation || s.Outcome != types.SuccessorHandedOver, nil
 	}
-	rows, err := c.store.AuditTrail(ctx, id)
+	rows, err := c.decisionTrail(ctx, id)
 	if err != nil {
 		return false, err
 	}

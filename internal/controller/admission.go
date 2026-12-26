@@ -146,7 +146,7 @@ func (c *Controller) rebuildResolvedHistory(ctx context.Context) error {
 	for _, inc := range incidents {
 		h := safety.FlapHistory{Target: inc.Target, Class: inc.Class, Opened: inc.OpenedAt}
 		if inc.State == types.StateResolved && inc.ResolvedAt != nil {
-			trail, err := c.store.AuditTrail(ctx, inc.ID)
+			trail, err := c.decisionTrail(ctx, inc.ID)
 			if err != nil {
 				return err
 			}

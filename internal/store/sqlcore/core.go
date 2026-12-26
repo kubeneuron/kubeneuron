@@ -909,17 +909,34 @@ func (q *Queries) LastNodeAuditIncident(ctx context.Context, node, action, key, 
 }
 
 func (q *Queries) auditEntries(ctx context.Context, incidentID string, actions []string) ([]*types.AuditEntry, error) {
-	query := `
-		SELECT id, incident_id, time, from_state, to_state, actor, action, params, result, dry_run
-		FROM audit_log WHERE incident_id=?`
-	args := []any{incidentID}
-	if len(actions) > 0 {
-		query += ` AND action IN (?` + strings.Repeat(`, ?`, len(actions)-1) + `)`
-		for _, action := range actions {
-			args = append(args, action)
-		}
+	if len(actions) == 0 {
+		return q.auditRows(ctx, `incident_id=?`, incidentID)
 	}
-	rows, err := q.db.QueryContext(ctx, query+` ORDER BY id`, args...)
+	args := []any{incidentID}
+	for _, action := range actions {
+		args = append(args, action)
+	}
+	return q.auditRows(ctx, `incident_id=? AND action IN (?`+strings.Repeat(`, ?`, len(actions)-1)+`)`, args...)
+}
+
+// regroupingRow matches the audit row the controller appends to an open
+// incident when a later one joins its fault location. A row of a playbook step
+// named like it changes the state or has a result, and no writer puts another
+// parameter next to the location.
+const regroupingRow = `action='evidence' AND actor='system' AND result='' AND from_state=to_state
+	AND substr(params, 1, 18)='{"fault_location":'`
+
+// DecisionTrail implements store.Store.
+func (q *Queries) DecisionTrail(ctx context.Context, incidentID string) ([]*types.AuditEntry, error) {
+	return q.auditRows(ctx, `incident_id=? AND NOT (id < COALESCE((
+			SELECT id FROM audit_log WHERE incident_id=? AND `+regroupingRow+` ORDER BY id DESC LIMIT 1), 0)
+		AND `+regroupingRow+`)`, incidentID, incidentID)
+}
+
+func (q *Queries) auditRows(ctx context.Context, where string, args ...any) ([]*types.AuditEntry, error) {
+	rows, err := q.db.QueryContext(ctx, `
+		SELECT id, incident_id, time, from_state, to_state, actor, action, params, result, dry_run
+		FROM audit_log WHERE `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}

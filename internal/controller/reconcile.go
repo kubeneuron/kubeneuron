@@ -748,7 +748,7 @@ func (c *Controller) verifyAfterOwnersReplacement(ctx context.Context, inc *type
 	if owner.State != types.StateResolved || owner.DryRun || cloudOperationUnsettled(owner) {
 		return nil
 	}
-	entries, err := c.store.AuditTrail(ctx, ownerID)
+	entries, err := c.decisionTrail(ctx, ownerID)
 	if err != nil {
 		return err
 	}
@@ -1082,7 +1082,7 @@ func (c *Controller) resumeApprovalRound(ctx context.Context, inc *types.Inciden
 				Check:       "Review the rejected step in the incident history and check whether the node needs another repair. Then run",
 				Command:     resolveCommand(inc.ID),
 			}
-			trail, err := c.store.AuditTrail(ctx, inc.ID)
+			trail, err := c.decisionTrail(ctx, inc.ID)
 			if err != nil {
 				return err
 			}
@@ -1117,7 +1117,7 @@ func (c *Controller) expireApproval(ctx context.Context, inc *types.Incident) er
 		subject += " for step " + request.StepName
 		stepName = request.StepName
 	}
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return err
 	}
@@ -1314,7 +1314,7 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 		}
 	}
 	if inc.LastSignalAt.After(inc.StateChangedAt) {
-		entries, err := c.store.AuditTrail(ctx, inc.ID)
+		entries, err := c.decisionTrail(ctx, inc.ID)
 		if err != nil {
 			return err
 		}
@@ -2226,7 +2226,7 @@ const verifyWaitAction = "verify-waiting"
 // noteVerifyWait records why verification holds, once per reason since the
 // incident entered VERIFYING, so the operator sees it before the deadline.
 func (c *Controller) noteVerifyWait(ctx context.Context, inc *types.Incident, reason string) error {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return err
 	}

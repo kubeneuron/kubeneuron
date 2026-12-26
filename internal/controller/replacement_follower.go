@@ -86,7 +86,7 @@ func (c *Controller) machineReplacer(ctx context.Context, inc *types.Incident) (
 			!removedThisMachine(inc, removedMachine(other)) && !removedThisMachine(inc, other.CloudIdentity) {
 			continue
 		}
-		trail, err := c.store.AuditTrail(ctx, other.ID)
+		trail, err := c.decisionTrail(ctx, other.ID)
 		if err != nil {
 			return nil, nil, err
 		}

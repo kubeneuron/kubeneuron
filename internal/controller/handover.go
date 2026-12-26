@@ -90,7 +90,7 @@ func (c *Controller) withRemovingSignals(ctx context.Context, inc *types.Inciden
 	if inc.RemoveFirst == nil || removedMachine(inc) != nil {
 		return h
 	}
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		c.log.Warn("reading the signals recorded during the removal failed; the hand-over does not name them", "incident", inc.ID, "err", stepLogError(err))
 		return h

@@ -256,7 +256,7 @@ func (c *Controller) providerHoldLocked(ctx context.Context, inc *types.Incident
 	if s := c.providerHolds[inc.ID]; s != nil && now.Sub(s.at) <= providerHoldFresh {
 		return s, nil
 	}
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return nil, err
 	}

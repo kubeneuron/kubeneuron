@@ -74,7 +74,7 @@ func (c *Controller) checkpointRequestsMayStand(ctx context.Context, inc *types.
 			return true
 		}
 	}
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return true
 	}

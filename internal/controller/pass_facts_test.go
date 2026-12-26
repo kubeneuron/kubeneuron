@@ -21,12 +21,12 @@ type trailCounter struct {
 	err   error
 }
 
-func (s *trailCounter) AuditTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
+func (s *trailCounter) DecisionTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
 	s.reads++
 	if s.err != nil {
 		return nil, s.err
 	}
-	return s.Store.AuditTrail(ctx, id)
+	return s.Store.DecisionTrail(ctx, id)
 }
 
 // The trails that a pass reads grow with the number of open incidents, not

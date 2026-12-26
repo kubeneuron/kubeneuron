@@ -1059,7 +1059,7 @@ func (c *Controller) recordLateResult(ctx context.Context, queued *types.QueuedA
 	}
 	if err == nil {
 		var trail []*types.AuditEntry
-		if trail, err = c.store.AuditTrail(ctx, inc.ID); err == nil {
+		if trail, err = c.decisionTrail(ctx, inc.ID); err == nil {
 			params := map[string]string{"action_id": id, "outcome": "failed"}
 			if res.OK {
 				params["outcome"] = "ok"

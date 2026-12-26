@@ -146,7 +146,7 @@ type fixedTrail struct {
 	held  []*types.Incident
 }
 
-func (s fixedTrail) AuditTrail(context.Context, string) ([]*types.AuditEntry, error) {
+func (s fixedTrail) DecisionTrail(context.Context, string) ([]*types.AuditEntry, error) {
 	return s.trail, nil
 }
 

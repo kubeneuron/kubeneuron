@@ -1737,7 +1737,7 @@ func (c *Controller) lastSuccessorRetry(ctx context.Context, id string) string {
 	if ok {
 		return detail
 	}
-	trail, err := c.store.AuditTrail(ctx, id)
+	trail, err := c.decisionTrail(ctx, id)
 	if err != nil {
 		return ""
 	}

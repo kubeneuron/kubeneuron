@@ -245,7 +245,7 @@ func (c *Controller) firstReport(ctx context.Context, node string) (string, erro
 // when the incident waits for the agent's next report or went to a person.
 // An incident that has already run a step keeps its course.
 func (c *Controller) checkAlertedGPU(ctx context.Context, inc *types.Incident) (handled bool, err error) {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return true, err
 	}
@@ -481,7 +481,7 @@ func (c *Controller) corroborates(ctx context.Context, inc *types.Incident, rec 
 // alertCorroborated is corroborates with the trail as it is now. It keeps a
 // match in the trail.
 func (c *Controller) alertCorroborated(ctx context.Context, inc *types.Incident) (bool, error) {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return false, err
 	}

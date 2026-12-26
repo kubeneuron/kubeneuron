@@ -274,6 +274,10 @@ type Store interface {
 	// Audit log (append-only)
 	AppendAudit(ctx context.Context, e *types.AuditEntry) error
 	AuditTrail(ctx context.Context, incidentID string) ([]*types.AuditEntry, error)
+	// DecisionTrail is AuditTrail without the rows that regrouped the incident
+	// by its fault location and that a later such row replaced. Their number
+	// grows with the open incidents, and no decision reads them.
+	DecisionTrail(ctx context.Context, incidentID string) ([]*types.AuditEntry, error)
 	// ExecutedStepResults returns, for each requested incident that has any,
 	// the Result text of every durable step outcome and each legacy transition
 	// INTO EXECUTING. It is the durable answer to "did a playbook step actually

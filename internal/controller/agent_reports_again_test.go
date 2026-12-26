@@ -29,11 +29,11 @@ func (s *unreadable) GetNode(ctx context.Context, name string) (*types.Node, err
 	return s.Store.GetNode(ctx, name)
 }
 
-func (s *unreadable) AuditTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
+func (s *unreadable) DecisionTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
 	if id == s.trail {
 		return nil, errors.New("database is locked")
 	}
-	return s.Store.AuditTrail(ctx, id)
+	return s.Store.DecisionTrail(ctx, id)
 }
 
 // heartbeat records that the node's agent last registered at seen, as

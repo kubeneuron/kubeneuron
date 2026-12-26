@@ -257,7 +257,7 @@ func (c *Controller) rungStarted(ctx context.Context, inc *types.Incident, book 
 			return false, err
 		}
 	}
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return false, err
 	}
@@ -321,7 +321,7 @@ func (c *Controller) lastPolicyAssessment(ctx context.Context, id string) (strin
 	if last, ok := c.policyAssessed[id]; ok {
 		return last, nil
 	}
-	trail, err := c.store.AuditTrail(ctx, id)
+	trail, err := c.decisionTrail(ctx, id)
 	if err != nil {
 		return "", err
 	}

@@ -64,7 +64,7 @@ func (c *Controller) trailFactsOf(ctx context.Context, inc *types.Incident) (tra
 	if facts, ok := c.facts.get(inc); ok {
 		return facts, nil
 	}
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return trailFacts{}, err
 	}

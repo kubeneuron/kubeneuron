@@ -49,7 +49,7 @@ func unconfirmedPark(trail []*types.AuditEntry, round int) bool {
 // and a person's approve or reject, the one written first is final. It
 // returns that decision, or nil when the round is not withdrawn.
 func (c *Controller) withdrawUnconfirmedRound(ctx context.Context, inc *types.Incident) (*types.Approval, error) {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func (c *Controller) resumeWithdrawnRound(ctx context.Context, inc *types.Incide
 // its notice was sent when it was withdrawn.
 func (c *Controller) announceWithdrawal(ctx context.Context, inc *types.Incident, stepName string) error {
 	round := strconv.Itoa(inc.ApprovalEpoch)
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return err
 	}

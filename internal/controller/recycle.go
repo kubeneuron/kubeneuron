@@ -112,7 +112,7 @@ func (c *Controller) recycleNodeStep(ctx context.Context, inc *types.Incident, r
 			}
 			named, err = replace(func(pool, machine, successor string) error {
 				if pool == "" {
-					rows, err := c.store.AuditTrail(ctx, inc.ID)
+					rows, err := c.decisionTrail(ctx, inc.ID)
 					if err != nil {
 						return err
 					}

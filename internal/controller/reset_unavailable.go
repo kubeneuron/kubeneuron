@@ -229,7 +229,7 @@ func unavailableResetHandover(inc *types.Incident, refusal resetUnavailableError
 // node ran. A trail that cannot be read counts as one that did, so the
 // handover does not say the node is untouched without knowing it.
 func (c *Controller) incidentRepairRan(ctx context.Context, inc *types.Incident) bool {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		c.log.Warn("reading the audit trail for the handover failed", "incident", inc.ID, "err", stepLogError(err))
 		return true

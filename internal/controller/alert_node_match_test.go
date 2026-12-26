@@ -913,11 +913,11 @@ func (s *unreadableIncident) refuses(e *types.AuditEntry) bool {
 	return s.readOnly || s.noMatch && e.Action == "alert-matched" || s.noIndex && e.Action == gpuIndexAction
 }
 
-func (s *unreadableIncident) AuditTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
+func (s *unreadableIncident) DecisionTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
 	if id == s.incident {
 		return nil, s.err
 	}
-	return s.Store.AuditTrail(ctx, id)
+	return s.Store.DecisionTrail(ctx, id)
 }
 
 func (s *unreadableIncident) GetNode(ctx context.Context, name string) (*types.Node, error) {
