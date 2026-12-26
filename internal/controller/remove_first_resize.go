@@ -193,15 +193,15 @@ func (c *Controller) sweepResize(ctx context.Context, inc *types.Incident, plat 
 		}
 		return c.continueRemoveFirst(ctx, inc, plat, *inc.CloudIdentity)
 	}
+	if hold.kind == holdApproval {
+		return c.sweepUnapprovableResize(ctx, inc, plat, hold)
+	}
 	size, read := c.observePoolSize(ctx, inc)
 	if read && size.Current >= size.Planned {
 		// No zone is short: continuing ends the plan. It reads the pool
 		// again, and must not send the held resize if a zone is short by
 		// then.
 		return c.continueRemoveFirst(removefirst.WithoutSend(ctx), inc, plat, *inc.CloudIdentity)
-	}
-	if hold.kind == holdApproval {
-		return c.parkUnapprovableResize(ctx, inc, hold, size, read)
 	}
 	if time.Since(rec.PlannedAt) > removeFirstDeadline {
 		if !read {
@@ -218,6 +218,11 @@ func (c *Controller) sweepResize(ctx context.Context, inc *types.Incident, plat 
 		current, planned = strconv.Itoa(int(size.Current)), strconv.Itoa(int(size.Planned))
 		result = fmt.Sprintf("Pool %s has %d of %d nodes: node %s was removed and the pool size has not been set back yet. %s", rec.Pool, size.Current, size.Planned, inc.Target.Node, text)
 	}
+	return c.saveResizeHold(ctx, inc, waitingFor, current, planned, result)
+}
+
+func (c *Controller) saveResizeHold(ctx context.Context, inc *types.Incident, waitingFor, current, planned, result string) error {
+	rec := inc.RemoveFirst
 	if rec.State[types.RemoveFirstHeldFor] == waitingFor && rec.State[types.RemoveFirstHeldCurrent] == current && rec.State[types.RemoveFirstHeldPlanned] == planned {
 		return nil
 	}
@@ -225,7 +230,7 @@ func (c *Controller) sweepResize(ctx context.Context, inc *types.Incident, plat 
 	next.State[types.RemoveFirstHeldFor] = waitingFor
 	delete(next.State, types.RemoveFirstHeldCurrent)
 	delete(next.State, types.RemoveFirstHeldPlanned)
-	if read {
+	if current != "" {
 		next.State[types.RemoveFirstHeldCurrent] = current
 		next.State[types.RemoveFirstHeldPlanned] = planned
 	}
@@ -246,33 +251,60 @@ func (c *Controller) dropHeldNote(ctx context.Context, inc *types.Incident, acti
 	return c.saveRemoveFirst(ctx, inc, next, action, result)
 }
 
-// parkUnapprovableResize hands a pool to an operator at once when its resize
+// sweepUnapprovableResize hands a pool to an operator when its resize
 // needs an approval that can no longer be requested.
-func (c *Controller) parkUnapprovableResize(ctx context.Context, inc *types.Incident, hold repeatHold, size removefirst.PoolSize, read bool) error {
-	rec := inc.RemoveFirst
-	reason := fmt.Sprintf("Node %s was removed from pool %s and the pool size was not set back.", inc.Target.Node, rec.Pool)
-	planned := "its size before the replacement"
-	if read {
-		reason = fmt.Sprintf("Pool %s has %d of %d nodes: node %s was removed and the pool size was not set back.", rec.Pool, size.Current, size.Planned, inc.Target.Node)
-		planned = fmt.Sprintf("%d nodes", size.Planned)
+func (c *Controller) sweepUnapprovableResize(ctx context.Context, inc *types.Incident, plat platform.PlannedRemoveFirstRecycler, hold repeatHold) error {
+	// The pool can be restored and the publication can change while we
+	// prepare a hand-over. Read both after the audit and notice lookups.
+	handoverCtx := ctx
+	if !inc.State.Halted() {
+		handoverCtx = c.withDecisionNodeContext(ctx, inc.Target.Node)
 	}
+	note := c.removingSignalNote(ctx, inc)
+	sent, err := c.removeFirstHandoverSent(ctx, inc)
+	size, read := c.observePoolSize(ctx, inc)
+	rec := inc.RemoveFirst
+	if !read {
+		// The interrupted step cannot ask for approval, but we do not
+		// know whether the pool still needs a resize.
+		if time.Since(rec.PlannedAt) > removeFirstDeadline {
+			// The deadline applies under any policy. Use the failed
+			// observation above for the overdue reason.
+			return c.parkRemoveFirst(handoverCtx, inc, unconfirmedResize(inc.Target.Node, rec.Pool))
+		}
+		return c.saveResizeHold(ctx, inc, "the pool's size to be confirmed", "", "",
+			fmt.Sprintf("The size of node pool %s could not be read.", rec.Pool))
+	}
+	if size.Current >= size.Planned {
+		return c.continueRemoveFirst(removefirst.WithoutSend(ctx), inc, plat, *inc.CloudIdentity)
+	}
+	if err != nil {
+		return err // Only a hand-over needs the notice history.
+	}
+	reason := fmt.Sprintf("Pool %s has %d of %d nodes: node %s was removed and the pool size was not set back.", rec.Pool, size.Current, size.Planned, inc.Target.Node)
 	h := handover{
 		What:    reason + fmt.Sprintf(" Policy %s requires approval for this step, and the approval can no longer be requested because the step was interrupted after the node was removed.", hold.policy),
-		Check:   fmt.Sprintf("Set the size of pool %s back to %s, then run", rec.Pool, planned),
+		Check:   fmt.Sprintf("Set the size of pool %s back to %d nodes, then run", rec.Pool, size.Planned),
 		Command: settlementCommand(inc.ID),
 	}
-	notice, err := c.tellRemoveFirstHandover(ctx, inc, h)
-	if err != nil {
-		return err
+	// The publication may have changed during the pool or audit reads.
+	// Leave both writes for a later sweep until it matches again.
+	if held, _, _ := c.unloadedConfig(ctx, inc.ID, c.stepForLog(ctx, inc, "platform.replace_node"), nil); held != "" {
+		return nil
 	}
-	if read {
-		// status and pools show the pool's size with the operator's part.
-		next := inc.RemoveFirst.Clone()
-		next.State[types.RemoveFirstHeldFor] = types.RemoveFirstHeldForOperator
-		next.State[types.RemoveFirstHeldCurrent] = strconv.Itoa(int(size.Current))
-		next.State[types.RemoveFirstHeldPlanned] = strconv.Itoa(int(size.Planned))
-		inc.RemoveFirst = next
+	var notice *storedNotice
+	if !sent {
+		notice, err = c.sendRemoveFirstHandover(handoverCtx, inc, h.withSignalNote(note))
+		if err != nil {
+			return err
+		}
 	}
+	// status and pools show the pool's size with the operator's part.
+	next := inc.RemoveFirst.Clone()
+	next.State[types.RemoveFirstHeldFor] = types.RemoveFirstHeldForOperator
+	next.State[types.RemoveFirstHeldCurrent] = strconv.Itoa(int(size.Current))
+	next.State[types.RemoveFirstHeldPlanned] = strconv.Itoa(int(size.Planned))
+	inc.RemoveFirst = next
 	return c.endRemoveFirstHandedOver(ctx, inc, h.message(), notice)
 }
 

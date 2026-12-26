@@ -24,22 +24,41 @@ const removeFirstOperationParam = "operation"
 // returned notice is then to be stored with the end of the record, by
 // endRemoveFirstHandedOver. The notice is nil when the operator was told.
 func (c *Controller) tellRemoveFirstHandover(ctx context.Context, inc *types.Incident, h handover) (*storedNotice, error) {
-	operation := inc.RemoveFirst.Operation
+	sent, err := c.removeFirstHandoverSent(ctx, inc)
+	if err != nil || sent {
+		return nil, err
+	}
+	return c.sendRemoveFirstHandover(ctx, inc, h)
+}
+
+// removeFirstHandoverSent checks whether a move to NEEDS_HUMAN already
+// handed this operation to an operator.
+func (c *Controller) removeFirstHandoverSent(ctx context.Context, inc *types.Incident) (bool, error) {
 	if !inc.State.Halted() {
-		h.auditParams = map[string]string{removeFirstOperationParam: operation}
-		return nil, c.quarantineAfterStep(ctx, inc, h, false)
+		return false, nil
 	}
 	// A controller that stopped between the move to NEEDS_HUMAN and the end
 	// of the record, or a channel that refused the notice, leaves the record
 	// open for the next pass, which must not tell the operator again.
 	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
-		return nil, fmt.Errorf("reading whether the hand-over was sent: %w", err)
+		return false, fmt.Errorf("reading whether the hand-over was sent: %w", err)
 	}
 	for _, e := range trail {
-		if e.ToState == types.StateNeedsHuman && e.FromState != types.StateNeedsHuman && e.Params[removeFirstOperationParam] == operation {
-			return nil, nil
+		if e.ToState == types.StateNeedsHuman && e.FromState != types.StateNeedsHuman && e.Params[removeFirstOperationParam] == inc.RemoveFirst.Operation {
+			return true, nil
 		}
+	}
+	return false, nil
+}
+
+// sendRemoveFirstHandover moves the incident or prepares the notice for an
+// ended one. The caller has checked that this hand-over is still needed.
+func (c *Controller) sendRemoveFirstHandover(ctx context.Context, inc *types.Incident, h handover) (*storedNotice, error) {
+	operation := inc.RemoveFirst.Operation
+	if !inc.State.Halted() {
+		h.auditParams = map[string]string{removeFirstOperationParam: operation}
+		return nil, c.quarantineAfterStep(ctx, inc, h, false)
 	}
 	h = c.withRemovingSignals(ctx, inc, h)
 	return &storedNotice{

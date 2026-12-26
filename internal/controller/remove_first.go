@@ -441,6 +441,10 @@ func (c *Controller) plannedPoolSize(ctx context.Context, inc *types.Incident) s
 // operation's own report.
 const finalStateEvidence = "confirmed by the pool's final state, not by the cloud operation"
 
+func unconfirmedResize(node, pool string) string {
+	return fmt.Sprintf("Node %s was removed from pool %s, and after more than an hour KubeNeuron could not confirm that the pool size was set back.", node, pool)
+}
+
 // removeFirstOverdue ends a plan past the delete that is still open after
 // removeFirstDeadline, for an operator. A plan at planned changed nothing
 // and is left to its step.
@@ -450,7 +454,7 @@ func (c *Controller) removeFirstOverdue(ctx context.Context, inc *types.Incident
 	}
 	reason := fmt.Sprintf("Replacement of node %s in pool %s started more than an hour ago, and KubeNeuron could not confirm that the machine was removed.", inc.Target.Node, rec.Pool)
 	if rec.Phase == cloud.RemoveFirstResizing {
-		reason = fmt.Sprintf("Node %s was removed from pool %s, and after more than an hour KubeNeuron could not confirm that the pool size was set back.", inc.Target.Node, rec.Pool)
+		reason = unconfirmedResize(inc.Target.Node, rec.Pool)
 		if size, read := c.observePoolSize(ctx, inc); read && size.Current < size.Planned {
 			reason = fmt.Sprintf("Pool %s has had %d of %d nodes for more than an hour: node %s was removed and the pool size was not set back.", rec.Pool, size.Current, size.Planned, inc.Target.Node)
 		}

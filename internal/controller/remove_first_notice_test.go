@@ -147,10 +147,10 @@ var handoverPaths = []struct {
 		r.SetEngine(modeEngine(t, recoverymode.Approval, nil))
 	}),
 		"the approval can no longer be requested"},
-	{"resize that needs an approval, pool unread", 0, resizing(func(t *testing.T, p *plannedPlatform, r *Controller) {
+	{"resize that needs an approval, pool unread", 2 * removeFirstDeadline, resizing(func(t *testing.T, p *plannedPlatform, r *Controller) {
 		r.SetEngine(modeEngine(t, recoverymode.Approval, nil))
 		p.set(func(p *plannedPlatform) { p.sizeErr = errors.New("unreadable") })
-	}), "to its size before the replacement"},
+	}), "could not confirm that the pool size was set back"},
 	{"resize held for an hour", 2 * removeFirstDeadline, resizing(func(_ *testing.T, _ *plannedPlatform, r *Controller) { r.gate.Pause() }),
 		"has had 3 of 4 nodes for more than an hour"},
 	{"resize held for an hour, pool unread", 2 * removeFirstDeadline, resizing(func(_ *testing.T, p *plannedPlatform, r *Controller) {

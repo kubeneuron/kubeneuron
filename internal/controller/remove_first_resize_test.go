@@ -3,17 +3,20 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -160,7 +163,7 @@ func TestRestartBeforeTheResizeSendsItOnce(t *testing.T) {
 }
 
 // Under Approval the resize needs an approval no step can ask for after the
-// restart: the pool goes to an operator at once, with nothing sent.
+// restart. A pool known to be short goes to an operator at once.
 func TestUnapprovableResizeNeedsAnOperatorAtOnce(t *testing.T) {
 	p, r, st, id := resizeNext(t)
 	r.SetEngine(modeEngine(t, recoverymode.Approval, nil))
@@ -182,6 +185,207 @@ func TestUnapprovableResizeNeedsAnOperatorAtOnce(t *testing.T) {
 	r.sweepRemoveFirst(t.Context())
 	if got := r.heldResizes()["gpu"]; len(got) != 1 || "pool gpu: "+got[0] != line {
 		t.Fatalf("pool notes %q", got)
+	}
+}
+
+func TestResizeApprovalWaitsForPoolSize(t *testing.T) {
+	for _, retry := range []string{"short", "restored", "overdue"} {
+		t.Run(retry, func(t *testing.T) {
+			p, r, st, id := resizeNext(t)
+			r.gate.Pause()
+			r.sweepRemoveFirst(t.Context()) // Counts from a previous hold must disappear.
+			r.gate.Resume()
+			r.SetEngine(modeEngine(t, recoverymode.Approval, nil))
+			p.set(func(p *plannedPlatform) { p.sizeErr = context.DeadlineExceeded })
+			r.sweepRemoveFirst(t.Context())
+			r.sweepRemoveFirst(t.Context())
+			got := mustIncident(t, st, id)
+			want := "pool gpu: replacement of n1 is waiting for the pool's size to be confirmed (incident " + id + "); the pool's size could not be read"
+			if _, sent := p.calls(got.RemoveFirst.Operation); sent != 0 || got.State != types.StateExecuting || !got.RemoveFirst.Open() ||
+				len(told(r, id)) != 0 || len(waitingNotices(t, st)) != 0 || types.RemoveFirstHeld(got) != want ||
+				strings.Count(dump(trail(t, st, id)), "The size of node pool gpu could not be read.") != 1 {
+				t.Fatalf("resizes=%d state=%s line=%q%s", sent, got.State, types.RemoveFirstHeld(got), dump(trail(t, st, id)))
+			}
+
+			reason := "Pool gpu has 3 of 4 nodes"
+			if retry == "overdue" {
+				endedAs(t, st, id, got.State, 2*removeFirstDeadline)
+				reads := 0
+				r.platform = resizeReads{p, func(at string) {
+					if at == "pool" {
+						reads++
+						if reads > 1 {
+							t.Fatal("read the pool again after the overdue observation")
+						}
+					}
+				}}
+				reason = "could not confirm that the pool size was set back"
+			} else {
+				p.set(func(p *plannedPlatform) {
+					p.sizeErr = nil
+					if retry == "restored" {
+						p.size = p.before
+					}
+				})
+			}
+			r.sweepRemoveFirst(t.Context())
+			got = mustIncident(t, st, id)
+			if _, sent := p.calls(got.RemoveFirst.Operation); sent != 0 {
+				t.Fatalf("sent %d resizes", sent)
+			}
+			if retry == "restored" {
+				if got.RemoveFirst.Outcome != types.RemoveFirstRestored || len(told(r, id)) != 0 {
+					t.Fatalf("restored: %+v", got.RemoveFirst)
+				}
+			} else if got.State != types.StateNeedsHuman || got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator ||
+				!strings.Contains(got.RemoveFirst.Reason, reason) || len(told(r, id)) != 1 {
+				t.Fatalf("state=%s record=%+v notices=%d", got.State, got.RemoveFirst, len(told(r, id)))
+			}
+		})
+	}
+}
+
+type resizeReads struct {
+	*plannedPlatform
+	onRead func(string)
+}
+
+func (p resizeReads) NodeConditions(context.Context, string) (*types.NodeConditionSnapshot, error) {
+	p.onRead("audit")
+	return nil, errors.New("node unavailable")
+}
+
+func (p resizeReads) ObservePinnedPoolSize(ctx context.Context, plan cloud.RemoveFirstPlan) (removefirst.PoolSize, error) {
+	p.onRead("pool")
+	return p.plannedPlatform.ObservePinnedPoolSize(ctx, plan)
+}
+
+type resizeTrail struct {
+	*sqlite.Store
+	onRead func(string)
+}
+
+func (s resizeTrail) DecisionTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
+	s.onRead("trail")
+	return s.Store.DecisionTrail(ctx, id)
+}
+
+func TestResizeHandoverChecksPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name, changeAt string
+		ended, missing bool
+	}{
+		{"during pool read", "pool", false, false},
+		{"during audit", "audit", false, false},
+		{"publication unreadable", "pool", false, true},
+		{"ended during pool read", "pool", true, false},
+		{"ended during notice preparation", "trail", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, r, st, id := resizeNext(t)
+			if tc.ended {
+				endedAs(t, st, id, types.StateExpired, 0)
+			}
+			before := mustIncident(t, st, id)
+			r.SetEngine(modeEngine(t, recoverymode.Approval, nil))
+			kube := fake.NewSimpleClientset()
+			maps := kube.CoreV1().ConfigMaps("kube-neuron")
+			r.ConfigurePublishedConfig(maps, "kn")
+			loadDigest(t, r, "approval")
+			publishDigest(t, kube, "approval")
+			r.facts.begin()
+			defer r.facts.end()
+			if reason, _, _ := r.unloadedConfig(t.Context(), id, "replace", r.facts.current()); reason != "" {
+				t.Fatal(reason)
+			}
+			changes := 0
+			change := func(at string) {
+				if at != tc.changeAt {
+					return
+				}
+				changes++
+				if tc.missing {
+					if err := maps.Delete(t.Context(), "kn-runtime", metav1.DeleteOptions{}); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					publishDigest(t, kube, "dry-run")
+				}
+			}
+			r.platform = resizeReads{p, change}
+			r.store = resizeTrail{st, change}
+			r.sweepRemoveFirst(t.Context())
+			got := mustIncident(t, st, id)
+			if _, sent := p.calls(got.RemoveFirst.Operation); sent != 0 || changes != 1 || got.State != before.State ||
+				!got.RemoveFirst.Open() || len(told(r, id)) != 0 || len(waitingNotices(t, st)) != 0 {
+				t.Fatalf("changes=%d resizes=%d state=%s record=%+v%s", changes, sent, got.State, got.RemoveFirst, dump(trail(t, st, id)))
+			}
+
+			// A matching publication on the next sweep permits exactly one notice.
+			r.platform, r.store = p, st
+			publishDigest(t, kube, "approval")
+			r.sweepRemoveFirst(t.Context())
+			got = mustIncident(t, st, id)
+			want := types.StateNeedsHuman
+			if tc.ended {
+				want = before.State
+			}
+			if got.State != want || got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator || len(told(r, id)) != 1 {
+				t.Fatalf("retry: state=%s record=%+v notices=%d", got.State, got.RemoveFirst, len(told(r, id)))
+			}
+		})
+	}
+}
+
+func TestResizeHandoverRetriesFailedWrite(t *testing.T) {
+	for _, tc := range []struct {
+		action  string
+		state   types.IncidentState
+		notices int
+	}{
+		{"quarantine", types.StateExecuting, 0},
+		{"remove-first-" + types.RemoveFirstNeedsOperator, types.StateNeedsHuman, 1},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			_, r, st, id := resizeNext(t)
+			r.SetEngine(modeEngine(t, recoverymode.Approval, nil))
+			r.store = &refusesRow{Store: st, action: tc.action, err: errors.New("write failed")}
+			r.sweepRemoveFirst(t.Context())
+			got := mustIncident(t, st, id)
+			if got.State != tc.state || !got.RemoveFirst.Open() || len(told(r, id)) != tc.notices {
+				t.Fatalf("state=%s record=%+v notices=%d", got.State, got.RemoveFirst, len(told(r, id)))
+			}
+			r.store = st
+			r.sweepRemoveFirst(t.Context())
+			got = mustIncident(t, st, id)
+			if got.State != types.StateNeedsHuman || got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator || len(told(r, id)) != 1 {
+				t.Fatalf("retry: state=%s record=%+v notices=%d", got.State, got.RemoveFirst, len(told(r, id)))
+			}
+		})
+	}
+}
+
+func TestResizeRestoredDuringAudit(t *testing.T) {
+	for _, restoreAt := range []string{"audit", "trail"} {
+		t.Run(restoreAt, func(t *testing.T) {
+			p, r, st, id := resizeNext(t)
+			if restoreAt == "trail" {
+				endedAs(t, st, id, types.StateExpired, 0)
+			}
+			r.SetEngine(modeEngine(t, recoverymode.Approval, nil))
+			restore := func(at string) {
+				if at == restoreAt {
+					p.set(func(p *plannedPlatform) { p.size = p.before })
+				}
+			}
+			r.platform = resizeReads{p, restore}
+			r.store = resizeTrail{st, restore}
+			r.sweepRemoveFirst(t.Context())
+			got := mustIncident(t, st, id)
+			if _, sent := p.calls(got.RemoveFirst.Operation); sent != 0 || got.RemoveFirst.Outcome != types.RemoveFirstRestored || len(told(r, id)) != 0 {
+				t.Fatalf("resizes=%d record=%+v", sent, got.RemoveFirst)
+			}
+		})
 	}
 }
 
