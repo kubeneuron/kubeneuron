@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/evidence"
@@ -194,6 +195,44 @@ func (c *Controller) nodeRow(ctx context.Context, inc *types.Incident) (*types.N
 	return node, err
 }
 
+// firstReports is the last agent report of each node as this controller first
+// read it. v1.0.0-rc.1 and v1.0.0-rc.2 did not write a node's last report on
+// the open row, and an incident that is only observed has no hold row that
+// says it. A report that differs from this one was stored after the opening of
+// such an incident too.
+type firstReports struct {
+	mu     sync.Mutex
+	byNode map[string]string
+}
+
+func (r *firstReports) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.byNode = nil
+}
+
+// firstReport returns the identity of node's report in firstReports. A failed
+// read is not kept: the next call reads again.
+func (c *Controller) firstReport(ctx context.Context, node string) (string, error) {
+	c.firstReports.mu.Lock()
+	defer c.firstReports.mu.Unlock()
+	if c.firstReports.byNode == nil {
+		// With the deleted nodes: the row of one can come back into use.
+		nodes, err := c.store.ListRetainedNodes(ctx)
+		if err != nil {
+			return "", err
+		}
+		c.firstReports.byNode = make(map[string]string, len(nodes))
+		for _, n := range nodes {
+			c.firstReports.byNode[n.Name] = reportIdentity(n)
+		}
+	}
+	if report, ok := c.firstReports.byNode[node]; ok {
+		return report, nil
+	}
+	return noAgentReport, nil
+}
+
 // checkAlertedGPU decides, before an incident's first step, whether the
 // node's own agent lists the GPU that a metric alert named. handled is true
 // when the incident waits for the agent's next report or went to a person.
@@ -312,7 +351,13 @@ func (c *Controller) corroborates(ctx context.Context, inc *types.Incident, rec 
 	if inc.Class == types.ClassAgentDown {
 		return currentNodeRow(inc, node) && !currentAgentReport(inc, node, now), false, nil
 	}
-	matched = matchAlert(inc, node, rec.before, now) == alertMatched
+	before := rec.before
+	if before == "" {
+		if before, err = c.firstReport(ctx, inc.Target.Node); err != nil {
+			return false, false, err
+		}
+	}
+	matched = matchAlert(inc, node, before, now) == alertMatched
 	return matched, matched, nil
 }
 

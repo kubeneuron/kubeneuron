@@ -772,16 +772,16 @@ func TestHandedOverAlertPlacesNoMark(t *testing.T) {
 }
 
 // unreadableIncident fails to read the trail of one incident or one node, or
-// to write any audit row.
+// to write any audit row or that of a match.
 type unreadableIncident struct {
 	*sqlite.Store
-	incident, node string
-	readOnly       bool
-	err            error
+	incident, node    string
+	readOnly, noMatch bool
+	err               error
 }
 
 func (s *unreadableIncident) AppendAudit(ctx context.Context, e *types.AuditEntry) error {
-	if s.readOnly {
+	if s.readOnly || s.noMatch && e.Action == "alert-matched" {
 		return s.err
 	}
 	return s.Store.AppendAudit(ctx, e)
@@ -972,6 +972,161 @@ func TestAlertOfAnEarlierReleaseWaitsForAReport(t *testing.T) {
 	}
 }
 
+// earlierAlert stores an incident as v1.0.0-rc.1 and v1.0.0-rc.2 left an
+// observed one: its open row does not name the agent's last report.
+func earlierAlert(t *testing.T, st store.Store, node, uuid string) *types.Incident {
+	t.Helper()
+	inc := &types.Incident{ID: "older-" + node, Class: types.ClassFellOffBus, State: types.StateObserving, OpenedAt: time.Now().Add(-time.Hour),
+		StateChangedAt: time.Now(), LastSignalAt: time.Now(), Target: types.Target{Node: node, GPUUUID: uuid}}
+	if err := st.CreateIncident(context.Background(), inc); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendAudit(context.Background(), &types.AuditEntry{IncidentID: inc.ID, Time: inc.OpenedAt, FromState: types.StateOpen,
+		ToState: types.StateOpen, Actor: "system", Action: "open", Params: map[string]string{"alertname": "GpuFellOffBus"}}); err != nil {
+		t.Fatal(err)
+	}
+	return inc
+}
+
+// An alert incident of an earlier release that is only observed marks its
+// node after the first report that is newer than the one this controller found.
+func TestObservedAlertOfAnEarlierReleaseMarksAfterTheNextReport(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		uuid string
+		want bool
+	}{"listed": {"GPU-node-a", true}, "elsewhere": {"GPU-elsewhere", false}} {
+		t.Run(name, func(t *testing.T) {
+			c, node, _, p := alertTaintFixture(t)
+			inc := earlierAlert(t, c.store, "node-a", tc.uuid)
+			for range 2 {
+				c.reconcileDegradedTaints(ctx)
+				if _, marked := p.marked("node-a"); marked {
+					t.Fatal("marked by the report that was stored before")
+				}
+			}
+			node(nil)
+			c.reconcileDegradedTaints(ctx)
+			if _, marked := p.marked("node-a"); marked != tc.want {
+				t.Fatalf("marked = %v after the next report, want %v", marked, tc.want)
+			}
+			if n := len(entriesOf(trail(t, c.store.(*sqlite.Store), inc.ID), "alert-matched")); (n == 1) != tc.want {
+				t.Fatalf("%d alert-matched rows, want the match recorded: %v", n, tc.want)
+			}
+		})
+	}
+}
+
+// The breaker counts such an incident after the same report.
+func TestBreakerCountsAnObservedAlertOfAnEarlierRelease(t *testing.T) {
+	ctx := context.Background()
+	c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
+	agentReports(t, st, "n2", "GPU-n2")
+	inc := earlierAlert(t, st, "n2", "GPU-n2")
+	counts := func() bool {
+		t.Helper()
+		ok, err := c.countsAsUnhealthy(ctx, inc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if counts() {
+		t.Fatal("counted by the report that was stored before")
+	}
+	agentReports(t, st, "n2", "GPU-n2")
+	if !counts() {
+		t.Fatal("not counted after the next report")
+	}
+	if n := len(trail(t, st, inc.ID)); n != 1 {
+		t.Fatalf("%d rows in the trail, want the breaker to write none", n)
+	}
+}
+
+// unreadableNodes fails to list the nodes while err is set.
+type unreadableNodes struct {
+	*sqlite.Store
+	err error
+}
+
+func (s *unreadableNodes) ListRetainedNodes(ctx context.Context) ([]*types.Node, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.Store.ListRetainedNodes(ctx)
+}
+
+func TestFirstReportIsKeptUntilTheNextRun(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := newAlertFixture(t)
+	nodes := &unreadableNodes{Store: f.st, err: errors.New("no nodes")}
+	f.c.store = nodes
+	inc := earlierAlert(t, f.st, "node-a", "GPU-a")
+	if ok, err := f.c.alertCorroborated(ctx, inc); ok || !errors.Is(err, nodes.err) {
+		t.Fatalf("ok = %v, err = %v, want the failed read", ok, err)
+	}
+	nodes.err = nil
+	first := func(node string) string {
+		t.Helper()
+		report, err := f.c.firstReport(ctx, node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return report
+	}
+	stored := func() string {
+		t.Helper()
+		node, err := f.st.GetNode(ctx, "node-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reportIdentity(node)
+	}
+	before := stored()
+	if got := first("node-a"); got != before {
+		t.Fatalf("first report = %q after a failed read, want %q", got, before)
+	}
+	if got := first("node-new"); got != noAgentReport {
+		t.Fatalf("first report of an unknown node = %q", got)
+	}
+	f.lists(t, "GPU-a")
+	if got := first("node-a"); got != before {
+		t.Fatalf("first report = %q after a later report, want %q", got, before)
+	}
+
+	// Run reads the reports before anything asks for them.
+	f.c.SetReconcileInterval(time.Hour)
+	done := make(chan error, 1)
+	go func() { done <- f.c.Run(ctx) }()
+	kept := func() string {
+		f.c.firstReports.mu.Lock()
+		defer f.c.firstReports.mu.Unlock()
+		return f.c.firstReports.byNode["node-a"]
+	}
+	want := stored()
+	for deadline := time.Now().Add(20 * time.Second); kept() != want; {
+		if time.Now().After(deadline) {
+			t.Fatalf("first report = %q in the new run, want %q", kept(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The row of a deleted node can come back into use with the report it had.
+func TestFirstReportOfADeletedNode(t *testing.T) {
+	ctx := context.Background()
+	c, node, _, _ := alertTaintFixture(t)
+	node(func(n *types.Node) { at := time.Now(); n.DeletedAt = &at })
+	if got, err := c.firstReport(ctx, "node-a"); err != nil || got == noAgentReport {
+		t.Fatalf("first report = %q, %v, want the stored one", got, err)
+	}
+}
+
 func TestReportIdentityWithoutAReport(t *testing.T) {
 	for name, node := range map[string]*types.Node{"no node": nil, "no report": {Name: "node-a"}} {
 		if got := reportIdentity(node); got != "none" {
@@ -1018,6 +1173,42 @@ func incidentOf(t *testing.T, c *Controller, id string) *types.Incident {
 		t.Fatal(err)
 	}
 	return inc
+}
+
+// Nothing starts on a match that could not be recorded, wherever the incident
+// stands; the next pass tries again.
+func TestNoStepWithoutARecordOfTheMatch(t *testing.T) {
+	ctx := context.Background()
+	unwritable := errors.New("disk full")
+	for _, state := range []types.IncidentState{types.StateOpen, types.StateEvaluating, types.StateAwaitingApproval} {
+		t.Run(string(state), func(t *testing.T) {
+			f := newAlertFixture(t)
+			var id string
+			if state == types.StateAwaitingApproval {
+				id = f.parked(t, "GPU-a", olderAlert).ID
+				f.decide(t, id, types.ApprovalApproved)
+				f.advance(t, id)
+			} else {
+				id = f.alert(t, "GPU-a")
+				inc := mustIncident(t, f.st, id)
+				inc.State = state
+				if err := f.st.UpdateIncident(ctx, inc); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.lists(t, "GPU-a")
+			f.c.store = &unreadableIncident{Store: f.st, noMatch: true, err: unwritable}
+			if err := f.c.advance(ctx, mustIncident(t, f.st, id)); !errors.Is(err, unwritable) {
+				t.Fatalf("err = %v, want the pass to end with the error", err)
+			}
+			f.c.store = f.st
+			f.requireUntouched(t)
+			if got := mustIncident(t, f.st, id); got.State != state {
+				t.Fatalf("state = %s, want %s", got.State, state)
+			}
+			f.requireStarted(t, f.advances(t, id, 4))
+		})
+	}
 }
 
 // parked stores an incident of node-a that waits for the approval of its

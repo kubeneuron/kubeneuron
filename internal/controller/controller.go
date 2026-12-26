@@ -123,6 +123,8 @@ type Controller struct {
 	holds holdTrail
 	// facts keeps what a pass has read from the trails of open incidents.
 	facts passFacts
+	// firstReports is each node's last agent report when Run started.
+	firstReports firstReports
 	// inventory is what the Kubernetes inventory sync last wrote.
 	inventory inventorySync
 	// health is the confirmation state of the accelerator health signals.
@@ -594,6 +596,10 @@ func (c *Controller) runWalk(ctx context.Context) {
 	c.inventory.reset()
 	c.health.reset()
 	c.holds.reset()
+	c.firstReports.reset()
+	if _, err := c.firstReport(ctx, ""); err != nil {
+		c.log.Warn("cannot read the last reports of the agents; the first check that needs them reads them again", "err", stepLogError(err))
+	}
 	// Janitors run on their own goroutine, NOT the walk thread. They are
 	// idempotent reconcilers that talk only to the store and the platform, and
 	// they can legitimately block on slow externals (an unresponsive agent's

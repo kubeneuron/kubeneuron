@@ -51,6 +51,9 @@ func TestTrailsReadInAPassGrowWithTheIncidents(t *testing.T) {
 		counter := &trailCounter{Store: st}
 		c.store = counter
 		c.reconcile(ctx)
+		if c.facts.byID != nil {
+			t.Fatal("the facts of the pass are still there after it")
+		}
 		for i := 1; i <= nodes; i++ {
 			inc := openedIncident(t, st, nodeName(i))
 			if len(entriesOf(trail(t, st, inc.ID), recoveryHeldAction)) != 1 || inc.State != types.StateEvaluating {
@@ -69,7 +72,8 @@ func TestTrailsReadInAPassGrowWithTheIncidents(t *testing.T) {
 func TestPassFactsEndWithTheIncidentVersionAndThePass(t *testing.T) {
 	ctx := context.Background()
 	c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 1)
-	counter := &trailCounter{Store: st, err: errors.New("connection refused")}
+	unreadable := errors.New("connection refused")
+	counter := &trailCounter{Store: st, err: unreadable}
 	c.store = counter
 	agentReports(t, st, "n1", "GPU-other")
 	if err := c.ingest(ctx, alertSignal(types.ClassFellOffBus, "n1")); err != nil {
@@ -102,7 +106,12 @@ func TestPassFactsEndWithTheIncidentVersionAndThePass(t *testing.T) {
 	if _, err := c.countsAsUnhealthy(ctx, openedIncident(t, st, "n1")); err == nil {
 		t.Fatal("an unreadable trail gave an answer")
 	}
-	counter.err = nil
+	c.store = &unreadableIncident{Store: st, node: "n1", err: unreadable}
+	if _, err := c.countsAsUnhealthy(ctx, openedIncident(t, st, "n1")); !errors.Is(err, unreadable) {
+		t.Fatalf("err = %v, want that of the unreadable node", err)
+	}
+	c.facts.begin()
+	c.store, counter.err = counter, nil
 	require("after a failed read", false, false, 1)
 	agentReports(t, st, "n1", "GPU-n1")
 	require("later in the same pass", false, false, 0)
@@ -124,4 +133,26 @@ func TestPassFactsEndWithTheIncidentVersionAndThePass(t *testing.T) {
 		t.Fatal(err)
 	}
 	require("after a step started in the same pass", true, true, 1)
+}
+
+// Only an entry into EXECUTING by a policy is a start of that policy, and only
+// the row that authorised a step says in which pool it was authorised.
+func TestPolicyStartsReadOnlyTheRowsThatStartAStep(t *testing.T) {
+	first, second := policyActorPrefix+"first", policyActorPrefix+"second"
+	starts := policyStarts([]*types.AuditEntry{
+		{Actor: first, Action: policyAuthorisedAction, Params: map[string]string{"pool_label": "pool", "pool": "train"}},
+		{Actor: first, FromState: types.StateExecuting, ToState: types.StateExecuting, Action: "note"},
+		{Actor: first, Action: "note", Params: map[string]string{"pool_label": "pool", "pool": "other"}},
+		{Actor: second, FromState: types.StateEvaluating, ToState: types.StateExecuting, Action: "cordon"},
+		{Actor: "operator", FromState: types.StateEvaluating, ToState: types.StateExecuting, Action: "cordon"},
+	})
+	if len(starts) != 2 {
+		t.Fatalf("starts = %v, want those of the two policies", starts)
+	}
+	if got := starts[first]; got.authorised || got.pool == nil || *got.pool != (recordedPool{label: "pool", pool: "train"}) {
+		t.Fatalf("first = %+v, want no start and the pool of the authorised step", got)
+	}
+	if got := starts[second]; !got.authorised || got.pool != nil {
+		t.Fatalf("second = %+v, want a start without a pool", got)
+	}
 }
