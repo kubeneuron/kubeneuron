@@ -742,6 +742,8 @@ tests:
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080",node="n1",installation="a"}'
         values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",job="kubeneuron-controller",instance="a:8080",node="n1",installation="a"}'
+        values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080",node="n1",installation="a"}'
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="a:8080",node="n1",installation="a"}'
@@ -749,6 +751,8 @@ tests:
       - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="b:8080",node="n2",installation="b"}'
         values: "0+300x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="b:8080",node="n2",installation="b"}'
+        values: "0+300x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",job="kubeneuron-controller",instance="b:8080",node="n2",installation="b"}'
         values: "0+300x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="b:8080",node="n2",installation="b"}'
         values: "0+300x60"
@@ -777,6 +781,8 @@ tests:
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="west"}'
         values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="west"}'
+        values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="west"}'
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="west"}'
@@ -784,6 +790,8 @@ tests:
       - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="east"}'
         values: "0+300x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="east"}'
+        values: "0+300x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="east"}'
         values: "0+300x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="192.0.2.10:8080",installation="kube-neuron",cluster="east"}'
         values: "0+300x60"
@@ -810,6 +818,8 @@ tests:
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080"}'
         values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",job="kubeneuron-controller",instance="a:8080"}'
+        values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080"}'
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="a:8080"}'
@@ -833,6 +843,8 @@ tests:
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="a"}'
         values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="a"}'
+        values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="a"}'
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="a"}'
@@ -840,6 +852,8 @@ tests:
       - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",service_name="kubeneuron-controller",service_instance_id="2",k8s_node_name="n2",kubeneuron_installation="b"}'
         values: "0+300x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",service_name="kubeneuron-controller",service_instance_id="2",k8s_node_name="n2",kubeneuron_installation="b"}'
+        values: "0+300x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",service_name="kubeneuron-controller",service_instance_id="2",k8s_node_name="n2",kubeneuron_installation="b"}'
         values: "0+300x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",service_name="kubeneuron-controller",service_instance_id="2",k8s_node_name="n2",kubeneuron_installation="b"}'
         values: "0+300x60"
@@ -865,6 +879,8 @@ tests:
       - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="a:8080",installation="kube-neuron",container="controller",endpoint="http"}'
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080",installation="kube-neuron",container="controller",endpoint="http"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",job="kubeneuron-controller",instance="a:8080",installation="kube-neuron",container="controller",endpoint="http"}'
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080",installation="kube-neuron",container="controller",endpoint="http"}'
         values: "0+0x60"
@@ -893,6 +909,8 @@ tests:
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080",node="n1",installation="kube-neuron"}'
         values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",job="kubeneuron-controller",instance="a:8080",node="n1",installation="kube-neuron"}'
+        values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080",node="n1",installation="kube-neuron"}'
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="a:8080",node="n1",installation="kube-neuron"}'
@@ -900,6 +918,8 @@ tests:
       - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="kube-neuron"}'
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="kube-neuron"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="kube-neuron"}'
         values: "0+0x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",service_name="kubeneuron-controller",service_instance_id="1",k8s_node_name="n1",kubeneuron_installation="kube-neuron"}'
         values: "0+0x60"
@@ -933,6 +953,8 @@ tests:
         values: "0+0x20"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080",node="n1",pod="kubeneuron-controller-1",installation="kube-neuron"}'
         values: "0+0x20"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",job="kubeneuron-controller",instance="a:8080",node="n1",pod="kubeneuron-controller-1",installation="kube-neuron"}'
+        values: "0+0x20"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080",node="n1",pod="kubeneuron-controller-1",installation="kube-neuron"}'
         values: "0+0x20"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="a:8080",node="n1",pod="kubeneuron-controller-1",installation="kube-neuron"}'
@@ -940,6 +962,8 @@ tests:
       - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="b:8080",node="n2",pod="kubeneuron-controller-2",installation="kube-neuron"}'
         values: "_x20 0+0x40"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="b:8080",node="n2",pod="kubeneuron-controller-2",installation="kube-neuron"}'
+        values: "_x20 0+0x40"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",job="kubeneuron-controller",instance="b:8080",node="n2",pod="kubeneuron-controller-2",installation="kube-neuron"}'
         values: "_x20 0+0x40"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="b:8080",node="n2",pod="kubeneuron-controller-2",installation="kube-neuron"}'
         values: "_x20 0+0x40"
@@ -958,12 +982,63 @@ tests:
               summary: "Reconcile p99 is 16.384s in installation kube-neuron"
               description: "The walk is falling behind: approvals resume late and verification windows stretch. Check open-incident count and store latency."
 
+  - name: a controller whose passes all take between 4.096 and 5 seconds opens nothing
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="1.024",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+0x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+6x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+6x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+6x60"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeNeuronReconcileSlow
+        exp_alerts: []
+
+  - name: a fast controller of a release without the bucket limit of 5 seconds is replaced
+    interval: 30s
+    input_series:
+      # Both processes are in the rate for some minutes, and only the new one
+      # has the limit.
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="1.024",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+6x20 _x40"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+6x20 _x40"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+6x20 _x40"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+6x20 _x40"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="1.024",job="kubeneuron-controller",instance="b:8080",installation="a"}'
+        values: "_x18 0+6x42"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="b:8080",installation="a"}'
+        values: "_x18 0+6x42"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",job="kubeneuron-controller",instance="b:8080",installation="a"}'
+        values: "_x18 0+6x42"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="b:8080",installation="a"}'
+        values: "_x18 0+6x42"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="+Inf",job="kubeneuron-controller",instance="b:8080",installation="a"}'
+        values: "_x18 0+6x42"
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: KubeNeuronReconcileSlow
+        exp_alerts: []
+      - eval_time: 28m
+        alertname: KubeNeuronReconcileSlow
+        exp_alerts: []
+
   - name: controllers that are all fast open nothing
     interval: 30s
     input_series:
       - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="a:8080",installation="a"}'
         values: "0+1x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="a:8080",installation="a"}'
+        values: "0+1x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",job="kubeneuron-controller",instance="a:8080",installation="a"}'
         values: "0+1x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="a:8080",installation="a"}'
         values: "0+1x60"
@@ -972,6 +1047,8 @@ tests:
       - series: 'kubeneuron_reconcile_seconds_bucket{le="0.016",job="kubeneuron-controller",instance="b:8080",installation="b"}'
         values: "0+1x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="4.096",job="kubeneuron-controller",instance="b:8080",installation="b"}'
+        values: "0+1x60"
+      - series: 'kubeneuron_reconcile_seconds_bucket{le="5",job="kubeneuron-controller",instance="b:8080",installation="b"}'
         values: "0+1x60"
       - series: 'kubeneuron_reconcile_seconds_bucket{le="16.384",job="kubeneuron-controller",instance="b:8080",installation="b"}'
         values: "0+1x60"

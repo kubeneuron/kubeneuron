@@ -69,6 +69,32 @@ func (r *successorNotices) forget(id, operation string) {
 	delete(r.slots, noticeKey{id, operation})
 }
 
+// again makes the notice of operation due at once, undoing the send that due
+// just recorded.
+func (r *successorNotices) again(id, operation string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.slots[noticeKey{id, operation}]; s != nil {
+		s.attempt--
+		s.at = time.Time{}
+	}
+}
+
+// operationNoticeWaits reports whether the notice of operation still waits on
+// incident id's record.
+func (c *Controller) operationNoticeWaits(ctx context.Context, id, operation string) (bool, error) {
+	inc, err := c.store.GetIncident(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	s := inc.Successor
+	return s.NoticePending() && s.Operation == operation ||
+		s != nil && slices.ContainsFunc(s.EarlierNotices, func(n types.EarlierNotice) bool { return n.Operation == operation }), nil
+}
+
 // keptSuccessorNotice is the notice of the successor that h is about, for an
 // incident that has ended or gone on to another attempt: it says so first.
 // The settlement command closes only an earlier attempt's operation of an
@@ -221,6 +247,16 @@ func (c *Controller) sendOperationNotice(ctx context.Context, inc *types.Inciden
 	if !due {
 		return nil
 	}
+	// A channel can have accepted an earlier send since inc was read.
+	waits, err := c.operationNoticeWaits(ctx, inc.ID, operation)
+	if err != nil {
+		c.successorNotices.again(inc.ID, operation)
+		return fmt.Errorf("read whether the notice still waits: %w", err)
+	}
+	if !waits {
+		c.successorNotices.forget(inc.ID, operation)
+		return nil
+	}
 	if before > 0 {
 		metrics.SuccessorNoticeResends.Inc()
 		if before == 1 {
@@ -261,7 +297,7 @@ func (c *Controller) noticeDropped(ctx context.Context, kind notify.EventKind, i
 		s := inc.Successor
 		return s == nil || s.Operation != operation || s.Outcome != types.SuccessorHandedOver, nil
 	}
-	rows, err := c.store.AuditTrail(ctx, id)
+	rows, err := c.decisionTrail(ctx, id)
 	if err != nil {
 		return false, err
 	}

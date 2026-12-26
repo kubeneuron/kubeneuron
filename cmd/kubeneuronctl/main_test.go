@@ -1295,6 +1295,8 @@ func TestShowNamesTheCurrentHold(t *testing.T) {
 	const (
 		old    = "cordon held: KubeNeuron is paused for all nodes. This hold ends when the pause is lifted, for example with kubeneuronctl resume."
 		window = "cordon held: maintenance window weekly is open for this node. This hold ends when the window closes or no longer covers this node."
+		// The incident waits for approval but carries no round number.
+		noRound = "awaiting approval without a round"
 	)
 	row := func(minute int, from, to types.IncidentState, action, result string) types.AuditEntry {
 		return types.AuditEntry{Time: at.Add(time.Duration(minute) * time.Minute), FromState: from, ToState: to, Actor: "system", Action: action, Result: result}
@@ -1336,11 +1338,16 @@ func TestShowNamesTheCurrentHold(t *testing.T) {
 			row(3, types.StateEvaluating, types.StateEvaluating, "wait-for-node-repair", "waiting for the repair of the node by another incident")), ""},
 		{"rejected round", types.StateAwaitingApproval, "rejected", append(round("rejected"),
 			row(4, types.StateAwaitingApproval, types.StateAwaitingApproval, "recovery-held", window)), ""},
+		{noRound, types.StateAwaitingApproval, "", round("approved")[:3], ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			epoch := 2
+			if tc.name == noRound {
+				epoch = 0
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"incident": types.Incident{ID: "held", State: tc.state, ApprovalEpoch: 2, Playbook: "prot"},
+					"incident": types.Incident{ID: "held", State: tc.state, ApprovalEpoch: epoch, Playbook: "prot"},
 					"audit":    tc.audit,
 					"decision": tc.decision, "decision_channel": "cli",
 				})

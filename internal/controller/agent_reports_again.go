@@ -115,7 +115,7 @@ func (c *Controller) resolveAgentDownOnReportingNodes(ctx context.Context) {
 // executing. An agent-down incident runs none; one that opened under a
 // binding of an older build may have.
 func (c *Controller) ranAStep(ctx context.Context, id string) (bool, error) {
-	trail, err := c.store.AuditTrail(ctx, id)
+	trail, err := c.decisionTrail(ctx, id)
 	if err != nil {
 		return false, err
 	}

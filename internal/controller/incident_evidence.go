@@ -85,6 +85,20 @@ func (c *Controller) appendEvidenceRow(ctx context.Context, inc *types.Incident,
 	}
 }
 
+// decisionTrail reads what a decision about an incident needs of its audit
+// trail: every row but the superseded evidence rows of its neighbours. Of
+// those an incident gets one for each later incident of its fault location,
+// with the list of them all, so with many incidents on many nodes they are
+// nearly the whole trail. Only the last one counts, and evidence.Latest reads
+// an earlier one when the last does not decode; then the whole trail is read.
+func (c *Controller) decisionTrail(ctx context.Context, incidentID string) ([]*types.AuditEntry, error) {
+	trail, err := c.store.DecisionTrail(ctx, incidentID)
+	if err != nil || !evidence.UnreadableLocation(trail) {
+		return trail, err
+	}
+	return c.store.AuditTrail(ctx, incidentID)
+}
+
 // evidencePeers are the other open incidents of the opened one's class
 // within the window, each with the group it already belongs to.
 func (c *Controller) evidencePeers(ctx context.Context, opened *types.Incident) ([]evidence.Peer, error) {
@@ -101,7 +115,7 @@ func (c *Controller) evidencePeers(ctx context.Context, opened *types.Incident) 
 			continue
 		}
 		peer := evidence.Peer{ID: inc.ID, Node: inc.Target.Node, Class: inc.Class, OpenedAt: inc.OpenedAt}
-		if trail, err := c.store.AuditTrail(ctx, inc.ID); err == nil {
+		if trail, err := c.decisionTrail(ctx, inc.ID); err == nil {
 			if ev := evidence.Latest(trail); ev != nil {
 				peer.Group = ev.Location.Group
 			}

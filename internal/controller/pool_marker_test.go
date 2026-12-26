@@ -160,7 +160,10 @@ func TestTheTagOfARunningReplacementHoldsNothing(t *testing.T) {
 	token := poolmarker.SuccessorToken("running-a1")
 	p.markers = []poolmarker.Marker{{Pool: "train", Tag: "kubeneuron-successor", Value: token + ":4", Successor: token}}
 	id := openOn(t, c, "n1")
-	inc := step(t, c, st, id, 20)
+	// The step keeps running while it waits, so its end is not waited for.
+	inc := waitSettled(t, c, st, id, func(i *types.Incident) bool {
+		return i.State.Halted() || auditHas(trail(t, st, id), "successor-retrying", "another replacement")
+	})
 	entries := trail(t, st, id)
 	if auditHas(entries, "recovery-unavailable", "") || notices(notifier, "carries") != 0 || inc.Successor == nil || !auditHas(entries, "successor-retrying", "another replacement") {
 		t.Fatalf("state=%s, want the replacement to wait at its request%s", inc.State, dump(entries))
@@ -403,7 +406,12 @@ func TestTheTagOfAFinishedAddFirstIsRemoved(t *testing.T) {
 	}
 	p.observe = func() (addfirst.Observation, error) { return addfirst.Settled, nil }
 	id := openOn(t, c, "n1")
-	inc := step(t, c, st, id, 20)
+	// The step keeps running while it waits for the successor, so its end is
+	// not waited for.
+	inc := waitSettled(t, c, st, id, func(i *types.Incident) bool {
+		requests, _, _, _, _ := p.counts()
+		return i.State.Halted() || requests > 0
+	})
 	entries := trail(t, st, id)
 	if requests, _, _, _, _ := p.counts(); auditHas(entries, "recovery-unavailable", "") || notices(notifier, "carries") != 0 || requests != 1 {
 		t.Fatalf("state=%s requests=%d, want the replacement to go on%s", inc.State, requests, dump(entries))

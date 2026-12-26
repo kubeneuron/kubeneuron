@@ -462,6 +462,6 @@ type trailOf struct {
 	err   error
 }
 
-func (s *trailOf) AuditTrail(context.Context, string) ([]*types.AuditEntry, error) {
+func (s *trailOf) DecisionTrail(context.Context, string) ([]*types.AuditEntry, error) {
 	return s.trail, s.err
 }

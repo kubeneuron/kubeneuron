@@ -235,9 +235,9 @@ type countedCloudAuditStore struct {
 	reads int
 }
 
-func (s *countedCloudAuditStore) AuditTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
+func (s *countedCloudAuditStore) DecisionTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
 	s.reads++
-	return s.Store.AuditTrail(ctx, id)
+	return s.Store.DecisionTrail(ctx, id)
 }
 func TestCloudWaitingAssessmentCacheDoesNotCacheExecutionGate(t *testing.T) {
 	pin := cloud.NodeIdentity{Node: "node-a", NodeUID: "uid", ProviderID: "aws:///zone/i-1", InstanceID: "i-1", BootID: "boot"}

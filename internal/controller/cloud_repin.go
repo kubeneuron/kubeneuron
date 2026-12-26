@@ -145,7 +145,7 @@ func openRequest(trail []*types.AuditEntry, r cloudRequest, id string) int {
 // ID was recorded, by v1.0.0-rc.2 and earlier, name none and are not taken
 // as this step's.
 func (c *Controller) recycledByThisStep(ctx context.Context, inc *types.Incident) (pinned, requested *types.AuditEntry, outcome bool, err error) {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -173,7 +173,7 @@ func (c *Controller) recycledByThisStep(ctx context.Context, inc *types.Incident
 // follows it. A request is nil when there is none or the guard refused it
 // before it called the provider.
 func (c *Controller) replacedByThisStep(ctx context.Context, inc *types.Incident, step *playbook.Step) (requested *types.AuditEntry, done bool, err error) {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return nil, false, err
 	}

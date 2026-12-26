@@ -973,7 +973,7 @@ func TestVanishedCloudNodeRequiresRecoveryEvidence(t *testing.T) {
 
 type unavailableRecoveryAuditStore struct{ store.Store }
 
-func (s unavailableRecoveryAuditStore) AuditTrail(context.Context, string) ([]*types.AuditEntry, error) {
+func (s unavailableRecoveryAuditStore) DecisionTrail(context.Context, string) ([]*types.AuditEntry, error) {
 	return nil, errors.New("audit unavailable")
 }
 

@@ -933,7 +933,7 @@ func uncordonFailedMessage(node, incidentID string) string {
 // recordUncordonFailed adds the uncordon-failed entry for node to the trail of
 // inc, unless the trail has it already.
 func (c *Controller) recordUncordonFailed(ctx context.Context, node string, inc *types.Incident, refused bool) error {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return err
 	}
@@ -1125,7 +1125,7 @@ func (c *Controller) cloudRecoveryNeedsConfirmation(ctx context.Context, inc *ty
 	if c.playbookHasCloudStep(ctx, inc) {
 		return true, nil
 	}
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return true, err
 	}
@@ -1172,7 +1172,7 @@ func cloudRecoveryAction(wire string) bool {
 // node when that incident is no longer in the store, or "". An incident that
 // ran a step of its own after the wait repaired the node itself.
 func (c *Controller) deletedRepairOwner(ctx context.Context, inc *types.Incident) (string, error) {
-	entries, err := c.store.AuditTrail(ctx, inc.ID)
+	entries, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return "", err
 	}

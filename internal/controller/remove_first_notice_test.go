@@ -543,7 +543,7 @@ func TestRemoveFirstHandoverOfAnIncidentThatChangedIsRetried(t *testing.T) {
 // auditlessStore cannot read the audit trail.
 type auditlessStore struct{ *sqlite.Store }
 
-func (auditlessStore) AuditTrail(context.Context, string) ([]*types.AuditEntry, error) {
+func (auditlessStore) DecisionTrail(context.Context, string) ([]*types.AuditEntry, error) {
 	return nil, errors.New("the trail is unreadable")
 }
 

@@ -403,6 +403,34 @@ func nonEmpty(s string) []string {
 	return []string{s}
 }
 
+// regrouped is the fault location of a regrouping row, nil when it does not
+// decode. ok is false for any other row.
+func regrouped(entry *types.AuditEntry) (loc *types.LocationEvidence, ok bool) {
+	raw, ok := entry.Params["fault_location"]
+	if !ok {
+		return nil, false
+	}
+	loc = &types.LocationEvidence{}
+	if json.Unmarshal([]byte(raw), loc) != nil || loc.Location == "" {
+		return nil, true
+	}
+	return loc, true
+}
+
+// UnreadableLocation reports whether the trail has a regrouping row that does
+// not decode, for which Latest falls back to an earlier one.
+func UnreadableLocation(audit []*types.AuditEntry) bool {
+	for _, entry := range audit {
+		if entry == nil || !auditRow(entry).Control(AuditAction) {
+			continue
+		}
+		if loc, ok := regrouped(entry); ok && loc == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // AuditAction is the audit action of an evidence row.
 const AuditAction = "evidence"
 
@@ -420,11 +448,8 @@ func Latest(audit []*types.AuditEntry) *types.IncidentEvidence {
 		if entry == nil || !auditRow(entry).Control(AuditAction) {
 			continue
 		}
-		if raw, ok := entry.Params["fault_location"]; ok && location == nil {
-			var loc types.LocationEvidence
-			if json.Unmarshal([]byte(raw), &loc) == nil && loc.Location != "" {
-				location = &loc
-			}
+		if location == nil {
+			location, _ = regrouped(entry)
 		}
 		if raw, ok := entry.Params["incident_evidence"]; ok {
 			var ev types.IncidentEvidence

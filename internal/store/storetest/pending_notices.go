@@ -137,8 +137,17 @@ func PendingNotices(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 				t.Fatalf("older than %s = %v, %v; want %v", tc.n.DedupKey, older, err, tc.want)
 			}
 		}
+		if waits, err := s.PendingNoticeWaits(ctx, a.ID); err != nil || !waits {
+			t.Fatalf("the first waits = %v, %v", waits, err)
+		}
 		if err := s.DeletePendingNotice(ctx, a.ID); err != nil {
 			t.Fatal(err)
+		}
+		if waits, err := s.PendingNoticeWaits(ctx, a.ID); err != nil || waits {
+			t.Fatalf("the first waits after it is sent = %v, %v", waits, err)
+		}
+		if waits, err := s.PendingNoticeWaits(ctx, c.ID); err != nil || !waits {
+			t.Fatalf("the last waits = %v, %v", waits, err)
 		}
 		if older, err := s.OlderPendingNotice(ctx, "inc-4", c.ID); err != nil || older {
 			t.Fatalf("older after the first is sent = %v, %v", older, err)

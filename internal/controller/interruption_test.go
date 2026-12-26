@@ -600,11 +600,11 @@ func (s *countingStore) ListIncidents(ctx context.Context, f store.IncidentFilte
 	return s.Store.ListIncidents(ctx, f)
 }
 
-func (s *countingStore) AuditTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
+func (s *countingStore) DecisionTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
 	s.mu.Lock()
 	s.trails++
 	s.mu.Unlock()
-	return s.Store.AuditTrail(ctx, id)
+	return s.Store.DecisionTrail(ctx, id)
 }
 
 func (s *countingStore) reads() (lists, trails int) {

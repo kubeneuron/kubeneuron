@@ -363,6 +363,7 @@ func runUntil(t *testing.T, c *Controller, st *sqlite.Store, id string, done fun
 			return
 		}
 		c.reconcile(context.Background())
+		waitStepDone(t, c, id)
 	}
 	t.Fatalf("condition not reached%s", dump(trail(t, st, id)))
 }

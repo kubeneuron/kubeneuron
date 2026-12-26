@@ -260,6 +260,18 @@ that is running keeps the index it was sent with. The agent refuses
 they start when the GPU with the UUID is not at the index of the request on the
 node.
 
+An incident that a signal of the node's own agent did not open has no vendor at
+first. The first signal of the node's agent that names a vendor and joins such
+an incident gives it that vendor, and the audit trail gets a
+`vendor-identified` entry with the parameter `vendor`, the same string as the
+incident's `vendor` field; its actor is `system` and the state does not change.
+An incident has the entry at most once: the first vendor stays, and an incident
+that opened with a vendor has no such entry. The entry is in `audit[]` of `GET
+/api/v1/incidents/{id}` and in the panel's timeline of the incident;
+`kubeneuronctl incidents show` prints its text without the parameter. No Slack,
+PagerDuty or webhook notice is sent because of it. An incident that took its
+vendor before the upgrade gets no entry afterwards.
+
 An incident that only a metric alert opened starts a step only after
 KubeNeuron has checked the alert against the node's agent: the next report of
 that agent, stored after the incident opened, must list the GPU that the

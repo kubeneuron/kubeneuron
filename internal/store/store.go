@@ -113,6 +113,12 @@ type IncidentFilter struct {
 	ActiveSince time.Time
 }
 
+// IncidentVersion says which version of an incident the store holds.
+type IncidentVersion struct {
+	ID      string
+	Version int
+}
+
 // Tx groups mutations that must commit atomically. The state machine
 // contract (internal/playbook/statemachine.go) requires an incident change
 // and its audit entry to persist in the same transaction.
@@ -220,6 +226,8 @@ type PendingNoticeStore interface {
 	// OlderPendingNotice reports whether a notice of the same incident
 	// written before notice id still waits.
 	OlderPendingNotice(ctx context.Context, incidentID string, id int64) (bool, error)
+	// PendingNoticeWaits reports whether notice id still waits.
+	PendingNoticeWaits(ctx context.Context, id int64) (bool, error)
 	// DeletePendingNotice removes a notice; one already removed is no error.
 	DeletePendingNotice(ctx context.Context, id int64) error
 	// SetPendingNoticeMessage replaces the text of a notice that still waits.
@@ -268,12 +276,19 @@ type Store interface {
 	// or ErrNotFound.
 	GetOpenIncident(ctx context.Context, target types.Target, class types.ProblemClass) (*types.Incident, error)
 	ListIncidents(ctx context.Context, f IncidentFilter) ([]*types.Incident, error)
+	// IncidentVersions returns the IDs and versions of the incidents in the
+	// given states, in the order of ListIncidents.
+	IncidentVersions(ctx context.Context, states []types.IncidentState) ([]IncidentVersion, error)
 	// CountIncidentsByState returns incident counts grouped by state.
 	CountIncidentsByState(ctx context.Context) (map[types.IncidentState]int, error)
 
 	// Audit log (append-only)
 	AppendAudit(ctx context.Context, e *types.AuditEntry) error
 	AuditTrail(ctx context.Context, incidentID string) ([]*types.AuditEntry, error)
+	// DecisionTrail is AuditTrail without the rows that regrouped the incident
+	// by its fault location and that a later such row replaced. Their number
+	// grows with the open incidents, and no decision reads them.
+	DecisionTrail(ctx context.Context, incidentID string) ([]*types.AuditEntry, error)
 	// ExecutedStepResults returns, for each requested incident that has any,
 	// the Result text of every durable step outcome and each legacy transition
 	// INTO EXECUTING. It is the durable answer to "did a playbook step actually

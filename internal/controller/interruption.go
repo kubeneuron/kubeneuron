@@ -847,7 +847,7 @@ func (c *Controller) interruptionNotices(ctx context.Context, inc *types.Inciden
 // recorded, each as its latest row says (a moved deadline supersedes the
 // earlier one), and the keys of the queued notices the cloud reported over.
 func (c *Controller) interruptionRecord(ctx context.Context, inc *types.Incident) ([]interruptionNotice, map[string]bool, error) {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1159,7 +1159,7 @@ func (c *Controller) observeInterruptionWarnings(ctx context.Context, incidents 
 // pendingWarning is the incident's last warning, whether one was sent, and
 // whether its outcome is already recorded.
 func (c *Controller) pendingWarning(ctx context.Context, inc *types.Incident) (interruptionWarning, bool, bool, error) {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return interruptionWarning{}, false, false, err
 	}

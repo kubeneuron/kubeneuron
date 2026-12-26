@@ -100,7 +100,9 @@ func walkFixture(t *testing.T, dryRun bool) (*Controller, *sqlite.Store, *record
 
 // waitStepDone waits for the step goroutine a reconcile pass may have
 // started for id. The goroutine clears the in-flight mark only after the
-// step's outcome is stored, so a read after this sees that outcome.
+// step's outcome is stored and its notice has been handed to the notifier, so
+// a read after this sees that outcome, and a count of the notices has every
+// notice of the step.
 func waitStepDone(t *testing.T, c *Controller, id string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)

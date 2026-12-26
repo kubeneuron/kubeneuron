@@ -131,7 +131,7 @@ func (c *Controller) DecideApproval(ctx context.Context, id, actor, channel stri
 		if inc.State == types.StateExpired {
 			return inc.State.WithTerminalState(approval.ExpiredRequest(id))
 		}
-		trail, err := c.store.AuditTrail(ctx, id)
+		trail, err := c.decisionTrail(ctx, id)
 		if err != nil {
 			return err
 		}

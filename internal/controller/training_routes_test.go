@@ -33,7 +33,7 @@ func (s *routeCountingStore) RecordAffectedJobReport(context.Context, string, st
 	return true, nil
 }
 
-func (s *routeCountingStore) AuditTrail(context.Context, string) ([]*types.AuditEntry, error) {
+func (s *routeCountingStore) DecisionTrail(context.Context, string) ([]*types.AuditEntry, error) {
 	s.audits++
 	return nil, nil
 }

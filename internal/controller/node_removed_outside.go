@@ -64,7 +64,7 @@ func (c *Controller) nodeMarkOf(ctx context.Context, inc *types.Incident) (nodeM
 	if m, ok := c.nodeMarks.Load(inc.ID); ok {
 		return m.(nodeMark), nil
 	}
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return nodeMark{}, err
 	}
@@ -112,7 +112,7 @@ func (c *Controller) nodeFoundAgain(ctx context.Context, inc *types.Incident) {
 // first read recorded here: the reconcile pass ends it from what the pool
 // shows (followKeptSuccessor).
 func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Incident) {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		c.log.Warn("reading the history of an incident whose node is gone failed", "incident", inc.ID, "err", stepLogError(err))
 		return
@@ -229,7 +229,7 @@ func (c *Controller) checkNodeRecreated(ctx context.Context, inc *types.Incident
 	} else if found && uid == opened {
 		return false, "", nil
 	}
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		c.log.Warn("reading the history of an incident whose node was registered again failed", "incident", inc.ID, "err", stepLogError(err))
 		return false, "cloud recovery history is unavailable", nil
@@ -358,7 +358,7 @@ func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Inciden
 	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
 	presence, ok := c.platform.(platform.NodePresence)
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		c.warnSuccessor(ctx, inc, "reading the history of a kept successor failed", err)
 		return

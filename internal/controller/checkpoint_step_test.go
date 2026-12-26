@@ -723,7 +723,7 @@ type unreadableAudit struct {
 	longest time.Duration
 }
 
-func (s *unreadableAudit) AuditTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
+func (s *unreadableAudit) DecisionTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
 	s.mu.Lock()
 	failed := s.fails != 0
 	if s.fails > 0 {
@@ -734,7 +734,7 @@ func (s *unreadableAudit) AuditTrail(ctx context.Context, id string) ([]*types.A
 	}
 	s.mu.Unlock()
 	if !failed {
-		trail, err := s.Store.AuditTrail(ctx, id)
+		trail, err := s.Store.DecisionTrail(ctx, id)
 		if s.onRead != nil {
 			s.onRead()
 		}
@@ -852,7 +852,7 @@ func unreadTrailFixture(t *testing.T) (c *Controller, plat *checkpointPlatform, 
 
 func auditRows(t *testing.T, s *unreadableAudit, id string) []*types.AuditEntry {
 	t.Helper()
-	trail, err := s.Store.AuditTrail(t.Context(), id)
+	trail, err := s.AuditTrail(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -603,6 +603,9 @@ func registerOldAgent(t *testing.T, st *sqlite.Store, gpus int) {
 	}
 }
 
+// waitSettled reconciles until done holds for the stored incident. When that
+// incident is halted, it also waits for the step that halted it: the state is
+// stored before the step's notice is sent.
 func waitSettled(t *testing.T, c *Controller, st *sqlite.Store, id string, done func(*types.Incident) bool) *types.Incident {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -610,6 +613,10 @@ func waitSettled(t *testing.T, c *Controller, st *sqlite.Store, id string, done 
 		c.reconcile(context.Background())
 		inc := mustIncident(t, st, id)
 		if done(inc) {
+			if inc.State.Halted() {
+				waitStepDone(t, c, id)
+				inc = mustIncident(t, st, id)
+			}
 			return inc
 		}
 		time.Sleep(2 * time.Millisecond)

@@ -36,6 +36,9 @@ const (
 	// list, or from the signal that confirmed the incident. The index that
 	// comes with an alert's match is in the alertMatchedAction row.
 	gpuIndexAction = "gpu-index-updated"
+	// vendorAction is the audit action of the row that records that an open
+	// incident without a vendor took one from the node's own signal.
+	vendorAction = "vendor-identified"
 	// signalSourceParam, on the open row, is the source of the signal that
 	// opened the incident. Releases before it did not write it.
 	signalSourceParam = "signal_source"
@@ -118,6 +121,10 @@ type alertRecord struct {
 	held  *types.AuditEntry
 	holds bool
 }
+
+// settled reports whether this check has nothing left to ask. No later row
+// changes that.
+func (r alertRecord) settled() bool { return !r.alertOnly || r.ran }
 
 // readAlertRecord reads trail. An incident without an open row is not an
 // alert's: the controller writes that row in the transaction that creates
@@ -245,12 +252,11 @@ func (c *Controller) firstReport(ctx context.Context, node string) (string, erro
 // when the incident waits for the agent's next report or went to a person.
 // An incident that has already run a step keeps its course.
 func (c *Controller) checkAlertedGPU(ctx context.Context, inc *types.Incident) (handled bool, err error) {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	rec, err := c.alertRecordOf(ctx, inc)
 	if err != nil {
 		return true, err
 	}
-	rec := readAlertRecord(trail)
-	if !rec.alertOnly || rec.ran {
+	if rec.settled() {
 		return false, nil
 	}
 	// The other states look at the operator's holds before they come here. The
@@ -455,7 +461,7 @@ func alertMatchHandover(inc *types.Incident, match alertMatch) handover {
 // matched is the node whose agent lists the GPU for the first of these, whose
 // match is not yet in the trail, and nil otherwise.
 func (c *Controller) corroborates(ctx context.Context, inc *types.Incident, rec alertRecord) (ok bool, matched *types.Node, err error) {
-	if !rec.alertOnly || rec.ran {
+	if rec.settled() {
 		return true, nil, nil
 	}
 	node, err := c.nodeRow(ctx, inc)
@@ -481,7 +487,7 @@ func (c *Controller) corroborates(ctx context.Context, inc *types.Incident, rec 
 // alertCorroborated is corroborates with the trail as it is now. It keeps a
 // match in the trail.
 func (c *Controller) alertCorroborated(ctx context.Context, inc *types.Incident) (bool, error) {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return false, err
 	}

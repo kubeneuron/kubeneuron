@@ -546,11 +546,11 @@ type staleStore struct {
 	trailErr error
 }
 
-func (s *staleStore) AuditTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
+func (s *staleStore) DecisionTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
 	if s.trailErr != nil {
 		return nil, s.trailErr
 	}
-	return s.Store.AuditTrail(ctx, id)
+	return s.Store.DecisionTrail(ctx, id)
 }
 
 func (s *staleStore) ListIncidents(ctx context.Context, f store.IncidentFilter) ([]*types.Incident, error) {

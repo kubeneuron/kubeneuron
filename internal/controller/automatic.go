@@ -5,6 +5,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -108,7 +110,7 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 	}
 	pool := auto.Pool(labels)
 
-	open, err := c.openIncidents(ctx)
+	open, err := c.passIncidents(ctx)
 	if err != nil {
 		return policyHold, fmt.Sprintf("open incidents cannot be read (%s)", c.ownReason(inc.ID, err))
 	}
@@ -147,11 +149,13 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 		}
 	}
 	if readiness, ok := c.platform.(nodeReadiness); ok && !interruption {
-		for name := range nodes.members {
+		// In the order of the names, so an API server that does not answer
+		// gives the same reason in each pass.
+		for _, name := range slices.Sorted(maps.Keys(nodes.members)) {
 			if unhealthy[name] {
 				continue
 			}
-			ready, err := readiness.NodeReady(ctx, name)
+			ready, err := c.poolNodeReady(ctx, readiness, name)
 			if err != nil {
 				// An unreadable pool looks like a shared cause, which is
 				// exactly what the breaker exists for: never read it as healthy.
@@ -250,7 +254,7 @@ type policyPool struct {
 func (c *Controller) policyPoolOf(ctx context.Context, auto *recoverymode.Settings, pool string, open []*types.Incident) (policyPool, error) {
 	in := func(labels map[string]string) bool { return auto.SelectsNode(labels) && auto.Pool(labels) == pool }
 	p := policyPool{members: map[string]string{}}
-	stored, err := c.store.ListNodes(ctx)
+	stored, err := c.passNodes(ctx)
 	if err != nil {
 		return p, err
 	}
@@ -371,10 +375,7 @@ func (c *Controller) authorisedPool(ctx context.Context, inc *types.Incident, au
 
 // openIncidents lists the incidents automation is still working on.
 func (c *Controller) openIncidents(ctx context.Context) ([]*types.Incident, error) {
-	return c.store.ListIncidents(ctx, store.IncidentFilter{States: []types.IncidentState{
-		types.StateOpen, types.StateObserving, types.StateEvaluating,
-		types.StateAwaitingApproval, types.StateExecuting, types.StateVerifying,
-	}})
+	return c.store.ListIncidents(ctx, store.IncidentFilter{States: activeIncidentStates()})
 }
 
 // authorisedBy reports whether a step of the incident was started under actor
@@ -382,7 +383,7 @@ func (c *Controller) openIncidents(ctx context.Context) ([]*types.Incident, erro
 // policy writes (a held step, the authorisation note) do not count, or a held
 // incident would itself use up the limit that holds it.
 func (c *Controller) authorisedBy(ctx context.Context, incidentID, actor string, since time.Time) (bool, error) {
-	trail, err := c.store.AuditTrail(ctx, incidentID)
+	trail, err := c.decisionTrail(ctx, incidentID)
 	if err != nil {
 		return false, err
 	}
@@ -430,6 +431,12 @@ func policyAuthorisationNote(pol playbook.Policy, now time.Time) string {
 // nodeReadiness is the optional platform capability the breaker reads.
 type nodeReadiness interface {
 	NodeReady(ctx context.Context, node string) (bool, error)
+}
+
+// nodesReadiness is the optional platform capability to read the readiness of
+// all nodes in one request.
+type nodesReadiness interface {
+	NodesReady(ctx context.Context) (map[string]bool, error)
 }
 
 // The audit event of a trip and its parameter that names the policy revision.

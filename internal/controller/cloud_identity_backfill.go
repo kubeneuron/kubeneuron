@@ -33,7 +33,7 @@ func (c *Controller) backfillCloudIdentity(ctx context.Context, inc *types.Incid
 	if !ok || !p.CloudRecyclingConfigured() || !canMatchCloudIdentity(inc) {
 		return "", nil
 	}
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return "", err
 	}

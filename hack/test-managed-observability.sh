@@ -379,18 +379,31 @@ received() {
 	> >("$JQ_BIN" --unbuffered -r '.status.conditions[]? | select(.type == "ObservabilityStoreReady") |
 		"\(.observedGeneration) \(.status) \(.reason)"' >"$work/store-states") &
 watch_pid=$!
-# store_condition STATUS REASON SECONDS: the condition of the present
-# generation reaches that state.
+# store_condition STATUS REASON SECONDS [MESSAGE ...]: when given messages,
+# match exactly one of them in the same condition of the present generation.
 # shellcheck disable=SC2016 # the dollar signs are jq's
 store_condition() {
-	local until=$((SECONDS + $3)) state=''
+	local until=$((SECONDS + $3)) sample state='' message='' expected matches
 	while ((SECONDS < until)); do
-		state=$("$KUBECTL_BIN" get kubeneuron "$name" -o json |
-			"$JQ_BIN" -r '.metadata.generation as $g | .status.conditions[] | select(.type == "ObservabilityStoreReady" and .observedGeneration == $g) | .status + " " + .reason') || state=''
-		[[ $state != "$1 $2" ]] || return 0
+		sample=$("$KUBECTL_BIN" get kubeneuron "$name" -o json |
+			"$JQ_BIN" -r '.metadata.generation as $g | .status.conditions[] |
+				select(.type == "ObservabilityStoreReady" and .observedGeneration == $g) |
+				[.status + " " + .reason, .message // ""] | @tsv') || sample=''
+		if [[ -n $sample && $sample != *$'\n'* ]]; then
+			IFS=$'\t' read -r state message <<<"$sample"
+			if [[ $state == "$1 $2" ]]; then
+				(( $# == 3 )) && return 0
+				matches=0
+				for expected in "${@:4}"; do
+					[[ $message == "$expected" ]] && (( matches += 1 ))
+				done
+				(( matches == 1 )) && return 0
+			fi
+		fi
 		sleep 5
 	done
-	note "ObservabilityStoreReady is ${state:-not there}, want $1 $2" >&2
+	note "ObservabilityStoreReady last seen: ${state:-not there}, want $1 $2" >&2
+	note "Last message: ${message:-<none>}" >&2
 	return 1
 }
 # never_true GENERATION: the watch saw that generation, and never as True.
@@ -577,9 +590,11 @@ printf '%s\n' "$credential" >"$work/authorization"
 apply_credential
 store_condition True Delivering 600 || fail "ObservabilityStoreReady does not say that the store accepts the data again"
 "$KUBECTL_BIN" -n "$fixture_namespace" scale deployment/external-store --replicas=0 >/dev/null
-store_condition False NotDelivering 480 || fail "ObservabilityStoreReady does not say that the store went away"
-[[ $("$KUBECTL_BIN" get kubeneuron "$name" -o jsonpath='{.status.conditions[?(@.type=="ObservabilityStoreReady")].message}') == *'keeps retrying'* ]] ||
-	fail "ObservabilityStoreReady does not say that the Collector keeps retrying"
+# The Collector may still be retrying or may have given up a batch.
+store_condition False NotDelivering 480 \
+	"the store has accepted no metrics from the collector for 3 minutes. The collector keeps retrying. Check the store's endpoint and credential, and that the collector can reach it. The collector's log says why" \
+	"the store accepts no metrics from the collector: what it sent was refused or given up and is lost. Check the store's endpoint and credential. The collector's log says why" ||
+	fail "ObservabilityStoreReady does not report retries or lost data after the store went away"
 note "a store that goes away: ObservabilityStoreReady is False"
 # An endpoint where nothing listens, from the start: the Collector counts a
 # failure only when it gives up on a batch, after about five minutes.

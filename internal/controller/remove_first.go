@@ -308,7 +308,7 @@ func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Inciden
 	}
 	for _, other := range held {
 		if other.ID != inc.ID && other.RemoveFirst.Pool == pool && providerOf(other) == providerOf(inc) {
-			trail, err := c.store.AuditTrail(ctx, inc.ID)
+			trail, err := c.decisionTrail(ctx, inc.ID)
 			if err != nil {
 				return nil
 			}

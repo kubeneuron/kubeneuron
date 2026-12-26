@@ -17,7 +17,7 @@ import (
 // policy replace the node, or "": only a fault located on this node does. A
 // shared or unknown location, or none recorded, waits for a person.
 func (c *Controller) unlocatedFault(ctx context.Context, inc *types.Incident) (policyVerdict, string) {
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return policyPark, fmt.Sprintf("the incident's evidence cannot be read (%s)", c.ownReason(inc.ID, err))
 	}

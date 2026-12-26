@@ -50,7 +50,7 @@ func requireSuccessorLog(t *testing.T, logs *jsonLog, msg, diagnostic string) {
 
 type successorLogAuditFailure struct{ store.Store }
 
-func (successorLogAuditFailure) AuditTrail(context.Context, string) ([]*types.AuditEntry, error) {
+func (successorLogAuditFailure) DecisionTrail(context.Context, string) ([]*types.AuditEntry, error) {
 	return nil, errors.New("trail: " + successorLogSecret)
 }
 

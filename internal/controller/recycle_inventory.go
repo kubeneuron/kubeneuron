@@ -68,7 +68,7 @@ func (c *Controller) verifyRecycledInventory(ctx context.Context, inc *types.Inc
 	if pin == nil || pin.Validate() != nil || pin.Node != inc.Target.Node {
 		return false, "cloud recovery awaits a verified target identity"
 	}
-	trail, err := c.store.AuditTrail(ctx, inc.ID)
+	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return false, "cloud recovery history is unavailable"
 	}

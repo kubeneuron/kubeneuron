@@ -70,7 +70,7 @@ func (c *Controller) stepTrail(ctx context.Context, inc *types.Incident) (trail 
 	for {
 		began := now()
 		readCtx, cancel := context.WithTimeout(ctx, limit)
-		trail, err := c.store.AuditTrail(readCtx, inc.ID)
+		trail, err := c.decisionTrail(readCtx, inc.ID)
 		cancel()
 		if err == nil {
 			return trail, waited, nil
@@ -161,7 +161,7 @@ func (c *Controller) retryUnreadTrail(ctx context.Context, inc *types.Incident) 
 	}
 	readCtx, cancel := context.WithTimeout(ctx, checkpointTrailRead)
 	defer cancel()
-	trail, err := c.store.AuditTrail(readCtx, inc.ID)
+	trail, err := c.decisionTrail(readCtx, inc.ID)
 	if err == nil {
 		return context.WithValue(ctx, stepTrailKey{}, trail), false
 	}
