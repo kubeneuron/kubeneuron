@@ -716,7 +716,17 @@ func TestReadinessOfThePoolIsOneRequestInAPass(t *testing.T) {
 					Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
 				})
 			}
-			live, requests := poolAPI(t, list, nil)
+			live, requests := poolAPI(t, list, func(r *http.Request) any {
+				if r.Method == http.MethodGet && r.URL.Path == "/api/v1/pods" {
+					selector := r.URL.Query().Get("fieldSelector")
+					for i := range waiting {
+						if selector == "spec.nodeName="+name(i) {
+							return &corev1.PodList{TypeMeta: metav1.TypeMeta{Kind: "PodList", APIVersion: "v1"}}
+						}
+					}
+				}
+				return nil
+			})
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			live.StartNodeCache(ctx)
