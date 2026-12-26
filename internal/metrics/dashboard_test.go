@@ -862,9 +862,9 @@ func TestGeneratedDashboardsNeverSynthesiseZero(t *testing.T) {
 // nor names an alert from gpu-rules.yaml. Any other read of ALERTS would
 // show whatever other rules the operator's vmalert runs as if it were ours.
 // The shadow-only boards additionally filter ALERTS by the device scope
-// only: the shadow rules deduplicate to (node, gpu_uuid, gpu_model), so a
-// cluster, node_pool, namespace or pod matcher would hide every alert the
-// moment a variable is narrowed.
+// only: the fail-slow rule deduplicates to (cluster, node, gpu_uuid,
+// gpu_model), so a node_pool, namespace or pod matcher would hide its alerts
+// the moment a variable is narrowed.
 func TestGeneratedDashboardsReadAlertsOnlyByShadowLabelOrShippedName(t *testing.T) {
 	alertSelRe := regexp.MustCompile(`ALERTS\s*\{([^}]*)\}`)
 	alertNameRe := regexp.MustCompile(`alertname\s*=\s*"([^"]+)"`)
@@ -1022,8 +1022,8 @@ func TestActiveIncidentSelectors(t *testing.T) {
 // Two different firing rules (or two links) can describe the same GPU.
 // Count once per device, using the identity retained by the peer score.
 func TestRadarCountsDevices(t *testing.T) {
-	const want = `count(count by (node, gpu_uuid, gpu_model) (` +
-		`ALERTS{gpu_model=~"$gpu_model",node=~"$node",gpu_uuid=~"$gpu_uuid",kubeneuron_shadow="true",alertstate="firing"}))`
+	const want = `count(count by (cluster, node, gpu_uuid, gpu_model) (` +
+		`ALERTS{cluster=~"$cluster",gpu_model=~"$gpu_model",node=~"$node",gpu_uuid=~"$gpu_uuid",kubeneuron_shadow="true",alertstate="firing"}))`
 	d := loadDashboard(t, gpucatalog.PathDashboardFailSlow)
 	seen := false
 	eachTarget(d, func(p panel, tg target) {
@@ -1039,13 +1039,76 @@ func TestRadarCountsDevices(t *testing.T) {
 	}
 }
 
+// Two clusters in one store can have nodes of the same name. With the cluster
+// filter on All, every line and row of the Radar and of the shadow alerts has
+// to name its cluster: a grouping keeps the label, the legend shows it. The
+// shadow alert table groups nothing and shows every label of the alert.
+func TestRadarAndShadowPanelsNameTheCluster(t *testing.T) {
+	groupRe := regexp.MustCompile(`by \(([^)]*)\)`)
+	panels := 0
+	for _, d := range loadGenerated(t) {
+		eachTarget(d, func(p panel, tg target) {
+			if d.Path != gpucatalog.PathDashboardFailSlow && !strings.Contains(tg.Expr, "ALERTS{") {
+				return
+			}
+			panels++
+			for _, g := range groupRe.FindAllStringSubmatch(tg.Expr, -1) {
+				if !slices.Contains(strings.Split(g[1], ", "), "cluster") {
+					t.Errorf("%s: %s: groups by (%s) and joins two clusters", d.Path, p.Title, g[1])
+				}
+			}
+			if strings.Contains(tg.Legend, "{{") && !strings.Contains(tg.Legend, "{{cluster}}") {
+				t.Errorf("%s: %s: the legend %q does not name the cluster", d.Path, p.Title, tg.Legend)
+			}
+			if tg.Legend == "" && !strings.HasPrefix(tg.Expr, "ALERTS{") {
+				t.Errorf("%s: %s: the table does not show the alerts as stored: %s", d.Path, p.Title, tg.Expr)
+			}
+		})
+	}
+	if panels != 8 {
+		t.Errorf("found %d queries, want seven of the Radar and the shadow alert table", panels)
+	}
+}
+
+// The promtool cases run copies of the Radar queries with every filter set to
+// All, or with one cluster chosen. A changed panel must not leave its case
+// behind.
+func TestRadarCasesUseTheBoardQueries(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot, "configs/vmalert/gpu-promql-rules.test.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := regexp.MustCompile(`"\$[a-z_]+"`)
+	board := map[string]bool{}
+	eachTarget(loadDashboard(t, gpucatalog.PathDashboardFailSlow), func(_ panel, tg target) {
+		expr := all.ReplaceAllString(tg.Expr, `".*"`)
+		board[expr] = true
+		board[strings.Replace(expr, `cluster=~".*"`, `cluster=~"east"`, 1)] = true
+	})
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		expr, ok := strings.CutPrefix(strings.TrimSpace(line), "- expr: ")
+		if !ok || !strings.Contains(expr, `cluster=~"`) {
+			continue
+		}
+		expr = strings.Trim(expr, "'")
+		seen[expr] = true
+		if !board[expr] {
+			t.Errorf("no panel of %s has this query: %s", gpucatalog.PathDashboardFailSlow, expr)
+		}
+	}
+	if len(seen) != 14 {
+		t.Errorf("found cases for %d queries, want seven panels with all clusters and with one", len(seen))
+	}
+}
+
 // TestGeneratedDashboardsScopeSelectors pins the scope contract of the
 // generator: every canonical or derived kubeneuron_gpu_* read is filtered by
-// all seven variables except the peer score, which keeps only the three
-// device labels. Every T4 control-plane read filters by cluster only (the
-// controller's counters carry no device or workload label, so any other
-// matcher would empty the panel as soon as a variable is narrowed), and the
-// hard-fault indicator is grouped by its catalog label, component.
+// all seven variables except the peer score, which keeps only cluster and
+// the three device labels. Every T4 control-plane read filters by cluster
+// only (the controller's counters carry no device or workload label, so any
+// other matcher would empty the panel as soon as a variable is narrowed), and
+// the hard-fault indicator is grouped by its catalog label, component.
 func TestGeneratedDashboardsScopeSelectors(t *testing.T) {
 	declared := declaredMetrics(t)
 	nameSelRe := regexp.MustCompile(`(kubeneuron_[a-z0-9_]+)\s*\{([^}]*)\}`)
@@ -1143,14 +1206,14 @@ func TestDashboardFilterScopeInTitles(t *testing.T) {
 			var prefix string
 			switch {
 			case len(filters) == len(d.Templating.List):
-				if strings.HasPrefix(p.Title, "Cluster: ") || strings.HasPrefix(p.Title, "Model/node/UUID · ") {
+				if strings.HasPrefix(p.Title, "Cluster: ") || strings.HasPrefix(p.Title, "Cluster/model/node/UUID · ") {
 					t.Errorf("%s: panel %d %q uses all filters", d.Path, p.ID, p.Title)
 				}
 				return
 			case slices.Equal(filters, gpucatalog.ControlScopeVariables):
 				prefix = "Cluster: "
 			case slices.Equal(filters, gpucatalog.DeviceScopeVariables):
-				prefix = "Model/node/UUID · "
+				prefix = "Cluster/model/node/UUID · "
 			default:
 				t.Errorf("%s: %q has unrecognised filters %v", d.Path, p.Title, filters)
 				return
@@ -1162,11 +1225,12 @@ func TestDashboardFilterScopeInTitles(t *testing.T) {
 	}
 }
 
-// Keep the UUID and alert name on separate lines so Grafana can
-// show both even when it clips the left edge of long labels.
+// Keep the UUID and alert name on separate lines so Grafana can show both
+// even when it clips the left edge of long labels. The cluster ends the short
+// second line: before a long alert name it would be clipped away.
 func TestRadarTimelineLabels(t *testing.T) {
 	d := loadDashboard(t, gpucatalog.PathDashboardFailSlow)
-	const want = "{{gpu_uuid}}\n{{node}} {{alertstate}}\n{{alertname}}"
+	const want = "{{gpu_uuid}}\n{{node}} {{alertstate}} {{cluster}}\n{{alertname}}"
 	for _, p := range d.Panels {
 		if p.ID == 5 && len(p.Targets) == 1 && p.Targets[0].Legend == want {
 			return

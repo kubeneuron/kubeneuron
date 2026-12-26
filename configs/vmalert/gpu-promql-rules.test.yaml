@@ -268,6 +268,168 @@ tests:
           - labels: 'kubeneuron_gpu_fail_slow_score_ratio{cluster="west",node="n1",gpu_uuid="GPU-W1",gpu_model="A"}'
             value: 0.5
 
+  - name: the Radar keeps two clusters with the same device labels apart
+    interval: 30s
+    input_series:
+      # Two rules fire on the device of each cluster: one device each.
+      - series: 'kubeneuron_gpu_fail_slow_score_ratio{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0.25x10"
+      - series: 'ALERTS{alertname="ShadowGpuFailSlow",alertstate="firing",cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A",kubeneuron_shadow="true"}'
+        values: "1x10"
+      - series: 'ALERTS{alertname="ShadowGpuThermalHeadroomLow",alertstate="firing",cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A",kubeneuron_shadow="true"}'
+        values: "1x10"
+      - series: 'kubeneuron_gpu_fail_slow_score_ratio{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0.5x10"
+      - series: 'ALERTS{alertname="ShadowGpuFailSlow",alertstate="firing",cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A",kubeneuron_shadow="true"}'
+        values: "1x10"
+      - series: 'ALERTS{alertname="ShadowGpuThermalHeadroomLow",alertstate="firing",cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A",kubeneuron_shadow="true"}'
+        values: "1x10"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A",domain="sm"}'
+        values: "0.75x10"
+      - series: 'kubeneuron_gpu_throttle_share_ratio{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A",reason="thermal"}'
+        values: "0.25x10"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A",domain="sm"}'
+        values: "0.5x10"
+      - series: 'kubeneuron_gpu_throttle_share_ratio{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A",reason="thermal"}'
+        values: "0.5x10"
+    promql_expr_test:
+      - expr: 'count(count by (cluster, node, gpu_uuid, gpu_model) (ALERTS{cluster=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",kubeneuron_shadow="true",alertstate="firing"}))'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: 'count(kubeneuron_gpu_fail_slow_score_ratio{cluster=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: 'max(kubeneuron_gpu_fail_slow_score_ratio{cluster=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 0.5
+      - expr: 'kubeneuron_gpu_fail_slow_score_ratio{cluster=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*"}'
+        eval_time: 5m
+        exp_samples:
+          - labels: 'kubeneuron_gpu_fail_slow_score_ratio{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+            value: 0.25
+          - labels: 'kubeneuron_gpu_fail_slow_score_ratio{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+            value: 0.5
+      - expr: 'max by (alertname, alertstate, cluster, node, gpu_uuid) (ALERTS{cluster=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",kubeneuron_shadow="true"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{alertname="ShadowGpuFailSlow",alertstate="firing",cluster="east",node="n1",gpu_uuid="GPU-1"}'
+            value: 1
+          - labels: '{alertname="ShadowGpuThermalHeadroomLow",alertstate="firing",cluster="east",node="n1",gpu_uuid="GPU-1"}'
+            value: 1
+          - labels: '{alertname="ShadowGpuFailSlow",alertstate="firing",cluster="west",node="n1",gpu_uuid="GPU-1"}'
+            value: 1
+          - labels: '{alertname="ShadowGpuThermalHeadroomLow",alertstate="firing",cluster="west",node="n1",gpu_uuid="GPU-1"}'
+            value: 1
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_clock_ratio{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*",domain="sm"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",node="n1",gpu_uuid="GPU-1"}'
+            value: 0.75
+          - labels: '{cluster="west",node="n1",gpu_uuid="GPU-1"}'
+            value: 0.5
+      - expr: 'max by (cluster, node, gpu_uuid, reason) (kubeneuron_gpu_throttle_share_ratio{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",node="n1",gpu_uuid="GPU-1",reason="thermal"}'
+            value: 0.25
+          - labels: '{cluster="west",node="n1",gpu_uuid="GPU-1",reason="thermal"}'
+            value: 0.5
+      - expr: 'count(count by (cluster, node, gpu_uuid, gpu_model) (ALERTS{cluster=~"east",gpu_model=~".*",node=~".*",gpu_uuid=~".*",kubeneuron_shadow="true",alertstate="firing"}))'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(kubeneuron_gpu_fail_slow_score_ratio{cluster=~"east",gpu_model=~".*",node=~".*",gpu_uuid=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'max(kubeneuron_gpu_fail_slow_score_ratio{cluster=~"east",gpu_model=~".*",node=~".*",gpu_uuid=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 0.25
+      - expr: 'kubeneuron_gpu_fail_slow_score_ratio{cluster=~"east",gpu_model=~".*",node=~".*",gpu_uuid=~".*"}'
+        eval_time: 5m
+        exp_samples:
+          - labels: 'kubeneuron_gpu_fail_slow_score_ratio{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+            value: 0.25
+      - expr: 'max by (alertname, alertstate, cluster, node, gpu_uuid) (ALERTS{cluster=~"east",gpu_model=~".*",node=~".*",gpu_uuid=~".*",kubeneuron_shadow="true"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{alertname="ShadowGpuFailSlow",alertstate="firing",cluster="east",node="n1",gpu_uuid="GPU-1"}'
+            value: 1
+          - labels: '{alertname="ShadowGpuThermalHeadroomLow",alertstate="firing",cluster="east",node="n1",gpu_uuid="GPU-1"}'
+            value: 1
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_clock_ratio{cluster=~"east",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*",domain="sm"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",node="n1",gpu_uuid="GPU-1"}'
+            value: 0.75
+      - expr: 'max by (cluster, node, gpu_uuid, reason) (kubeneuron_gpu_throttle_share_ratio{cluster=~"east",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",node="n1",gpu_uuid="GPU-1",reason="thermal"}'
+            value: 0.25
+
+  - name: the Radar with all clusters shows a store without the cluster label
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_gpu_fail_slow_score_ratio{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0.25x10"
+      - series: 'ALERTS{alertname="ShadowGpuFailSlow",alertstate="firing",node="n1",gpu_uuid="GPU-1",gpu_model="A",kubeneuron_shadow="true"}'
+        values: "1x10"
+      - series: 'ALERTS{alertname="ShadowGpuThermalHeadroomLow",alertstate="firing",node="n1",gpu_uuid="GPU-1",gpu_model="A",kubeneuron_shadow="true"}'
+        values: "1x10"
+      - series: 'kubeneuron_gpu_clock_ratio{node="n1",gpu_uuid="GPU-1",gpu_model="A",domain="sm"}'
+        values: "0.75x10"
+      - series: 'kubeneuron_gpu_throttle_share_ratio{node="n1",gpu_uuid="GPU-1",gpu_model="A",reason="thermal"}'
+        values: "0.25x10"
+    promql_expr_test:
+      - expr: 'count(count by (cluster, node, gpu_uuid, gpu_model) (ALERTS{cluster=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",kubeneuron_shadow="true",alertstate="firing"}))'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(kubeneuron_gpu_fail_slow_score_ratio{cluster=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'max(kubeneuron_gpu_fail_slow_score_ratio{cluster=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 0.25
+      - expr: 'kubeneuron_gpu_fail_slow_score_ratio{cluster=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*"}'
+        eval_time: 5m
+        exp_samples:
+          - labels: 'kubeneuron_gpu_fail_slow_score_ratio{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+            value: 0.25
+      - expr: 'max by (alertname, alertstate, cluster, node, gpu_uuid) (ALERTS{cluster=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",kubeneuron_shadow="true"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{alertname="ShadowGpuFailSlow",alertstate="firing",node="n1",gpu_uuid="GPU-1"}'
+            value: 1
+          - labels: '{alertname="ShadowGpuThermalHeadroomLow",alertstate="firing",node="n1",gpu_uuid="GPU-1"}'
+            value: 1
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_clock_ratio{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*",domain="sm"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{node="n1",gpu_uuid="GPU-1"}'
+            value: 0.75
+      - expr: 'max by (cluster, node, gpu_uuid, reason) (kubeneuron_gpu_throttle_share_ratio{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{node="n1",gpu_uuid="GPU-1",reason="thermal"}'
+            value: 0.25
+
   # A process that pushes over OTLP ends without a staleness marker. The old
   # controller and the old agent on n1 stop at 5m, the new ones start at
   # 5m30s. Both are readable until 10m. The old ones count until the new ones

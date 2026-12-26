@@ -56,20 +56,19 @@ var DashboardVariables = []string{"cluster", "node_pool", "gpu_model", "node", "
 //   - GPUScopeVariables: every variable. Canonical kubeneuron_gpu_* series
 //     and the derived series that keep their input labels carry the
 //     identity and placement labels of the exporter sample.
-//   - DeviceScopeVariables: node, gpu_uuid, gpu_model only. The fail-slow
-//     peer score deduplicates its inputs to these three and cluster (the
-//     rule drops node_pool, namespace and pod on purpose), and a shadow
-//     alert built on it carries no other label of the device. Reading ALERTS
-//     by a label the rule removed would hide every firing alert as soon as a
-//     variable is narrowed. The score and shadow panels filter by the three
-//     only; the cluster variable does not narrow them.
+//   - DeviceScopeVariables: cluster, gpu_model, node, gpu_uuid only. The
+//     fail-slow peer score deduplicates its inputs to these four (the rule
+//     drops node_pool, namespace and pod on purpose), and a shadow alert
+//     built on it carries no other label of the device. Reading ALERTS by a
+//     label the rule removed would hide every firing alert as soon as a
+//     variable is narrowed.
 //   - ControlScopeVariables: cluster only. Tier T4 control-plane series
 //     are controller counters labelled by class, state, outcome and the
 //     like; they carry no gpu_uuid, gpu_model, node_pool, node or workload
 //     label, and cluster is the admin-set external label.
 var (
 	GPUScopeVariables     = DashboardVariables
-	DeviceScopeVariables  = []string{"gpu_model", "node", "gpu_uuid"}
+	DeviceScopeVariables  = []string{"cluster", "gpu_model", "node", "gpu_uuid"}
 	ControlScopeVariables = []string{"cluster"}
 )
 
@@ -168,13 +167,14 @@ func shadowAlerts(extra ...string) string {
 // canonical kubeneuron_gpu_* series, recorded derived series, registered
 // kubeneuron_* control-plane series and ALERTS with the shadow label; none
 // uses `or vector(0)` and none aggregates by a label an installation may
-// lack.
+// lack, except cluster on the Radar: a store without that label shows the
+// same rows, a store with it keeps its clusters apart.
 func DashboardSpecs() []DashboardSpec {
 	sel := gpuSel()
 	ctl := controlSel()
 	peerScore := "kubeneuron_gpu_fail_slow_score_ratio" + deviceSel()
 	// A device can fire several rules, each with different extra labels.
-	suspects := "count(count by (node, gpu_uuid, gpu_model) (" + shadowAlerts(`alertstate="firing"`) + "))"
+	suspects := "count(count by (cluster, node, gpu_uuid, gpu_model) (" + shadowAlerts(`alertstate="firing"`) + "))"
 	return []DashboardSpec{
 		{
 			Path: PathDashboardFleet, UID: UIDDashboardFleet, Title: "KubeNeuron / Fleet Reliability Overview",
@@ -249,35 +249,35 @@ func DashboardSpecs() []DashboardSpec {
 		},
 		{
 			Path: PathDashboardFailSlow, UID: UIDDashboardFailSlow, Title: "KubeNeuron / Fail-slow Radar",
-			Description: "Which GPUs are quietly slower than their peers? Experimental and shadow-only: the peer score triggers nothing, and the shadow alerts go to humans, never to the controller. A device with no sample is not scored, not healthy. Panels whose title starts with \"Model/node/UUID\" are filtered by model, node and GPU UUID only; the cluster, node pool, namespace and pod filters do not narrow them.",
+			Description: "Which GPUs are quietly slower than their peers? Experimental and shadow-only: the peer score triggers nothing, and the shadow alerts go to humans, never to the controller. A device with no sample is not scored, not healthy. Panels whose title starts with \"Cluster/model/node/UUID\" are filtered by cluster, model, node and GPU UUID only; the node pool, namespace and pod filters do not narrow them.",
 			Tags:        []string{"kubeneuron", "gpu", "fail-slow", "shadow"},
 			Panels: []PanelSpec{
-				{Title: "Model/node/UUID · suspect devices", Type: "stat", Unit: "short", Width: 9, Height: 5,
-					Description: "Devices with at least one firing shadow alert; a device with several firing alerts counts once. A device is one combination of node, GPU UUID and model. Filtered by model, node and GPU UUID only.",
+				{Title: "Cluster/model/node/UUID · suspect devices", Type: "stat", Unit: "short", Width: 9, Height: 5,
+					Description: "Devices with at least one firing shadow alert; a device with several firing alerts counts once. A device is one combination of cluster label, node, GPU UUID and model. Filtered by cluster, model, node and GPU UUID only.",
 					Targets:     []TargetSpec{{Expr: suspects, Legend: "firing", Instant: true}}},
-				{Title: "Model/node/UUID · scored", Type: "stat", Unit: "short", Width: 7, Height: 5,
-					Description: "Devices whose fail-slow peer score has a sample (all three gates hold). Filtered by model, node and GPU UUID only.",
+				{Title: "Cluster/model/node/UUID · scored", Type: "stat", Unit: "short", Width: 7, Height: 5,
+					Description: "Devices whose fail-slow peer score has a sample (all three gates hold). Filtered by cluster, model, node and GPU UUID only.",
 					Targets:     []TargetSpec{{Expr: "count(" + peerScore + ")", Legend: "scored", Instant: true}}},
-				{Title: "Model/node/UUID · worst score", Type: "stat", Unit: "percentunit", Width: 8, Height: 5,
-					Description: "Largest fail-slow peer score in the selection. Filtered by model, node and GPU UUID only.",
+				{Title: "Cluster/model/node/UUID · worst score", Type: "stat", Unit: "percentunit", Width: 8, Height: 5,
+					Description: "Largest fail-slow peer score in the selection. Filtered by cluster, model, node and GPU UUID only.",
 					Targets:     []TargetSpec{{Expr: "max(" + peerScore + ")", Legend: "max", Instant: true}}},
-				{Title: "Model/node/UUID · peer scores", Type: "timeseries", Unit: "percentunit", Width: 12, Height: 9,
-					Description: "1 - own SM clock ratio / median of the peers, the devices with the same gpu_model and cluster label; present only while the device is also throttled and has at least 3 peers. Filtered by model, node and GPU UUID only.",
-					Targets:     []TargetSpec{{Expr: peerScore, Legend: "{{node}} {{gpu_uuid}} ({{gpu_model}})"}}},
-				{Title: "Model/node/UUID · shadow alerts", Type: "state-timeline", Unit: "none", Width: 12, Height: 9, PerPage: 3,
-					Description: "vmalert ALERTS state for shadow rules (kubeneuron_shadow=\"true\"), by alert name and device. Filtered by model, node and GPU UUID only. Shows three rows per page; further rows are on the next pages.",
-					Targets:     []TargetSpec{{Expr: "max by (alertname, alertstate, node, gpu_uuid) (" + shadowAlerts() + ")", Legend: "{{gpu_uuid}}\n{{node}} {{alertstate}}\n{{alertname}}"}}},
+				{Title: "Cluster/model/node/UUID · peer scores", Type: "timeseries", Unit: "percentunit", Width: 12, Height: 9,
+					Description: "1 - own SM clock ratio / median of the peers, the devices with the same gpu_model and cluster label; present only while the device is also throttled and has at least 3 peers. Filtered by cluster, model, node and GPU UUID only.",
+					Targets:     []TargetSpec{{Expr: peerScore, Legend: "{{cluster}} {{node}} {{gpu_uuid}} ({{gpu_model}})"}}},
+				{Title: "Cluster/model/node/UUID · shadow alerts", Type: "state-timeline", Unit: "none", Width: 12, Height: 9, PerPage: 3,
+					Description: "vmalert ALERTS state for shadow rules (kubeneuron_shadow=\"true\"), by alert name and device. Filtered by cluster, model, node and GPU UUID only. Shows three rows per page; further rows are on the next pages.",
+					Targets:     []TargetSpec{{Expr: "max by (alertname, alertstate, cluster, node, gpu_uuid) (" + shadowAlerts() + ")", Legend: "{{gpu_uuid}}\n{{node}} {{alertstate}} {{cluster}}\n{{alertname}}"}}},
 				{Title: "SM clock ratio by device", Type: "timeseries", Unit: "percentunit", Width: 12, Height: 8,
 					Description: "Derived SM clock / max clock; the peer score's input.",
-					Targets:     []TargetSpec{{Expr: "max by (node, gpu_uuid) (kubeneuron_gpu_clock_ratio" + gpuSel(`domain="sm"`) + ")", Legend: "{{node}} {{gpu_uuid}}"}}},
+					Targets:     []TargetSpec{{Expr: "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_clock_ratio" + gpuSel(`domain="sm"`) + ")", Legend: "{{cluster}} {{node}} {{gpu_uuid}}"}}},
 				{Title: "Throttle share by reason", Type: "timeseries", Unit: "percentunit", Width: 12, Height: 8,
 					Description: "Derived share of time throttled over 5m, by reason.",
-					Targets:     []TargetSpec{{Expr: "max by (node, gpu_uuid, reason) (kubeneuron_gpu_throttle_share_ratio" + sel + ")", Legend: "{{reason}} {{node}} {{gpu_uuid}}"}}},
+					Targets:     []TargetSpec{{Expr: "max by (cluster, node, gpu_uuid, reason) (kubeneuron_gpu_throttle_share_ratio" + sel + ")", Legend: "{{cluster}} {{reason}} {{node}} {{gpu_uuid}}"}}},
 			},
 		},
 		{
 			Path: PathDashboardRemediation, UID: UIDDashboardRemediation, Title: "KubeNeuron / Remediation & Recovered Capacity",
-			Description: "What did KubeNeuron do, did it work, and what came back? Control-plane counters plus the shadow alert panel; the legacy kubeneuron-dashboard.json keeps its own copies of the incident panels. Panels whose title starts with \"Cluster:\" follow the cluster filter only, and the shadow alert panel is filtered by model, node and GPU UUID only; the node pool, namespace and pod filters narrow nothing on this board.",
+			Description: "What did KubeNeuron do, did it work, and what came back? Control-plane counters plus the shadow alert panel; the legacy kubeneuron-dashboard.json keeps its own copies of the incident panels. Panels whose title starts with \"Cluster:\" follow the cluster filter only, and the shadow alert panel is filtered by cluster, model, node and GPU UUID only; the node pool, namespace and pod filters narrow nothing on this board.",
 			Tags:        []string{"kubeneuron", "remediation"},
 			Panels: []PanelSpec{
 				{Title: "Cluster: incidents opened (1h)", Type: "stat", Unit: "short", Width: 12, Height: 4,
@@ -322,8 +322,8 @@ func DashboardSpecs() []DashboardSpec {
 						{Expr: "histogram_quantile(0.5, sum by (le) (rate(kubeneuron_impact_preview_seconds_bucket" + ctl + "[5m])))", Legend: "p50"},
 						{Expr: "histogram_quantile(0.9, sum by (le) (rate(kubeneuron_impact_preview_seconds_bucket" + ctl + "[5m])))", Legend: "p90"},
 					}},
-				{Title: "Model/node/UUID · shadow alerts", Type: "table", Unit: "none", Width: 24, Height: 9,
-					Description: "vmalert ALERTS carrying kubeneuron_shadow=\"true\". These rules route to humans only and drive no remediation. Filtered by model, node and GPU UUID only.",
+				{Title: "Cluster/model/node/UUID · shadow alerts", Type: "table", Unit: "none", Width: 24, Height: 9,
+					Description: "vmalert ALERTS carrying kubeneuron_shadow=\"true\". These rules route to humans only and drive no remediation. Filtered by cluster, model, node and GPU UUID only.",
 					Targets:     []TargetSpec{{Expr: shadowAlerts(), Legend: "", Instant: true, Format: "table"}}},
 			},
 		},
