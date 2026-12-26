@@ -460,8 +460,10 @@ func TestPublicationChangesDuringPass(t *testing.T) {
 			c.facts.begin()
 			defer c.facts.end()
 			next := &playbook.Step{Name: "cordon", Action: "platform.cordon"}
+			actor := "system"
 			if path == "reboot" {
 				next = &playbook.Step{Name: "reboot", Action: "agent.reboot"}
+				actor = "alice" // A system request parks for approval before reaching the gate.
 			}
 			if c.holdUnloadedConfig(ctx, inc, next) {
 				t.Fatal("unexpected initial hold")
@@ -471,13 +473,23 @@ func TestPublicationChangesDuringPass(t *testing.T) {
 				t.Fatal("evaluation did not share the first read")
 			}
 			kube.ClearActions()
+			if path == "reboot" {
+				kube.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+					err := c.gate.AllowHeld(types.Target{Node: "other"}, types.ActionReboot)
+					var denial *safety.Denial
+					if !errors.As(err, &denial) || denial.Cap != safety.CapReboots {
+						t.Fatalf("want the reboot slot occupied during the live read, got %v", err)
+					}
+					return false, nil, nil
+				})
+			}
 			var err error
 			switch path {
 			case "park":
 				err = c.parkRound(ctx, inc, next, "approval required", nil)
 			case "start", "reboot":
 				c.gate.ApplyLimits(safety.Limits{MaxConcurrentRemediations: 1, MaxConcurrentReboots: 1, DryRun: true})
-				err = c.startStep(ctx, inc, next, "system")
+				err = c.startStep(ctx, inc, next, actor)
 				if e := c.gate.Allow(types.Target{Node: "other"}, types.ActionReboot); e != nil {
 					t.Fatalf("held start kept its reservation: %v", e)
 				}
