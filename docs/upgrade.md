@@ -558,10 +558,14 @@ Before you upgrade:
   without `gpu_uuid` with `400`; before, it opened an incident for the whole
   node. Send `gpu_uuid`, with or without `gpu_index`, or neither for the whole
   node. An incident that was opened before the upgrade with a UUID and an index
-  that is not that GPU's has its idle check, wait and quiesce steps refused
-  before they start, and the GPU is left as it was. Resolve that incident once
-  the refused step has ended (`kubeneuronctl resolve <incident-id>`), and open a
-  new one with the UUID.
+  that is not that GPU's takes the GPU's index before its next step that the
+  node's agent runs, or runs a part of, when the node's agent has reported in
+  the last five minutes and its list names the GPU exactly once and with an
+  index. Without that, and for an action that was queued before the upgrade,
+  its idle check, wait and quiesce steps are refused before they start, and the
+  GPU is left as it was. If a step was refused this way, resolve that incident
+  once the refused step has ended (`kubeneuronctl resolve <incident-id>`), and
+  open a new one with the UUID.
 - **Requests the API now refuses.** `POST /api/v1/incidents` needs the name of
   a node of the cluster that is not gone from it, and, when it names a GPU, a
   UUID that the node's agent reported once. A `device_id` in

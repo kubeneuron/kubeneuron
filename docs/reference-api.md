@@ -239,6 +239,21 @@ an entry (see [KubeNeuronAgentDown](runbooks.md#kubeneuronagentdown)). For a
 missing incident, check the node name with `kubeneuronctl nodes` and look
 for `dropping Alertmanager alert for unknown node` and `refusing an alert batch: the node of an alert could not be looked up` in the controller log.
 
+Before each step that the node's agent runs, or runs a part of, the controller
+compares the GPU index of an incident that has a GPU UUID with the list of GPUs
+the agent last sent. When the agent has reported in the last five minutes and
+its list names that UUID exactly once, at another index, the incident takes
+that index and its audit trail gets a `gpu-index-updated` entry with the
+parameters `gpu_uuid`, `gpu_index` and `previous_gpu_index`; the state does not
+change. The entry is in `audit[]` of `GET /api/v1/incidents/{id}` and in the
+panel's timeline of the incident; `kubeneuronctl incidents show` prints its
+text without the parameters. No Slack, PagerDuty or webhook notice is sent
+because of it; a later record of the incident on the generic webhook carries
+the index the incident then has. A step that is running keeps the index it was
+sent with. The agent refuses `gpu_reset`, `idle_check`, `wait_idle` and
+`quiesce_accelerator_host` before they start when the GPU with the UUID is not
+at the index of the request on the node.
+
 An incident that only a metric alert opened starts a step only after
 KubeNeuron has checked the alert against the node's agent: the next report of
 that agent, stored after the incident opened, must list the GPU that the
@@ -253,7 +268,9 @@ after that time, or when the alert names no GPU, the incident goes to
 `NEEDS_HUMAN` with the cause `agent_does_not_list_gpu`, `agent_lists_no_gpu`,
 `no_agent_report` or `alert_names_no_gpu`, and no step runs. When the report
 lists the GPU, the audit trail gets an `alert-matched` entry and the steps
-start as the policy says. The check is not made for an incident whose playbook
+start as the policy says. The incident then takes the index at which the
+report lists the GPU, and the entry carries it as `gpu_index` next to
+`gpu_uuid`, when the list names the GPU exactly once and with an index. The check is not made for an incident whose playbook
 only observes, for one that the agent or the node's health profile reported
 for the same class on the node, for an incident opened by
 `kubeneuronctl remediate` or by a cloud interruption notice, or for one that
