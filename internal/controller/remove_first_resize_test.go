@@ -461,12 +461,19 @@ func TestResizeRestoredDuringAudit(t *testing.T) {
 					p.set(func(p *plannedPlatform) { p.size = p.before })
 				}
 			}
-			r.platform = resizeReads{p, restore}
+			checks := 0
+			r.platform = overdueResize{resizeReads{p, restore}, func(ctx context.Context) {
+				checks++
+				if removefirst.MaySend(ctx) {
+					t.Error("resize allowed to send without approval")
+				}
+			}}
 			r.store = resizeTrail{st, restore}
 			r.sweepRemoveFirst(t.Context())
 			got := mustIncident(t, st, id)
-			if _, sent := p.calls(got.RemoveFirst.Operation); sent != 0 || got.RemoveFirst.Outcome != types.RemoveFirstRestored || len(told(r, id)) != 0 {
-				t.Fatalf("resizes=%d record=%+v", sent, got.RemoveFirst)
+			_, sent := p.calls(got.RemoveFirst.Operation)
+			if checks != 1 || sent != 0 || got.RemoveFirst.Outcome != types.RemoveFirstRestored || len(told(r, id)) != 0 {
+				t.Fatalf("checks=%d resizes=%d record=%+v", checks, sent, got.RemoveFirst)
 			}
 		})
 	}
