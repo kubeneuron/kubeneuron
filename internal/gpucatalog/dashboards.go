@@ -167,8 +167,9 @@ func shadowAlerts(extra ...string) string {
 // canonical kubeneuron_gpu_* series, recorded derived series, registered
 // kubeneuron_* control-plane series and ALERTS with the shadow label; none
 // uses `or vector(0)` and none aggregates by a label an installation may
-// lack, except cluster on the Radar: a store without that label shows the
-// same rows, a store with it keeps its clusters apart.
+// lack, except cluster where a line or row stands for one device: a store
+// without that label shows the same rows, a store with it keeps its clusters
+// apart.
 func DashboardSpecs() []DashboardSpec {
 	sel := gpuSel()
 	ctl := controlSel()
@@ -214,33 +215,33 @@ func DashboardSpecs() []DashboardSpec {
 			Panels: []PanelSpec{
 				{Title: "ECC uncorrectable errors/s", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
 					Description: "Derived double-bit ECC error rate per device.",
-					Targets:     []TargetSpec{{Expr: "max by (node, gpu_uuid) (kubeneuron_gpu_ecc_uncorrectable_errors_per_second" + sel + ")", Legend: "{{node}} {{gpu_uuid}}"}}},
+					Targets:     []TargetSpec{{Expr: "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_ecc_uncorrectable_errors_per_second" + sel + ")", Legend: "{{cluster}} {{node}} {{gpu_uuid}}"}}},
 				{Title: "ECC corrected errors/s", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
 					Description: "Derived single-bit ECC error rate per device.",
-					Targets:     []TargetSpec{{Expr: "max by (node, gpu_uuid) (kubeneuron_gpu_ecc_corrected_errors_per_second" + sel + ")", Legend: "{{node}} {{gpu_uuid}}"}}},
+					Targets:     []TargetSpec{{Expr: "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_ecc_corrected_errors_per_second" + sel + ")", Legend: "{{cluster}} {{node}} {{gpu_uuid}}"}}},
 				{Title: "Retired pages/s", Type: "timeseries", Unit: "short", Width: 8, Height: 8,
 					Description: "Derived retired-page rate per device.",
-					Targets:     []TargetSpec{{Expr: "max by (node, gpu_uuid) (kubeneuron_gpu_retired_pages_per_second" + sel + ")", Legend: "{{node}} {{gpu_uuid}}"}}},
-				{Title: "Memory hard fault active", Type: "state-timeline", Unit: "bool", Width: 8, Height: 8,
-					Description: "Derived hard-fault indicator (volatile/aggregate double-bit ECC, uncorrectable remaps, remap failed/pending, retired pages pending, unrepairable memory), by component.",
-					Targets:     []TargetSpec{{Expr: "max by (node, gpu_uuid, component) (kubeneuron_gpu_memory_hard_fault_active" + sel + ")", Legend: "{{node}} {{gpu_uuid}} {{component}}"}}},
+					Targets:     []TargetSpec{{Expr: "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_retired_pages_per_second" + sel + ")", Legend: "{{cluster}} {{node}} {{gpu_uuid}}"}}},
+				{Title: "Memory hard fault active", Type: "state-timeline", Unit: "bool", Width: 8, Height: 8, PerPage: 3,
+					Description: "Derived hard-fault indicator (volatile/aggregate double-bit ECC, uncorrectable remaps, remap failed/pending, retired pages pending, unrepairable memory), by component. Shows three rows per page; further rows are on the next pages.",
+					Targets:     []TargetSpec{{Expr: "max by (cluster, node, gpu_uuid, component) (kubeneuron_gpu_memory_hard_fault_active" + sel + ")", Legend: "{{gpu_uuid}}\n{{node}} {{cluster}}\n{{component}}"}}},
 				{Title: "Row remap failed / pending", Type: "timeseries", Unit: "bool", Width: 8, Height: 8,
 					Description: "Canonical row-remap flags per device.",
 					Targets: []TargetSpec{
-						{Expr: "max by (node, gpu_uuid) (kubeneuron_gpu_row_remap_failed" + sel + ")", Legend: "failed {{node}} {{gpu_uuid}}"},
-						{Expr: "max by (node, gpu_uuid) (kubeneuron_gpu_row_remap_pending" + sel + ")", Legend: "pending {{node}} {{gpu_uuid}}"},
+						{Expr: "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_row_remap_failed" + sel + ")", Legend: "{{cluster}} failed {{node}} {{gpu_uuid}}"},
+						{Expr: "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_row_remap_pending" + sel + ")", Legend: "{{cluster}} pending {{node}} {{gpu_uuid}}"},
 					}},
 				{Title: "Cluster: unavailable signal sources", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
 					Description: "A value of 1 means the agent cannot read this source for the named fault class. Source availability alone does not establish device health. Follows the cluster filter only.",
-					Targets:     []TargetSpec{{Expr: Current("kubeneuron_agent_signal_source_unavailable"+ctl) + " == 1", Legend: "{{instance}} {{source}} {{class}} {{reason}}"}}},
+					Targets:     []TargetSpec{{Expr: Current("kubeneuron_agent_signal_source_unavailable"+ctl) + " == 1", Legend: "{{cluster}} {{instance}} {{source}} {{class}} {{reason}}"}}},
 				{Title: "Cluster: XID incidents opened (1h)", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
 					Description: "Incidents the agent opened from kmsg/DCGM XID observations, by class. The catalog records no XID event counter, so no XID rate is derived. Follows the cluster filter only.",
 					Targets:     []TargetSpec{{Expr: "sum by (class) (increase(kubeneuron_incidents_opened_total" + controlSel(`class=~"xid-.*"`) + "[1h]))", Legend: "{{class}}"}}},
 				{Title: "NVLink / PCIe errors", Type: "timeseries", Unit: "short", Width: 12, Height: 8,
 					Description: "Derived NVLink error and PCIe replay rates per device.",
 					Targets: []TargetSpec{
-						{Expr: "max by (node, gpu_uuid) (kubeneuron_gpu_nvlink_errors_per_second" + sel + ")", Legend: "nvlink {{node}} {{gpu_uuid}}"},
-						{Expr: "max by (node, gpu_uuid) (kubeneuron_gpu_pcie_replays_per_second" + sel + ")", Legend: "pcie {{node}} {{gpu_uuid}}"},
+						{Expr: "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_nvlink_errors_per_second" + sel + ")", Legend: "{{cluster}} nvlink {{node}} {{gpu_uuid}}"},
+						{Expr: "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_pcie_replays_per_second" + sel + ")", Legend: "{{cluster}} pcie {{node}} {{gpu_uuid}}"},
 					}},
 				{Title: "Cluster: faults not acted on (1h)", Type: "timeseries", Unit: "short", Width: 24, Height: 8,
 					Description: "Faults an agent read whose source is off by default and not switched on, so no incident opened (AWS Neuron sysfs: spec.safety.acceleratorHealth.awsNeuronSysfs.enabled). Experimental, not validated on hardware. kubeneuronctl health names the node and device. Follows the cluster filter only.",
@@ -334,38 +335,38 @@ func DashboardSpecs() []DashboardSpec {
 			Panels: []PanelSpec{
 				{Title: "Temperature", Type: "timeseries", Unit: "celsius", Width: 12, Height: 8,
 					Targets: []TargetSpec{
-						{Expr: "max by (gpu_uuid) (kubeneuron_gpu_temperature_celsius" + sel + ")", Legend: "gpu {{gpu_uuid}}"},
-						{Expr: "max by (gpu_uuid) (kubeneuron_gpu_memory_temperature_celsius" + sel + ")", Legend: "memory {{gpu_uuid}}"},
+						{Expr: "max by (cluster, gpu_uuid) (kubeneuron_gpu_temperature_celsius" + sel + ")", Legend: "{{cluster}} gpu {{gpu_uuid}}"},
+						{Expr: "max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_temperature_celsius" + sel + ")", Legend: "{{cluster}} memory {{gpu_uuid}}"},
 					}},
 				{Title: "Thermal headroom", Type: "timeseries", Unit: "celsius", Width: 12, Height: 8,
 					Description: "Derived margin to the slowdown threshold for the die and the memory.",
 					Targets: []TargetSpec{
-						{Expr: "max by (gpu_uuid) (kubeneuron_gpu_thermal_headroom_celsius" + sel + ")", Legend: "gpu {{gpu_uuid}}"},
-						{Expr: "max by (gpu_uuid) (kubeneuron_gpu_memory_thermal_headroom_celsius" + sel + ")", Legend: "memory {{gpu_uuid}}"},
+						{Expr: "max by (cluster, gpu_uuid) (kubeneuron_gpu_thermal_headroom_celsius" + sel + ")", Legend: "{{cluster}} gpu {{gpu_uuid}}"},
+						{Expr: "max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_thermal_headroom_celsius" + sel + ")", Legend: "{{cluster}} memory {{gpu_uuid}}"},
 					}},
 				{Title: "Power", Type: "timeseries", Unit: "watt", Width: 12, Height: 8,
 					Targets: []TargetSpec{
-						{Expr: "max by (gpu_uuid) (kubeneuron_gpu_power_watts" + sel + ")", Legend: "draw {{gpu_uuid}}"},
-						{Expr: "max by (gpu_uuid) (kubeneuron_gpu_power_limit_watts" + sel + ")", Legend: "limit {{gpu_uuid}}"},
+						{Expr: "max by (cluster, gpu_uuid) (kubeneuron_gpu_power_watts" + sel + ")", Legend: "{{cluster}} draw {{gpu_uuid}}"},
+						{Expr: "max by (cluster, gpu_uuid) (kubeneuron_gpu_power_limit_watts" + sel + ")", Legend: "{{cluster}} limit {{gpu_uuid}}"},
 					}},
 				{Title: "Power ratio", Type: "timeseries", Unit: "percentunit", Width: 12, Height: 8,
-					Targets: []TargetSpec{{Expr: "max by (gpu_uuid) (kubeneuron_gpu_power_ratio" + sel + ")", Legend: "{{gpu_uuid}}"}}},
+					Targets: []TargetSpec{{Expr: "max by (cluster, gpu_uuid) (kubeneuron_gpu_power_ratio" + sel + ")", Legend: "{{cluster}} {{gpu_uuid}}"}}},
 				{Title: "Memory used", Type: "timeseries", Unit: "bytes", Width: 12, Height: 8,
 					Targets: []TargetSpec{
-						{Expr: "max by (gpu_uuid) (kubeneuron_gpu_memory_used_bytes" + sel + ")", Legend: "used {{gpu_uuid}}"},
-						{Expr: "max by (gpu_uuid) (kubeneuron_gpu_memory_total_bytes" + sel + ")", Legend: "total {{gpu_uuid}}"},
+						{Expr: "max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_used_bytes" + sel + ")", Legend: "{{cluster}} used {{gpu_uuid}}"},
+						{Expr: "max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_total_bytes" + sel + ")", Legend: "{{cluster}} total {{gpu_uuid}}"},
 					}},
 				{Title: "Memory used ratio", Type: "timeseries", Unit: "percentunit", Width: 12, Height: 8,
-					Targets: []TargetSpec{{Expr: "max by (gpu_uuid) (kubeneuron_gpu_memory_used_ratio" + sel + ")", Legend: "{{gpu_uuid}}"}}},
+					Targets: []TargetSpec{{Expr: "max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_used_ratio" + sel + ")", Legend: "{{cluster}} {{gpu_uuid}}"}}},
 				{Title: "Clocks", Type: "timeseries", Unit: "hertz", Width: 12, Height: 8,
 					Targets: []TargetSpec{
-						{Expr: "max by (gpu_uuid, domain) (kubeneuron_gpu_clock_hertz" + sel + ")", Legend: "{{domain}} {{gpu_uuid}}"},
-						{Expr: "max by (gpu_uuid, domain) (kubeneuron_gpu_clock_max_hertz" + sel + ")", Legend: "{{domain}} max {{gpu_uuid}}"},
+						{Expr: "max by (cluster, gpu_uuid, domain) (kubeneuron_gpu_clock_hertz" + sel + ")", Legend: "{{cluster}} {{domain}} {{gpu_uuid}}"},
+						{Expr: "max by (cluster, gpu_uuid, domain) (kubeneuron_gpu_clock_max_hertz" + sel + ")", Legend: "{{cluster}} {{domain}} max {{gpu_uuid}}"},
 					}},
 				{Title: "Clock ratio and utilization", Type: "timeseries", Unit: "percentunit", Width: 12, Height: 8,
 					Targets: []TargetSpec{
-						{Expr: "max by (gpu_uuid, domain) (kubeneuron_gpu_clock_ratio" + sel + ")", Legend: "clock {{domain}} {{gpu_uuid}}"},
-						{Expr: "max by (gpu_uuid) (kubeneuron_gpu_utilization_ratio" + sel + ")", Legend: "utilization {{gpu_uuid}}"},
+						{Expr: "max by (cluster, gpu_uuid, domain) (kubeneuron_gpu_clock_ratio" + sel + ")", Legend: "{{cluster}} clock {{domain}} {{gpu_uuid}}"},
+						{Expr: "max by (cluster, gpu_uuid) (kubeneuron_gpu_utilization_ratio" + sel + ")", Legend: "{{cluster}} utilization {{gpu_uuid}}"},
 					}},
 			},
 		},

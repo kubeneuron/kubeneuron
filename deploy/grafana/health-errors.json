@@ -245,8 +245,8 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (node, gpu_uuid) (kubeneuron_gpu_ecc_uncorrectable_errors_per_second{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
-          "legendFormat": "{{node}} {{gpu_uuid}}",
+          "expr": "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_ecc_uncorrectable_errors_per_second{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
+          "legendFormat": "{{cluster}} {{node}} {{gpu_uuid}}",
           "instant": false,
           "range": true,
           "format": "time_series"
@@ -282,8 +282,8 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (node, gpu_uuid) (kubeneuron_gpu_ecc_corrected_errors_per_second{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
-          "legendFormat": "{{node}} {{gpu_uuid}}",
+          "expr": "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_ecc_corrected_errors_per_second{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
+          "legendFormat": "{{cluster}} {{node}} {{gpu_uuid}}",
           "instant": false,
           "range": true,
           "format": "time_series"
@@ -319,8 +319,8 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (node, gpu_uuid) (kubeneuron_gpu_retired_pages_per_second{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
-          "legendFormat": "{{node}} {{gpu_uuid}}",
+          "expr": "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_retired_pages_per_second{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
+          "legendFormat": "{{cluster}} {{node}} {{gpu_uuid}}",
           "instant": false,
           "range": true,
           "format": "time_series"
@@ -331,7 +331,7 @@
       "id": 4,
       "title": "Memory hard fault active",
       "type": "state-timeline",
-      "description": "Derived hard-fault indicator (volatile/aggregate double-bit ECC, uncorrectable remaps, remap failed/pending, retired pages pending, unrepairable memory), by component.",
+      "description": "Derived hard-fault indicator (volatile/aggregate double-bit ECC, uncorrectable remaps, remap failed/pending, retired pages pending, unrepairable memory), by component. Shows three rows per page; further rows are on the next pages.",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
@@ -349,6 +349,9 @@
         },
         "overrides": []
       },
+      "options": {
+        "perPage": 3
+      },
       "targets": [
         {
           "refId": "A",
@@ -356,8 +359,8 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (node, gpu_uuid, component) (kubeneuron_gpu_memory_hard_fault_active{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
-          "legendFormat": "{{node}} {{gpu_uuid}} {{component}}",
+          "expr": "max by (cluster, node, gpu_uuid, component) (kubeneuron_gpu_memory_hard_fault_active{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
+          "legendFormat": "{{gpu_uuid}}\n{{node}} {{cluster}}\n{{component}}",
           "instant": false,
           "range": true,
           "format": "time_series"
@@ -393,8 +396,8 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (node, gpu_uuid) (kubeneuron_gpu_row_remap_failed{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
-          "legendFormat": "failed {{node}} {{gpu_uuid}}",
+          "expr": "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_row_remap_failed{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
+          "legendFormat": "{{cluster}} failed {{node}} {{gpu_uuid}}",
           "instant": false,
           "range": true,
           "format": "time_series"
@@ -405,8 +408,8 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (node, gpu_uuid) (kubeneuron_gpu_row_remap_pending{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
-          "legendFormat": "pending {{node}} {{gpu_uuid}}",
+          "expr": "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_row_remap_pending{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
+          "legendFormat": "{{cluster}} pending {{node}} {{gpu_uuid}}",
           "instant": false,
           "range": true,
           "format": "time_series"
@@ -443,7 +446,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "(kubeneuron_agent_signal_source_unavailable{cluster=~\"$cluster\"} and timestamp(kubeneuron_agent_signal_source_unavailable{cluster=~\"$cluster\"}) > scalar(max(timestamp(kubeneuron_agent_signal_source_unavailable{cluster=~\"$cluster\"}))) - 180) == 1",
-          "legendFormat": "{{instance}} {{source}} {{class}} {{reason}}",
+          "legendFormat": "{{cluster}} {{instance}} {{source}} {{class}} {{reason}}",
           "instant": false,
           "range": true,
           "format": "time_series"
@@ -516,8 +519,8 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (node, gpu_uuid) (kubeneuron_gpu_nvlink_errors_per_second{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
-          "legendFormat": "nvlink {{node}} {{gpu_uuid}}",
+          "expr": "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_nvlink_errors_per_second{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
+          "legendFormat": "{{cluster}} nvlink {{node}} {{gpu_uuid}}",
           "instant": false,
           "range": true,
           "format": "time_series"
@@ -528,8 +531,8 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (node, gpu_uuid) (kubeneuron_gpu_pcie_replays_per_second{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
-          "legendFormat": "pcie {{node}} {{gpu_uuid}}",
+          "expr": "max by (cluster, node, gpu_uuid) (kubeneuron_gpu_pcie_replays_per_second{cluster=~\"$cluster\",node_pool=~\"$node_pool\",gpu_model=~\"$gpu_model\",node=~\"$node\",gpu_uuid=~\"$gpu_uuid\",namespace=~\"$namespace\",pod=~\"$pod\"})",
+          "legendFormat": "{{cluster}} pcie {{node}} {{gpu_uuid}}",
           "instant": false,
           "range": true,
           "format": "time_series"

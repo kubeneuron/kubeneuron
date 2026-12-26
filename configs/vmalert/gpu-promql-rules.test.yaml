@@ -430,6 +430,422 @@ tests:
           - labels: '{node="n1",gpu_uuid="GPU-1",reason="thermal"}'
             value: 0.25
 
+  - name: Health & Errors and GPU Passport keep one device label in two clusters apart
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_gpu_row_remap_failed{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "1x10"
+      - series: 'kubeneuron_gpu_row_remap_failed{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0x10"
+      - series: 'kubeneuron_gpu_row_remap_pending{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "1x10"
+      - series: 'kubeneuron_gpu_row_remap_pending{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0x10"
+      - series: 'kubeneuron_gpu_temperature_celsius{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_temperature_celsius{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_memory_temperature_celsius{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_memory_temperature_celsius{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_power_watts{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_power_watts{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_power_limit_watts{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_power_limit_watts{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_memory_used_bytes{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_memory_used_bytes{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_memory_total_bytes{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_memory_total_bytes{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_clock_hertz{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A",domain="sm"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_clock_hertz{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A",domain="sm"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_clock_max_hertz{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A",domain="sm"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_clock_max_hertz{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A",domain="sm"}'
+        values: "80x10"
+    promql_expr_test:
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_row_remap_failed{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",node="n1",gpu_uuid="GPU-1"}'
+            value: 1
+          - labels: '{cluster="west",node="n1",gpu_uuid="GPU-1"}'
+            value: 0
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_row_remap_pending{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",node="n1",gpu_uuid="GPU-1"}'
+            value: 1
+          - labels: '{cluster="west",node="n1",gpu_uuid="GPU-1"}'
+            value: 0
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_temperature_celsius{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1"}'
+            value: 40
+          - labels: '{cluster="west",gpu_uuid="GPU-1"}'
+            value: 80
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_temperature_celsius{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1"}'
+            value: 40
+          - labels: '{cluster="west",gpu_uuid="GPU-1"}'
+            value: 80
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_power_watts{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1"}'
+            value: 40
+          - labels: '{cluster="west",gpu_uuid="GPU-1"}'
+            value: 80
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_power_limit_watts{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1"}'
+            value: 40
+          - labels: '{cluster="west",gpu_uuid="GPU-1"}'
+            value: 80
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_used_bytes{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1"}'
+            value: 40
+          - labels: '{cluster="west",gpu_uuid="GPU-1"}'
+            value: 80
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_total_bytes{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1"}'
+            value: 40
+          - labels: '{cluster="west",gpu_uuid="GPU-1"}'
+            value: 80
+      - expr: 'max by (cluster, gpu_uuid, domain) (kubeneuron_gpu_clock_hertz{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1",domain="sm"}'
+            value: 40
+          - labels: '{cluster="west",gpu_uuid="GPU-1",domain="sm"}'
+            value: 80
+      - expr: 'max by (cluster, gpu_uuid, domain) (kubeneuron_gpu_clock_max_hertz{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1",domain="sm"}'
+            value: 40
+          - labels: '{cluster="west",gpu_uuid="GPU-1",domain="sm"}'
+            value: 80
+
+  - name: the same two boards with the derived series of two clusters
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_gpu_ecc_uncorrectable_errors_per_second{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_ecc_uncorrectable_errors_per_second{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_ecc_corrected_errors_per_second{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_ecc_corrected_errors_per_second{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_retired_pages_per_second{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_retired_pages_per_second{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_memory_hard_fault_active{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A",component="row_remap_failed"}'
+        values: "1x10"
+      - series: 'kubeneuron_gpu_memory_hard_fault_active{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A",component="row_remap_failed"}'
+        values: "0x10"
+      - series: 'kubeneuron_gpu_nvlink_errors_per_second{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_nvlink_errors_per_second{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_pcie_replays_per_second{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_pcie_replays_per_second{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_thermal_headroom_celsius{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_thermal_headroom_celsius{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_memory_thermal_headroom_celsius{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_memory_thermal_headroom_celsius{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "80x10"
+      - series: 'kubeneuron_gpu_power_ratio{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0.25x10"
+      - series: 'kubeneuron_gpu_power_ratio{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0.5x10"
+      - series: 'kubeneuron_gpu_memory_used_ratio{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0.25x10"
+      - series: 'kubeneuron_gpu_memory_used_ratio{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0.5x10"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A",domain="sm"}'
+        values: "0.25x10"
+      - series: 'kubeneuron_gpu_clock_ratio{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A",domain="sm"}'
+        values: "0.5x10"
+      - series: 'kubeneuron_gpu_utilization_ratio{cluster="east",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0.25x10"
+      - series: 'kubeneuron_gpu_utilization_ratio{cluster="west",node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0.5x10"
+    promql_expr_test:
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_ecc_uncorrectable_errors_per_second{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",node="n1",gpu_uuid="GPU-1"}'
+            value: 40
+          - labels: '{cluster="west",node="n1",gpu_uuid="GPU-1"}'
+            value: 80
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_ecc_corrected_errors_per_second{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",node="n1",gpu_uuid="GPU-1"}'
+            value: 40
+          - labels: '{cluster="west",node="n1",gpu_uuid="GPU-1"}'
+            value: 80
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_retired_pages_per_second{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",node="n1",gpu_uuid="GPU-1"}'
+            value: 40
+          - labels: '{cluster="west",node="n1",gpu_uuid="GPU-1"}'
+            value: 80
+      - expr: 'max by (cluster, node, gpu_uuid, component) (kubeneuron_gpu_memory_hard_fault_active{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",node="n1",gpu_uuid="GPU-1",component="row_remap_failed"}'
+            value: 1
+          - labels: '{cluster="west",node="n1",gpu_uuid="GPU-1",component="row_remap_failed"}'
+            value: 0
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_nvlink_errors_per_second{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",node="n1",gpu_uuid="GPU-1"}'
+            value: 40
+          - labels: '{cluster="west",node="n1",gpu_uuid="GPU-1"}'
+            value: 80
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_pcie_replays_per_second{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",node="n1",gpu_uuid="GPU-1"}'
+            value: 40
+          - labels: '{cluster="west",node="n1",gpu_uuid="GPU-1"}'
+            value: 80
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_thermal_headroom_celsius{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1"}'
+            value: 40
+          - labels: '{cluster="west",gpu_uuid="GPU-1"}'
+            value: 80
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_thermal_headroom_celsius{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1"}'
+            value: 40
+          - labels: '{cluster="west",gpu_uuid="GPU-1"}'
+            value: 80
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_power_ratio{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1"}'
+            value: 0.25
+          - labels: '{cluster="west",gpu_uuid="GPU-1"}'
+            value: 0.5
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_used_ratio{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1"}'
+            value: 0.25
+          - labels: '{cluster="west",gpu_uuid="GPU-1"}'
+            value: 0.5
+      - expr: 'max by (cluster, gpu_uuid, domain) (kubeneuron_gpu_clock_ratio{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1",domain="sm"}'
+            value: 0.25
+          - labels: '{cluster="west",gpu_uuid="GPU-1",domain="sm"}'
+            value: 0.5
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_utilization_ratio{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{cluster="east",gpu_uuid="GPU-1"}'
+            value: 0.25
+          - labels: '{cluster="west",gpu_uuid="GPU-1"}'
+            value: 0.5
+
+  - name: the same two boards show a store without the cluster label
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_gpu_row_remap_failed{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "1x10"
+      - series: 'kubeneuron_gpu_row_remap_pending{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "1x10"
+      - series: 'kubeneuron_gpu_temperature_celsius{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_memory_temperature_celsius{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_power_watts{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_power_limit_watts{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_memory_used_bytes{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_memory_total_bytes{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_clock_hertz{node="n1",gpu_uuid="GPU-1",gpu_model="A",domain="sm"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_clock_max_hertz{node="n1",gpu_uuid="GPU-1",gpu_model="A",domain="sm"}'
+        values: "40x10"
+    promql_expr_test:
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_row_remap_failed{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{node="n1",gpu_uuid="GPU-1"}'
+            value: 1
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_row_remap_pending{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{node="n1",gpu_uuid="GPU-1"}'
+            value: 1
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_temperature_celsius{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1"}'
+            value: 40
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_temperature_celsius{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1"}'
+            value: 40
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_power_watts{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1"}'
+            value: 40
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_power_limit_watts{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1"}'
+            value: 40
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_used_bytes{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1"}'
+            value: 40
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_total_bytes{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1"}'
+            value: 40
+      - expr: 'max by (cluster, gpu_uuid, domain) (kubeneuron_gpu_clock_hertz{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1",domain="sm"}'
+            value: 40
+      - expr: 'max by (cluster, gpu_uuid, domain) (kubeneuron_gpu_clock_max_hertz{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1",domain="sm"}'
+            value: 40
+
+  - name: the same two boards with the derived series of a store without the cluster label
+    interval: 30s
+    input_series:
+      - series: 'kubeneuron_gpu_ecc_uncorrectable_errors_per_second{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_ecc_corrected_errors_per_second{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_retired_pages_per_second{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_memory_hard_fault_active{node="n1",gpu_uuid="GPU-1",gpu_model="A",component="row_remap_failed"}'
+        values: "1x10"
+      - series: 'kubeneuron_gpu_nvlink_errors_per_second{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_pcie_replays_per_second{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_thermal_headroom_celsius{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_memory_thermal_headroom_celsius{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "40x10"
+      - series: 'kubeneuron_gpu_power_ratio{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0.25x10"
+      - series: 'kubeneuron_gpu_memory_used_ratio{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0.25x10"
+      - series: 'kubeneuron_gpu_clock_ratio{node="n1",gpu_uuid="GPU-1",gpu_model="A",domain="sm"}'
+        values: "0.25x10"
+      - series: 'kubeneuron_gpu_utilization_ratio{node="n1",gpu_uuid="GPU-1",gpu_model="A"}'
+        values: "0.25x10"
+    promql_expr_test:
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_ecc_uncorrectable_errors_per_second{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{node="n1",gpu_uuid="GPU-1"}'
+            value: 40
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_ecc_corrected_errors_per_second{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{node="n1",gpu_uuid="GPU-1"}'
+            value: 40
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_retired_pages_per_second{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{node="n1",gpu_uuid="GPU-1"}'
+            value: 40
+      - expr: 'max by (cluster, node, gpu_uuid, component) (kubeneuron_gpu_memory_hard_fault_active{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{node="n1",gpu_uuid="GPU-1",component="row_remap_failed"}'
+            value: 1
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_nvlink_errors_per_second{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{node="n1",gpu_uuid="GPU-1"}'
+            value: 40
+      - expr: 'max by (cluster, node, gpu_uuid) (kubeneuron_gpu_pcie_replays_per_second{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{node="n1",gpu_uuid="GPU-1"}'
+            value: 40
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_thermal_headroom_celsius{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1"}'
+            value: 40
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_thermal_headroom_celsius{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1"}'
+            value: 40
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_power_ratio{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1"}'
+            value: 0.25
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_memory_used_ratio{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1"}'
+            value: 0.25
+      - expr: 'max by (cluster, gpu_uuid, domain) (kubeneuron_gpu_clock_ratio{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1",domain="sm"}'
+            value: 0.25
+      - expr: 'max by (cluster, gpu_uuid) (kubeneuron_gpu_utilization_ratio{cluster=~".*",node_pool=~".*",gpu_model=~".*",node=~".*",gpu_uuid=~".*",namespace=~".*",pod=~".*"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{gpu_uuid="GPU-1"}'
+            value: 0.25
+
   # A process that pushes over OTLP ends without a staleness marker. The old
   # controller and the old agent on n1 stop at 5m, the new ones start at
   # 5m30s. Both are readable until 10m. The old ones count until the new ones

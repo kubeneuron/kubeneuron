@@ -4,6 +4,7 @@ package metrics
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -91,6 +92,7 @@ type panel struct {
 		Orientation string `json:"orientation"`
 	} `json:"options"`
 	ID      int      `json:"id"`
+	Type    string   `json:"type"`
 	Title   string   `json:"title"`
 	Panels  []panel  `json:"panels"`
 	Targets []target `json:"targets"`
@@ -1065,19 +1067,22 @@ func TestRadarCountsDevices(t *testing.T) {
 	}
 }
 
-// Two clusters in one store can have nodes of the same name. With the cluster
-// filter on All, every line and row of the Radar and of the shadow alerts has
-// to name its cluster: a grouping keeps the label, the legend shows it. The
-// shadow alert table groups nothing and shows every label of the alert.
-func TestRadarAndShadowPanelsNameTheCluster(t *testing.T) {
+// Two clusters in one store can have nodes of the same name, and a GPU moved
+// between them keeps its UUID. With the cluster filter on All, every line and row
+// that stands for one device or one agent has to name its cluster: a grouping
+// keeps the label, the legend shows it. The shadow alert table groups nothing
+// and shows every label of the alert.
+func TestDevicePanelsNameTheCluster(t *testing.T) {
 	groupRe := regexp.MustCompile(`by \(([^)]*)\)`)
-	panels := 0
+	oneRe := regexp.MustCompile(`by \([^)]*\b(node|gpu_uuid)\b[^)]*\)|ALERTS\{`)
+	legendRe := regexp.MustCompile(`\{\{(node|gpu_uuid|instance)\}\}`)
+	found := map[string]int{}
 	for _, d := range loadGenerated(t) {
 		eachTarget(d, func(p panel, tg target) {
-			if d.Path != gpucatalog.PathDashboardFailSlow && !strings.Contains(tg.Expr, "ALERTS{") {
+			if d.Path != gpucatalog.PathDashboardFailSlow && !oneRe.MatchString(tg.Expr) && !legendRe.MatchString(tg.Legend) {
 				return
 			}
-			panels++
+			found[d.Path]++
 			for _, g := range groupRe.FindAllStringSubmatch(tg.Expr, -1) {
 				if !slices.Contains(strings.Split(g[1], ", "), "cluster") {
 					t.Errorf("%s: %s: groups by (%s) and joins two clusters", d.Path, p.Title, g[1])
@@ -1091,26 +1096,39 @@ func TestRadarAndShadowPanelsNameTheCluster(t *testing.T) {
 			}
 		})
 	}
-	if panels != 8 {
-		t.Errorf("found %d queries, want seven of the Radar and the shadow alert table", panels)
+	want := map[string]int{
+		gpucatalog.PathDashboardFailSlow:    7,
+		gpucatalog.PathDashboardRemediation: 1, // the shadow alert table
+		gpucatalog.PathDashboardHealth:      9, // eight by device, one by agent
+		gpucatalog.PathDashboardPassport:    14,
+	}
+	if !maps.Equal(found, want) {
+		t.Errorf("found queries %v, want %v", found, want)
 	}
 }
 
-// The promtool cases run copies of the Radar queries with every filter set to
-// All, or with one cluster chosen. A changed panel must not leave its case
-// behind.
-func TestRadarCasesUseTheBoardQueries(t *testing.T) {
+// The promtool cases run copies of the board queries with every filter set to
+// All, on the Radar also with one cluster chosen. A changed panel must not
+// leave its case behind.
+func TestClusterCasesUseTheBoardQueries(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(repoRoot, "configs/vmalert/gpu-promql-rules.test.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	all := regexp.MustCompile(`"\$[a-z_]+"`)
 	board := map[string]bool{}
-	eachTarget(loadDashboard(t, gpucatalog.PathDashboardFailSlow), func(_ panel, tg target) {
-		expr := all.ReplaceAllString(tg.Expr, `".*"`)
-		board[expr] = true
-		board[strings.Replace(expr, `cluster=~".*"`, `cluster=~"east"`, 1)] = true
-	})
+	for _, path := range []string{gpucatalog.PathDashboardFailSlow, gpucatalog.PathDashboardHealth, gpucatalog.PathDashboardPassport} {
+		eachTarget(loadDashboard(t, path), func(_ panel, tg target) {
+			if path != gpucatalog.PathDashboardFailSlow && !strings.HasPrefix(tg.Expr, "max by (cluster, ") {
+				return
+			}
+			expr := all.ReplaceAllString(tg.Expr, `".*"`)
+			board[expr] = true
+			if path == gpucatalog.PathDashboardFailSlow {
+				board[strings.Replace(expr, `cluster=~".*"`, `cluster=~"east"`, 1)] = true
+			}
+		})
+	}
 	seen := map[string]bool{}
 	for _, line := range strings.Split(string(raw), "\n") {
 		expr, ok := strings.CutPrefix(strings.TrimSpace(line), "- expr: ")
@@ -1120,11 +1138,16 @@ func TestRadarCasesUseTheBoardQueries(t *testing.T) {
 		expr = strings.Trim(expr, "'")
 		seen[expr] = true
 		if !board[expr] {
-			t.Errorf("no panel of %s has this query: %s", gpucatalog.PathDashboardFailSlow, expr)
+			t.Errorf("no board has the query of this case: %s", expr)
 		}
 	}
-	if len(seen) != 14 {
-		t.Errorf("found cases for %d queries, want seven panels with all clusters and with one", len(seen))
+	for expr := range board {
+		if !seen[expr] {
+			t.Errorf("no case runs this query: %s", expr)
+		}
+	}
+	if len(board) != 36 {
+		t.Errorf("found %d queries, want 14 of the Radar, 8 of Health & Errors and 14 of GPU Passport", len(board))
 	}
 }
 
@@ -1191,15 +1214,15 @@ func TestGeneratedDashboardsScopeSelectors(t *testing.T) {
 	}
 }
 
-// Leave room for the three lines of each shadow alert. Other panels
+// Leave room for the three lines of each row of a timeline. Other panels
 // should still use Grafana's default pagination.
-func TestRadarTimelinePageSize(t *testing.T) {
-	found := false
+func TestTimelinePageSize(t *testing.T) {
+	timelines := 0
 	for _, d := range loadGenerated(t) {
 		for _, p := range d.Panels {
 			want := 0
-			if d.Path == gpucatalog.PathDashboardFailSlow && p.ID == 5 {
-				found = true
+			if p.Type == "state-timeline" {
+				timelines++
 				want = 3
 			}
 			if p.Options.PerPage != want {
@@ -1207,8 +1230,8 @@ func TestRadarTimelinePageSize(t *testing.T) {
 			}
 		}
 	}
-	if !found {
-		t.Error("missing Radar timeline")
+	if timelines != 2 {
+		t.Errorf("found %d timelines, want the Radar's and the one of Health & Errors", timelines)
 	}
 }
 
@@ -1251,18 +1274,28 @@ func TestDashboardFilterScopeInTitles(t *testing.T) {
 	}
 }
 
-// Keep the UUID and alert name on separate lines so Grafana can show both
-// even when it clips the left edge of long labels. The cluster ends the short
+// Keep the UUID and the alert name or component on separate lines so Grafana
+// can show both even when it clips the left edge of long labels. The cluster ends the short
 // second line: before a long alert name it would be clipped away.
-func TestRadarTimelineLabels(t *testing.T) {
-	d := loadDashboard(t, gpucatalog.PathDashboardFailSlow)
-	const want = "{{gpu_uuid}}\n{{node}} {{alertstate}} {{cluster}}\n{{alertname}}"
-	for _, p := range d.Panels {
-		if p.ID == 5 && len(p.Targets) == 1 && p.Targets[0].Legend == want {
-			return
+func TestTimelineLabels(t *testing.T) {
+	want := map[string]string{
+		gpucatalog.PathDashboardFailSlow: "{{gpu_uuid}}\n{{node}} {{alertstate}} {{cluster}}\n{{alertname}}",
+		gpucatalog.PathDashboardHealth:   "{{gpu_uuid}}\n{{node}} {{cluster}}\n{{component}}",
+	}
+	for _, d := range loadGenerated(t) {
+		for _, p := range d.Panels {
+			if p.Type != "state-timeline" {
+				continue
+			}
+			if len(p.Targets) != 1 || p.Targets[0].Legend != want[d.Path] {
+				t.Errorf("%s: panel %d does not have the legend %q", d.Path, p.ID, want[d.Path])
+			}
+			delete(want, d.Path)
 		}
 	}
-	t.Errorf("missing Radar timeline legend %q", want)
+	if len(want) != 0 {
+		t.Errorf("missing timelines: %v", want)
+	}
 }
 
 // Saved panel links rely on the board UID and panel number. The older
