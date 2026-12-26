@@ -225,7 +225,7 @@ inventory without opening an incident.
 
 ### Check an incoming Alertmanager alert
 
-HTTP `202` acknowledges the batch. With the operator API enabled, the
+HTTP `202` acknowledges the batch. A `503` with `signal persistence unavailable` says that the controller could not read the node of an alert from its store, or could not store the alert: the alerts before it in the batch are recorded, that alert and those after it are not, and when the batch is sent again with the same labels the recorded ones join the incidents they opened, while those incidents are open, and send no second notice of the opening. With the operator API enabled, the
 controller drops alerts for nodes outside its inventory and for nodes
 whose record carries `deleted_at`. The exception is a node whose machine an
 incident's replacement has removed: while that incident is open and for two
@@ -237,7 +237,7 @@ while that incident is open and the deletion is not confirmed. An
 `agent-down` alert that arrives once the Node is gone can be dropped without
 an entry (see [KubeNeuronAgentDown](runbooks.md#kubeneuronagentdown)). For a
 missing incident, check the node name with `kubeneuronctl nodes` and look
-for `dropping Alertmanager alert for unknown node` in the controller log.
+for `dropping Alertmanager alert for unknown node` and `refusing an alert batch: the node of an alert could not be looked up` in the controller log.
 
 To check the route on a default **DryRun** installation, start the
 [Quickstart port-forward](quickstart.md#install-in-dryrun-mode). Save this
