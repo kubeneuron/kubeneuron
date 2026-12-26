@@ -133,7 +133,11 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		ctx = next
 	}
 	ctx, _ = c.pinSimulate(ctx, inc)
-	if !c.simulating(ctx, inc) {
+	// The provider is asked again only for a step that the safety gate would
+	// admit now. A step it would not admit is held below, so many incidents
+	// that wait for one remediation slot ask nothing.
+	denied := c.gateWouldDeny(ctx, inc, step)
+	if denied == nil && !c.simulating(ctx, inc) {
 		if err := c.requireCloudRecovery(ctx, inc, step); err != nil {
 			if errors.Is(err, cloud.ErrIdentityChanged) {
 				return c.supersedeCloudTarget(ctx, inc, err)
@@ -156,17 +160,20 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	}
 	// A step that needs approval starts only under a person's decision or the
 	// live automatic policy its actor names: defence in depth for
-	// every path that reaches here. A changed cloud target is decided first:
-	// the incident is superseded whatever the policy would have said.
+	// every path that reaches here. For a step the gate would admit, a changed
+	// cloud target is decided first: the incident is superseded whatever the
+	// policy would have said.
 	// A step the policy would skip is not started either: skipping is the
 	// boundary's move, here it holds.
-	if hold, skip, notice := c.policyRecoveryPreflight(ctx, inc, step, nil); hold != "" || skip != "" {
-		c.deferStep(inc, step, metrics.DeferRecoveryUnavailable)
-		if notice != "" && !c.simulating(ctx, inc) {
-			return c.notifyAddFirstHold(ctx, inc, step.Name, hold, notice)
+	if denied == nil {
+		if hold, skip, notice := c.policyRecoveryPreflight(ctx, inc, step, nil); hold != "" || skip != "" {
+			c.deferStep(inc, step, metrics.DeferRecoveryUnavailable)
+			if notice != "" && !c.simulating(ctx, inc) {
+				return c.notifyAddFirstHold(ctx, inc, step.Name, hold, notice)
+			}
+			c.logOnceStepUnavailable(inc, step, firstNonBlank(hold, "recovery unavailable: "+skip))
+			return nil
 		}
-		c.logOnceStepUnavailable(inc, step, firstNonBlank(hold, "recovery unavailable: "+skip))
-		return nil
 	}
 	if refusal := c.policyAuthorisationRefusal(ctx, inc, step, actor); refusal != "" {
 		return c.parkForApproval(ctx, inc, step, "not starting the step: "+refusal)
@@ -334,6 +341,8 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	var admit error
 	if warning {
 		alreadyHeld = true // nothing to acquire, nothing to release
+	} else if denied != nil {
+		admit = denied // the checks above were not made for this step
 	} else if alreadyHeld {
 		admit = c.gate.AllowHeld(inc.Target, action)
 	} else {
@@ -347,7 +356,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		// monitoring off. A compensating action name alone is not enough: a
 		// hand-authored restore-only playbook must not start the host-side restore
 		// while paused when there is no durable quiesce for it to undo.
-		if known && def.Compensating && isGlobalPauseDenial(admit) &&
+		if denied == nil && known && def.Compensating && isGlobalPauseDenial(admit) &&
 			c.hasRecordedAcceleratorStackQuiesce(ctx, inc) {
 			admit = nil
 		}
@@ -663,6 +672,24 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 	if notifyErr := c.sendNotice(ctx, notice); notifyErr != nil {
 		c.log.Warn("notification failed", "incident", inc.ID, "err", notifyErr)
 	}
+}
+
+// gateWouldDeny is why the safety gate would not admit inc's step now, or
+// nil. It reserves nothing: only the gate itself admits a step.
+func (c *Controller) gateWouldDeny(ctx context.Context, inc *types.Incident, step *playbook.Step) error {
+	if step.Action == playbook.CheckpointWarningAction {
+		return nil
+	}
+	would := c.gate.WouldAllow
+	if inc.RemediationSlotHeld {
+		would = c.gate.WouldAllowHeld
+	}
+	denied := would(inc.Target, gateAction(step))
+	if def, known := action.ByWire(step.Action); known && def.Compensating && isGlobalPauseDenial(denied) &&
+		c.hasRecordedAcceleratorStackQuiesce(ctx, inc) {
+		return nil // the pause does not hold it, see startStepWithAudit
+	}
+	return denied
 }
 
 func isGlobalPauseDenial(err error) bool {

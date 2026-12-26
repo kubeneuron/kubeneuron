@@ -317,16 +317,8 @@ func (g *Gate) Allow(target types.Target, action types.ActionType) error {
 	defer g.mu.Unlock()
 
 	key := targetKey(target)
-	if denial := g.stepDenialLocked(key, action); denial != nil {
+	if denial := g.firstDenialLocked(key, action); denial != nil {
 		return denial
-	}
-	if g.uncounted {
-		return &Denial{Kind: DenialConcurrency, Reason: uncountedReason, Cap: CapUncounted}
-	}
-	if g.active[key] == 0 && len(g.active) >= g.limits.MaxConcurrentRemediations {
-		return &Denial{Kind: DenialConcurrency,
-			Reason: fmt.Sprintf("concurrency limit reached (%d targets in remediation)", len(g.active)),
-			Cap:    CapRemediations, Limit: g.limits.MaxConcurrentRemediations}
 	}
 
 	g.active[key]++
@@ -346,14 +338,60 @@ func (g *Gate) AllowHeld(target types.Target, action types.ActionType) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if denial := g.stepDenialLocked(targetKey(target), action); denial != nil {
+	if denial := g.heldDenialLocked(targetKey(target), action); denial != nil {
 		return denial
 	}
 	if isRebootClass(action) {
-		if g.uncounted {
-			return &Denial{Kind: DenialConcurrency, Reason: uncountedReason, Cap: CapUncounted}
-		}
 		g.reboots[targetKey(target)]++
+	}
+	return nil
+}
+
+// WouldAllow is what Allow would answer now. It reserves nothing, so only
+// Allow admits a step.
+func (g *Gate) WouldAllow(target types.Target, action types.ActionType) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if denial := g.firstDenialLocked(targetKey(target), action); denial != nil {
+		return denial
+	}
+	return nil
+}
+
+// WouldAllowHeld is what AllowHeld would answer now. It reserves nothing, so
+// only AllowHeld admits a step.
+func (g *Gate) WouldAllowHeld(target types.Target, action types.ActionType) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if denial := g.heldDenialLocked(targetKey(target), action); denial != nil {
+		return denial
+	}
+	return nil
+}
+
+// firstDenialLocked is Allow's denial, or nil. Called with g.mu held.
+func (g *Gate) firstDenialLocked(key string, action types.ActionType) *Denial {
+	if denial := g.stepDenialLocked(key, action); denial != nil {
+		return denial
+	}
+	if g.uncounted {
+		return &Denial{Kind: DenialConcurrency, Reason: uncountedReason, Cap: CapUncounted}
+	}
+	if g.active[key] == 0 && len(g.active) >= g.limits.MaxConcurrentRemediations {
+		return &Denial{Kind: DenialConcurrency,
+			Reason: fmt.Sprintf("concurrency limit reached (%d targets in remediation)", len(g.active)),
+			Cap:    CapRemediations, Limit: g.limits.MaxConcurrentRemediations}
+	}
+	return nil
+}
+
+// heldDenialLocked is AllowHeld's denial, or nil. Called with g.mu held.
+func (g *Gate) heldDenialLocked(key string, action types.ActionType) *Denial {
+	if denial := g.stepDenialLocked(key, action); denial != nil {
+		return denial
+	}
+	if g.uncounted && isRebootClass(action) {
+		return &Denial{Kind: DenialConcurrency, Reason: uncountedReason, Cap: CapUncounted}
 	}
 	return nil
 }
