@@ -123,9 +123,10 @@ type AlertAcceptanceRecorder interface {
 
 // RemovedMachineSignals reports whether an incident removed the machine of a
 // node whose Node Kubernetes deleted, so that an alert still reported for the
-// node is recorded on that incident instead of being dropped.
+// node is recorded on that incident instead of being dropped. An error says
+// it could not be read.
 type RemovedMachineSignals interface {
-	RemovedMachineOf(ctx context.Context, node string) bool
+	RemovedMachineOf(ctx context.Context, node string) (bool, error)
 }
 
 // AcceleratorReportBackend is the narrow optional extension for the
@@ -759,7 +760,15 @@ func (s *Server) ingestAlerts(w http.ResponseWriter, r *http.Request, alerts []d
 		// identity comes from spoofable alert labels, so an alert for a node the
 		// controller has never seen must not be allowed to drive remediation on an
 		// arbitrary target. Drop it (loudly) rather than opening an incident.
-		if !s.alertTargetKnown(r.Context(), sig.Target.Node, s.removedMachineOf) {
+		known, err := s.alertTargetKnown(r.Context(), sig.Target.Node, s.removedMachineOf)
+		if err != nil {
+			// Not an unknown node: a 2xx would tell the sender the alert was
+			// taken, and it would not send it again soon.
+			slog.Error("refusing an alert batch: the node of an alert could not be looked up")
+			http.Error(w, "signal persistence unavailable", http.StatusServiceUnavailable)
+			return false
+		}
+		if !known {
 			metrics.AuthFailures.WithLabelValues("webhook").Inc()
 			slog.Warn("dropping Alertmanager alert for unknown node",
 				"node", sig.Target.Node, "remote", remoteSource(r))
@@ -798,26 +807,35 @@ func (s *Server) ingestAlerts(w http.ResponseWriter, r *http.Request, alerts []d
 // report. Either way the
 // label, as the signal carries it, must be a name the Kubernetes API can give
 // a node: it becomes part of the incident's ID, which notifications and the
-// commands they print carry.
-func (s *Server) alertTargetKnown(ctx context.Context, node string, removedMachineOf func(context.Context, string) bool) bool {
+// commands they print carry. An error says the node could not be looked up,
+// in the inventory or among the incidents, which is no answer about it.
+func (s *Server) alertTargetKnown(ctx context.Context, node string, removedMachineOf func(context.Context, string) (bool, error)) (bool, error) {
 	if len(validation.IsDNS1123Subdomain(node)) != 0 {
-		return false
+		return false, nil
 	}
 	if s.operator == nil {
-		return true
+		return true, nil
 	}
 	n, err := s.operator.Node(ctx, node)
-	if err != nil || n == nil {
-		return false
+	switch {
+	case errors.Is(err, store.ErrNotFound) || err == nil && n == nil:
+		return false, nil
+	case err != nil:
+		return false, err
+	case n.DeletedAt == nil:
+		return true, nil
 	}
-	return n.DeletedAt == nil || removedMachineOf(ctx, node)
+	return removedMachineOf(ctx, node)
 }
 
 // removedMachineOf asks the backend whether an incident removed the machine
 // of node, a node Kubernetes deleted. A backend that cannot say never has.
-func (s *Server) removedMachineOf(ctx context.Context, node string) bool {
+func (s *Server) removedMachineOf(ctx context.Context, node string) (bool, error) {
 	removed, ok := s.backend.(RemovedMachineSignals)
-	return ok && removed.RemovedMachineOf(ctx, node)
+	if !ok {
+		return false, nil
+	}
+	return removed.RemovedMachineOf(ctx, node)
 }
 
 // handleAgentEvent ingests the fast-path XID events.

@@ -26,6 +26,8 @@ func FuzzSignalFromAlert(f *testing.F) {
 	f.Add("firing", "GpuExporterDown", "", "x", "", "", "10.0.0.1:9400", "", strings.Repeat("é", maxAlertEvidence), "", "")
 	f.Add("firing", "KubeNeuronAgentDown", "info", "99999999999999999999", "", "", "[2001:db8::1]:9400", "", "", strings.Repeat("x", maxAlertEvidence+1), "")
 	f.Add("resolved", "GpuPowerBrake", "info", "3", "n1", "", "", "", "", "", "")
+	f.Add("firing", "GpuPowerBrake", "info", "4294967296", "n1", "", "", "GPU-\x00", "", "", "")
+	f.Add("firing", "GpuPowerBrake", "info", "-4294967296", "n1", "", "", strings.Repeat("G", maxEventDevice+1), "", "", "")
 	f.Add("firing", "SomethingElse", "warning", "", "n1", "", "", "", "", "", "")
 	f.Fuzz(func(t *testing.T, status, alertname, severity, gpu, node, hostname, instance, uuid, summary, description, runbook string) {
 		annotations := map[string]string{"summary": summary, "description": description, "runbook_url": runbook}
@@ -64,8 +66,12 @@ func FuzzSignalFromAlert(f *testing.F) {
 		}
 
 		wantIndex := 0
-		if n, err := strconv.Atoi(gpu); err == nil {
+		if n, err := strconv.Atoi(gpu); err == nil && n == int(int32(n)) {
 			wantIndex = n
+		}
+		wantUUID := uuid
+		if len(uuid) > maxEventDevice || strings.Contains(uuid, "\x00") {
+			wantUUID = ""
 		}
 		wantNode := instance
 		if host, _, err := net.SplitHostPort(instance); err == nil {
@@ -76,8 +82,8 @@ func FuzzSignalFromAlert(f *testing.F) {
 				wantNode = label
 			}
 		}
-		if sig.Target.Node != wantNode || sig.Target.GPUUUID != uuid || sig.Target.GPUIndex != wantIndex || sig.Target.PCIAddr != "" {
-			t.Fatalf("target = %+v, want node %q, UUID %q, index %d", sig.Target, wantNode, uuid, wantIndex)
+		if sig.Target.Node != wantNode || sig.Target.GPUUUID != wantUUID || sig.Target.GPUIndex != wantIndex || sig.Target.PCIAddr != "" {
+			t.Fatalf("target = %+v, want node %q, UUID %q, index %d", sig.Target, wantNode, wantUUID, wantIndex)
 		}
 
 		if sig.Evidence["alertname"] != alertname {

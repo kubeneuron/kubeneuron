@@ -537,7 +537,7 @@ func (o *inventoryOperator) Node(_ context.Context, name string) (*types.Node, e
 	if o.known[name] {
 		return &types.Node{Name: name}, nil
 	}
-	return nil, errors.New("node not found")
+	return nil, store.ErrNotFound
 }
 
 func TestWebhookFailsClosedWithoutToken(t *testing.T) {
@@ -602,10 +602,11 @@ func TestWebhookDropsAlertsForUnknownNodes(t *testing.T) {
 type removedMachineBackend struct {
 	registrationBackend
 	removed map[string]bool
+	err     error
 }
 
-func (b *removedMachineBackend) RemovedMachineOf(_ context.Context, node string) bool {
-	return b.removed[node]
+func (b *removedMachineBackend) RemovedMachineOf(_ context.Context, node string) (bool, error) {
+	return b.removed[node], b.err
 }
 
 // An alert rule that looks back over a window goes on reporting a machine an
@@ -631,6 +632,42 @@ func TestWebhookTakesAlertsForAMachineAnIncidentRemoved(t *testing.T) {
 	handler.ServeHTTP(rec, operatorRequest("POST", "/api/v1/webhooks/alertmanager", "hook", firing("replaced-node")))
 	if len(backend.signals) != 1 || backend.signals[0].Target.Node != "replaced-node" {
 		t.Fatalf("an alert for a node whose machine an incident removed must reach the controller; got %+v", backend.signals)
+	}
+}
+
+// A lookup that fails says nothing about the node, so the alert is not
+// dropped as one for an unknown node: the sender is told to send it again.
+func TestWebhookRefusesAnAlertWhoseNodeCannotBeLookedUp(t *testing.T) {
+	deleted := time.Now()
+	gone := map[string]*types.Node{"node-a": {Name: "node-a", DeletedAt: &deleted}}
+	failed := errors.New("database is closed")
+	for name, tc := range map[string]struct {
+		operator nodeRecordsOperator
+		removed  error
+	}{
+		"the inventory cannot be read": {operator: nodeRecordsOperator{fakeOperator: &fakeOperator{}, err: failed}},
+		"the incidents of a gone node cannot be read": {
+			operator: nodeRecordsOperator{fakeOperator: &fakeOperator{}, nodes: gone}, removed: failed,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			backend := &removedMachineBackend{err: tc.removed}
+			s := New(backend)
+			s.EnableOperatorAPI(tc.operator, "op")
+			s.SetWebhookToken("hook")
+			handler := s.Routes()
+			const labels = `"labels":{"alertname":"GpuRowRemapFailure","node":"node-a"}`
+			for path, body := range map[string]string{
+				"/api/v1/webhooks/alertmanager":          `{"alerts":[{"status":"firing",` + labels + `}]}`,
+				"/api/v1/webhooks/vmalert/api/v2/alerts": `[{` + labels + `}]`,
+			} {
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, operatorRequest("POST", path, "hook", body))
+				if rec.Code != http.StatusServiceUnavailable || len(backend.signals) != 0 {
+					t.Errorf("%s = %d with %d signals, want 503 with none", path, rec.Code, len(backend.signals))
+				}
+			}
+		})
 	}
 }
 

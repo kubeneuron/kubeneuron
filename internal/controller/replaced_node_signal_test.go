@@ -1241,15 +1241,15 @@ func TestSignalRecordedAfterTheEndShiftsNothing(t *testing.T) {
 func TestRemovedMachineOfSaysWhichIncidentTakesTheAlertsOfADeletedNode(t *testing.T) {
 	ctx := context.Background()
 	c, _, _, _ := replacedNodeFixture(t, replacing(types.StateVerifying, types.SuccessorReplaced))
-	if !c.RemovedMachineOf(ctx, "node-a") {
+	if takes, err := c.RemovedMachineOf(ctx, "node-a"); err != nil || !takes {
 		t.Error("an incident verifying the replacement of node-a's machine does not take its alerts")
 	}
-	if c.RemovedMachineOf(ctx, "node-b") {
+	if takes, err := c.RemovedMachineOf(ctx, "node-b"); err != nil || takes {
 		t.Error("node-b, with no incident, takes alerts of an incident")
 	}
 
 	c, _, _, _ = replacedNodeFixture(t, replacing(types.StateVerifying, ""))
-	if c.RemovedMachineOf(ctx, "node-a") {
+	if takes, err := c.RemovedMachineOf(ctx, "node-a"); err != nil || takes {
 		t.Error("an incident that removed no machine takes the alerts of its node")
 	}
 
@@ -1257,7 +1257,7 @@ func TestRemovedMachineOfSaysWhichIncidentTakesTheAlertsOfADeletedNode(t *testin
 	long := time.Now().Add(-replacedNodeSignalWindow - time.Minute)
 	ended.ResolvedAt, ended.StateChangedAt, ended.UpdatedAt = &long, long, long
 	c, _, _, _ = replacedNodeFixture(t, ended)
-	if c.RemovedMachineOf(ctx, "node-a") {
+	if takes, err := c.RemovedMachineOf(ctx, "node-a"); err != nil || takes {
 		t.Error("an incident resolved longer ago than the window takes the alerts of its node")
 	}
 
@@ -1265,7 +1265,7 @@ func TestRemovedMachineOfSaysWhichIncidentTakesTheAlertsOfADeletedNode(t *testin
 	now := time.Now().Add(-time.Minute)
 	recent.ResolvedAt, recent.StateChangedAt, recent.UpdatedAt = &now, now, now
 	c, _, _, _ = replacedNodeFixture(t, recent)
-	if !c.RemovedMachineOf(ctx, "node-a") {
+	if takes, err := c.RemovedMachineOf(ctx, "node-a"); err != nil || !takes {
 		t.Error("an incident resolved a minute ago does not take the alerts of its node")
 	}
 }

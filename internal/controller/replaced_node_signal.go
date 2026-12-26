@@ -203,19 +203,19 @@ func replacingIncidentTx(ctx context.Context, tx store.Tx, sig types.Signal, nod
 // or ended within replacedNodeSignalWindow. The webhook asks it for a node
 // Kubernetes deleted, whose alerts it drops otherwise; ingest then records
 // the alert on that incident.
-func (c *Controller) RemovedMachineOf(ctx context.Context, node string) bool {
+func (c *Controller) RemovedMachineOf(ctx context.Context, node string) (bool, error) {
 	now := time.Now()
 	recent, err := c.store.ListIncidents(ctx, store.IncidentFilter{Node: node, ActiveSince: now.Add(-replacedNodeSignalWindow)})
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, inc := range recent {
 		if slices.Contains(replacingStates, inc.State) && signalMachine(inc) != nil ||
 			removedMachine(inc) != nil && (inc.State == types.StateNeedsHuman || inc.State.Terminal()) && now.Sub(stoppedAt(inc)) <= replacedNodeSignalWindow {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // recordReplacedNodeSignal records sig on inc once for each class and device:

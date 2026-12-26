@@ -228,7 +228,7 @@ func TestSignalOfAMachineBeingRemovedIsRecordedOnItsReplacement(t *testing.T) {
 						t.Errorf("result %q, want %q", e.Result, want[i])
 					}
 				}
-				if !c.RemovedMachineOf(ctx, "node-a") {
+				if takes, err := c.RemovedMachineOf(ctx, "node-a"); err != nil || !takes {
 					t.Error("the alerts of the deleted Node do not go to the incident removing its machine")
 				}
 			})
@@ -285,8 +285,8 @@ func TestRemovedMachineOfWhileTheDeleteIsUnconfirmed(t *testing.T) {
 			at := time.Now().Add(-time.Minute)
 			tc.inc.UpdatedAt, tc.inc.StateChangedAt = at, at
 			c, _, _, _ := replacedNodeFixture(t, tc.inc)
-			if got := c.RemovedMachineOf(ctx, "node-a"); got != tc.want {
-				t.Errorf("RemovedMachineOf = %v, want %v", got, tc.want)
+			if got, err := c.RemovedMachineOf(ctx, "node-a"); err != nil || got != tc.want {
+				t.Errorf("RemovedMachineOf = %v, %v, want %v", got, err, tc.want)
 			}
 		})
 	}

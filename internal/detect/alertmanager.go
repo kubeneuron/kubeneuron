@@ -5,6 +5,7 @@ package detect
 import (
 	"net"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -197,9 +198,18 @@ func signalFromAlertWithClass(a Alert, class types.ProblemClass, defaultSeverity
 
 	gpuIndex := 0
 	if s := a.Labels["gpu"]; s != "" {
-		if n, err := strconv.Atoi(s); err == nil {
-			gpuIndex = n
+		// 32 bits, as PostgreSQL stores it.
+		if n, err := strconv.ParseInt(s, 10, 32); err == nil {
+			gpuIndex = int(n)
 		}
+	}
+
+	// A device PostgreSQL cannot store would refuse the alert's whole batch,
+	// each time the sender repeats it. It is left out rather than cut, as an
+	// agent event's is: the alert is then taken as one that did not carry it.
+	uuid := a.Labels["UUID"]
+	if len(uuid) > maxEventDevice || strings.ContainsRune(uuid, 0) {
+		uuid = ""
 	}
 
 	// The evidence goes into the audit trail. Only the annotations the
@@ -220,7 +230,7 @@ func signalFromAlertWithClass(a Alert, class types.ProblemClass, defaultSeverity
 			// otherwise the two ingestion paths open two incidents for one
 			// node.
 			Node:     firstNonEmpty(a.Labels["node"], a.Labels["Hostname"], hostFromInstance(a.Labels["instance"])),
-			GPUUUID:  a.Labels["UUID"],
+			GPUUUID:  uuid,
 			GPUIndex: gpuIndex,
 		},
 		Class:      class,
