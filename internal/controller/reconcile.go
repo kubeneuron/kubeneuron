@@ -366,7 +366,7 @@ func (c *Controller) advanceObserving(ctx context.Context, inc *types.Incident) 
 			Kind: notify.EventResolved, Incident: inc,
 			Message: "observed incident resolved: quiet for " + spoken.Duration(window),
 		})
-		if err := c.transition(nctx, inc, types.StateResolved, "system", "observe-quiet",
+		if err := c.transition(withPremise(nctx, quietFor(window)), inc, types.StateResolved, "system", "observe-quiet",
 			fmt.Sprintf("no recurrence within %s", window), nil); err != nil {
 			return err
 		}
@@ -853,6 +853,62 @@ func takeUnfenced(inc, fresh *types.Incident) {
 	// A late cloud match writes the identity.
 	inc.CloudIdentity = fresh.CloudIdentity
 	inc.Version = fresh.Version
+}
+
+// decidedOnOlderSignals reports whether a pass gives up on an incident, or
+// closes it, on something a signal has changed since the pass read it. inc is
+// the copy the pass decided on and fresh is the row now. The change is then
+// refused like any other that lost a race, and the next pass decides on the
+// stored row:
+//
+//   - a hand-over or an escalation, when a signal has since named the device or
+//     its vendor. Each is named once, so this refuses a change at most twice,
+//     however many signals come;
+//   - a change marked with withPremise, when its premise no longer holds.
+//
+// The outcome of a step that ran is not refused here: nothing decides it again.
+// Neither is what a person asked for.
+func decidedOnOlderSignals(ctx context.Context, tx store.Tx, inc, fresh *types.Incident, from, to types.IncidentState, actor, action string) (bool, error) {
+	if from == types.StateExecuting || actor != "system" {
+		return false, nil
+	}
+	if to == types.StateNeedsHuman || action == escalateAction {
+		if fresh.Target.GPUUUID != inc.Target.GPUUUID || fresh.Vendor != inc.Vendor {
+			return true, nil
+		}
+	}
+	if holds, ok := ctx.Value(premiseKey{}).(premise); ok {
+		held, err := holds(ctx, tx, fresh)
+		return !held, err
+	}
+	return false, nil
+}
+
+// premise reports whether what a change rests on still holds for fresh, the
+// row the change is about to replace.
+type premise func(ctx context.Context, tx store.Tx, fresh *types.Incident) (bool, error)
+
+type premiseKey struct{}
+
+// withPremise marks the change that the pass makes with the returned context.
+// A premise asks what the pass asked: when it no longer holds, the next pass
+// does not make the same change, so signals that keep coming cannot have the
+// change tried and refused for good.
+func withPremise(ctx context.Context, holds premise) context.Context {
+	return context.WithValue(ctx, premiseKey{}, holds)
+}
+
+// quietFor is the premise that nothing has changed the incident for window.
+func quietFor(window time.Duration) premise {
+	return func(_ context.Context, _ store.Tx, fresh *types.Incident) (bool, error) {
+		return time.Since(fresh.UpdatedAt) >= window, nil
+	}
+}
+
+// quietInState is the premise that no signal came since the incident entered
+// its state.
+func quietInState(_ context.Context, _ store.Tx, fresh *types.Incident) (bool, error) {
+	return !fresh.LastSignalAt.After(fresh.StateChangedAt), nil
 }
 
 // parkRound is parkForApproval with params on the park's audit entry, which
@@ -1435,7 +1491,7 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 		Kind: notify.EventResolved, Incident: inc,
 		Message: message,
 	})
-	if err := c.transition(nctx, inc, types.StateResolved, "system", "resolve", result, evidence); err != nil {
+	if err := c.transition(withPremise(nctx, quietInState), inc, types.StateResolved, "system", "resolve", result, evidence); err != nil {
 		return err
 	}
 	// Only a committed live recovery starts the playbook cooldown. A
@@ -1934,6 +1990,11 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 			return err
 		}
 		if fresh.State != from || !fresh.StateChangedAt.Equal(fence) {
+			return store.ErrConflict
+		}
+		if older, err := decidedOnOlderSignals(ctx, tx, inc, fresh, from, to, actor, action); err != nil {
+			return err
+		} else if older {
 			return store.ErrConflict
 		}
 		if ending != nil {

@@ -246,9 +246,8 @@ func (c *Controller) releaseRecoveredSlot(incidentID string) {
 }
 
 // errResetTargetUnattributed marks a reset step whose target carries no GPU
-// UUID. It is a reported fact (a permanent infeasibility), not missing evidence
-// that could still arrive, so it must escalate rather than hold: an empty UUID
-// can never be filled in by a later report.
+// UUID. It must end the wait rather than hold: only a signal that names the
+// device can fill in an empty UUID, and it may never come.
 var errResetTargetUnattributed = errors.New("a per-device reset is not possible")
 
 // errResetVendorMismatch marks a reset step that can NEVER run for this

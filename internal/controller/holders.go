@@ -203,8 +203,8 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 	// fact.
 	if inc.Target.GPUUUID == "" {
 		// An unattributed incident (kmsg PCI->GPU resolution failed while
-		// nvidia-smi was wedged) carries no device to reset, and no later report
-		// can supply one. That is a reported fact, not missing evidence, so refuse
+		// nvidia-smi was wedged) carries no device to reset, and only a signal
+		// that names the device can supply one. It may never come, so refuse
 		// it here — before the first cordon/drain — and let the ladder escalate to
 		// the reboot rung, which works without a UUID. Without this the incident
 		// would drain the node and then re-deny the reset on every reconcile tick,

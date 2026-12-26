@@ -247,6 +247,16 @@ func (c *Controller) firstReport(ctx context.Context, node string) (string, erro
 	return noAgentReport, nil
 }
 
+// onlyAlertReported is the premise that no signal of the node itself has joined
+// the incident that a metric alert opened (recordNodeConfirmation).
+func onlyAlertReported(ctx context.Context, tx store.Tx, fresh *types.Incident) (bool, error) {
+	entries, err := tx.AuditEntries(ctx, fresh.ID, openAction, evidence.ConfirmAction)
+	if err != nil {
+		return false, err
+	}
+	return readAlertRecord(entries).alertOnly, nil
+}
+
 // checkAlertedGPU decides, before an incident's first step, whether the
 // node's own agent lists the GPU that a metric alert named. handled is true
 // when the incident waits for the agent's next report or went to a person.
@@ -279,7 +289,7 @@ func (c *Controller) checkAlertedGPU(ctx context.Context, inc *types.Incident) (
 	}
 	c.log.Info("handing over: the node's agent does not confirm the GPU of a metric alert",
 		"incident", inc.ID, "node", inc.Target.Node, "playbook", inc.Playbook)
-	return true, c.quarantine(ctx, inc, alertMatchHandover(inc, match))
+	return true, c.quarantine(withPremise(ctx, onlyAlertReported), inc, alertMatchHandover(inc, match))
 }
 
 // recordAlertMatch records that node's agent lists the GPU the alert names,

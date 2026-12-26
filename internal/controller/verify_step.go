@@ -107,10 +107,24 @@ func (c *Controller) verifyStepEvidence(ctx context.Context, inc *types.Incident
 			return owntext.Errorf("the agent on %s still reports the boot from before the reboot", inc.Target.Node)
 		}
 	}
-	if step.Action == "verify.gpu_health" && inc.Target.GPUUUID != "" {
-		return c.gpuReportedSince(ctx, inc, since)
+	if step.Action != "verify.gpu_health" {
+		return nil
 	}
-	return nil
+	if inc.Target.GPUUUID == "" || !inc.Vendor.Valid() {
+		// A signal can name the device or its vendor while the step waits, and
+		// the vendor says which report to read.
+		fresh, err := c.store.GetIncident(ctx, inc.ID)
+		if err != nil {
+			return err
+		}
+		named := *inc
+		named.Target, named.Vendor = fresh.Target, fresh.Vendor
+		inc = &named
+	}
+	if inc.Target.GPUUUID == "" {
+		return nil
+	}
+	return c.gpuReportedSince(ctx, inc, since)
 }
 
 // gpuReportedSince returns nil when the node's accelerator report was

@@ -108,13 +108,14 @@ func TestEveryIncidentFieldHasAnOwner(t *testing.T) {
 		fenced   = "changes only together with StateChangedAt, or in the pass's own write"
 		fixed    = "does not change once the incident is open"
 		apart    = "has a store method of its own; UpdateIncident does not write it"
+		stamped  = "is set by every writer to the time of its own write"
 	)
 	owners := map[string]string{
 		"ID": fixed, "Class": fixed, "DryRun": fixed, "OpenedAt": fixed,
 		"RepairNodeUID": fixed, "Accelerators": fixed,
 
 		"State": fenced, "Playbook": fenced, "StepIndex": fenced, "Attempt": fenced,
-		"RemediationSlotHeld": fenced, "ApprovalEpoch": fenced, "UpdatedAt": fenced,
+		"RemediationSlotHeld": fenced, "ApprovalEpoch": fenced, "UpdatedAt": stamped,
 		"StateChangedAt": fenced, "ResolvedAt": fenced,
 
 		"ApprovalNotified": apart, "DeletedNodeGPUs": apart,

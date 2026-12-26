@@ -298,6 +298,9 @@ func TestVerifyStepEvidence(t *testing.T) {
 			since := time.Now().Add(-time.Minute)
 			c, st, inc := verifyEvidenceRig(t, since, tc.actions)
 			inc.Target.GPUUUID, inc.Vendor = tc.gpu, tc.vendor
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
 			node := &types.Node{Name: "n1", BootID: tc.boot, AgentLastSeen: since.Add(tc.seen), Labels: map[string]string{"pool": "train"}}
 			if tc.profile > 0 {
 				profiles := []config.AcceleratorRuntimeProfile{testNVIDIAResetProfile()}

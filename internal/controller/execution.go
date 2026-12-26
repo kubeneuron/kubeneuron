@@ -263,10 +263,11 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	if err := c.allowAcceleratorStep(ctx, inc, step); err != nil {
 		if errors.Is(err, errResetTargetUnattributed) {
 			c.log.Warn("reset target missing", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
-			// Structural and permanent, not missing evidence: an empty GPU UUID can
-			// never be filled in by a later report, so a per-device reset here can
-			// never succeed. Fail closed to a human with the reason rather than
-			// re-deny this reset on every tick after the node was cordoned/drained.
+			// Not evidence to wait for: only a signal that names the device can
+			// fill in an empty GPU UUID, and it may never come. Fail closed to a
+			// human with the reason rather than re-deny this reset on every tick
+			// after the node was cordoned/drained. When such a signal came during
+			// this pass, the hand-over is refused (decidedOnOlderSignals).
 			return c.quarantine(ctx, inc, handover{
 				What:        fmt.Sprintf("KubeNeuron did not start the reset in step %s: the incident does not identify the device on node %s.", step.Name, inc.Target.Node),
 				Check:       "Identify the faulty device on the node, and check whether earlier steps of this incident left the node cordoned or drained. After you handle it by hand, run",
