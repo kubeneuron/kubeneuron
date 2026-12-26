@@ -175,7 +175,7 @@ func TestRemoveFirstHoldOfAPoolLeftForAnOperator(t *testing.T) {
 			held = mustIncident(t, st, held.ID)
 			next := mustIncident(t, st, openOn(t, c, "n1"))
 			for action, suffix := range steps {
-				hold, notice := c.removeFirstHold(context.Background(), next, &playbook.Step{Name: "s", Action: action})
+				hold, notice := c.removeFirstHold(context.Background(), next, &playbook.Step{Name: "s", Action: action}, nil)
 				want, wantNotice := "", ""
 				if tc.holds {
 					want = poolWaitsText("gpu", held, suffix)
@@ -223,7 +223,7 @@ func TestAPoolHeldAfterTheCordonRefusesThePlan(t *testing.T) {
 	}
 	leaveForOperator(t, c, st, "n3", "gpu")
 	for _, action := range []string{"platform.drain", "platform.replace_node"} {
-		if hold, notice := c.removeFirstHold(ctx, next, &playbook.Step{Name: "s", Action: action}); hold != "" || notice != "" {
+		if hold, notice := c.removeFirstHold(ctx, next, &playbook.Step{Name: "s", Action: action}, nil); hold != "" || notice != "" {
 			t.Fatalf("%s after the cordon: hold %q notice %q, want none", action, hold, notice)
 		}
 	}

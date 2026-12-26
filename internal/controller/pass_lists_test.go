@@ -646,6 +646,9 @@ func poolAPI(t *testing.T, list corev1.NodeList, extra func(*http.Request) any) 
 		}
 		if extra != nil {
 			if reply := extra(r); reply != nil {
+				if failure, ok := reply.(*metav1.Status); ok {
+					w.WriteHeader(int(failure.Code))
+				}
 				if err := json.NewEncoder(w).Encode(reply); err != nil {
 					t.Error(err)
 				}

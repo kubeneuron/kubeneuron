@@ -118,7 +118,7 @@ func (c *Controller) awaitPoolSize(ctx context.Context, inc *types.Incident) err
 	if c.poolSizeRecorder() == nil {
 		return nil
 	}
-	pool := c.nodePool(ctx, inc)
+	pool, _ := c.nodePool(ctx, inc, nil)
 	var held *types.Incident
 	for {
 		c.advanceOwnPoolSize(ctx, inc)
@@ -545,20 +545,36 @@ func (c *Controller) savePoolSize(ctx context.Context, inc *types.Incident, next
 	return nil
 }
 
-// nodePool is the pool of inc's node, or "" when it is unknown: the node's
-// pool label, which is where a record's pool name comes from, read live as
-// before a remove-first delete.
-func (c *Controller) nodePool(ctx context.Context, inc *types.Incident) string {
+// Only the early policy check uses the pass list. Admission, repeats and
+// the executing step ask about the node again. A missing node tells us
+// nothing about its pool, unlike a listed node without a pool label.
+func (c *Controller) nodePool(ctx context.Context, inc *types.Incident, pass *passReads) (string, error) {
 	observer, ok := c.platform.(platform.CloudNodeObserver)
 	if !ok || inc.CloudIdentity == nil {
-		return ""
+		return "", nil
 	}
-	ref, err := observer.CloudNode(ctx, inc.CloudIdentity.Node)
+	node := inc.CloudIdentity.Node
+	if all, ok := c.platform.(nodesWithLabels); pass != nil && ok {
+		pass.readNodeList(ctx, all)
+		if pass.poolsErr != nil {
+			return "", pass.poolsErr
+		}
+		pool, found := pass.pools[node]
+		if !found {
+			return "", platform.ErrNodeNotFound
+		}
+		return pool, nil
+	}
+	ref, err := observer.CloudNode(ctx, node)
 	if err != nil {
-		return ""
+		return "", err
 	}
+	return poolFromLabels(ref.Labels), nil
+}
+
+func poolFromLabels(labels map[string]string) string {
 	for _, l := range poolLabels {
-		if pool := ref.Labels[l.label]; pool != "" {
+		if pool := labels[l.label]; pool != "" {
 			return pool
 		}
 	}

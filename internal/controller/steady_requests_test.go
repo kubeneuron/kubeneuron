@@ -40,13 +40,20 @@ type liveRequests struct {
 }
 
 type waitingFleet struct {
-	c         *Controller
-	st        *sqlite.Store
-	live      *kubernetes.Platform
-	incidents []*types.Incident
-	requests  func(func()) (int, int)
-	mu        sync.Mutex
-	counts    liveRequests
+	c                    *Controller
+	st                   *sqlite.Store
+	live                 *kubernetes.Platform
+	incidents            []*types.Incident
+	requests             func(func()) (int, int)
+	mu                   sync.Mutex
+	counts               liveRequests
+	denyConfig, denyList bool
+	omitNodes            int
+}
+
+func fleetDenied() *metav1.Status {
+	return &metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
+		Status: metav1.StatusFailure, Reason: metav1.StatusReasonForbidden, Code: http.StatusForbidden}
 }
 
 func fleetNode(i int) string { return fmt.Sprintf("worker-%02d", i) }
@@ -89,6 +96,14 @@ func newWaitingFleet(t *testing.T, engine *playbook.Engine, book string, missing
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		switch {
+		case r.URL.Path == "/api/v1/nodes" && f.denyList:
+			f.counts.nodeLists++
+			return fleetDenied()
+		case r.URL.Path == "/api/v1/nodes" && f.omitNodes > 0:
+			f.counts.nodeLists++
+			listed := nodes
+			listed.Items = listed.Items[f.omitNodes:]
+			return listed
 		case missing > 0 && r.URL.Path == "/api/v1/nodes" && f.live.NodeInventorySynced():
 			// The informer saw every member. A readiness list omits some,
 			// though individual reads of those members still succeed.
@@ -98,6 +113,9 @@ func newWaitingFleet(t *testing.T, engine *playbook.Engine, book string, missing
 			return listed
 		case r.URL.Path == "/api/v1/namespaces/system/configmaps/test-runtime":
 			f.counts.configGets++
+			if f.denyConfig {
+				return fleetDenied()
+			}
 			return &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{Kind: "ConfigMap", APIVersion: "v1"}, Data: map[string]string{"config-digest": "newer"}}
 		case strings.HasPrefix(r.URL.Path, "/apis/apps/v1/namespaces/system/daemonsets/"):
 			f.counts.daemonGets++
@@ -224,12 +242,24 @@ func (f *waitingFleet) wantReason(t *testing.T, part string) {
 }
 
 func TestSteadyRequestsEvaluatingUnloadedConfigMap(t *testing.T) {
-	f := waitingBook(t, "platform.cordon")
-	f.pendingConfig()
-	f.seed(t)
-	// Each incident reads the same digest.
-	f.checkPasses(t, f.c.reconcile, liveRequests{configGets: waitingNodes})
-	f.wantReason(t, "has not yet loaded the published configuration")
+	for _, n := range []int{3, waitingNodes} {
+		for _, denied := range []bool{false, true} {
+			t.Run(fmt.Sprintf("n=%d/denied=%t", n, denied), func(t *testing.T) {
+				f := waitingBook(t, "platform.cordon")
+				f.incidents = f.incidents[:n]
+				f.denyConfig = denied
+				f.pendingConfig()
+				f.seed(t)
+				// All evaluations see one publication or its read failure.
+				f.checkPasses(t, f.c.reconcile, liveRequests{configGets: 1})
+				if denied {
+					f.wantReason(t, "the published configuration cannot be read")
+				} else {
+					f.wantReason(t, "has not yet loaded the published configuration")
+				}
+			})
+		}
+	}
 }
 
 func TestSteadyRequestsWaitingBeforeCordonAgentDaemonSetsAndPods(t *testing.T) {
@@ -246,8 +276,8 @@ func TestSteadyRequestsRecycleHeldByConfigNodeAndProvider(t *testing.T) {
 	f := waitingBook(t, "platform.recycle_node")
 	f.pendingConfig()
 	f.seed(t)
-	// Each incident checks viability before the configuration hold.
-	f.checkPasses(t, f.c.reconcile, liveRequests{nodeGets: waitingNodes, recycleChecks: waitingNodes, configGets: waitingNodes})
+	// Each incident checks viability before the shared configuration hold.
+	f.checkPasses(t, f.c.reconcile, liveRequests{nodeGets: waitingNodes, recycleChecks: waitingNodes, configGets: 1})
 	f.wantReason(t, "has not yet loaded the published configuration")
 }
 
@@ -335,22 +365,50 @@ func (p *waitingPoolPlatform) RecoveryEligibility(ctx context.Context, pin cloud
 }
 
 func TestSteadyRequestsRemoveFirstHeldPoolNodeAndEvents(t *testing.T) {
-	f := newWaitingFleet(t, modeEngine(t, recoverymode.Approval, nil), "cloud-replace", 0)
-	f.c.platform = &waitingPoolPlatform{f.live}
-	for _, inc := range f.incidents {
-		inc.CloudIdentity = fleetPin(inc.Target.Node)
+	for _, n := range []int{3, waitingNodes} {
+		for _, result := range []string{"listed", "denied", "missing"} {
+			t.Run(fmt.Sprintf("n=%d/%s", n, result), func(t *testing.T) {
+				f := newWaitingFleet(t, modeEngine(t, recoverymode.Approval, nil), "cloud-replace", 0)
+				f.c.platform = &waitingPoolPlatform{f.live}
+				f.incidents = f.incidents[:n]
+				f.denyList = result == "denied"
+				if result == "missing" {
+					f.omitNodes = n // short at three, empty at fifty
+				}
+				f.c.removeFirst.entries = map[string]addFirstCheck{}
+				for _, inc := range f.incidents {
+					inc.CloudIdentity = fleetPin(inc.Target.Node)
+					// Even a recent positive availability check cannot override the hold.
+					f.c.removeFirst.entries[successorOperation(inc)] = addFirstCheck{at: time.Now()}
+				}
+				f.seed(t)
+				now := time.Now().UTC()
+				other := &types.Incident{ID: "other", Class: types.ClassFellOffBus, Target: types.Target{Node: "other"}, State: types.StateNeedsHuman,
+					OpenedAt: now, UpdatedAt: now, StateChangedAt: now, CloudIdentity: fleetPin("other"),
+					RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstNeedsOperator, EndedAt: &now, RemoveFirstPlan: cloud.RemoveFirstPlan{Pool: "train", Operation: "op", PlannedAt: now}}}
+				if err := f.st.CreateIncident(t.Context(), other); err != nil {
+					t.Fatal(err)
+				}
+				// The list supplies every node's pool without a separate event lookup.
+				f.checkPasses(t, f.c.reconcile, liveRequests{nodeLists: 1})
+				if result == "listed" {
+					f.wantReason(t, "pool train waits for an operator")
+				} else {
+					for _, inc := range f.incidents {
+						trail, err := f.st.AuditTrail(t.Context(), inc.ID)
+						if err != nil {
+							t.Fatal(err)
+						}
+						got := types.RecoveryAvailabilityFromAudit(trail)
+						if got == nil || got.Source != "policy" || got.Status != "unavailable" ||
+							!strings.Contains(got.Reason, "whether the node can be replaced by removing it first could not be read") {
+							t.Fatalf("%s: missing pool read hold in incident detail: %+v", inc.ID, got)
+						}
+					}
+				}
+			})
+		}
 	}
-	f.seed(t)
-	now := time.Now().UTC()
-	other := &types.Incident{ID: "other", Class: types.ClassFellOffBus, Target: types.Target{Node: "other"}, State: types.StateNeedsHuman,
-		OpenedAt: now, UpdatedAt: now, StateChangedAt: now, CloudIdentity: fleetPin("other"),
-		RemoveFirst: &types.RemoveFirstRecord{Outcome: types.RemoveFirstNeedsOperator, EndedAt: &now, RemoveFirstPlan: cloud.RemoveFirstPlan{Pool: "train", Operation: "op", PlannedAt: now}}}
-	if err := f.st.CreateIncident(t.Context(), other); err != nil {
-		t.Fatal(err)
-	}
-	// Each incident reads its pool before consulting the availability cache.
-	f.checkPasses(t, f.c.reconcile, liveRequests{nodeGets: waitingNodes, eventLists: waitingNodes})
-	f.wantReason(t, "pool train waits for an operator")
 }
 
 func TestSteadyRequestsAutomaticHeldMissingPoolMemberReads(t *testing.T) {
@@ -370,4 +428,45 @@ func TestSteadyRequestsAutomaticHeldMissingPoolMemberReads(t *testing.T) {
 	// Each decision reads every missing member again.
 	f.checkPasses(t, f.c.reconcile, liveRequests{nodeLists: 1, nodeGets: missing * waitingNodes})
 	f.wantReason(t, "already recovering 0 node(s), its limit")
+}
+
+// The first reader supplies both answers. Admission still asks for the
+// individual node, even if the waiting check could not find it in the list.
+func TestPoolAndReadinessShareOneList(t *testing.T) {
+	ctx := t.Context()
+	f := newWaitingFleet(t, modeEngine(t, recoverymode.Approval, nil), "cloud-replace", 0)
+	f.omitNodes = 1
+	inc := f.incidents[0]
+	inc.CloudIdentity = fleetPin(inc.Target.Node)
+	other := f.incidents[1]
+	other.CloudIdentity = fleetPin(other.Target.Node)
+	for _, first := range []string{"pool", "readiness"} {
+		f.c.facts.begin()
+		checkReady := func() {
+			if ready, err := f.c.poolNodeReady(ctx, f.live, other.Target.Node); !ready || err != nil {
+				t.Fatalf("readiness: %v, %v", ready, err)
+			}
+		}
+		if first == "readiness" {
+			checkReady()
+		}
+		if _, err := f.c.nodePool(ctx, inc, f.c.facts.current()); err == nil {
+			t.Fatal("absent node treated as a node without a pool")
+		}
+		if pool, err := f.c.nodePool(ctx, other, f.c.facts.current()); err != nil || pool != "train" {
+			t.Fatalf("listed node: pool %q, %v", pool, err)
+		}
+		checkReady()
+		if pool, err := f.c.nodePool(ctx, inc, nil); err != nil || pool != "train" {
+			t.Fatalf("live read: pool %q, %v", pool, err)
+		}
+		f.c.facts.end()
+		f.mu.Lock()
+		got := f.counts
+		f.counts = liveRequests{}
+		f.mu.Unlock()
+		if got != (liveRequests{nodeLists: 1, eventLists: 1}) {
+			t.Fatalf("%s first: %+v, want one list and one live event check", first, got)
+		}
+	}
 }

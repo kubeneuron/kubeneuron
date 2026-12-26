@@ -68,8 +68,8 @@ func (c *Controller) PublishedConfig(ctx context.Context) (digest string, at tim
 // the configuration files changed and could not be loaded. The params go to
 // the audit row of a held step. quiet is a failed reload not yet confirmed:
 // the step is held. A held pool resize is visible even then.
-func (c *Controller) unloadedConfig(ctx context.Context, incident, step string) (reason string, params map[string]string, quiet bool) {
-	if reason, params := c.unpublishedConfig(ctx, incident, step); reason != "" {
+func (c *Controller) unloadedConfig(ctx context.Context, incident, step string, pass *passReads) (reason string, params map[string]string, quiet bool) {
+	if reason, params := c.unpublishedConfig(ctx, incident, step, pass); reason != "" {
 		return reason, params, false
 	}
 	if failing, confirmed, since, pauseSet := c.configReloadState(); failing {
@@ -82,17 +82,33 @@ func (c *Controller) unloadedConfig(ctx context.Context, incident, step string) 
 	return "", nil, false
 }
 
+// digest keeps even a failed read for this pass. Callers at a write
+// boundary pass nil to check the publication again.
+func (p publishedConfig) digest(ctx context.Context, pass *passReads) (string, error) {
+	if pass != nil {
+		pass.publication.Do(func() {
+			pass.digest, pass.digestErr = p.digest(ctx, nil)
+		})
+		return pass.digest, pass.digestErr
+	}
+	cm, err := p.maps.Get(ctx, p.name, metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(cm.Data["config-digest"]), nil
+}
+
 // unpublishedConfig says why the loaded configuration cannot be taken as the
 // published one, or "" when it is. It never says "" on a failed read. The
 // digests it compared go to the audit row of a held step.
-func (c *Controller) unpublishedConfig(ctx context.Context, incident, step string) (string, map[string]string) {
+func (c *Controller) unpublishedConfig(ctx context.Context, incident, step string, pass *passReads) (string, map[string]string) {
 	p := c.published
 	if p.maps == nil {
 		return "", nil
 	}
 	loaded := c.runtimeConfig(ctx).SourceDigest
 	digests := map[string]string{"loaded_config_digest": loaded}
-	cm, err := p.maps.Get(ctx, p.name, metav1.GetOptions{})
+	published, err := p.digest(ctx, pass)
 	if err != nil {
 		reason := c.ownReasonAtStep(incident, step, err)
 		if apierrors.IsForbidden(err) {
@@ -101,7 +117,6 @@ func (c *Controller) unpublishedConfig(ctx context.Context, incident, step strin
 		}
 		return fmt.Sprintf(unloadedConfigReason, "the published configuration cannot be read: "+reason, p.name), digests
 	}
-	published := strings.TrimSpace(cm.Data["config-digest"])
 	digests["published_config_digest"] = published
 	switch {
 	case published == "":
@@ -123,11 +138,10 @@ func (c *Controller) publishedConfigNotLoaded(ctx context.Context) (bool, error)
 		return false, nil
 	}
 	loaded := c.runtimeConfig(ctx).SourceDigest
-	cm, err := p.maps.Get(ctx, p.name, metav1.GetOptions{})
+	published, err := p.digest(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("read ConfigMap %s: %w", p.name, err)
 	}
-	published := strings.TrimSpace(cm.Data["config-digest"])
 	if published == "" {
 		return false, fmt.Errorf("ConfigMap %s has no config-digest", p.name)
 	}
@@ -142,10 +156,14 @@ func (c *Controller) publishedConfigNotLoaded(ctx context.Context) (bool, error)
 // configuration once it is loaded; an approval stays recorded. A
 // notification step acts on no node and is not held.
 func (c *Controller) holdUnloadedConfig(ctx context.Context, inc *types.Incident, step *playbook.Step) bool {
+	return c.holdForConfig(ctx, inc, step, c.facts.current())
+}
+
+func (c *Controller) holdForConfig(ctx context.Context, inc *types.Incident, step *playbook.Step, pass *passReads) bool {
 	if strings.HasPrefix(step.Action, "notify.") {
 		return false
 	}
-	reason, params, quiet := c.unloadedConfig(ctx, inc.ID, step.Name)
+	reason, params, quiet := c.unloadedConfig(ctx, inc.ID, step.Name, pass)
 	if reason == "" {
 		return false
 	}

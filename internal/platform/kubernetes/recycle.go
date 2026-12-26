@@ -85,15 +85,25 @@ func (p *Platform) NodeReady(ctx context.Context, node string) (bool, error) {
 // the API server and not the node cache: while the server does not answer, the
 // cache goes on showing the nodes as they were.
 func (p *Platform) NodesReady(ctx context.Context) (map[string]bool, error) {
+	ready, _, err := p.NodesReadyAndLabels(ctx)
+	return ready, err
+}
+
+// NodesReadyAndLabels reads readiness and pool labels from the same live
+// list. A node without labels still has an entry in the second map.
+func (p *Platform) NodesReadyAndLabels(ctx context.Context) (map[string]bool, map[string]map[string]string, error) {
 	list, err := p.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ready := make(map[string]bool, len(list.Items))
+	labels := make(map[string]map[string]string, len(list.Items))
 	for i := range list.Items {
-		ready[list.Items[i].Name] = nodeReady(&list.Items[i])
+		node := &list.Items[i]
+		ready[node.Name] = nodeReady(node)
+		labels[node.Name] = node.Labels
 	}
-	return ready, nil
+	return ready, labels, nil
 }
 
 func nodeReady(n *corev1.Node) bool {

@@ -270,7 +270,7 @@ func TestAPoolHeldAfterTheCordonRefusesTheDeleteIntent(t *testing.T) {
 			if rec := mustIncident(t, st, held.ID).RemoveFirst; rec == nil || rec.Version != 1 || rec.Outcome != types.RemoveFirstNeedsOperator {
 				t.Fatalf("want version 1 delete left for an operator, got %+v", rec)
 			}
-			if hold, notice := c.removeFirstHold(ctx, next, &playbook.Step{Action: "platform.replace_node"}); hold != "" || notice != "" {
+			if hold, notice := c.removeFirstHold(ctx, next, &playbook.Step{Action: "platform.replace_node"}, nil); hold != "" || notice != "" {
 				t.Fatalf("unexpected hold after cordon: %q, %q", hold, notice)
 			}
 			_, err := c.recycleNodeStep(ctx, next, true)

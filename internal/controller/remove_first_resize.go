@@ -66,7 +66,7 @@ func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident
 	if c.pauseHolds(ctx, inc) {
 		return repeatHold{kind: holdNodePause}, nil
 	}
-	if reason, params, quiet := c.unloadedConfig(ctx, inc.ID, c.stepForLog(ctx, inc, "platform.replace_node")); reason != "" {
+	if reason, params, quiet := c.unloadedConfig(ctx, inc.ID, c.stepForLog(ctx, inc, "platform.replace_node"), nil); reason != "" {
 		return repeatHold{kind: holdConfig, config: reason, files: params["config_reload_failed_since"] != "", unconfirmed: quiet}, nil
 	}
 	pol, ok := config.Engine.PolicyFor(inc.Class, inc.Vendor)
@@ -104,7 +104,7 @@ func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident
 	if reason, result := c.destructiveStepConfinement(ctx, inc, step); result != confinementAllowed {
 		return repeatHold{kind: holdOther, why: "the step is not confined: " + reason}, nil
 	}
-	if hold, skip, _ := c.policyRecoveryPreflight(ctx, inc, step); hold != "" || skip != "" {
+	if hold, skip, _ := c.policyRecoveryPreflight(ctx, inc, step, nil); hold != "" || skip != "" {
 		return repeatHold{kind: holdOther, why: "the recovery preflight holds the step: " + hold + skip}, nil
 	}
 	return repeatHold{}, nil

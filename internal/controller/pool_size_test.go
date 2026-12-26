@@ -1018,7 +1018,7 @@ func TestPoolSizeStaleCopy(t *testing.T) {
 	if got := mustIncident(t, st, old.ID).Successor; got.Outcome != types.SuccessorCapacityDenied || got.PoolSize.State != types.PoolSizeSet {
 		t.Fatalf("outcome %s, size %+v, want the stored size kept", got.Outcome, got.PoolSize)
 	}
-	if hold, _ := c.removeFirstHold(t.Context(), fresh, &playbook.Step{Name: "s", Action: "platform.cordon"}); hold != "" {
+	if hold, _ := c.removeFirstHold(t.Context(), fresh, &playbook.Step{Name: "s", Action: "platform.cordon"}, nil); hold != "" {
 		t.Fatalf("hold %q after the size is recorded", hold)
 	}
 }

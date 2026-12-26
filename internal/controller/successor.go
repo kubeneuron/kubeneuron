@@ -288,7 +288,7 @@ func (c *Controller) addFirstAvailable(ctx context.Context, inc *types.Incident)
 // removeFirstHold is why a remove-first replacement must wait before the
 // node is disrupted, or "", and what the operator is asked to do about it.
 // The provider's answer is reused for a minute per attempt, as for add-first.
-func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, step *playbook.Step) (string, string) {
+func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, step *playbook.Step, pass *passReads) (string, string) {
 	plat, ok := c.platform.(platform.RemoveFirstChecker)
 	if !ok || inc.CloudIdentity == nil {
 		return "", ""
@@ -301,7 +301,10 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 	}
 	// A replacement in the pool left for an operator holds the pool until
 	// its outcome is recorded, with the tag or without it.
-	pool := c.nodePool(ctx, inc)
+	pool, err := c.nodePool(ctx, inc, pass)
+	if err != nil {
+		return c.removeFirstReadFailure(inc, err, suffix), ""
+	}
 	held := c.poolHeldForOperator(ctx, inc, pool)
 	if left := c.leftMarkerOf(ctx, inc); left != nil {
 		hold := "recovery unavailable: " + left.reason() + suffix
@@ -322,7 +325,7 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 	c.removeFirst.mu.Lock()
 	entry, cached := c.removeFirst.entries[key]
 	c.removeFirst.mu.Unlock()
-	err := entry.err
+	err = entry.err
 	if !cached || time.Since(entry.at) >= addFirstCheckTTL {
 		err = plat.RemoveFirstAvailable(ctx, *inc.CloudIdentity)
 		var refusal *removefirst.PoolRestriction
@@ -356,7 +359,11 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 	if errors.Is(err, cloud.ErrRemoveFirstUnavailable) {
 		return poolHoldMessage(c.ownReason(inc.ID, err), suffix), ""
 	}
-	return poolHoldMessage("whether the node can be replaced by removing it first could not be read: "+c.ownReason(inc.ID, err), suffix), ""
+	return c.removeFirstReadFailure(inc, err, suffix), ""
+}
+
+func (c *Controller) removeFirstReadFailure(inc *types.Incident, err error, suffix string) string {
+	return poolHoldMessage("whether the node can be replaced by removing it first could not be read: "+c.ownReason(inc.ID, err), suffix)
 }
 
 // stepNeedsApproval is step.NeedsApproval, and also true for the step that

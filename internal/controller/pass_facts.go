@@ -67,6 +67,13 @@ type passFacts struct {
 type passReads struct {
 	mu   sync.Mutex
 	byID map[string]trailFacts
+	// Only the early evaluation shares this read. A match never authorizes a write.
+	publication sync.Once
+	digest      string
+	digestErr   error
+	firstList   sync.Once
+	pools       map[string]string
+	poolsErr    error
 	// incidents are the open incidents by ID, each as of its version. Callers
 	// share them and must not change them.
 	incidents map[string]*types.Incident
@@ -224,6 +231,30 @@ func (c *Controller) passNodes(ctx context.Context) ([]*types.Node, error) {
 	return nodes, nil
 }
 
+type nodesWithLabels interface {
+	NodesReadyAndLabels(context.Context) (map[string]bool, map[string]map[string]string, error)
+}
+
+// Whichever check comes first supplies both answers. Readiness keeps
+// its own short lifetime. Waiting pool checks share the first list or
+// its failure for the pass, even after a readiness refresh.
+func (pass *passReads) readNodeList(ctx context.Context, all nodesWithLabels) {
+	pass.firstList.Do(func() {
+		at := time.Now()
+		ready, labels, err := all.NodesReadyAndLabels(ctx)
+		pass.poolsErr = err
+		pass.pools = make(map[string]string, len(labels))
+		for name, values := range labels {
+			pass.pools[name] = poolFromLabels(values)
+		}
+		if ctx.Err() == nil {
+			pass.mu.Lock()
+			pass.ready, pass.readyErr, pass.readyAt = ready, err, at
+			pass.mu.Unlock()
+		}
+	})
+}
+
 // poolNodeReady is NodeReady for the decisions of a pass: one request for all
 // nodes answers them for nodeReadAge, a failed one too. A node that the
 // answer lacks is asked for by its name.
@@ -232,6 +263,9 @@ func (c *Controller) poolNodeReady(ctx context.Context, platform nodeReadiness, 
 	all, ok := c.platform.(nodesReadiness)
 	if pass == nil || !ok {
 		return platform.NodeReady(ctx, node)
+	}
+	if nodes, ok := c.platform.(nodesWithLabels); ok {
+		pass.readNodeList(ctx, nodes)
 	}
 	pass.mu.Lock()
 	ready, err, readAt := pass.ready, pass.readyErr, pass.readyAt

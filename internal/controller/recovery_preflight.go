@@ -83,7 +83,7 @@ const (
 
 // policyRecoveryPreflight returns a hold reason or a skip reason for the
 // step, or neither.
-func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Incident, step *playbook.Step) (hold, skip string, notice string) {
+func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Incident, step *playbook.Step, pass *passReads) (hold, skip string, notice string) {
 	pol := c.incidentPolicy(ctx, inc)
 	addFirst := pol.ReplacementStrategy.Effective() == recoverymode.AddFirst
 	switch step.Action {
@@ -92,7 +92,7 @@ func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Inc
 			if hold, notice := c.addFirstHold(ctx, inc, step); hold != "" {
 				return hold, "", notice
 			}
-		} else if hold, notifyAction := c.removeFirstHold(ctx, inc, step); hold != "" {
+		} else if hold, notifyAction := c.removeFirstHold(ctx, inc, step, pass); hold != "" {
 			return hold, "", notifyAction
 		}
 	case "platform.recycle_node":
@@ -114,7 +114,7 @@ func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Inc
 		case path.replace:
 			// The same for remove-first: a provider that cannot replace this
 			// node by removing it first says so before the node is disrupted.
-			if hold, notifyAction := c.removeFirstHold(ctx, inc, step); hold != "" {
+			if hold, notifyAction := c.removeFirstHold(ctx, inc, step, pass); hold != "" {
 				return hold, "", notifyAction
 			}
 		case path.recycle && !path.replace && !pol.RecycleEnabled:
@@ -130,7 +130,7 @@ func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Inc
 // holdOrSkipByPolicy applies the preflight at the authorization boundary.
 // It reports whether it handled the step.
 func (c *Controller) holdOrSkipByPolicy(ctx context.Context, inc *types.Incident, step *playbook.Step) (bool, error) {
-	hold, skip, notice := c.policyRecoveryPreflight(ctx, inc, step)
+	hold, skip, notice := c.policyRecoveryPreflight(ctx, inc, step, c.facts.current())
 	if hold != "" {
 		c.deferStep(inc, step, metrics.DeferRecoveryUnavailable)
 		if notice != "" && !c.simulating(ctx, inc) {

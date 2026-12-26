@@ -158,7 +158,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	// the incident is superseded whatever the policy would have said.
 	// A step the policy would skip is not started either: skipping is the
 	// boundary's move, here it holds.
-	if hold, skip, notice := c.policyRecoveryPreflight(ctx, inc, step); hold != "" || skip != "" {
+	if hold, skip, notice := c.policyRecoveryPreflight(ctx, inc, step, nil); hold != "" || skip != "" {
 		c.deferStep(inc, step, metrics.DeferRecoveryUnavailable)
 		if notice != "" && !c.simulating(ctx, inc) {
 			return c.notifyAddFirstHold(ctx, inc, step.Name, hold, notice)
@@ -357,6 +357,21 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 			"incident", inc.ID, "step", step.Name, "reason", admit.Error())
 		return nil // denial is not an error: hold position and retry
 	}
+	// Until the transition commits, undo a new reservation if the live
+	// publication changed or the write fails. An earlier step's slot stays.
+	undoAdmission := func() {
+		if !warning {
+			c.gate.StepDone(inc.Target, action, 0)
+			if !alreadyHeld {
+				inc.RemediationSlotHeld = false
+				c.gate.ReleaseRemediation(inc.Target)
+			}
+		}
+	}
+	if c.holdForConfig(ctx, inc, step, nil) {
+		undoAdmission()
+		return nil
+	}
 	if !alreadyHeld {
 		inc.RemediationSlotHeld = true // persisted by the transition below
 	}
@@ -378,14 +393,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		if warning {
 			return err
 		}
-		c.gate.StepDone(inc.Target, action, 0)
-		if !alreadyHeld {
-			// The transition never committed, so the bit was never persisted;
-			// undo the in-memory acquisition rather than waiting for a
-			// halting transition this incident may never take from here.
-			inc.RemediationSlotHeld = false
-			c.gate.ReleaseRemediation(inc.Target)
-		}
+		undoAdmission()
 		if errors.Is(err, errRepairStepBusy) {
 			return nil
 		}

@@ -840,6 +840,10 @@ func takeUnfenced(inc, fresh *types.Incident) {
 // parkRound is parkForApproval with params on the park's audit entry, which
 // also names the round when there are any.
 func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *playbook.Step, note string, params map[string]string) error {
+	// The operator can publish another configuration during the pass.
+	if c.holdForConfig(ctx, inc, step, nil) {
+		return nil
+	}
 	from := inc.State
 	if from != types.StateAwaitingApproval {
 		if err := playbook.Transition(inc, types.StateAwaitingApproval); err != nil {
@@ -1047,7 +1051,7 @@ func (c *Controller) resumeApprovalRound(ctx context.Context, inc *types.Inciden
 			if err != nil || done {
 				held = &playbook.Step{Name: firstNonBlank(decision.StepName, "the approved step")}
 			}
-			if c.holdUnloadedConfig(ctx, inc, held) {
+			if c.holdForConfig(ctx, inc, held, nil) {
 				return nil // approval stays recorded; it is decided under the loaded configuration
 			}
 		}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
+	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -427,5 +428,74 @@ func TestSwitchToDryRunAppliesToTheNextStep(t *testing.T) {
 	_, results := auditActors(t, st, id)
 	if !containsString(results, "step-outcome: simulating platform.cordon") {
 		t.Fatalf("audit %q, want the cordon simulated under the loaded DryRun", results)
+	}
+}
+
+// The publication changes to DryRun while the controller still has the
+// previous files. A match from early in the pass cannot authorize a write.
+func TestPublicationChangesDuringPass(t *testing.T) {
+	for _, path := range []string{"park", "start", "resume", "repeat"} {
+		t.Run(path, func(t *testing.T) {
+			ctx := t.Context()
+			c, st, _ := autoFixture(t, recoverymode.Approval, autoSettings(), 4)
+			inc := waitForOnePass(t, c, st, signal(types.ClassFellOffBus, "n1", "GPU-n1"))[0]
+			if path == "resume" {
+				inc = step(t, c, st, inc.ID, 200)
+				if err := c.DecideApproval(ctx, inc.ID, "alice", "cli", types.ApprovalApproved, inc.ApprovalEpoch, "", ""); err != nil {
+					t.Fatal(err)
+				}
+				// Under the loaded playbook this would quarantine the incident.
+				rc := *c.runtimeConfig(ctx)
+				rc.Engine = engineWithDrain(t, recoverymode.Approval, "drain", "other")
+				if err := c.InstallRuntimeConfig(rc); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inc = mustIncident(t, st, inc.ID)
+			before, epoch := inc.State, inc.ApprovalEpoch
+			kube := fake.NewSimpleClientset()
+			c.ConfigurePublishedConfig(kube.CoreV1().ConfigMaps("kube-neuron"), "kn")
+			loadDigest(t, c, "enabled")
+			publishDigest(t, kube, "enabled")
+			c.facts.begin()
+			defer c.facts.end()
+			next := &playbook.Step{Name: "cordon", Action: "platform.cordon"}
+			if c.holdUnloadedConfig(ctx, inc, next) {
+				t.Fatal("unexpected initial hold")
+			}
+			publishDigest(t, kube, "dry-run")
+			if c.holdUnloadedConfig(ctx, inc, next) {
+				t.Fatal("evaluation did not share the first read")
+			}
+			kube.ClearActions()
+			var err error
+			switch path {
+			case "park":
+				err = c.parkRound(ctx, inc, next, "approval required", nil)
+			case "start":
+				c.gate.ApplyLimits(safety.Limits{MaxConcurrentRemediations: 1, MaxConcurrentReboots: 1, DryRun: true})
+				err = c.startStep(ctx, inc, next, "system")
+				if e := c.gate.Allow(types.Target{Node: "other"}, types.ActionIdleCheck); e != nil {
+					t.Fatalf("held start kept its reservation: %v", e)
+				}
+			case "resume":
+				err = c.resumeAwaitingApproval(ctx, inc)
+			case "repeat":
+				var hold repeatHold
+				hold, err = c.mutationRepeatHold(ctx, inc, true, "op", recoverymode.RemoveFirst, types.StateEvaluating)
+				if hold.kind != holdConfig {
+					t.Fatalf("repeat hold = %v", hold)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if actions := kube.Actions(); len(actions) != 1 || !actions[0].Matches("get", "configmaps") {
+				t.Fatalf("want a live config read, got %v", actions)
+			}
+			if got := mustIncident(t, st, inc.ID); got.State != before || got.ApprovalEpoch != epoch || c.isInFlight(inc.ID) {
+				t.Fatalf("state %s round %d, want %s round %d with no step running", got.State, got.ApprovalEpoch, before, epoch)
+			}
+		})
 	}
 }
