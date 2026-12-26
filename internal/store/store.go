@@ -226,6 +226,8 @@ type PendingNoticeStore interface {
 	// OlderPendingNotice reports whether a notice of the same incident
 	// written before notice id still waits.
 	OlderPendingNotice(ctx context.Context, incidentID string, id int64) (bool, error)
+	// PendingNoticeWaits reports whether notice id still waits.
+	PendingNoticeWaits(ctx context.Context, id int64) (bool, error)
 	// DeletePendingNotice removes a notice; one already removed is no error.
 	DeletePendingNotice(ctx context.Context, id int64) error
 	// SetPendingNoticeMessage replaces the text of a notice that still waits.

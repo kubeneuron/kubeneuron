@@ -71,6 +71,15 @@ func (q *Queries) OlderPendingNotice(ctx context.Context, incidentID string, id 
 	return err == nil, err
 }
 
+func (q *Queries) PendingNoticeWaits(ctx context.Context, id int64) (bool, error) {
+	var one int
+	err := q.db.QueryRowContext(ctx, `SELECT 1 FROM pending_notices WHERE id=?`, id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (q *Queries) DeletePendingNotice(ctx context.Context, id int64) error {
 	_, err := q.db.ExecContext(ctx, `DELETE FROM pending_notices WHERE id=?`, id)
 	return err

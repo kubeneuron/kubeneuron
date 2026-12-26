@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -156,33 +158,54 @@ func (r *pendingNoticeSchedule) forget(id int64) {
 	delete(r.slots, id)
 }
 
-// keep forgets every row but those in waiting.
-func (r *pendingNoticeSchedule) keep(waiting map[int64]bool) {
+// again makes row id due at once, undoing the send that due just recorded.
+func (r *pendingNoticeSchedule) again(id int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for id := range r.slots {
-		if !waiting[id] {
-			delete(r.slots, id)
-		}
+	if s := r.slots[id]; s != nil {
+		s.attempt--
+		s.at = time.Time{}
 	}
+}
+
+// known returns the rows with a recorded send.
+func (r *pendingNoticeSchedule) known() []int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Collect(maps.Keys(r.slots))
 }
 
 // deliverNotice sends row id, if due, and deletes it when a channel accepts
 // it. With no channel but the log, the row is deleted once the log has it.
+// The sender of a notice and the sweep can both come here with the same row,
+// read or written before the other one sent and deleted it, so the row is read
+// again once due has recorded this send: from then on, and until the pause is
+// over, no one else in this process sends it.
 // event builds the notice only when it is sent, so a pass with nothing due
 // reads no incident.
 func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeStore, id int64, key, incident string, event func() notify.NotifyEvent) error {
-	if len(notify.Channels(c.notifier)) == 0 {
-		ev := event()
-		err := c.notify(ctx, ev)
-		c.dropNotice(ps, id, key, incident, ev.Kind, "")
-		return err
-	}
 	due, before := c.pendingNotices.due(id, time.Now())
 	if !due {
 		return nil
 	}
+	waits, err := ps.PendingNoticeWaits(ctx, id)
+	if err != nil {
+		c.pendingNotices.again(id)
+		c.log.Warn("could not read whether an incident notice still waits; the next pass sends it if it does", "incident", incident, "err", err)
+		return nil
+	}
+	if !waits {
+		c.pendingNotices.forget(id)
+		return nil
+	}
 	ev := event()
+	if len(notify.Channels(c.notifier)) == 0 {
+		err := c.notify(ctx, ev)
+		c.dropNotice(ps, id, key, incident, ev.Kind, "")
+		// If the row could not be deleted, the next pass logs it again.
+		c.pendingNotices.again(id)
+		return err
+	}
 	if before == 1 {
 		// Once per notice.
 		c.log.Warn("incident notice not accepted by a notification channel yet; sending it again until one does",
@@ -214,7 +237,7 @@ func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeSt
 			c.sendIncidentNotices(ctx, ps, incident)
 		})
 	}
-	err := notify.NotifyReported(ctx, c.notifier, ev)
+	err = notify.NotifyReported(ctx, c.notifier, ev)
 	mu.Lock()
 	returned = true
 	sendNext := next
@@ -269,6 +292,9 @@ func (c *Controller) sendIncidentNotices(ctx context.Context, ps store.PendingNo
 // drops those older than the events retention window. An incident's later
 // notices wait while an older one is sent, or cannot be checked or dropped.
 func (c *Controller) sendWaitingNotices(ctx context.Context, ps store.PendingNoticeStore, only string, sweep bool) {
+	// Read before the list: a notice stored and sent after the list is not
+	// in it, and is not to be sent again while a channel still tries it.
+	known := c.pendingNotices.known()
 	waiting, err := ps.ListPendingNotices(ctx)
 	if err != nil {
 		c.log.Error("listing waiting incident notices failed", "err", err)
@@ -301,7 +327,11 @@ func (c *Controller) sendWaitingNotices(ctx context.Context, ps store.PendingNot
 		}
 	}
 	if sweep {
-		c.pendingNotices.keep(ids)
+		for _, id := range known {
+			if !ids[id] {
+				c.pendingNotices.forget(id)
+			}
+		}
 	}
 }
 
