@@ -642,41 +642,66 @@ func (c *Controller) markCordonHeld(ctx context.Context, janitor platform.Cordon
 	}
 }
 
-// nodePresenceReads keeps what one sweep read about the presence of nodes, so
+// nodePresenceReads keeps the last answer one sweep got about each node, so
 // that the incidents of one node share one read.
 //
-// A node that was not found is not kept: an incident ends on that answer, and
-// the node can be registered again while the sweep works on the incidents
-// before it. Each incident reads that again for itself. Of the other two
-// answers, one that is older only leaves an incident to the next sweep.
+// A kept answer only leaves an incident as it is. What is written because a
+// node was not found needs an answer of its own, read right before the write
+// (stillGone): the node can be registered again while the sweep works on the
+// incidents before it.
 type nodePresenceReads struct {
 	presence platform.NodePresence
-	found    map[string]bool
-	failed   map[string]error
+	last     map[string]nodePresenceAnswer
+}
+
+type nodePresenceAnswer struct {
+	exists bool
+	err    error
 }
 
 func newNodePresenceReads(presence platform.NodePresence) *nodePresenceReads {
-	return &nodePresenceReads{presence: presence, found: map[string]bool{}, failed: map[string]error{}}
+	return &nodePresenceReads{presence: presence, last: map[string]nodePresenceAnswer{}}
 }
 
-// exists is NodeExists, asked of the platform unless an earlier read of the
-// sweep found the node or failed. A failed read stays a failed read.
+// exists is the sweep's last answer about node, read now if there is none. A
+// failed read stays a failed read.
 func (r *nodePresenceReads) exists(ctx context.Context, node string) (bool, error) {
-	if r.found[node] {
-		return true, nil
+	if answer, ok := r.last[node]; ok {
+		return answer.exists, answer.err
 	}
-	if err := r.failed[node]; err != nil {
-		return false, err
-	}
+	return r.read(ctx, node)
+}
+
+// read asks the platform about node now. The incidents after this one get
+// the new answer.
+func (r *nodePresenceReads) read(ctx context.Context, node string) (bool, error) {
 	exists, err := r.presence.NodeExists(ctx, node)
-	switch {
-	case err != nil:
-		r.failed[node] = err
-		return false, err
-	case exists:
-		r.found[node] = true
+	if err != nil {
+		exists = false
 	}
-	return exists, nil
+	r.last[node] = nodePresenceAnswer{exists: exists, err: err}
+	return exists, err
+}
+
+// stillGone reads inc's node again, right before a write that rests on the
+// node being gone. After a read that finds the node or fails, nothing is
+// written and the next sweep decides. endIfNodeRemovedOutside reads for
+// itself before it ends inc: there, a node found again is recorded.
+//
+// What the write needs from the API or the trail is read before this, the
+// node observation of its audit entry too (withDecisionNodeContext): the node
+// can be registered again during those reads.
+func (c *Controller) stillGone(ctx context.Context, nodes *nodePresenceReads, inc *types.Incident) bool {
+	exists, err := nodes.read(ctx, inc.Target.Node)
+	if err != nil {
+		c.nodePresenceUnknown(inc, err)
+		return false
+	}
+	return !exists
+}
+
+func (c *Controller) nodePresenceUnknown(inc *types.Incident, err error) {
+	c.log.Warn("checking whether an incident node exists failed, keeping the incident open", "incident", inc.ID, "node", inc.Target.Node, "err", err)
 }
 
 // resolveIncidentsOnVanishedNodes closes non-cloud incidents whose node no
@@ -720,7 +745,7 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 		}
 		exists, err := nodes.exists(ctx, inc.Target.Node)
 		if err != nil {
-			c.log.Warn("checking whether an incident node exists failed, keeping the incident open", "incident", inc.ID, "node", inc.Target.Node, "err", err)
+			c.nodePresenceUnknown(inc, err)
 			continue
 		}
 		if exists {
@@ -743,7 +768,7 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 				c.log.Info("node disappeared; awaiting cloud recovery confirmation", "incident", inc.ID, "err", stepLogError(err))
 				continue
 			}
-			c.endIfNodeRemovedOutside(ctx, inc)
+			c.endIfNodeRemovedOutside(ctx, inc, nodes)
 			continue
 		}
 		// Another incident replaced the machine this one opened on: this one
@@ -751,7 +776,7 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 		// and holds while that one still verifies its replacement.
 		if owner, _, err := c.machineReplacer(ctx, inc); err != nil || owner != nil {
 			if err == nil {
-				if _, err = c.endWithRemovedMachine(ctx, inc); err != nil {
+				if _, err = c.endWithRemovedMachineIf(ctx, inc, func() bool { return c.stillGone(ctx, nodes, inc) }); err != nil {
 					c.log.Warn("ending an incident whose machine another incident replaced failed", "incident", inc.ID, "err", err)
 				}
 			}
@@ -761,12 +786,17 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 		// has since deleted that incident: nothing says how its repair ended.
 		if ownerID, err := c.deletedRepairOwner(ctx, inc); err != nil || ownerID != "" {
 			if err == nil {
-				err = c.quarantine(ctx, inc, handover{
+				h := handover{
 					What:        fmt.Sprintf("Incident %s was repairing this node and is no longer in the store, so KubeNeuron cannot tell how its repair ended; the Node no longer exists.", ownerID),
 					Check:       "Check that the pool has the node you expect, then run",
 					Command:     resolveCommand(inc.ID),
 					auditParams: map[string]string{"owner_id": ownerID},
-				})
+				}.withSignalNote(c.removingSignalNote(ctx, inc))
+				endCtx := c.withDecisionNodeContext(ctx, inc.Target.Node)
+				if !c.stillGone(ctx, nodes, inc) {
+					continue
+				}
+				err = c.quarantine(endCtx, inc, h)
 			}
 			if err != nil {
 				c.log.Warn("ending an incident whose repair owner was deleted failed", "incident", inc.ID, "err", err)
@@ -781,6 +811,10 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 			// nothing says it existed and was replaced.
 			message = fmt.Sprintf("node %s is not in the cluster, and KubeNeuron had no record of it when the incident opened; the incident cannot be remediated and is closed", inc.Target.Node)
 			action = "node-unknown"
+		}
+		endCtx := c.withDecisionNodeContext(ctx, inc.Target.Node)
+		if !c.stillGone(ctx, nodes, inc) {
+			continue
 		}
 		c.log.Info("closing an incident whose node is not in the cluster", "incident", inc.ID, "node", inc.Target.Node)
 		// The walk advances the same incidents on the same tick. When it wrote
@@ -800,13 +834,13 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 		// rejection on every reconcile tick. Route it back through EVALUATING —
 		// a valid edge — first, so the closure completes on a legal path.
 		if inc.State == types.StateExecuting {
-			if err := c.transition(ctx, inc, types.StateEvaluating, "system", action,
+			if err := c.transition(endCtx, inc, types.StateEvaluating, "system", action,
 				"node deleted while a step was orphaned mid-flight; abandoning it to close the incident", nil); err != nil {
 				closeFailed(err)
 				continue
 			}
 		}
-		nctx, notice := withNotice(ctx, inc, types.StateResolved, notify.NotifyEvent{
+		nctx, notice := withNotice(endCtx, inc, types.StateResolved, notify.NotifyEvent{
 			Kind: notify.EventResolved, Incident: inc, Message: message,
 		})
 		if err := c.transition(nctx, inc, types.StateResolved, "system", action, message, nil); err != nil {

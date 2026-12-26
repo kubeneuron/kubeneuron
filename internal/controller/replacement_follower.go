@@ -140,6 +140,13 @@ func (c *Controller) unpinnedNodeGone(ctx context.Context, inc *types.Incident, 
 // false, and inc holds, while that incident is still at work or when no
 // incident replaced the machine.
 func (c *Controller) endWithRemovedMachine(ctx context.Context, inc *types.Incident) (bool, error) {
+	return c.endWithRemovedMachineIf(ctx, inc, func() bool { return true })
+}
+
+// endWithRemovedMachineIf is endWithRemovedMachine for a caller whose read of
+// the Node can be out of date: it asks stillGone right before it ends inc,
+// and inc holds when that says no.
+func (c *Controller) endWithRemovedMachineIf(ctx context.Context, inc *types.Incident, stillGone func() bool) (bool, error) {
 	owner, trail, err := c.machineReplacer(ctx, inc)
 	if err != nil || owner == nil {
 		return false, err
@@ -147,16 +154,24 @@ func (c *Controller) endWithRemovedMachine(ctx context.Context, inc *types.Incid
 	if !owner.State.Terminal() || cloudOperationUnsettled(owner) {
 		return false, nil
 	}
+	ctx = c.withDecisionNodeContext(ctx, inc.Target.Node)
 	if resolution := verifiedResolution(owner, trail); owner.State == types.StateResolved && resolution != nil &&
 		removedThisMachine(inc, replacedMachine(owner, trail)) {
+		if !stillGone() {
+			return false, nil
+		}
 		return true, c.supersedeByOwner(ctx, inc, owner.ID, resolution.Params["replacement_node"])
 	}
-	return true, c.quarantine(ctx, inc, handover{
+	h := handover{
 		What:        fmt.Sprintf("Incident %s was replacing this node and ended as %s without a verified replacement; the Node no longer exists.", owner.ID, owner.State),
 		Check:       "Check that the pool has the node you expect, then run",
 		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"owner_id": owner.ID},
-	})
+	}.withSignalNote(c.removingSignalNote(ctx, inc))
+	if !stillGone() {
+		return false, nil
+	}
+	return true, c.quarantine(ctx, inc, h)
 }
 
 // supersedeByOwner ends inc as superseded by ownerID, which replaced the

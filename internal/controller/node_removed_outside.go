@@ -102,16 +102,18 @@ func (c *Controller) nodeFoundAgain(ctx context.Context, inc *types.Incident) {
 	c.nodeMarks.Store(inc.ID, nodeMark{})
 }
 
-// endIfNodeRemovedOutside takes a live read that found no Node of inc's
-// name; inc's playbook has a cloud step. inc ends superseded on the second
-// such read, at least nodeGoneConfirmation after the recorded first, when no
-// cloud work of its own started and no other incident replaced its machine.
+// endIfNodeRemovedOutside takes a read of this sweep that found no Node of
+// inc's name; inc's playbook has a cloud step. It reads again right before it
+// records the first such read and right before it ends inc. inc ends
+// superseded on a read at least nodeGoneConfirmation after the recorded
+// first, when no cloud work of its own started and no other incident
+// replaced its machine.
 // An incident with cloud work of its own is left to its recovery
 // verification, and one whose machine another incident replaced ends with
 // that one. One that waits with a kept successor (keptSuccessor) has only its
 // first read recorded here: the reconcile pass ends it from what the pool
 // shows (followKeptSuccessor).
-func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Incident) {
+func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Incident, nodes *nodePresenceReads) {
 	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		c.log.Warn("reading the history of an incident whose node is gone failed", "incident", inc.ID, "err", stepLogError(err))
@@ -131,6 +133,9 @@ func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Inc
 		result := fmt.Sprintf("KubeNeuron found no Node %s. If it is still missing a minute from now, this incident ends: the node was removed outside KubeNeuron", inc.Target.Node)
 		if kept {
 			pool, result = inc.Successor.Pool, keptNodeNotFoundMessage(inc)
+		}
+		if !c.stillGone(ctx, nodes, inc) {
+			return
 		}
 		entry := &types.AuditEntry{
 			IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
@@ -159,8 +164,17 @@ func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Inc
 	if pool != "" {
 		params = map[string]string{"pool": pool}
 	}
+	endCtx := c.withDecisionNodeContext(ctx, inc.Target.Node)
+	// Like any read that finds the Node, this one starts the count over.
+	if exists, err := nodes.read(ctx, inc.Target.Node); err != nil {
+		c.nodePresenceUnknown(inc, err)
+		return
+	} else if exists {
+		c.nodeFoundAgain(ctx, inc)
+		return
+	}
 	c.log.Info("closing an incident whose node was removed outside KubeNeuron", "incident", inc.ID, "node", inc.Target.Node)
-	nctx, notice := withNotice(ctx, inc, types.StateSuperseded, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message})
+	nctx, notice := withNotice(endCtx, inc, types.StateSuperseded, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message})
 	if err := c.transition(nctx, inc, types.StateSuperseded, "system", nodeRemovedOutsideAction, message, params); err != nil {
 		c.log.Warn("closing an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", stepLogError(err))
 		return
