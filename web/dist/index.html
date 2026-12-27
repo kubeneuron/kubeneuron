@@ -303,6 +303,8 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
   .acts td{border-bottom:none;padding:.3rem .85rem;min-width:0;overflow-wrap:anywhere}
   .acts td:first-child,.acts td.ta-r:not(#_){grid-column:1/-1;text-align:left;white-space:normal}
   .acts td:not([colspan])::before{display:block;color:var(--dimmer);font:.68rem var(--sans)}
+  /* A message across the whole row belongs to no column. */
+  .acts td[colspan]:not(#_)::before{content:none}
   #incRows td:nth-child(1)::before{content:"Incident"}
   #incRows td:nth-child(2)::before{content:"State"}
   #incRows td:nth-child(3)::before{content:"Class"}
