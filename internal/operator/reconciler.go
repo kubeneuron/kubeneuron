@@ -431,10 +431,6 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kuben
 		// It is returned, so the pass is retried and the cause logged.
 		return ctrl.Result{RequeueAfter: reconcileRetry}, errors.Join(r.updateStatus(ctx, &installation, nil, err, false, ""), statusErr)
 	}
-	if snapshot.Digest != installation.Status.ConfigDigest {
-		r.event(&installation, corev1.EventTypeNormal, "SnapshotPublished",
-			"configuration snapshot "+snapshot.Digest+" compiled and rolling out")
-	}
 	// A refused child status write does not stop the pass: on a server
 	// without CRD validation ratcheting (Kubernetes 1.29) the API refuses
 	// every write to a stored object that breaks a newer admission rule, and
@@ -567,8 +563,13 @@ func (r *KubeNeuronReconciler) reconcile(ctx context.Context, installation kuben
 	if childStatusErr != nil {
 		return ctrl.Result{}, r.updateReconcileFailure(ctx, &installation, snapshot, childStatusErr)
 	}
+	changed := snapshot.Digest != installation.Status.ConfigDigest
 	if err := r.updateStatus(ctx, &installation, snapshot, nil, ready, readinessMessage, observability...); err != nil {
 		return ctrl.Result{}, err
+	}
+	if changed && installation.Status.ConfigDigest == snapshot.Digest {
+		r.event(&installation, corev1.EventTypeNormal, "SnapshotPublished",
+			"configuration snapshot "+snapshot.Digest+" compiled and rolling out")
 	}
 	if !ready {
 		return ctrl.Result{RequeueAfter: reconcileRetry}, nil

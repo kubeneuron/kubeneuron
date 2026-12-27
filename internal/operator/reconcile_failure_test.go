@@ -458,3 +458,69 @@ func TestReconcileCompileParserDetailStaysInLog(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotPublishedAfterDigestWrite(t *testing.T) {
+	ctx := t.Context()
+	scheme := newOperatorScheme(t)
+	installation := testKubeNeuron()
+	playbook, policy := reconcileConfiguration(installation)
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: installation.Spec.Namespace}}
+	refused := errors.New("write refused")
+	refuseConfig, refuseDigest := true, true
+	api := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(installation, playbook, policy).
+		WithObjects(installation, namespace, playbook, policy).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*corev1.ConfigMap); ok && refuseConfig && obj.GetName() == installation.Name+RuntimeConfigSuffix {
+					return refused
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if root, ok := obj.(*kubeneuronv1alpha1.KubeNeuron); ok && refuseDigest && root.Status.ConfigDigest != "" {
+					return refused
+				}
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		}).Build()
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(installation)}
+	for _, pass := range []struct {
+		name                    string
+		config, digest, publish bool
+	}{
+		{"runtime write refused", true, true, false},
+		{"digest write refused", false, true, false},
+		{"retry", false, false, true},
+		{"unchanged", false, false, false},
+	} {
+		refuseConfig, refuseDigest = pass.config, pass.digest
+		rec := record.NewFakeRecorder(32)
+		// Retry with a fresh reconciler using only the persisted status.
+		r := &KubeNeuronReconciler{Client: api, Scheme: scheme, Recorder: rec}
+		_, err := r.Reconcile(ctx, req)
+		if refuseDigest && !errors.Is(err, refused) || !refuseDigest && err != nil {
+			t.Fatalf("%s: %v", pass.name, err)
+		}
+		var got kubeneuronv1alpha1.KubeNeuron
+		if err := api.Get(ctx, req.NamespacedName, &got); err != nil {
+			t.Fatal(err)
+		}
+		if (got.Status.ConfigDigest == "") != refuseDigest {
+			t.Fatalf("%s: stored digest %q", pass.name, got.Status.ConfigDigest)
+		}
+		close(rec.Events)
+		count := 0
+		for event := range rec.Events {
+			if strings.Contains(event, "SnapshotPublished") {
+				count++
+				if !pass.publish || !strings.Contains(event, got.Status.ConfigDigest) {
+					t.Errorf("%s: unexpected Event %q", pass.name, event)
+				}
+			}
+		}
+		if count > 1 || (count == 1) != pass.publish {
+			t.Errorf("%s: got %d publication Events", pass.name, count)
+		}
+	}
+}
