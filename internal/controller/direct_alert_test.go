@@ -335,3 +335,55 @@ func TestDirectAlertOlderHolds(t *testing.T) {
 		t.Fatal("reopened earlier holds")
 	}
 }
+
+func TestDirectAlertAcceptedDuringListing(t *testing.T) {
+	c, _ := stackTestController(t, &quiescedNodesPlatform{})
+	ch := &directAlertChannel{}
+	c.notifier = ch
+	const key = "stack-restore/node"
+	report := c.claimAlert(key, "")
+	missing := c.outstandingAlerts("stack-restore")
+	if report == nil || len(missing) != 1 {
+		t.Fatal("expected one outstanding alert before delivery")
+	}
+
+	report(t.Context(), notify.NotifyEvent{Kind: notify.EventActionTaken})
+	if ch.accepted != 1 || len(c.outstandingAlerts("stack-restore")) != 0 {
+		t.Fatal("an accepted alert is still outstanding")
+	}
+	c.retireMissingAlerts(missing)
+	if c.claimAlert(key, "") != nil {
+		t.Fatal("an older listing allowed a second send after acceptance")
+	}
+}
+
+func TestDirectAlertWaitsAfterFailedAcknowledgement(t *testing.T) {
+	c, _ := stackTestController(t, &janitorPlatform{})
+	ch := &directAlertChannel{}
+	c.notifier = ch
+	clock := &passClock{t: time.Now()}
+	c.janitorTurns.now = clock.now
+	ev := notify.NotifyEvent{Kind: notify.EventActionTaken, Node: "node"}
+	acks := 0
+	hold := func(_ context.Context, accepted bool) (bool, error) {
+		if accepted {
+			acks++
+			if acks == 1 {
+				return false, errors.New("could not clear the pending token")
+			}
+		}
+		return true, nil
+	}
+	visit := func() { c.reportKept(t.Context(), "token", ev, hold) }
+	visit()
+	clock.add(time.Minute - time.Nanosecond)
+	visit()
+	if ch.accepted != 1 || acks != 1 {
+		t.Fatalf("before the wait ended: %d accepted, %d acknowledgements, want one each", ch.accepted, acks)
+	}
+	clock.add(time.Nanosecond)
+	visit()
+	if ch.accepted != 2 || acks != 2 {
+		t.Fatalf("after the wait: %d accepted, %d acknowledgements, want two each", ch.accepted, acks)
+	}
+}

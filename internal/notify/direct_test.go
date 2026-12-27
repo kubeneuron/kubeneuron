@@ -88,3 +88,21 @@ func TestDirectSkipsWithdrawn(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectCancelledDuringLogOnlyNotice(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	log := &Log{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ev := testEvent()
+	ev.Dropped = func(context.Context) (bool, error) {
+		cancel() // The alert still applies, but the pass ended during the check.
+		return false, nil
+	}
+	var results []bool
+	Direct(ctx, log, ev, func(_ context.Context, ok bool, _ error) {
+		results = append(results, ok)
+	})
+	if ctx.Err() == nil || len(results) != 1 || results[0] {
+		t.Fatalf("context error %v, results %v, want cancellation and one refusal", ctx.Err(), results)
+	}
+}
