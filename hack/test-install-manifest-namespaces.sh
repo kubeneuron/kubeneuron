@@ -364,18 +364,53 @@ jq -n '[{id:"inc-50", remove_first:{version:1, outcome:"delete-confirmed", delet
 	{id:"inc-55", remove_first:{version:1, outcome:"restored", delete_target:{node:"restored", node_uid:"u-restored", provider_id:"p-restored", instance_id:"i-restored", boot_id:"b-restored"}}}]' >"$INCIDENT_LIST"
 jq -n '{items: ([["gone","u-gone","b-gone"], ["rejoined","u-new","b-rejoined"], ["rebooted","u-rebooted","b-new"], ["drained","u-drained","b-drained"],
 	["resized","u-resized","b-resized"], ["restored","u-restored","b-restored"]] | map({metadata:{name:.[0], uid:.[1], annotations:{"kubeneuron.io/cordon-owners":"incident",
-	"kubeneuron.io/cordon-unknown-owners":"incident","kubeneuron.io/cordon-unknown-pending":({incident:"generation"}|tojson),
-	"kubeneuron.io/degraded-unknown":"true","kubeneuron.io/degraded-unknown-pending":"generation"}},
+	"kubeneuron.io/cordon-reason":"private-note","kubeneuron.io/cordon-restore":"","kubeneuron.io/cordon-held":"true",
+	"kubeneuron.io/cordon-held-owners":(["incident"]|tojson),"kubeneuron.io/degraded-owners":(["incident"]|tojson),
+	"kubeneuron.io/cordon-unknown-owners":(["legacy-reason:private-note"]|tojson),"kubeneuron.io/cordon-unknown-pending":({"legacy-reason:private-note":"private-token"}|tojson),
+	"kubeneuron.io/degraded-unknown":"true","kubeneuron.io/degraded-unknown-pending":"private-token"}},
 	spec:{unschedulable:true, providerID:("p-" + .[0]), taints:[{key:"kubeneuron.io/degraded", effect:"NoSchedule"}]}, status:{nodeInfo:{bootID:.[2]}}}))}' >"$tmp/replaced-nodes"
 NODE_LIST="$tmp/replaced-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall >"$tmp/replaced"
-if grep -Eq 'kubeneuron.io/(cordon-unknown|degraded-unknown)' "$UNINSTALL_MUTATIONS"; then exit 1; fi
+if grep -Eq 'kubeneuron.io/(cordon|degraded)-' "$UNINSTALL_MUTATIONS"; then exit 1; fi
 grep -Fq 'replacement deleted their machines, so their Nodes should disappear on their own: gone (incident inc-50), drained (incident inc-53), resized (incident inc-54). If one of them stays, check its machine with your cloud provider before returning it to service.' "$tmp/replaced"
-[[ $(grep '^kubectl uncordon \|^kubectl taint nodes ' "$tmp/replaced") == "kubectl uncordon rejoined
-kubectl taint nodes rejoined kubeneuron.io/degraded-
-kubectl uncordon rebooted
-kubectl taint nodes rebooted kubeneuron.io/degraded-
-kubectl uncordon restored
-kubectl taint nodes restored kubeneuron.io/degraded-" ]]
+hold_commands() {
+	grep -E '^kubectl (uncordon |taint nodes |annotate node .* kubeneuron.io/(cordon|degraded)-)' "$1"
+}
+if grep -Eq 'private-note|private-token' "$tmp/replaced"; then exit 1; fi
+warning='Wait until the last KubeNeuron installation is gone, and check each node before returning it to service. Run only the commands for a cordon or taint you decide to remove, together with the annotation commands directly below it.'
+grep -Fq "$warning" "$tmp/replaced"
+for node in rejoined rebooted restored; do
+	cat <<COMMANDS
+kubectl uncordon $node
+kubectl annotate node $node kubeneuron.io/cordon-owners-
+kubectl annotate node $node kubeneuron.io/cordon-reason-
+kubectl annotate node $node kubeneuron.io/cordon-restore-
+kubectl annotate node $node kubeneuron.io/cordon-held-
+kubectl annotate node $node kubeneuron.io/cordon-held-owners-
+kubectl annotate node $node kubeneuron.io/cordon-unknown-owners-
+kubectl annotate node $node kubeneuron.io/cordon-unknown-pending-
+kubectl taint nodes $node kubeneuron.io/degraded-
+kubectl annotate node $node kubeneuron.io/degraded-owners-
+kubectl annotate node $node kubeneuron.io/degraded-unknown-
+kubectl annotate node $node kubeneuron.io/degraded-unknown-pending-
+COMMANDS
+done >"$tmp/expected-holds"
+hold_commands "$tmp/replaced" >"$tmp/holds"
+diff -u "$tmp/expected-holds" "$tmp/holds"
+# Resuming the uninstall with another installation still there. Each command
+# stays with its own hold, even if marks for the other one remain.
+jq '.items |= map(select(.metadata.name == "rejoined" or .metadata.name == "restored") |
+	if .metadata.name == "rejoined" then del(.spec.taints) |
+		.metadata.annotations |= with_entries(select(.key | startswith("kubeneuron.io/cordon-") | not)) |
+		.metadata.annotations["kubeneuron.io/cordon-reason"] = "private-note"
+	else del(.spec.unschedulable, .metadata.annotations["kubeneuron.io/degraded-unknown"]) end)' "$tmp/replaced-nodes" >"$tmp/mixed-nodes"
+ROOT_GONE=1 REMAINING_ROOTS=kubeneuron/other NODE_LIST="$tmp/mixed-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall --delete-data --yes >"$tmp/mixed"
+grep -Fq "$warning" "$tmp/mixed"
+[[ $(hold_commands "$tmp/mixed") == "kubectl uncordon rejoined
+kubectl annotate node rejoined kubeneuron.io/cordon-reason-
+kubectl taint nodes restored kubeneuron.io/degraded-
+kubectl annotate node restored kubeneuron.io/degraded-owners-
+kubectl annotate node restored kubeneuron.io/degraded-unknown-pending-" ]]
+if grep -Eq 'kubeneuron.io/(cordon|degraded)-' "$UNINSTALL_MUTATIONS"; then exit 1; fi
 # A replacement left to the operator is not one that deleted its machine: the
 # uninstall stops for it, and past the check it names the incident and prints
 # the commands for the Node.
@@ -388,7 +423,9 @@ grep -Fq 'waiting for the operator: inc-56 (add-first, pool gpu).' "$tmp/detache
 grep -Fq 'On AWS and GKE the old machine can also still exist and be billed when its group no longer lists it.' "$tmp/detached.err"
 if grep -Fq 'After remove-first' "$tmp/detached.err"; then exit 1; fi
 grep -Fq 'on their own: gone (incident inc-50), drained (incident inc-53), resized (incident inc-54). If' "$tmp/detached"
-grep -Fxq 'kubectl uncordon detached' "$tmp/detached"
+sed -n '/ rejoined/s/rejoined/detached/p' "$tmp/expected-holds" >"$tmp/expected-detached"
+hold_commands "$tmp/detached" | grep ' detached' >"$tmp/last-hold"
+diff -u "$tmp/expected-detached" "$tmp/last-hold"
 
 # The runs below find no open incident.
 echo '[]' >"$INCIDENT_LIST"
@@ -433,10 +470,15 @@ grep -Fq 'Removed the KubeNeuron Karpenter annotation on ordinary.' "$tmp/handof
 grep -Fq 'Node unread-retry could not be verified' "$tmp/handoff"
 grep -Fq 'Node changed has a kubeneuron.io/cordon-handoff annotation' "$tmp/handoff"
 [[ $(grep -E 'kubectl (annotate node|uncordon|taint nodes) ' "$tmp/handoff") == "kubectl uncordon ordinary
+kubectl annotate node ordinary kubeneuron.io/cordon-owners-
+kubectl annotate node ordinary kubeneuron.io/cordon-restore-
 kubectl taint nodes ordinary kubeneuron.io/degraded-
 kubectl uncordon moved
+kubectl annotate node moved kubeneuron.io/cordon-owners-
+kubectl annotate node moved kubeneuron.io/cordon-restore-
 kubectl taint nodes moved kubeneuron.io/degraded-
 kubectl uncordon only-cordon
+kubectl annotate node only-cordon kubeneuron.io/cordon-owners-
 kubectl taint nodes only-taint kubeneuron.io/degraded-" ]]
 handoff "other"
 if grep -q '^patch node ' "$UNINSTALL_MUTATIONS" || grep -Eq 'kubectl (annotate node|uncordon|taint nodes) (claimed|empty|late|unarmed)' "$tmp/handoff"; then exit 1; fi
