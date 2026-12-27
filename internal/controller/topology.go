@@ -188,8 +188,11 @@ var errTopologyRefused = errors.New("device topology refuses a device-scoped res
 // legacy reset authority does (the live platform inventory first, the store
 // only without a platform) and applies the narrowing step to it.
 func (c *Controller) refuseUnqualifiedResetTopology(ctx context.Context, target types.Target, report *types.AgentAcceleratorReport) error {
-	node, ok := c.acceleratorNode(ctx, target.Node)
-	if !ok || node == nil {
+	node, err := c.acceleratorNode(ctx, target.Node)
+	if err != nil {
+		return errUnreadInventory
+	}
+	if node == nil {
 		return fmt.Errorf("%w: node %q is not in the inventory", errTopologyRefused, target.Node)
 	}
 	return c.refuseUnqualifiedTopology(ctx, node, node.Labels, report)

@@ -434,11 +434,14 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 		// disrupts anything. Escalation is the right outcome here, not a hold:
 		// this is a reported fact, not missing evidence, so the ladder should
 		// move on to a rung that can actually work.
-		if err := c.refuseInfeasibleReset(ctx, inc, book); err != nil {
+		if err := c.checkInfeasibleReset(ctx, inc, book); err != nil {
+			if errors.Is(err, errRetryLater) {
+				return err // not read in this pass, so nothing is known
+			}
 			var unread unreadResetInventory
 			if errors.As(err, &unread) {
 				c.deferPlaybook(ctx, inc, metrics.DeferRecoveryUnavailable)
-				c.noteUnreadPreflight(inc, &book.Steps[0], fmt.Sprintf("the node inventory cannot be read (%s)", c.ownReason(inc.ID, unread.error)))
+				c.noteUnreadPreflight(inc, &book.Steps[0], fmt.Sprintf("%s cannot be read (%s)", unread.subject(), c.ownReason(inc.ID, unread.error)))
 				return nil
 			}
 			c.log.Info("reset playbook refused before any disruptive step",

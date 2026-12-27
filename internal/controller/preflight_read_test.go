@@ -151,6 +151,15 @@ func checkUnreadablePreflight(t *testing.T, base failoverStore, read string) {
 	st.fail = read
 	for i := 1; i <= 2; i++ {
 		st.failures = 0
+		if id == "reset" && i > 1 {
+			// The next read is made after the wait; until then the incident
+			// stays held by the failure.
+			advance()
+			if st.failures != 0 || p.cordonedNode("n1") {
+				t.Fatalf("read again before the wait: %d failures, cordoned %t", st.failures, p.cordonedNode("n1"))
+			}
+			afterRetryWait(c)
+		}
 		advance()
 		if p.cordonedNode("n1") {
 			t.Fatalf("cordoned on pass %d after failed %s read", i, read)
@@ -195,6 +204,7 @@ func checkUnreadablePreflight(t *testing.T, base failoverStore, read string) {
 			t.Fatal(err)
 		}
 	}
+	afterRetryWait(c)
 	advance()
 	if !p.cordonedNode("n1") {
 		t.Fatalf("no cordon on retry, state %s", mustIncident(t, st, id).State)

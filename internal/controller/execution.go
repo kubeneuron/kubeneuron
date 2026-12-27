@@ -286,7 +286,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		}
 		// Nor is a runtime profile that does not allow the reset: the gate
 		// refuses it whatever evidence comes.
-		if profile, refused := c.resetNotAllowed(ctx, inc); refused {
+		if profile, refused, _ := c.resetNotAllowed(ctx, inc); refused {
 			return c.handOverNotAllowedReset(ctx, inc, resetNotAllowedError{playbook: inc.Playbook, node: inc.Target.Node, profile: profile}, step)
 		}
 		// Everything else here is missing/stale/mismatched evidence: the step is

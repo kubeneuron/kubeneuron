@@ -425,14 +425,27 @@ func (c *Controller) allowNVIDIAReset(ctx context.Context, inc *types.Incident, 
 	return err
 }
 
+// errNoNodeUID is why a report cannot be bound to the node it was made on.
+var errNoNodeUID = errors.New("node UID is unavailable for accelerator report binding")
+
+// unreadNodeError is errNoNodeUID for a node that could not be read. The gate
+// refuses both alike; cause lets a check that decides more than a hold tell a
+// failed read from a node without a UID.
+type unreadNodeError struct{ cause error }
+
+func (unreadNodeError) Error() string { return errNoNodeUID.Error() }
+
 // liveResetAuthority resolves the two things a reset gate must never take from
 // a snapshot: the profile that grants the action, and the identity of the node
 // it applies to. Neither is destroyed by a quiesce, so neither has any reason
-// to be remembered.
+// to be remembered. A failed read of the node is an unreadNodeError.
 func (c *Controller) liveResetAuthority(ctx context.Context, target types.Target) (*config.AcceleratorRuntimeProfile, string, error) {
-	node, ok := c.acceleratorNode(ctx, target.Node)
-	if !ok || node.UID == "" {
-		return nil, "", fmt.Errorf("node UID is unavailable for accelerator report binding")
+	node, err := c.acceleratorNode(ctx, target.Node)
+	if err != nil {
+		return nil, "", unreadNodeError{err}
+	}
+	if node == nil || node.UID == "" {
+		return nil, "", errNoNodeUID
 	}
 	if node.Labels == nil {
 		return nil, "", fmt.Errorf("node labels are unavailable for runtime profile selection")

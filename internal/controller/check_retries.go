@@ -77,6 +77,7 @@ const (
 	retryStackRestore     retryPlace = "stack-restore"
 	retryTakeNotice       retryPlace = "take-notice"
 	retryResponseEnded    retryPlace = "response-ended"
+	retryResetPreflight   retryPlace = "reset-preflight"
 )
 
 // retryKey is one incident's call; an empty incident is for a call that is the
