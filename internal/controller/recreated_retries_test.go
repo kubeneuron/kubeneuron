@@ -159,6 +159,47 @@ func TestMissingEvidenceAsksForTheNodeOnceAMinute(t *testing.T) {
 	}
 }
 
+// A read that does not tell which object the Node is becomes the reason to
+// wait only where nothing else decides: evidence that is missing stays the
+// reason before the deadline.
+func TestTheReasonToWaitWhenTheNodeIsUnread(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		missing bool
+		change  func(*types.Incident)
+	}{
+		{"about to resolve", false, nil},
+		{"the signal came back", false, func(inc *types.Incident) { inc.LastSignalAt = time.Now() }},
+		{"evidence missing", true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			age := 12 * time.Minute
+			if tc.missing || tc.change != nil {
+				age = 6 * time.Minute
+			}
+			c, st, p := verifyingOn(t, age, tc.change)
+			p.readErr = errors.New("unavailable")
+			want := "the node identity could not be confirmed"
+			if tc.missing {
+				c.mutateRuntimeConfig(func(rc *RuntimeConfig) { rc.VerifyQuiet = time.Minute })
+				if err := st.UpsertNode(t.Context(), &types.Node{Name: "node-a", UID: "node-uid-a"}); err != nil {
+					t.Fatal(err)
+				}
+				if _, want, _ = c.verifyRecovery(t.Context(), mustIncident(t, st, "verify")); want == "" {
+					t.Fatal("the fixture misses no evidence")
+				}
+			}
+			_, passAt := passesAt(t, c)
+			minuteOfPasses(passAt)
+			requireVerifying(t, st)
+			entries := trail(t, st, "verify")
+			if e := lastEntry(entries, verifyWaitAction); p.reads != 2 || e == nil || e.Result != want || countActions(entries, verifyWaitAction) != 1 {
+				t.Fatalf("%d reads; want 2 and one reason to wait %q%s", p.reads, want, dump(entries))
+			}
+		})
+	}
+}
+
 // The end of an incident on another object that could not be saved is tried
 // again a minute later, with its own read, whether evidence was missing or not.
 func TestAnUnsavedEndOfVerifyingWaitsAMinute(t *testing.T) {
