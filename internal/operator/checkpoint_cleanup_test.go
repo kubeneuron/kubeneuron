@@ -1155,7 +1155,7 @@ func TestCheckpointCleanupMessageListsThePods(t *testing.T) {
 // them, and an Event holds that whole text.
 func TestCheckpointCleanupEventPointsToTheCondition(t *testing.T) {
 	message := checkpointCleanupNotReportedEvent(time.Now())
-	if eventNote(message) != message {
+	if eventNote(message, false) != message {
 		t.Fatalf("the message has %d bytes, an Event takes %d", len(message), maxEventNote)
 	}
 	if !strings.Contains(message, checkpointCleanupCondition) || strings.Contains(message, "kubectl") {

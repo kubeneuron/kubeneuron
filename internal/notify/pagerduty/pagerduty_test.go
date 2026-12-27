@@ -109,60 +109,179 @@ func TestApprovalRequestWithoutPreviewCarriesBothCommands(t *testing.T) {
 func TestApprovalCommandsSurviveTheSummaryLimit(t *testing.T) {
 	n, got, done := capture(t)
 	defer done()
+	const step = "kubectl uncordon gpu-1" // A step name can itself contain a command.
 	id := "inc-" + strings.Repeat("x", 1100)
 	ac := notify.ApprovalContext{ImpactDigest: "sha256:abc", ImpactSummary: "one workload"}
-	if err := n.RequestApprovalWithContext(context.Background(), &types.Incident{ID: id, ApprovalEpoch: 3, Target: types.Target{Node: "nöde-1"}}, "reboot", ac); err != nil {
+	if err := n.RequestApprovalWithContext(context.Background(), &types.Incident{ID: id, ApprovalEpoch: 3, Target: types.Target{Node: "nöde-1"}}, step, ac); err != nil {
 		t.Fatal(err)
 	}
-	if s := got.Payload.Summary; len(s) > 1024 || !utf8.ValidString(s) {
-		t.Fatalf("summary is %d bytes, valid UTF-8 %v", len(s), utf8.ValidString(s))
+	if s := got.Payload.Summary; s != "KubeNeuron approval required. "+detailsPointer {
+		t.Fatalf("shortened approval = %q", s)
 	}
 	d := got.Payload.CustomDetails
+	if d["guidance"] != ac.Guidance(step) {
+		t.Fatalf("guidance lost the step name: %v", d["guidance"])
+	}
 	if d["approve"] != "kubeneuronctl approve "+id+" --round 3 --impact-digest sha256:abc" || d["reject"] != "kubeneuronctl reject "+id+" --round 3" {
 		t.Fatalf("commands cut: approve %d bytes, reject %d bytes", len(fmt.Sprint(d["approve"])), len(fmt.Sprint(d["reject"])))
 	}
 }
 
-// A cut that would land inside a multi-byte character backs off to its
-// start, and the cut summary ends in a mark that says it was cut.
-func TestSummaryIsCutOnACharacterBoundary(t *testing.T) {
-	n := New("rk")
-	summary := strings.Repeat("a", 1020) + "—tail"
-	p := n.eventPayload(&types.Incident{}, "info", summary)
-	if p.Summary != strings.Repeat("a", 1020)+"…" || len(p.Summary) > 1024 {
-		t.Fatalf("summary ends %q, %d bytes", p.Summary[len(p.Summary)-6:], len(p.Summary))
-	}
-	if short := n.eventPayload(&types.Incident{}, "info", strings.Repeat("a", 1024)).Summary; short != strings.Repeat("a", 1024) {
-		t.Fatalf("a summary of exactly the limit was cut: %d bytes", len(short))
+func TestApprovalSummaryAroundTheCommand(t *testing.T) {
+	n, got, done := capture(t)
+	defer done()
+	node := strings.Repeat("gpu-pool.", 20) + "worker"
+	inc := &types.Incident{ID: "ecc-dbe-" + node + "-0a1b2c3d", ApprovalEpoch: 3, Target: types.Target{Node: node}}
+	ac := notify.ApprovalContext{ImpactDigest: "sha256:abc", ImpactSummary: "one workload"}
+	approve, reject := notify.ApprovalCommands(inc.ID, inc.ApprovalEpoch, ac.ImpactDigest)
+	const prefix = "KubeNeuron approval required: step "
+	end := " on " + node + " — "
+	for pos := -1; pos <= len(approve); pos++ {
+		step := "\n\u202e界" + strings.Repeat("s", 1021-len(prefix+end+"  界")-pos)
+		want := notify.PlainText(prefix+step+end+approve, false)
+		if len(want) > 1024 {
+			want = "KubeNeuron approval required. " + detailsPointer
+		}
+		*got = event{}
+		if err := n.RequestApprovalWithContext(t.Context(), inc, step, ac); err != nil {
+			t.Fatal(err)
+		}
+		if s := got.Payload.Summary; s != want || len(s) > 1024 || !utf8.ValidString(s) {
+			t.Fatalf("offset %d: approval = %q, want %q", pos, s, want)
+		}
+		d := got.Payload.CustomDetails
+		if d["approve"] != approve || d["reject"] != reject || d["guidance"] != notify.PlainText(ac.Guidance(step), false) {
+			t.Fatalf("offset %d: incomplete approval details", pos)
+		}
 	}
 }
 
-// Every event that puts the message of a notice into its summary has it whole
-// in custom details too: with a long node name the summary loses the command
-// at the end of the message.
-func TestTheWholeMessageRidesInCustomDetails(t *testing.T) {
-	node := strings.Repeat("n", 253)
-	command := "kubeneuronctl resolve ecc-dbe-" + node + "-0a1b2c3d"
-	message := "The same problem (ecc-dbe) keeps coming back on " + node + ". " + strings.Repeat("Check the node. ", 30) + "Then run " + command
-	inc := &types.Incident{ID: "ecc-dbe-" + node + "-0a1b2c3d", Class: types.ClassECCDBE, State: types.StateNeedsHuman, Target: types.Target{Node: node}}
+// Move the old cut (1,024 bytes less the ellipsis) one byte at a time
+// through a command and its condition. Include the exact fit on either
+// side of the limit. Even a playbook note can start with instructions.
+func TestSummaryKeepsInstructionsTogetherInDetails(t *testing.T) {
+	node := strings.Repeat("gpu-pool.", 14) + "worker"
+	id := "ecc-dbe-" + node + "-0a1b2c3d"
+	inc := &types.Incident{ID: id, Class: types.ClassECCDBE, Target: types.Target{Node: node}}
 	for kind := range eventSeverity {
 		t.Run(string(kind), func(t *testing.T) {
 			n, got, done := capture(t)
 			defer done()
-			ev := notify.NotifyEvent{Kind: kind, Message: message, Incident: inc, Node: node, IncidentID: inc.ID}
-			if err := n.Notify(context.Background(), ev); err != nil {
-				t.Fatal(err)
+			heading := "KubeNeuron " + string(kind) + ": ecc-dbe on " + node
+			before, after := " (", ")"
+			command := "kubeneuronctl resolve " + id
+			switch kind {
+			case notify.EventStoreOlder, notify.EventStoreOther, notify.EventConfigNotLoaded:
+				heading, before, after = "", "", ""
+				command = "kubeneuronctl resume"
+			case notify.EventNodeKept:
+				heading, before, after = "KubeNeuron: node "+node+" needs an operator", ": ", ""
+				command = "kubectl uncordon " + node
+			case notify.EventRemoveFirstHandover, notify.EventSuccessorKept, notify.EventPoolSizeNotRecorded:
+				what := "a node replacement"
+				switch kind {
+				case notify.EventSuccessorKept:
+					what = "a replacement machine"
+				case notify.EventPoolSizeNotRecorded:
+					what = "the node pool"
+					command = "gcloud container clusters resize my-cluster --node-pool gpu --num-nodes 3"
+				}
+				heading, before, after = "KubeNeuron: "+what+" of incident "+id+" needs an operator", ": ", ""
 			}
-			if got.Payload == nil {
-				t.Fatalf("event = %+v", got)
+			short := detailsPointer
+			if heading != "" {
+				short = heading + ". " + detailsPointer
 			}
-			if s := got.Payload.Summary; len(s) > 1024 || !strings.HasSuffix(s, "…") || strings.Contains(s, command) {
-				t.Fatalf("the summary is not cut before the command: %d bytes, %q", len(s), s)
-			}
-			if d := got.Payload.CustomDetails["message"]; d != message {
-				t.Fatalf("message in custom details = %v, want %q", d, message)
+			tail := command + " when the node can return to service. Do not edit the annotations by hand. 日本"
+			start := "Check\n\u202e" + id + ". Then run "
+			for pos := -5; pos <= len(tail)+len(after); pos++ {
+				pad := 1021 - len(notify.PlainText(heading+before+start, false)) - pos
+				message := strings.Repeat("x", pad) + start + tail
+				want := notify.PlainText(heading+before+message+after, false)
+				if len(want) > 1024 {
+					want = short
+				}
+				*got = event{}
+				err := n.Notify(t.Context(), notify.NotifyEvent{Kind: kind, Message: message, Incident: inc, Node: node, IncidentID: id})
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := got.Payload.Summary
+				if s != want || len(s) > 1024 || !utf8.ValidString(s) {
+					t.Fatalf("offset %d: summary = %q, want %q", pos, s, want)
+				}
+				if got.Payload.CustomDetails["message"] != notify.PlainText(message, false) {
+					t.Fatalf("offset %d: custom details lost the notice", pos)
+				}
 			}
 		})
+	}
+}
+
+func TestSummaryKeepsOnlyWholeHeadings(t *testing.T) {
+	const end = ". " + detailsPointer
+	heading := strings.Repeat("a", 1024-len(end)-3) + "界"
+	if got := summaryText(heading, strings.Repeat("b", 100)); got != heading+end {
+		t.Fatalf("heading that fits: %q", got)
+	}
+	if got := summaryText(heading+"x", strings.Repeat("b", 100)); got != detailsPointer {
+		t.Fatalf("oversize heading: %q", got)
+	}
+}
+
+// Use the old formats and clean the joined string as the old notifier
+// did. Even a class, node or ID can contain instructions in an old record.
+func TestSummaryWithLegacyFields(t *testing.T) {
+	n, got, done := capture(t)
+	defer done()
+	check := func(kind notify.EventKind, class, node, id, format string) {
+		t.Helper()
+		inc := &types.Incident{Class: types.ProblemClass(class), Target: types.Target{Node: node}, ID: id}
+		for _, size := range []int{1024, 1025} {
+			const suffix = "\t\u202e日"
+			base := notify.PlainText(fmt.Sprintf(format, suffix), false)
+			message := strings.Repeat("a", size-len(base)) + suffix
+			want := notify.PlainText(fmt.Sprintf(format, message), false)
+			if size > 1024 {
+				want = detailsPointer
+			}
+			*got = event{}
+			if err := n.Notify(t.Context(), notify.NotifyEvent{Kind: kind, Incident: inc, Node: node, Message: message}); err != nil {
+				t.Fatal(err)
+			}
+			if got.Payload.Summary != want || got.Payload.CustomDetails["message"] != notify.PlainText(message, false) {
+				t.Fatalf("%s at %d bytes: summary = %q, want %q, or message changed", kind, size, got.Payload.Summary, want)
+			}
+		}
+	}
+	for _, field := range []string{"kubectl uncordon gpu-1", "name\n", "a/b", "gpu-1\u202e"} {
+		for _, kind := range []notify.EventKind{notify.EventOpened, notify.EventActionTaken, notify.EventNeedsHuman, notify.EventExpired} {
+			prefix := "KubeNeuron " + string(kind) + ": "
+			check(kind, field, "gpu-1", "abc", prefix+field+" on gpu-1 (%s)")
+			check(kind, "ecc-dbe", field, "abc", prefix+"ecc-dbe on "+field+" (%s)")
+		}
+		check(notify.EventNodeKept, "", field, "", "KubeNeuron: node "+field+" needs an operator: %s")
+		for kind, what := range map[notify.EventKind]string{
+			notify.EventSuccessorKept:       "a replacement machine",
+			notify.EventPoolSizeNotRecorded: "the node pool",
+			notify.EventRemoveFirstHandover: "a node replacement",
+		} {
+			check(kind, "ecc-dbe", "gpu-1", field, "KubeNeuron: "+what+" of incident "+field+" needs an operator: %s")
+		}
+	}
+	for _, kind := range []notify.EventKind{"later", "kubectl uncordon gpu-1"} {
+		check(kind, "ecc-dbe", "gpu-1", "abc", "KubeNeuron "+string(kind)+": ecc-dbe on gpu-1 (%s)")
+	}
+}
+
+// A cut in custom details still backs up to the start of a character.
+func TestMessageIsCutOnACharacterBoundary(t *testing.T) {
+	prefix := strings.Repeat("a", 65532)
+	if got := withMessage(nil, prefix+"—tail")["message"]; got != prefix+"…" {
+		t.Fatalf("cut inside a character at %d bytes", len(fmt.Sprint(got)))
+	}
+	if got := withMessage(nil, prefix+"—x")["message"]; got != prefix+"—x" {
+		t.Fatal("cut an exact fit")
 	}
 }
 
@@ -363,15 +482,18 @@ func TestStoreOtherNoticePages(t *testing.T) {
 func TestConfigNotLoadedNoticeIsAWarning(t *testing.T) {
 	n, got, done := capture(t)
 	defer done()
-	message := fmt.Sprintf(notify.ConfigNotLoadedMessage, "2026-12-08T10:00:00Z")
-	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventConfigNotLoaded, Message: message}); err != nil {
-		t.Fatal(err)
-	}
-	if got.EventAction != "trigger" || got.DedupKey != "config-not-loaded" || got.Payload == nil {
-		t.Fatalf("event = %+v", got)
-	}
-	if p := got.Payload; p.Summary != message || p.Source != "kubeneuron-controller" || p.Severity != "warning" || len(p.CustomDetails) != 1 || p.CustomDetails["message"] != message {
-		t.Fatalf("payload = %+v", p)
+	for _, format := range []string{notify.ConfigNotLoadedMessage, notify.PauseSetNotWrittenMessage, notify.PauseSetNotWrittenFilesLoadedMessage} {
+		message := fmt.Sprintf(format, "2026-12-08T10:00:00Z")
+		*got = event{}
+		if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventConfigNotLoaded, Message: message}); err != nil {
+			t.Fatal(err)
+		}
+		if got.EventAction != "trigger" || got.DedupKey != "config-not-loaded" || got.Payload == nil {
+			t.Fatalf("event = %+v", got)
+		}
+		if p := got.Payload; p.Summary != message || p.Source != "kubeneuron-controller" || p.Severity != "warning" || len(p.CustomDetails) != 1 || p.CustomDetails["message"] != message {
+			t.Fatalf("payload = %+v", p)
+		}
 	}
 }
 
