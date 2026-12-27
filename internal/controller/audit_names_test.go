@@ -221,7 +221,7 @@ func TestStepNameDoesNotChangePolicyHold(t *testing.T) {
 // Comparable with TestStartedRungIsEscalatedNotSkipped. Construct the start
 // and the hold of a first drain that did not read the checkpoint trail.
 func TestStepNameDoesNotSkipAStartedRung(t *testing.T) {
-	for _, name := range []string{"ordinary", "recover", "open", "escalate", "recycle-skipped", "quiesce-again"} {
+	for _, name := range []string{"ordinary", "recover", "open", "escalate", "recycle-skipped", "quiesce-again", "start-again"} {
 		t.Run(name, func(t *testing.T) {
 			c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
 			b := cordonDrainThen("cloud-recycle", "platform.recycle_node", "cloud-replace")

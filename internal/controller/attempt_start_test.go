@@ -114,6 +114,10 @@ func TestAnAttemptBeginsWithItsRowOrNotAtAll(t *testing.T) {
 	first.OnFailure.EscalateTo = "again"
 	again := &playbook.Playbook{Name: "again", Target: "gpu", Steps: []playbook.Step{quiesce, reset}}
 
+	startAgain := func(c *Controller, inc *types.Incident) bool {
+		began, err := c.startAgainAfterSimulation(t.Context(), inc, &reset)
+		return began && err == nil
+	}
 	for _, tc := range []struct {
 		name, action, playbook string
 		state, next            types.IncidentState
@@ -125,6 +129,8 @@ func TestAnAttemptBeginsWithItsRowOrNotAtAll(t *testing.T) {
 		{"escalation", escalateAction, "again", types.StateExecuting, types.StateEvaluating, func(c *Controller, inc *types.Incident) bool {
 			return c.escalate(t.Context(), inc, ownFailure("the reset failed")) == nil
 		}},
+		{"start again in EVALUATING", startAgainAction, "reset", types.StateEvaluating, types.StateEvaluating, startAgain},
+		{"start again in AWAITING_APPROVAL", startAgainAction, "reset", types.StateAwaitingApproval, types.StateAwaitingApproval, startAgain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, st := stackTestControllerWithActuator(t, &stackPlatform{quiescedNodes: []string{"node-a"}}, &hostActuator{output: "restored"})
@@ -137,10 +143,19 @@ func TestAnAttemptBeginsWithItsRowOrNotAtAll(t *testing.T) {
 					return c.rewindIncidentsToQuiesce(t.Context(), "node-a")
 				}
 			}
+			// Nothing starts again while steps are only simulated.
+			dryRun := tc.action != startAgainAction
 			inc := resetIncident()
-			inc.State, inc.Playbook, inc.StepIndex, inc.DryRun = tc.state, "reset", 1, true
+			inc.State, inc.Playbook, inc.StepIndex, inc.DryRun = tc.state, "reset", 1, dryRun
 			if err := st.CreateIncident(t.Context(), inc); err != nil {
 				t.Fatal(err)
+			}
+			if tc.action == startAgainAction {
+				if err := st.AppendAudit(t.Context(), &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), FromState: types.StateExecuting,
+					ToState: types.StateExecuting, Actor: "system", Action: quiesce.Name, DryRun: true,
+					Result: auditStepOutcomeResult(quiesce.Action, true, true)}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			before := mustIncident(t, st, inc.ID)
 
@@ -163,7 +178,7 @@ func TestAnAttemptBeginsWithItsRowOrNotAtAll(t *testing.T) {
 			}
 			rows := slices.DeleteFunc(trail(t, st, inc.ID), func(e *types.AuditEntry) bool { return !beginsAttempt(e) })
 			if len(rows) != 1 || rows[0].Action != tc.action || rows[0].FromState != tc.state || rows[0].ToState != tc.next ||
-				rows[0].Actor != "system" || !rows[0].DryRun || !strings.HasSuffix(rows[0].Result, "(attempt 1)") ||
+				rows[0].Actor != "system" || rows[0].DryRun != dryRun || !strings.HasSuffix(rows[0].Result, "(attempt 1)") ||
 				!rows[0].Time.Equal(got.StateChangedAt) {
 				t.Fatalf("rows that begin an attempt:%s", dump(rows))
 			}

@@ -617,6 +617,11 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 				fmt.Sprintf("the replacement of step %s already ran before the restart: instance %s was removed; it is not run again", step.Name, requested.Params["instance_id"]), nil, "", true, nil)
 		}
 	}
+	// Before the checks of a step that would run now, and after the records of
+	// one that ran: a finished cloud operation is still taken over.
+	if handled, err := c.startAgainAfterSimulation(ctx, inc, step); handled || err != nil {
+		return err
+	}
 	// Refuse a reset the node's report has since said cannot succeed; at
 	// the first step the playbook was judged as a whole above. A reset the
 	// node's runtime profile has since come not to allow goes to a person.
@@ -1035,6 +1040,14 @@ func (c *Controller) advanceAwaitingApproval(ctx context.Context, inc *types.Inc
 	// A release without this check can have asked for the approval of a first
 	// step. An approval does not say that the alert is about this node.
 	if handled, err := c.checkAlertedGPU(ctx, inc); handled || err != nil {
+		return err
+	}
+	if handled, err := c.startAgainAfterSimulation(ctx, inc, step); err != nil {
+		return err
+	} else if handled && inc.StepIndex > 0 {
+		return nil // held
+	}
+	if handled, err := c.askForFirstStep(ctx, inc); handled || err != nil {
 		return err
 	}
 	return c.authorizeAndStartStep(ctx, inc, step)

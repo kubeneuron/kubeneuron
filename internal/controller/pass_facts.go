@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -23,7 +24,8 @@ const (
 )
 
 // trailFacts is what the decision of an automatic policy needs from the audit
-// trail of another open incident.
+// trail of another open incident, and what the start of a step needs from the
+// trail of its own.
 type trailFacts struct {
 	// version is the version of the incident before its trail was read. A step
 	// that starts changes it in the transaction that writes the step's rows.
@@ -31,6 +33,11 @@ type trailFacts struct {
 	alert   alertRecord
 	// recoveries are the policies that started a step of the incident, by actor.
 	recoveries map[string]policyStart
+	// runs says how the steps of the present attempt ran.
+	runs auditrows.Runs
+	// unasked says that the incident went back to its first step and no
+	// approval was asked for since.
+	unasked bool
 	// corroborated is the answer of corroborates, once it is asked for.
 	corroborated *bool
 	// readAt is when the read of the trail began.
@@ -396,7 +403,8 @@ func (c *Controller) readTrailFacts(ctx context.Context, inc *types.Incident) (t
 	if err != nil {
 		return trailFacts{}, err
 	}
-	return trailFacts{version: inc.Version, readAt: readAt, alert: readAlertRecord(trail), recoveries: policyStarts(trail)}, nil
+	return trailFacts{version: inc.Version, readAt: readAt, alert: readAlertRecord(trail), recoveries: policyStarts(trail),
+		runs: attemptRuns(trail), unasked: startedAgainUnasked(trail)}, nil
 }
 
 // alertRecordOf is what the trail of inc says now about the check of its

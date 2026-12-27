@@ -2382,7 +2382,8 @@ function sameStateStep(e){
    test. */
 const HOLD_SUPERSEDING_ACTIONS = new Set(["agent-start-held", "approval-request-no-channel", "approval-request-queued", "escalate", "provider-recovery-unavailable", "quiesce-again",
   "recover-confirmed-delete", "recover-confirmed-recycle", "recover-confirmed-replace", "recover-confirmed-replacement",
-  "recover-restored-plan", "recovery-unavailable", "recycle-skipped", "wait-for-node-repair", "wait-for-repair-step"]);
+  "recover-restored-plan", "recovery-unavailable", "recycle-skipped", "start-again", "wait-for-node-repair",
+  "wait-for-repair-step"]);
 /* Rows that end the wait for a report of the node's agent and no other hold,
    as in types.CurrentHold. */
 const AGENT_REPORT_WAIT_ENDS = new Set(["alert-matched", "node-confirmed"]);
