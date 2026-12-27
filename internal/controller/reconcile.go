@@ -91,8 +91,7 @@ func (c *Controller) reconcile(ctx context.Context) {
 	c.recountGate(ctx)
 	c.sweepSuccessors(ctx)
 	c.sweepPoolSizes(ctx)
-	c.sweepSuccessorNotices(ctx)
-	c.sweepPendingNotices(ctx)
+	c.sweepNotices(ctx)
 	plans, finish := c.collectRemoveFirst(ctx)
 	incidents, err := c.store.ListIncidents(ctx, store.IncidentFilter{
 		States: []types.IncidentState{
@@ -1007,6 +1006,8 @@ func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *p
 	ac := approvalContext(preview)
 	ac.Deadline = inc.StateChangedAt.Add(c.runtimeConfig(ctx).ApprovalTTL)
 	ac.Delivered = c.approvalDelivered(inc.ID, inc.ApprovalEpoch)
+	ac.QueueFull = c.approvalRetry.queueFull(inc.ID, inc.ApprovalEpoch)
+	ac.Sent = c.approvalRetry.took(inc.ID, inc.ApprovalEpoch)
 	c.approvalRetry.sent(inc.ID, inc.ApprovalEpoch, ac.Deadline, time.Now())
 	err := notify.RequestApprovalWithContext(ctx, c.notifier, inc, step.Name, ac)
 	advised.Wait()

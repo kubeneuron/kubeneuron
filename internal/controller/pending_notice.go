@@ -192,6 +192,32 @@ func (r *pendingNoticeSchedule) again(id int64) {
 	}
 }
 
+func (r *pendingNoticeSchedule) offered(id int64, now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.slots[id]; s != nil {
+		s.offered = now
+	}
+}
+
+// lastOffers is, for each incident of rows, when a channel last took its first
+// notice, or else when that was stored.
+func (r *pendingNoticeSchedule) lastOffers(rows []*store.PendingNotice) map[string]time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	last := map[string]time.Time{}
+	for _, p := range rows {
+		if _, ok := last[p.IncidentID]; ok {
+			continue
+		}
+		last[p.IncidentID] = p.CreatedAt
+		if s := r.slots[p.ID]; s != nil && !s.offered.IsZero() {
+			last[p.IncidentID] = s.offered
+		}
+	}
+	return last
+}
+
 // known returns the rows with a recorded send.
 func (r *pendingNoticeSchedule) known() []int64 {
 	r.mu.Lock()
@@ -207,9 +233,14 @@ func (r *pendingNoticeSchedule) known() []int64 {
 // over, no one else in this process sends it.
 // event builds the notice only when it is sent, so a pass with nothing due
 // reads no incident.
+// A row that no channel's queue has room for stays as it is until a later
+// pass, without a read and without using up its pause.
 // Only a sweep spaces store errors. Creation and delivery callbacks never
 // borrow a turn from a walk running alongside them.
 func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeStore, id int64, key, incident string, event func() notify.NotifyEvent) (sendErr, storeErr error) {
+	if !notify.NoticeRoom(c.notifier) {
+		return nil, nil
+	}
 	due, before := c.pendingNotices.due(id, time.Now())
 	if !due {
 		return nil, nil
@@ -231,11 +262,6 @@ func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeSt
 		// If the row could not be deleted, a later pass logs it again.
 		c.pendingNotices.again(id)
 		return err, storeErr
-	}
-	if before == 1 {
-		// Once per notice.
-		c.log.Warn("incident notice not accepted by a notification channel yet; sending it again until one does",
-			"incident", incident, "kind", ev.Kind)
 	}
 	// Start this callback's continuation only after offering the current
 	// notice to every channel. A concurrent sender can already see the
@@ -265,7 +291,17 @@ func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeSt
 			c.sendIncidentNotices(ctx, ps, incident)
 		})
 	}
-	err = notify.NotifyReported(ctx, c.notifier, ev)
+	taken, err := notify.OfferNotice(ctx, c.notifier, ev)
+	if !taken {
+		c.pendingNotices.again(id)
+		return err, nil
+	}
+	c.pendingNotices.offered(id, time.Now())
+	if before == 1 {
+		// Once per notice.
+		c.log.Warn("incident notice not accepted by a notification channel yet; sending it again until one does",
+			"incident", incident, "kind", ev.Kind)
+	}
 	mu.Lock()
 	returned = true
 	sendNext := next
@@ -300,18 +336,42 @@ func (c *Controller) dropNotice(ps store.PendingNoticeStore, id int64, key, inci
 	return nil
 }
 
-// sweepPendingNotices sends the waiting notices that are due, each after the
-// older ones of its incident. It runs while automation is paused too: it changes
-// nothing in the cluster.
-func (c *Controller) sweepPendingNotices(ctx context.Context) {
+// noticeTurn is one waiting notice, or the operation notices of one incident,
+// in the order of a sweep.
+type noticeTurn struct {
+	// last is when a channel last took it. One that none took yet has the time
+	// its incident's first waiting notice was stored, or the operation ended.
+	last time.Time
+	send func()
+}
+
+// sweepNotices sends the waiting notices that are due, of operations and of
+// incidents. It runs while automation is paused too: it changes nothing in the
+// cluster, and a machine that an operation left is billed meanwhile.
+func (c *Controller) sweepNotices(ctx context.Context) {
+	sendNoticeTurns(append(c.operationNoticeTurns(ctx), c.incidentNoticeTurns(ctx)...))
+}
+
+// sendNoticeTurns starts with the oldest last. When the queues have too little room for all,
+// notices that no channel accepts then cannot keep the others waiting for good.
+func sendNoticeTurns(turns []noticeTurn) {
+	slices.SortStableFunc(turns, func(a, b noticeTurn) int { return a.last.Compare(b.last) })
+	for _, t := range turns {
+		t.send()
+	}
+}
+
+// incidentNoticeTurns lists the stored incident notices. Each is sent after the
+// older ones of its incident.
+func (c *Controller) incidentNoticeTurns(ctx context.Context) []noticeTurn {
 	ps, ok := c.store.(store.PendingNoticeStore)
 	if !ok {
-		return
+		return nil
 	}
 	try, done := c.turns.repeat(retryKey{place: retryPendingList})
 	if !try {
 		c.turns.missedNoticeList(retryPendingRow)
-		return
+		return nil
 	}
 	// Snapshot before listing so a concurrent send of a newer row keeps its pause.
 	known := c.pendingNotices.known()
@@ -320,30 +380,35 @@ func (c *Controller) sweepPendingNotices(ctx context.Context) {
 	if err != nil {
 		c.turns.missedNoticeList(retryPendingRow)
 		c.log.Error("listing waiting incident notices failed", "err", err)
-		return
+		return nil
 	}
 	window := c.StoreRetention(ctx).Events
 	ids := make(map[int64]bool, len(waiting))
 	blocked := map[string]bool{}
+	last := c.pendingNotices.lastOffers(waiting)
+	turns := make([]noticeTurn, 0, len(waiting))
 	for _, p := range waiting {
 		ids[p.ID] = true
-		if blocked[p.IncidentID] {
-			continue
-		}
-		try, done := c.turns.repeat(retryKey{strconv.FormatInt(p.ID, 10), retryPendingRow})
-		blocked[p.IncidentID] = true
-		if !try {
-			continue
-		}
-		gone, err := c.sendWaitingNotice(ctx, ps, p, window)
-		done(err)
-		blocked[p.IncidentID] = !gone
+		turns = append(turns, noticeTurn{last[p.IncidentID], func() {
+			if blocked[p.IncidentID] {
+				return
+			}
+			try, done := c.turns.repeat(retryKey{strconv.FormatInt(p.ID, 10), retryPendingRow})
+			blocked[p.IncidentID] = true
+			if !try {
+				return
+			}
+			gone, err := c.sendWaitingNotice(ctx, ps, p, window)
+			done(err)
+			blocked[p.IncidentID] = !gone
+		}})
 	}
 	for _, id := range known {
 		if !ids[id] {
 			c.pendingNotices.forget(id)
 		}
 	}
+	return turns
 }
 
 // A failed or withheld list says nothing about the rows still waiting.

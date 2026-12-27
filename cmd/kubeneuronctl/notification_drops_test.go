@@ -26,7 +26,7 @@ func TestStatusSaysWhatTheNotificationChannelsLost(t *testing.T) {
 		"approval requests among the losses": {http.StatusOK,
 			`{` + since + `,"queue_full":{"count":3,"approval_requests":1,"last_at":"2026-11-29T09:15:00.123456Z","last_channel":"slack"},"dead_letter":{"count":2,"approval_requests":2,"last_at":"2026-11-29T10:20:00+01:00","last_channel":"webhook"}}`,
 			header +
-				"  queue full: 3, 1 of them an approval request; last at 2026-11-29T09:15:00Z on slack\n" +
+				"  no room in queue: 3, 1 of them an approval request; last at 2026-11-29T09:15:00Z on slack\n" +
 				"  delivery failed after retries: 2, 2 of them approval requests; last at 2026-11-29T09:20:00Z on webhook\n" +
 				"  An incident can wait for an approval nobody was asked for. Check the channels, then the incidents waiting for approval: kubeneuronctl incidents --state AWAITING_APPROVAL\n" +
 				"incidents: 0 total\n"},

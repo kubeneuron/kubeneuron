@@ -358,11 +358,11 @@ var (
 
 	// NotificationsDropped counts notifications not delivered, by kind:
 	// dead_letter when delivery attempts were exhausted, event or
-	// approval_request when the channel queue was full. Approval requests are
+	// approval_request when the channel's queue had no room for one. Approval requests are
 	// among the droppable items, so this must be alertable.
 	NotificationsDropped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_notifications_dropped_total",
-		Help: "Notifications not delivered: delivery attempts exhausted (dead_letter) or channel queue full (event, approval_request).",
+		Help: "Notifications not delivered: delivery attempts exhausted (dead_letter) or no room in the channel's queue (event, approval_request).",
 	}, []string{"kind"})
 
 	// ApprovalRequestRedeliveries counts approval requests handed again to a

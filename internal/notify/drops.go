@@ -9,7 +9,7 @@ import (
 
 // Drops counts the notifications the asynchronous channels lost since the
 // controller started, for kubeneuronctl status and the panel: dropped because
-// a channel's queue was full, or dead-lettered after the last delivery attempt
+// a channel's queue had no room for it, or dead-lettered after the last delivery attempt
 // failed. It keeps counts, times and channel names, nothing a notification
 // said. The channels of one controller share it; a nil *Drops counts nothing.
 type Drops struct {
@@ -48,7 +48,7 @@ func (d *Drops) Summary() DropSummary {
 	return DropSummary{Since: d.since, QueueFull: d.queueFull, DeadLetter: d.deadLetter}
 }
 
-// queueFullOn counts a notification dropped because channel's queue was full.
+// queueFullOn counts a notification dropped because channel's queue had no room for it.
 func (d *Drops) queueFullOn(channel string, approval bool) {
 	if d != nil {
 		d.add(&d.queueFull, channel, approval)

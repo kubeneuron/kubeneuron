@@ -1070,7 +1070,7 @@ async function api(){
 `, answers, &got)
 	header := "<div>notifications lost since the controller started (2026-11-29T08:00:00Z):</div>"
 	approvals := header +
-		"<div>queue full: 3, 1 of them an approval request; last at 2026-11-29T09:15:00Z on slack</div>" +
+		"<div>no room in queue: 3, 1 of them an approval request; last at 2026-11-29T09:15:00Z on slack</div>" +
 		"<div>delivery failed after retries: 2, 2 of them approval requests; last at 2026-11-29T09:20:00Z on webhook</div>" +
 		"<div>An incident can wait for an approval nobody was asked for. Check the channels, then the incidents waiting for approval: kubeneuronctl incidents --state AWAITING_APPROVAL</div>"
 	noApprovals := header +

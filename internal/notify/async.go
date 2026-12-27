@@ -29,9 +29,9 @@ const (
 // Async decouples notification delivery from the caller: Notify and
 // RequestApproval enqueue and return immediately, and a single worker
 // delivers in order. A slow or down notifier (Slack outage) can then never
-// stall signal ingestion or the reconcile walk. When the queue overflows,
-// the oldest-style behavior is to drop with a counted log line — the audit
-// trail, not Slack, is the system of record.
+// stall signal ingestion or the reconcile walk. What the queue has no room for
+// (see limit) is dropped with a counted log line — the audit trail, not Slack,
+// is the system of record — except a notice that waits in the store.
 type Async struct {
 	// Channel names this channel in delivery reports (slack, webhook,
 	// pagerduty).
@@ -121,7 +121,7 @@ func (a *Async) deliver(ctx context.Context, item asyncItem) {
 		if item.event != nil {
 			ev := *item.event
 			ev.QueueKey = ""
-			ev.directDone = nil
+			ev.directDone, ev.offer = nil, nil
 			ev.Delivered = nil // reported below, once, after the attempt that succeeded
 			ev.Dropped = nil
 			dropped := false
@@ -138,8 +138,8 @@ func (a *Async) deliver(ctx context.Context, item asyncItem) {
 			}
 		} else if item.incident != nil {
 			ac := item.incident.context
-			ac.Delivered = nil // reported below, once, after the attempt that succeeded
-			ac.Sent = nil      // reported when queued
+			ac.Delivered = nil               // reported below, once, after the attempt that succeeded
+			ac.Sent, ac.QueueFull = nil, nil // reported when offered
 			err = RequestApprovalWithContext(sendCtx, a.inner, item.incident.incident, item.incident.stepName, ac)
 		}
 		cancel()
@@ -184,16 +184,27 @@ func (a *Async) deliver(ctx context.Context, item asyncItem) {
 // mutating its own copy (StepIndex, State) after this call returns.
 func (a *Async) Notify(ctx context.Context, ev NotifyEvent) error {
 	ev.Incident = ev.Incident.Clone()
-	queued, full := a.enqueue(asyncItem{key: ev.QueueKey, event: &ev})
-	if full {
-		metrics.NotificationsDropped.WithLabelValues("event").Inc()
-		a.Drops.queueFullOn(a.ChannelName(), false)
-		a.log.Warn("notification queue full, dropping", "channel", a.ChannelName(), "kind", ev.Kind, "incident", incidentID(ev.Incident))
+	got := a.enqueue(asyncItem{key: ev.QueueKey, event: &ev})
+	switch {
+	case ev.offer == nil:
+		if got == itemRefused {
+			a.eventLost(ev)
+		}
+	case got == itemRefused:
+		ev.offer.full = append(ev.offer.full, a)
+	case got == itemQueued, got == itemHeld:
+		ev.offer.taken = true
 	}
-	if !queued && ev.directDone != nil {
+	if got != itemQueued && ev.directDone != nil {
 		ev.directDone(ctx, false, nil)
 	}
 	return nil
+}
+
+func (a *Async) eventLost(ev NotifyEvent) {
+	metrics.NotificationsDropped.WithLabelValues("event").Inc()
+	a.Drops.queueFullOn(a.ChannelName(), false)
+	a.log.Warn("no room in the notification queue for this kind of message, dropping", "channel", a.ChannelName(), "kind", ev.Kind, "incident", incidentID(ev.Incident))
 }
 
 // RequestApproval implements Notifier: enqueue and return. The incident is
@@ -211,23 +222,37 @@ func roundKey(inc *types.Incident) string {
 	return "approval/" + inc.ID + "#" + strconv.Itoa(inc.ApprovalEpoch)
 }
 
+// admission is what enqueue did with an item.
+type admission int
+
+const (
+	itemQueued  admission = iota
+	itemHeld              // the queue has an item with its key already
+	itemRefused           // no room for its kind
+	itemStopped           // the worker has ended: neither queued nor lost to a full queue
+)
+
 // enqueue reserves the key only for items actually put on this worker's
 // queue. A duplicate is neither a fresh submission nor a queue overflow.
-func (a *Async) enqueue(item asyncItem) (queued, full bool) {
+func (a *Async) enqueue(item asyncItem) admission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.stopped || a.pending[item.key] {
-		return false, false
+	if a.stopped {
+		return itemStopped
 	}
-	select {
-	case a.queue <- item:
-		if item.key != "" {
-			a.pending[item.key] = true
-		}
-		return true, false
-	default:
-		return false, true
+	if a.pending[item.key] {
+		return itemHeld
 	}
+	// Only the worker takes items out, and only this lock lets one in, so the
+	// send below cannot block.
+	if len(a.queue) >= item.limit() {
+		return itemRefused
+	}
+	a.queue <- item
+	if item.key != "" {
+		a.pending[item.key] = true
+	}
+	return itemQueued
 }
 
 func (a *Async) release(key string) {
@@ -266,14 +291,17 @@ func (a *Async) reportsDelivery() {}
 // RequestApprovalWithContext implements ContextualNotifier: the context rides
 // along in the queue item.
 func (a *Async) RequestApprovalWithContext(_ context.Context, inc *types.Incident, stepName string, ac ApprovalContext) error {
-	queued, full := a.enqueue(asyncItem{key: roundKey(inc), incident: &incidentApproval{incident: inc.Clone(), stepName: stepName, context: ac}})
-	if queued && ac.Sent != nil {
+	got := a.enqueue(asyncItem{key: roundKey(inc), incident: &incidentApproval{incident: inc.Clone(), stepName: stepName, context: ac}})
+	if got == itemQueued && ac.Sent != nil {
 		ac.Sent(a.ChannelName())
 	}
-	if full {
+	if got == itemRefused {
 		metrics.NotificationsDropped.WithLabelValues("approval_request").Inc()
 		a.Drops.queueFullOn(a.ChannelName(), true)
 		a.log.Warn("notification queue full, dropping approval request", "channel", a.ChannelName(), "incident", incidentID(inc))
+		if ac.QueueFull != nil {
+			ac.QueueFull(a.ChannelName())
+		}
 	}
 	return nil
 }

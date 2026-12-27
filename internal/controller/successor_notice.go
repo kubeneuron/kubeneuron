@@ -40,6 +40,9 @@ type noticeKey struct{ incident, operation string }
 type noticeSlot struct {
 	attempt int
 	at      time.Time
+	// offered is when a channel last took the notice: with too little room for
+	// all, the one offered longest ago goes first.
+	offered time.Time
 }
 
 // due reports whether the notice of operation is to be sent now, and if so
@@ -78,6 +81,27 @@ func (r *successorNotices) again(id, operation string) {
 		s.attempt--
 		s.at = time.Time{}
 	}
+}
+
+func (r *successorNotices) offered(id, operation string, now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.slots[noticeKey{id, operation}]; s != nil {
+		s.offered = now
+	}
+}
+
+// lastOffers is when a channel last took a notice of each incident.
+func (r *successorNotices) lastOffers() map[string]time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	last := map[string]time.Time{}
+	for k, s := range r.slots {
+		if s.offered.After(last[k.incident]) {
+			last[k.incident] = s.offered
+		}
+	}
+	return last
 }
 
 // operationNoticeWaits reports whether the notice of operation still waits on
@@ -134,27 +158,34 @@ func goneNodeSuccessorHandover(inc *types.Incident) handover {
 	return handover{What: what, Check: check, Command: settlementCommand(inc.ID)}
 }
 
-// sweepSuccessorNotices sends each waiting notice that is due. It runs while
-// automation is paused too: it changes nothing in the cluster, and the
-// machine it is about is billed meanwhile.
-func (c *Controller) sweepSuccessorNotices(ctx context.Context) {
+// operationNoticeTurns lists the incidents with a waiting operation notice.
+func (c *Controller) operationNoticeTurns(ctx context.Context) []noticeTurn {
 	try, done := c.turns.repeat(retryKey{place: retryOperationList})
 	if !try {
 		c.turns.missedNoticeList(retryOperationNotice)
-		return
+		return nil
 	}
 	waiting, err := c.store.ListIncidents(ctx, store.IncidentFilter{SuccessorNotice: true})
 	done(err)
 	if err != nil {
 		c.turns.missedNoticeList(retryOperationNotice)
 		c.log.Error("listing successor notices failed", "err", err)
-		return
+		return nil
 	}
+	last := c.successorNotices.lastOffers()
+	turns := make([]noticeTurn, 0, len(waiting))
 	for _, inc := range waiting {
-		if err := c.sendSuccessorNotices(ctx, inc); err != nil {
-			c.log.Warn("sending a successor notice failed; retrying", "incident", inc.ID, "err", err)
+		at := last[inc.ID]
+		if s := inc.Successor; at.IsZero() && s != nil && s.EndedAt != nil {
+			at = *s.EndedAt
 		}
+		turns = append(turns, noticeTurn{at, func() {
+			if err := c.sendSuccessorNotices(ctx, inc); err != nil {
+				c.log.Warn("sending a successor notice failed; retrying", "incident", inc.ID, "err", err)
+			}
+		}})
 	}
+	return turns
 }
 
 // earlierNotices is what a record of operation keeps of old, the record it is
@@ -271,6 +302,9 @@ func (c *Controller) sendOperationNotice(ctx context.Context, inc *types.Inciden
 		storeErr = end(ctx, types.SuccessorNoticeSkipped, "successor-notice-skipped", "no notification channel")
 		return storeErr
 	}
+	if !notify.NoticeRoom(c.notifier) {
+		return nil // it stays in the store, and its pause is not used up
+	}
 	due, before := c.successorNotices.due(inc.ID, operation, time.Now())
 	if !due {
 		return nil
@@ -286,17 +320,9 @@ func (c *Controller) sendOperationNotice(ctx context.Context, inc *types.Inciden
 		c.successorNotices.forget(inc.ID, operation)
 		return nil
 	}
-	if before > 0 {
-		metrics.SuccessorNoticeResends.Inc()
-		if before == 1 {
-			// Once per notice: the metric shows that it keeps failing.
-			c.log.Warn("successor notice not accepted by a notification channel yet; sending it again until one does",
-				"incident", inc.ID, "operation", operation)
-		}
-	}
 	id, pool := inc.ID, inc.Successor.Pool
 	var once sync.Once
-	return notify.NotifyReported(ctx, c.notifier, notify.NotifyEvent{
+	taken, err := notify.OfferNotice(ctx, c.notifier, notify.NotifyEvent{
 		QueueKey: fmt.Sprintf("operation/%q/%q", id, operation),
 		Kind:     kind, Incident: inc, Message: message,
 		Dropped: func(ctx context.Context) (bool, error) { return c.noticeDropped(ctx, kind, id, operation, pool) },
@@ -312,6 +338,20 @@ func (c *Controller) sendOperationNotice(ctx context.Context, inc *types.Inciden
 			})
 		},
 	})
+	if !taken {
+		c.successorNotices.again(id, operation)
+		return err
+	}
+	c.successorNotices.offered(id, operation, time.Now())
+	if before > 0 {
+		metrics.SuccessorNoticeResends.Inc()
+		if before == 1 {
+			// Once per notice: the metric shows that it keeps failing.
+			c.log.Warn("successor notice not accepted by a notification channel yet; sending it again until one does",
+				"incident", id, "operation", operation)
+		}
+	}
+	return err
 }
 
 // noticeDropped reports whether operation's queued notice is not true any

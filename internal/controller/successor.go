@@ -969,7 +969,7 @@ func (c *Controller) endSuccessorFor(ctx context.Context, inc *types.Incident, o
 }
 
 // endSuccessorNoticed ends the operation as endSuccessorFor does and, unless
-// notice is "", records with it the notice that sweepSuccessorNotices sends.
+// notice is "", records with it the notice that sweepNotices sends.
 func (c *Controller) endSuccessorNoticed(ctx context.Context, inc *types.Incident, outcome string, reason failure, notice string) error {
 	return c.endSuccessorWithFallback(ctx, inc, outcome, reason, notice, nil)
 }
