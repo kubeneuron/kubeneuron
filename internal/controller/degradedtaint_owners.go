@@ -378,8 +378,8 @@ func (c *Controller) clearingDegradedRecordsRefused(ctx context.Context, node st
 func degradedRecordsKeptMessage(node string) string {
 	return "The taint kubeneuron.io/degraded was removed from node " + node + " outside KubeNeuron, but " +
 		"KubeNeuron could not remove from the node its records of that taint. While they are on the node, " +
-		"KubeNeuron can keep a later degraded taint on it and not remove it. KubeNeuron tries again on every " +
-		"pass. Find out why KubeNeuron's change to the Node does not go through (the controller log has the " +
+		"KubeNeuron can keep a later degraded taint on it and not remove it. KubeNeuron tries again. " +
+		"Find out why KubeNeuron's change to the Node does not go through (the controller log has the " +
 		"last answer of the API server) and remove the cause. Do not edit the annotations by hand."
 }
 
