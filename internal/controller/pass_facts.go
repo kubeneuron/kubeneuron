@@ -75,9 +75,13 @@ type passReads struct {
 	firstList   sync.Once
 	pools       map[string]string
 	poolsErr    error
-	// incidents are the open incidents by ID, each as of its version. Callers
-	// share them and must not change them.
-	incidents map[string]*types.Incident
+	// fleetMu protects the last complete list and any failure. Entries
+	// are shared by version and callers must not change them.
+	fleetMu     sync.Mutex
+	incidents   map[string]*types.Incident
+	activeErr   error
+	inventoryMu sync.Mutex
+	nodesErr    error
 	// nodesAt and readyAt are when the reads began, zero before the first.
 	nodes    []*types.Node
 	nodesAt  time.Time
@@ -160,23 +164,32 @@ func (r *passReads) put(id string, facts trailFacts) {
 	r.byID[id] = facts
 }
 
-// passIncidents is openIncidents for the decisions of a pass. It asks the
-// store each time which incidents are open and in which version, so a step
-// that started earlier in the pass counts, and reads only those that are new
-// or changed. The approval notice, the training workers and the device count
-// of a deleted node change without a new version: no decision reads them here.
+// passIncidents refreshes active versions even on a repeated hold.
+// Remember a failed read for this pass. The previous list cannot
+// authorise a step or trip the breaker after a failed refresh.
 func (c *Controller) passIncidents(ctx context.Context) ([]*types.Incident, error) {
 	pass := c.facts.current()
 	if pass == nil {
 		return c.openIncidents(ctx)
 	}
+	pass.fleetMu.Lock()
+	defer pass.fleetMu.Unlock()
+	if pass.activeErr != nil {
+		return nil, pass.activeErr
+	}
+	open, err := c.refreshIncidents(ctx, pass)
+	pass.activeErr = err
+	return open, err
+}
+
+func (c *Controller) refreshIncidents(ctx context.Context, pass *passReads) ([]*types.Incident, error) {
 	versions, err := c.store.IncidentVersions(ctx, activeIncidentStates())
 	if err != nil {
 		return nil, err
 	}
 	rows := make(map[string]*types.Incident, len(versions))
 	var changed []string
-	pass.mu.Lock()
+
 	for _, v := range versions {
 		if inc := pass.incidents[v.ID]; inc != nil && inc.Version == v.Version {
 			rows[v.ID] = inc
@@ -184,7 +197,7 @@ func (c *Controller) passIncidents(ctx context.Context) ([]*types.Incident, erro
 			changed = append(changed, v.ID)
 		}
 	}
-	pass.mu.Unlock()
+
 	if len(changed) > 0 {
 		filter := store.IncidentFilter{States: activeIncidentStates()}
 		if len(changed) <= changedIncidentsByID {
@@ -205,33 +218,28 @@ func (c *Controller) passIncidents(ctx context.Context) ([]*types.Incident, erro
 			open = append(open, inc)
 		}
 	}
-	pass.mu.Lock()
-	defer pass.mu.Unlock()
+
 	pass.incidents = rows
 	return open, nil
 }
 
-// passNodes is ListNodes of the store for the decisions of a pass: one read
-// serves them for nodeReadAge. A failed read is not kept.
+// Successful inventory reads last nodeReadAge. A failed fleet read
+// holds every dependent decision until the next pass.
 func (c *Controller) passNodes(ctx context.Context) ([]*types.Node, error) {
 	pass := c.facts.current()
-	if pass != nil {
-		pass.mu.Lock()
-		nodes, readAt := pass.nodes, pass.nodesAt
-		pass.mu.Unlock()
-		if time.Since(readAt) < nodeReadAge {
-			return nodes, nil
+	if pass == nil {
+		return c.store.ListNodes(ctx)
+	}
+	pass.inventoryMu.Lock()
+	defer pass.inventoryMu.Unlock()
+	if pass.nodesErr == nil && time.Since(pass.nodesAt) >= nodeReadAge {
+		pass.nodesAt = time.Now()
+		pass.nodes, pass.nodesErr = c.store.ListNodes(ctx)
+		if pass.nodesErr != nil {
+			pass.nodes = nil
 		}
 	}
-	readAt := time.Now()
-	nodes, err := c.store.ListNodes(ctx)
-	if err != nil || pass == nil {
-		return nodes, err
-	}
-	pass.mu.Lock()
-	defer pass.mu.Unlock()
-	pass.nodes, pass.nodesAt = nodes, readAt
-	return nodes, nil
+	return pass.nodes, pass.nodesErr
 }
 
 type nodesWithLabels interface {

@@ -45,11 +45,13 @@ type listCounter struct {
 	err       error
 	// versionsErr refuses the versions of the incidents.
 	versionsErr error
+	versions    int
 	// beforeList runs before each list of incidents.
 	beforeList func()
 }
 
 func (s *listCounter) IncidentVersions(ctx context.Context, states []types.IncidentState) ([]store.IncidentVersion, error) {
+	s.versions++
 	if s.versionsErr != nil {
 		return nil, s.versionsErr
 	}
@@ -358,7 +360,7 @@ func TestIncidentsOfAPassAreThoseOfTheStore(t *testing.T) {
 
 // A decision reads the changed incidents alone, up to a number of them. One
 // that is closed between the two reads is not open, and a failed read is
-// neither an answer nor kept.
+// remembered until the next pass.
 func TestAPassReadsOnlyTheChangedIncidents(t *testing.T) {
 	ctx := context.Background()
 	c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 0)
@@ -418,11 +420,20 @@ func TestAPassReadsOnlyTheChangedIncidents(t *testing.T) {
 		t.Fatalf("a failed list gave %d incidents", len(got))
 	}
 	counter.err, counter.versionsErr = nil, counter.err
+	before := counter.versions
+	if _, err := c.passIncidents(ctx); err == nil || counter.versions != before {
+		t.Fatal("retried the failed list in the same pass")
+	}
+	c.facts.begin()
 	if got, err := c.passIncidents(ctx); err == nil {
 		t.Fatalf("a failed read of the versions gave %d incidents", len(got))
 	}
 	counter.versionsErr = nil
-	reads("after a failed list", 257+257+2, 1)
+	if _, err := c.passIncidents(ctx); err == nil || counter.versions != before+1 {
+		t.Fatal("retried failed versions in the same pass")
+	}
+	c.facts.begin()
+	reads("after a failed list", 257+257+2, 0)
 }
 
 // The nodes of the store and the readiness of the pool are read once for the
@@ -535,6 +546,11 @@ func TestFailedNodeReadsOfAPass(t *testing.T) {
 		t.Fatalf("err = %v, want the failure", err)
 	}
 	counter.err = nil
+	c.facts.pass.nodesAt = time.Now().Add(-2 * nodeReadAge)
+	if nodes, err := c.passNodes(ctx); !errors.Is(err, refused) || nodes != nil || counter.nodes != 1 {
+		t.Fatal("failed inventory lost in the same pass")
+	}
+	c.facts.begin()
 	if nodes, err := c.passNodes(ctx); err != nil || len(nodes) != 1 {
 		t.Fatalf("after a failed list: %d nodes, %v", len(nodes), err)
 	}
