@@ -95,7 +95,8 @@ the same namespace allowlist, the same conditional `pods: patch` RBAC. No new
 RBAC edge. Dry-run performs no patch and reports how many it would have
 stamped. The stamp runs in its own bounded context (default 10 s, policy
 ceiling 60 s) *after* the park is committed, so a slow or unreachable apiserver
-cannot delay the approval.
+cannot delay, through the stamp, the approval request of this park; the time
+the stamp takes can delay the start of later approval rounds in the same pass.
 
 **Alternatives rejected.** *Reuse the Phase 1 request keys with a far deadline*
 — a request promises a wait; an advisory must not, and conflating them would
@@ -150,7 +151,8 @@ existing `park_epoch` and, new, an optional `impact_digest`. With
 digest, or with a digest that does not match the current round, is refused
 with `409` — the same rule the API already applies to a stale round — and an
 `unavailable` preview refuses approval until an idempotent, audited recompute
-succeeds. The computation is bounded (default 15 s, ceiling 60 s), capped at
+succeeds. The computation is bounded (default 15 s, ceiling 60 s; the bound is on the
+computation only, not on the wait for a turn before the park), capped at
 `maxItems` (10–1000, default 200) with `items_truncated` beyond it, and reads
 nothing but Kubernetes objects. **No invented numbers:** the preview never
 estimates lost training GPU-hours or saved progress; KubeNeuron does not know

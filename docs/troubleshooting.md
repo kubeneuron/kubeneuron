@@ -194,8 +194,9 @@ Checked in unit tests; it has not run on a live cluster.
 plain text. For a step that is held, a `waits:` line shows the latest hold
 recorded and when it was recorded; it can be printed only while the incident
 is in `OPEN` or `EVALUATING`, or waits in `AWAITING_APPROVAL` with a round
-that was not rejected, or, for a hold on a repeat of the delete or resize of
-a replacement already under way, is in `EXECUTING`. The line can
+that was not rejected or, for a wait for the impact preview's turn, with no
+numbered round yet, or, for a hold on a repeat of the delete or resize of a
+replacement already under way, is in `EXECUTING`. The line can
 stay for a time after its hold has ended; the recorded time shows how old the
 entry is. Common holds (a check made in turns can wait for a later pass; a
 running step can be waiting for the node or its agent, and the `NEEDS_HUMAN`
@@ -204,9 +205,10 @@ cases below wait for `kubeneuronctl resolve`):
 | Stuck in | Likely hold |
 |---|---|
 | `OPEN` or `EVALUATING` with a `waits:` line | the line names the hold, such as the wait for the next report of the node's agent after a metric alert, the global pause, a per-node pause (`GPUNodeConfig`), an open maintenance window, a cooldown, a concurrency limit, accelerator health that is not read yet or another repairer's taint, a check on the node that cannot answer yet, or a wait of a cloud-interruption step |
+| `EVALUATING` or `AWAITING_APPROVAL` with `waiting for its turn to prepare the impact preview` in the `waits:` line | KubeNeuron has not asked for approval of the step in a new round yet: there is no round to decide, `approve` and `reject` are refused, and no approval deadline runs. The request can be made on a later pass; this wait has no time limit. An approval of the round before stays recorded |
 | `EVALUATING` or `AWAITING_APPROVAL` with `agent-start-held` | the node's agent does not start for missing nvidia-smi (exit code 78); see [An agent Pod restarts with exit code 78 or 79](#an-agent-pod-restarts-with-exit-code-78-or-79) |
 | `AWAITING_APPROVAL` | nobody decided; check Slack/panel; a `waits:` line names a hold that was recorded for the step, and after an approval the controller checks the step again before it runs it; after the deadline check `NEEDS_HUMAN` for a node already changed, or `EXPIRED` for an untouched node |
-| `AWAITING_APPROVAL` with an approved round | the step was approved and is held: the `approval:` line says that the round was approved and when, and by whom when the audit entry is found, says that the step has not started yet and names `kubeneuronctl resolve <id>`; the `waits:` line names the hold |
+| `AWAITING_APPROVAL` with an approved round | the step was approved and is held: the `approval:` line says that the round was approved and when, and by whom when the audit entry is found, says that the step has not started yet and names `kubeneuronctl resolve <id>`; the `waits:` line names the hold, which can be the wait for the impact preview's turn before a new round |
 | `OBSERVING` | below the policy threshold — that's the design |
 | `NEEDS_HUMAN` | ladder exhausted, flap quarantine, or a rejected approval; fix the node, then `kubeneuronctl resolve <id>` |
 | `NEEDS_HUMAN` with the cause `agent_does_not_list_gpu`, `agent_lists_no_gpu`, `no_agent_report` or `alert_names_no_gpu` | only a metric alert reported the fault, and KubeNeuron could not check with the node's agent that the node has the GPU the alert names, or the alert names no GPU; this incident started no step. The notice says what to check and how to go on; then `kubeneuronctl resolve <id>` |

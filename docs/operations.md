@@ -250,9 +250,11 @@ of an incident, of a provider hold and of a recovery hold, and the
 `remove_first_handover` notice described under
 [When two incidents need to repair the same node](#when-two-incidents-need-to-repair-the-same-node).
 The controller
-sends the notice at once. While no channel has accepted it, the leader sends
-it again at growing pauses, and on the first pass of a restarted controller or
-a new leader; the first time it logs
+sends the notice at once when its checks in the workflow store succeed and no
+earlier notice of that incident is waiting. While no channel has accepted it,
+the leader sends it again at growing pauses, and on the first pass of a
+restarted controller or a new leader, under the same two conditions; the
+first time it logs
 `incident notice not accepted by a notification channel yet; sending it again until one does`.
 The acceptance of one channel ends this: with several channels, a channel that
 did not accept the notice does not get it again. A later stored notice of an
@@ -264,7 +266,9 @@ later one first, and two controllers that overlap as leader can break this
 order. A notice sent again carries the text and the incident state of the time
 it was written, not the present ones, and it can arrive long after the event,
 up to the events retention period later. With no channel but the controller
-log, the notice is written to the log and not kept. A notice can be sent more
+log, the notice is written to the log and then deleted from the store; if the
+delete fails, the notice stays stored, can be written to the log again, and
+the later notices of its incident wait behind it. A notice can be sent more
 than once, for example: when a channel accepts it but its answer is lost or comes
 late, also after the try has timed out; when the controller could not record
 the acceptance or delete the stored notice, or stopped before it did; after a
@@ -308,7 +312,14 @@ notice from the store. While it cannot read that incident, or cannot record
 that this notice was dropped, the notice and the later notices of its incident
 wait for a later pass. The later notices also wait while KubeNeuron cannot
 delete an older notice of any kind that it dropped or that a channel accepted.
-Such a failure does not hold back the notices of other incidents. Approval
+In the pass that checks stored notices, KubeNeuron makes a read or a write
+that failed again about a minute later, or later when other calls that failed
+are waiting too; the direct send of a notice and what a channel does with it
+do not wait for that. Such a failure does not hold back the first try for the
+notices of other incidents. A failed read of the list of stored notices in
+that pass delays the offers made from that list; a new notice, and the next
+notice of an incident after a channel accepted the one before, can still go
+out. Approval
 requests and kept-successor notices have their own resend, described below.
 `node_kept` notices (a node kept cordoned or tainted, including after a cloud
 interruption), the `needs_human` notices about a stalled GPU stack, a node left
@@ -899,6 +910,9 @@ notice, KubeNeuron sends it again, also while automation is paused: it offers
 the notice to each channel again after about 2 minutes, then after about 5
 more, then after about 15 more, and then about every 15 minutes, and a channel
 that still has the notice in its queue or is still trying it skips the offer.
+When a store read that the resend needs fails, KubeNeuron makes that read
+again about a minute later, or later when other calls that failed are waiting
+too, and the resend can come later.
 A channel can get the notice more than once, for example when it took the
 notice but did not answer in time, or when KubeNeuron could not record that a
 channel had accepted it. `kubeneuronctl incidents show <id>` shows
@@ -907,7 +921,10 @@ channel had accepted it. `kubeneuronctl incidents show <id>` shows
 before a channel accepted the notice.
 Without a notification channel, the notice is written to the controller log.
 If the controller stops after it wrote the line and before it saved the
-result, or cannot save the result, it writes the line again. Once the result
+result, or cannot save the result, it writes the line again; after a failed
+save, about a minute after that try began, or later when other calls that
+failed are waiting too; it can be sooner after a write conflict or a
+controller restart. Once the result
 is saved, a restart does not write it again. The audit trail gets a `successor-notice-skipped` entry
 without the notice text, and `kubeneuronctl incidents show` shows the kept
 machine with `notice: not sent (no notification channel)`. On an incident that
@@ -2335,7 +2352,7 @@ list per group in that namespace; no verb is added. Peer outcomes land in
 `checkpoint-group-request` row per group on the incident's audit trail.
 Start with `crossNode: false`.
 
-**Impact preview.** By default, the controller computes, at every park for approval, a durable record of what the
+**Impact preview.** By default, the controller computes, at every park for approval, after the wait for its turn that [An incident is stuck](troubleshooting.md#an-incident-is-stuck) describes, a durable record of what the
 pending step would touch (the [REST API reference](reference-api.md#impact-preview)
 has the document), hands a short summary to the notification channels (one
 line when no preview could be computed, otherwise two to four),
