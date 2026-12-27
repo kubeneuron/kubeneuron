@@ -3830,8 +3830,10 @@ certificate Secret without the label stays as it is even when that CA did not
 sign the certificate in it, or when it holds no readable certificate: a Secret
 that cert-manager wrote, for example, or one kept from before an uninstall. The
 agents then cannot connect. The operator sets the condition `TLSMaterialValid`
-to `False` with the reason `LeafNotSignedByCA` and sends one Warning event with
-that reason for each such Secret; while the installation is not Ready, the
+to `False` with the reason `LeafNotSignedByCA` and sends one Warning event
+with that reason for each such Secret (a text longer than 1,024 bytes is not
+in the Event, which points to the operator log instead); while the
+installation is not Ready, the
 `Ready` message ends with a pointer to the condition. The message names each
 Secret and gives the command to delete it, to be run after you delete the
 cert-manager Certificate that writes it, if there is one; the operator then
@@ -3887,8 +3889,10 @@ Under issuer External the operator issues nothing, but a CA Secret that it
 issued itself before the switch can still hold the CA's signing key, where
 v1.0.0-rc.2 and earlier kept it. The operator moves that key to
 `<CA Secret>-signing-key` and changes nothing else in the CA Secret. When it
-cannot, the condition `SigningKeyNotMoved` and a Warning Event of the same name
-say why and what to do: either the key does not match the certificate in the
+cannot, the condition `SigningKeyNotMoved` says why and what to do, as does a
+Warning Event of the same name (a text longer than 1,024 bytes is not in the
+Event, which points to the operator log instead): either the key does not
+match the certificate in the
 CA Secret, and the message gives the command that removes it, or a Secret named
 `<CA Secret>-signing-key` already exists and does not belong to the
 installation. In the second case, once you have deleted that Secret, the
