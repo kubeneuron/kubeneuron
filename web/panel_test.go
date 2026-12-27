@@ -604,6 +604,18 @@ process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map
 	}
 }
 
+// The drawer lets long text wrap anywhere. Keep the Impact label in
+// one piece on narrow screens, leaving its explanation free to wrap.
+func TestPanelImpactHeading(t *testing.T) {
+	raw, err := os.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `<span class="nowrap">Impact</span>`) {
+		t.Error("the Impact label needs its own non-wrapping span")
+	}
+}
+
 // The drawer of an incident that waits for approval says what Approve and
 // Reject do next to the buttons; the incidents table leaves it out of its rows
 // and says it once above them.
