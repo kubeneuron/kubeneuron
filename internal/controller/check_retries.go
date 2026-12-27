@@ -62,6 +62,7 @@ const (
 	retryAgentDownEnd     retryPlace = "agent-down-end"
 	retryRecreatedAgent   retryPlace = "recreated-agent-node"
 	retryRepairIdentity   retryPlace = "repair-identity"
+	retryStackRestore     retryPlace = "stack-restore"
 )
 
 // retryKey is one incident's call; an empty incident is for a call that is the
@@ -176,6 +177,24 @@ func retryIn(ctx context.Context, key retryKey) (try bool, done func(error)) {
 		return true, func(error) {}
 	}
 	return t.retry(key)
+}
+
+// retryDue is whether the pass that ctx is of may make the call of key as far as
+// its last failure goes. It is asked before work that only the call has a use
+// for, and is no try: the call itself still asks retryIn.
+func retryDue(ctx context.Context, key retryKey) bool {
+	t, _ := ctx.Value(passTurnsKey{}).(*checkTurns)
+	if t == nil {
+		return true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.retries.entries[key]
+	if !t.inPass || e == nil {
+		return true
+	}
+	e.asked = true
+	return !e.due.After(t.clock())
 }
 
 // passMissed notes that the pass ctx is of left some calls out, because it
