@@ -414,7 +414,9 @@ func TestAKSTargetChangedOnRepeat(t *testing.T) {
 }
 
 func TestGrowthHoldRequiresTheOriginalMachineAndSize(t *testing.T) {
-	for _, name := range []string{"target unread", "unknown", "changed", "deallocating", "size unread", "no size", "late listing", "late deletion"} {
+	const unconfirmed = "After one hour KubeNeuron could not confirm that the old machine left the AKS pool. The machine may still exist and be billed."
+	const listed = "More than an hour has passed since the replacement was planned. AKS still listed the old machine at the last check, and KubeNeuron could not compare the size of the pool with its size before the growth. The machine may still exist and be billed."
+	for _, name := range []string{"target unread", "unknown", "changed", "deallocating", "size unread", "no size", "missing original size", "late listing", "late deletion"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			p := newRefusedPool()
@@ -424,6 +426,9 @@ func TestGrowthHoldRequiresTheOriginalMachineAndSize(t *testing.T) {
 			if _, err := c.recycleNodeStep(ctx, mustIncident(t, st, id), true); err == nil {
 				t.Fatal("expected refusal")
 			}
+			sink := &recordingNotifier{}
+			c.notifier = sink
+			reason := unconfirmed
 			p.reads[0] = removefirst.GrowObservation{State: removefirst.GrowNotApplied, Size: 2}
 			switch name {
 			case "unknown":
@@ -434,8 +439,17 @@ func TestGrowthHoldRequiresTheOriginalMachineAndSize(t *testing.T) {
 				p.deleteState = removefirst.ListedDeallocate
 			case "size unread":
 				p.readErr = errors.New("pool unread")
+				reason = listed
 			case "no size":
 				p.reads[0] = removefirst.GrowObservation{}
+				reason = listed
+			case "missing original size":
+				held := mustIncident(t, st, id)
+				delete(held.RemoveFirst.State, stateCountBefore)
+				if err := st.UpdateIncident(ctx, held); err != nil {
+					t.Fatal(err)
+				}
+				reason = listed
 			default:
 				c.platform = unreadableHeldTarget{p}
 			}
@@ -463,6 +477,13 @@ func TestGrowthHoldRequiresTheOriginalMachineAndSize(t *testing.T) {
 			got := mustIncident(t, st, id)
 			if got.RemoveFirst.Open() || got.RemoveFirst.Outcome != want || p.deletes != 1 || p.settles != settles {
 				t.Fatalf("want %s, got %+v deletes=%d settlements=%d", want, got.RemoveFirst, p.deletes, p.settles)
+			}
+			if want == types.RemoveFirstNeedsOperator {
+				msg := reason + " Check the machine and the size of the pool, then run " + settlementCommand(id)
+				sent := needsHuman(sink)
+				if got.RemoveFirst.Reason != msg || !auditHas(trail(t, st, id), "remove-first-needs-operator", msg) || len(sent) != 1 || !strings.Contains(sent[0], msg) {
+					t.Fatalf("want %q in record, audit and notice, got %q and %q", msg, got.RemoveFirst.Reason, sent)
+				}
 			}
 		})
 	}

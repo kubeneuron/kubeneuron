@@ -92,12 +92,12 @@ func (c *Controller) checkRefusedPool(ctx context.Context, inc *types.Incident) 
 	rec := inc.RemoveFirst
 	before, err := strconv.ParseInt(rec.State[stateCountBefore], 10, 32)
 	if err != nil || before <= 0 {
-		return c.waitForGrowthEvidence(ctx, inc, fmt.Errorf("missing original size of pool %s", rec.Pool))
+		return c.waitForGrowthEvidence(ctx, inc, true, fmt.Errorf("missing original size of pool %s", rec.Pool))
 	}
 	g := removefirst.Grow{Pool: rec.Pool, Machine: rec.MachineName, Marker: rec.State[stateMarker], Before: int32(before), Target: int32(before) + 1}
 	obs, err := c.observeGrow(ctx, g)
 	if err != nil || obs.Size <= 0 {
-		return c.waitForGrowthEvidence(ctx, inc, err)
+		return c.waitForGrowthEvidence(ctx, inc, true, err)
 	}
 	if obs.Size != g.Before {
 		return nil
@@ -108,12 +108,16 @@ func (c *Controller) checkRefusedPool(ctx context.Context, inc *types.Incident) 
 
 // A failed read keeps the hold until the first inconclusive check after
 // the deadline. A confirmed deletion follows settlement instead.
-func (c *Controller) waitForGrowthEvidence(ctx context.Context, inc *types.Incident, err error) error {
+func (c *Controller) waitForGrowthEvidence(ctx context.Context, inc *types.Incident, listed bool, err error) error {
 	if time.Since(inc.RemoveFirst.PlannedAt) <= removeFirstDeadline {
 		return err
 	}
 	c.logRemoveFirstHandover(ctx, inc, err)
-	return c.parkRemoveFirst(ctx, inc, aksUnconfirmed)
+	reason := aksUnconfirmed
+	if listed {
+		reason = "More than an hour has passed since the replacement was planned. AKS still listed the old machine at the last check, and KubeNeuron could not compare the size of the pool with its size before the growth. The machine may still exist and be billed."
+	}
+	return c.parkRemoveFirst(ctx, inc, reason)
 }
 
 // The audit survives delivery of the pending row. Match the held operation:

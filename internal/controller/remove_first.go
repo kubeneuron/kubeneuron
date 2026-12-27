@@ -783,7 +783,7 @@ func (c *Controller) sweepTargetedDelete(ctx context.Context, inc *types.Inciden
 		}
 		// The size alone cannot show which machine left the pool.
 		if !listed {
-			return c.waitForGrowthEvidence(ctx, inc, err)
+			return c.waitForGrowthEvidence(ctx, inc, false, err)
 		}
 		return c.checkRefusedPool(ctx, inc)
 	}
