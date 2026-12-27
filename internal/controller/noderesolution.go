@@ -64,9 +64,11 @@ func (c *Controller) maintenanceWindow(ctx context.Context, node string) (string
 
 // autonomyMaintenanceWindowActive answers the narrower question required by
 // GPUAutonomyPlan: whether one of the plan's declared window references is
-// active and covers the target node. A missing selector inventory answer is an
-// error so the autonomy adapter fails closed rather than treating it as an
-// open window.
+// active and covers the target node. An active window without a selector covers
+// the node whatever its labels. When none of the referenced ones is such a
+// window and the labels a selector needs cannot be resolved, the answer is an
+// error, so the autonomy adapter fails closed rather than treating the window
+// as open.
 func (c *Controller) autonomyMaintenanceWindowActive(ctx context.Context, node string, references []string) (bool, error) {
 	if len(references) == 0 {
 		return false, nil
@@ -82,7 +84,8 @@ func (c *Controller) autonomyMaintenanceWindowActive(ctx context.Context, node s
 	}
 	now := time.Now()
 	var labels map[string]string
-	labelsResolved := false
+	labelsRead := false
+	unread := ""
 	for _, window := range c.runtimeConfig(ctx).Windows {
 		if _, selected := wanted[window.Name]; !selected || !window.ActiveAt(now) {
 			continue
@@ -90,16 +93,19 @@ func (c *Controller) autonomyMaintenanceWindowActive(ctx context.Context, node s
 		if len(window.MatchLabels) == 0 {
 			return true, nil
 		}
-		if !labelsResolved {
+		if !labelsRead {
 			labels = c.nodeLabels(ctx, node)
-			labelsResolved = true
+			labelsRead = true
+			if labels == nil {
+				unread = window.Name
+			}
 		}
-		if labels == nil {
-			return false, fmt.Errorf("autonomy maintenance window %q cannot resolve labels for node %q", window.Name, node)
-		}
-		if window.MatchesLabels(labels) {
+		if labels != nil && window.MatchesLabels(labels) {
 			return true, nil
 		}
+	}
+	if labelsRead && labels == nil {
+		return false, fmt.Errorf("autonomy maintenance window %q cannot resolve labels for node %q", unread, node)
 	}
 	return false, nil
 }

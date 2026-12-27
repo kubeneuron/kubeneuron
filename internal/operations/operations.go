@@ -2808,12 +2808,13 @@ const diagReadingPersistenceOff = "persistence-mode-off-reported"
 
 // persistenceModeOffGPUs is the indices of the GPUs that the node's fresh
 // NVIDIA report says have persistence mode off: the rule of the readiness
-// hint. A snapshot that cannot be built gives none.
+// hint. The report alone answers that, so the request is one that does not
+// depend on a maintenance window. A snapshot that cannot be built gives none.
 func (m *Manager) persistenceModeOffGPUs(ctx context.Context, node string) []int {
 	if m.buildSnapshot == nil {
 		return nil
 	}
-	snapshot, err := m.buildSnapshot(ctx, node, decision.Request{Class: decision.ActionObserve})
+	snapshot, err := m.buildSnapshot(ctx, node, decision.Request{Class: decision.ActionObserve, AllowDuringMaintenance: true})
 	if err != nil {
 		return nil
 	}
