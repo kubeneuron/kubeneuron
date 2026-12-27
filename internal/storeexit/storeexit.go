@@ -6,29 +6,51 @@
 // them from here so that what one writes the other recognises.
 package storeexit
 
-import "regexp"
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
 
 // OpenFailed is the termination message when the store did not open for a
-// reason other than space. The cause is SQLite's or the file system's text,
-// so it goes to the controller log only.
+// reason other than a refusal or a confirmed rollback. The cause goes
+// to the controller log only.
 const OpenFailed = "could not open the workflow store; the log of the stopped controller has the cause " +
 	"(kubectl logs --previous on the controller Pod). If the volume filled up during a migration, enlarge it (spec.workflowStore.sqlite.size)"
 
-// NotEnoughSpace is the termination message when a migration was refused for
-// want of space. need and free are sizes as the controller rounds them, such
-// as "2.5 GiB" or "301 MiB".
-func NotEnoughSpace(need, free string) string {
+const earlierImages = "Images of an earlier version open this store only if its schema is not newer than theirs; " +
+	"if it is newer, going back to them needs a restore of a backup taken before the upgrade"
+
+// NotEnoughSpace reports the schema at this start. Earlier starts may
+// already have committed migrations that older images cannot read.
+func NotEnoughSpace(need, free string, schema int) string {
 	return "not enough free space to migrate the workflow store: the migration needs about " + need +
-		", the volume has " + free + " free. The store is unchanged. " +
-		"Enlarge the volume (spec.workflowStore.sqlite.size) or set the previous images again"
+		", the volume has " + free + " free. Nothing was migrated in this start; the store is at schema " +
+		fmt.Sprintf("%04d", schema) + ". Enlarge the volume (spec.workflowStore.sqlite.size). " + earlierImages
 }
 
-var notEnoughSpace = regexp.MustCompile(`^not enough free space to migrate the workflow store: ` +
-	`the migration needs about [0-9]+(\.[0-9])? (MiB|GiB), the volume has [0-9]+(\.[0-9])? (MiB|GiB) free\. ` +
-	`The store is unchanged\. Enlarge the volume \(spec\.workflowStore\.sqlite\.size\) or set the previous images again$`)
+// RolledBack names the failed migration and the recorded schema. The log keeps the cause.
+func RolledBack(migration, schema int) string {
+	return fmt.Sprintf("migration %04d", migration) + " of the workflow store failed and was rolled back; the store is at schema " +
+		fmt.Sprintf("%04d", schema) + ". The log of the stopped controller has the cause " +
+		"(kubectl logs --previous on the controller Pod). If the volume filled up, enlarge it " +
+		"(spec.workflowStore.sqlite.size); at its next start the controller checks the free space of an " +
+		"existing store again before it goes on with the migration. " + earlierImages
+}
 
-// Recognised reports whether message is one of the sentences above, with
-// sizes in place of need and free and nothing else.
+// Quote the same sentences the controller writes. Allow substitutions
+// only for a four-digit schema and the two rounded sizes.
+func sentence(message string) *regexp.Regexp {
+	pattern := strings.ReplaceAll(regexp.QuoteMeta(message), "SIZE", `[0-9]+(\.[0-9])? (MiB|GiB)`)
+	return regexp.MustCompile("^" + strings.ReplaceAll(pattern, "0000", `[0-9]{4}`) + "$")
+}
+
+var (
+	notEnoughSpace = sentence(NotEnoughSpace("SIZE", "SIZE", 0))
+	rolledBack     = sentence(RolledBack(0, 0))
+)
+
+// Recognised reports whether message is one of the sentences above.
 func Recognised(message string) bool {
-	return message == OpenFailed || notEnoughSpace.MatchString(message)
+	return message == OpenFailed || notEnoughSpace.MatchString(message) || rolledBack.MatchString(message)
 }

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,6 +30,31 @@ func migrationCopy(t *testing.T, version int) (string, *sql.DB) {
 	return path, db
 }
 
+// The rollback message promises another free-space check on restart.
+// Exercise the last pending migration even when a new file is added.
+func TestRetryChecksSpaceBeforeNewestMigration(t *testing.T) {
+	names, err := fs.Glob(migrationsFS, "migrations/*.sql")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("listing migrations: %v, %v", names, err)
+	}
+	newest, err := migrationVersion(names[len(names)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, db := migrationCopy(t, newest-1)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := open(path, func(string) (uint64, error) { return 0, nil })
+	if s != nil {
+		_ = s.Close()
+	}
+	var short *NotEnoughSpaceError
+	if !errors.As(err, &short) || short.Schema != newest-1 {
+		t.Fatalf("retry before %04d: got %v, want a free-space refusal at %04d", newest, err, newest-1)
+	}
+}
+
 // With both builds pending, a refusal for the later one must leave the
 // original version, including its rows, readable by the previous release.
 func TestSpaceBeforeEitherIndexBuild(t *testing.T) {
@@ -40,7 +66,7 @@ func TestSpaceBeforeEitherIndexBuild(t *testing.T) {
 	checks := 0
 	_, err := open(path, func(string) (uint64, error) { checks++; return need - 1, nil })
 	var short *NotEnoughSpaceError
-	if !errors.As(err, &short) || short.Need != need || short.Free != need-1 || checks != 1 {
+	if !errors.As(err, &short) || short.Schema != 41 || short.Need != need || short.Free != need-1 || checks != 1 {
 		t.Fatalf("Open = %v after %d checks, want one refusal at %d", err, checks, need)
 	}
 	if version, indexed := schemaAndIndex(t, path); version != 41 || indexed {
@@ -129,6 +155,10 @@ func TestVolumeFillsDuringReconcileBuild(t *testing.T) {
 	}
 	s := &Store{sqlDB: db, path: path}
 	err := s.migrate(func(string) (uint64, error) { return 1 << 40, nil })
+	var rollback *RollbackError
+	if !errors.As(err, &rollback) || rollback.Schema != 47 || rollback.Migration != 48 || !strings.Contains(err.Error(), "SQLITE_FULL") {
+		t.Fatalf("expected a rollback to 0047 with the error class, got %v", err)
+	}
 	var full *sqlite.Error
 	if !errors.As(err, &full) || full.Code() != sqlite3.SQLITE_FULL || !strings.Contains(err.Error(), "0048_") {
 		t.Fatalf("migration failed with %v", err)
@@ -143,12 +173,72 @@ func TestVolumeFillsDuringReconcileBuild(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// A second start can itself be refused before doing any work. The
+	// recorded version must survive even though no rollback happened now.
+	_, err = open(path, func(string) (uint64, error) { return 0, nil })
+	var short *NotEnoughSpaceError
+	if !errors.As(err, &short) || short.Schema != 47 || errors.As(err, &rollback) {
+		t.Fatalf("expected a space refusal at 0047, got %v", err)
+	}
 	retry, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = retry.Close() }()
 	storetest.CheckReconcileUpgrade(t, retry.sqlDB)
+}
+
+// Fail at the version write, then at commit after that write succeeded.
+// Neither the indexes nor the version row may escape the transaction.
+func TestFailedVersionWriteRollsBackTheIndexes(t *testing.T) {
+	for _, tc := range []struct{ phase, inject string }{
+		{"recording", `CREATE TRIGGER fail_version BEFORE INSERT ON schema_version
+ BEGIN SELECT RAISE(ABORT,'version refused'); END`},
+		{"committing", `CREATE TABLE allowed_version (id INTEGER PRIMARY KEY);
+ CREATE TABLE checked_version (id INTEGER REFERENCES allowed_version(id) DEFERRABLE INITIALLY DEFERRED);
+ CREATE TRIGGER check_version AFTER INSERT ON schema_version
+ BEGIN INSERT INTO checked_version VALUES (NEW.version); END`},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
+			path, db := migrationCopy(t, 47)
+			if _, err := db.Exec(tc.inject); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			_, err := open(path, func(string) (uint64, error) { return 1 << 40, nil })
+			var rollback *RollbackError
+			if !errors.As(err, &rollback) || rollback.Schema != 47 || rollback.Migration != 48 || !strings.Contains(err.Error(), tc.phase+" migration migrations/0048_") {
+				t.Fatalf("expected a rollback at %s: %v", tc.phase, err)
+			}
+			if version, _ := schemaAndIndex(t, path); version != 47 {
+				t.Fatalf("schema %d, want 47", version)
+			}
+			read, err := sql.Open("sqlite", sqliteURI(path, "mode=ro"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = read.Close() }()
+			var count int
+			if err := read.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='idx_successor_notice_pending_pool'").Scan(&count); err != nil || count != 0 {
+				t.Fatalf("index count %d: %v", count, err)
+			}
+		})
+	}
+}
+
+func TestRollbackNeedsTheRecordedVersion(t *testing.T) {
+	path, _ := migrationCopy(t, 47)
+	cause := errors.New("commit failed")
+	for _, file := range []string{path, path + ".absent"} {
+		s := &Store{path: file}
+		err := s.migrationFailure(46, 47, cause)
+		var rollback *RollbackError
+		if !errors.Is(err, cause) || errors.As(err, &rollback) {
+			t.Fatalf("unconfirmed rollback: %v", err)
+		}
+	}
 }
 
 // Exercise the actual migration on both a mixed history and short audit

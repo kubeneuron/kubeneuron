@@ -29,20 +29,25 @@ func recordTermination(path, why string) {
 
 // storeOpenFailure returns why the SQLite store did not open, for the
 // termination message, and the error the controller ends with. For want of
-// space both are the sizes and what to do; otherwise the message is a fixed
-// sentence and the error, which the log keeps, has the cause.
+// space both are the sizes and what to do; on a failed migration only the log
+// keeps the cause, even when we know which version remains.
 func storeOpenFailure(err error) (string, error) {
 	var short *sqlite.NotEnoughSpaceError
 	if errors.As(err, &short) {
 		why := notEnoughSpace(short)
 		return why, errors.New(why)
 	}
-	return storeexit.OpenFailed, fmt.Errorf("opening store: %w", err)
+	failure := fmt.Errorf("opening store: %w", err)
+	var rollback *sqlite.RollbackError
+	if errors.As(err, &rollback) {
+		return storeexit.RolledBack(rollback.Migration, rollback.Schema), failure
+	}
+	return storeexit.OpenFailed, failure
 }
 
 // notEnoughSpace says what a store refused for want of free space needs.
 func notEnoughSpace(e *sqlite.NotEnoughSpaceError) string {
-	return storeexit.NotEnoughSpace(roundSize(e.Need, true), roundSize(e.Free, false))
+	return storeexit.NotEnoughSpace(roundSize(e.Need, true), roundSize(e.Free, false), e.Schema)
 }
 
 // roundSize writes b in GiB to a tenth, or in MiB under one GiB, rounded up

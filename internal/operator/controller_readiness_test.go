@@ -294,8 +294,7 @@ func TestSQLiteControllerNotReadySaysWhyItExited(t *testing.T) {
 	deployment := controllerPairDeployment(0)
 	deployment.Spec.Replicas = ptr.To(int32(1))
 	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, UnavailableReplicas: 1}
-	const why = "not enough free space to migrate the workflow store: the migration needs about 1.3 GiB, the volume has 0.8 GiB free. " +
-		"The store is unchanged. Enlarge the volume (spec.workflowStore.sqlite.size) or set the previous images again"
+	why := storeexit.NotEnoughSpace("1.3 GiB", "819 MiB", 41)
 	refused := func(s *corev1.ContainerStatus) {
 		crashLooping(s)
 		s.LastTerminationState.Terminated.Message = why + "\n"
@@ -342,6 +341,20 @@ func TestSQLiteControllerNotReadySaysWhyItExited(t *testing.T) {
 			s.LastTerminationState.Terminated.Message = storeexit.OpenFailed
 		}),
 		want: plain + ". Controller pod kn-controller-a stopped: " + storeexit.OpenFailed,
+	}, {
+		name: "failed build after earlier migrations committed",
+		pod: controllerPod("kn-controller-a", false, func(s *corev1.ContainerStatus) {
+			crashLooping(s)
+			s.LastTerminationState.Terminated.Message = storeexit.RolledBack(48, 47)
+		}),
+		want: plain + ". Controller pod kn-controller-a stopped: " + storeexit.RolledBack(48, 47),
+	}, {
+		name: "refused restart after earlier migrations committed",
+		pod: controllerPod("kn-controller-a", false, func(s *corev1.ContainerStatus) {
+			crashLooping(s)
+			s.LastTerminationState.Terminated.Message = storeexit.NotEnoughSpace("2.5 GiB", "1.0 GiB", 47)
+		}),
+		want: plain + ". Controller pod kn-controller-a stopped: " + storeexit.NotEnoughSpace("2.5 GiB", "1.0 GiB", 47),
 	}, {
 		// An older image put the cause of a failed open in its message.
 		name: "older image with the cause in its message",

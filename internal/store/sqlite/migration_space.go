@@ -134,7 +134,7 @@ func (s *Store) checkFreeSpace(current int, free func(string) (uint64, error)) e
 		return fmt.Errorf("reading free space on the store volume: %w", err)
 	}
 	if available < need {
-		return &NotEnoughSpaceError{Need: need, Free: available}
+		return &NotEnoughSpaceError{Schema: current, Need: need, Free: available}
 	}
 	return nil
 }

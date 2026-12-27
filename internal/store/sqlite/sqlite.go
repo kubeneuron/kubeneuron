@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -20,7 +21,8 @@ import (
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlcore"
@@ -107,6 +109,8 @@ func Open(path string) (*Store, error) { return open(path, volumeFreeSpace) }
 // NotEnoughSpaceError says that the volume of the database has less free
 // space than a pending migration needs. Nothing has been migrated.
 type NotEnoughSpaceError struct {
+	// Schema is the version recorded before checking space.
+	Schema int
 	// Need and Free are in bytes.
 	Need, Free uint64
 }
@@ -149,8 +153,8 @@ func open(path string, free func(dir string) (uint64, error)) (*Store, error) {
 // in schema_version, so statements are executed exactly once per database —
 // future ALTER TABLE migrations must not be re-run against an up-to-date
 // schema. When one of them builds indexes, the free space on the volume is
-// checked before any is applied, so a store refused for want of it stays at
-// the version the previous release reads.
+// checked before any is applied, so a refusal leaves the recorded version
+// alone. A previous attempt may already have committed some migrations.
 func (s *Store) migrate(free func(dir string) (uint64, error)) error {
 	if _, err := s.sqlDB.Exec(`CREATE TABLE IF NOT EXISTS schema_version (
 		version    INTEGER PRIMARY KEY,
@@ -220,20 +224,56 @@ func (s *Store) migrate(free func(dir string) (uint64, error)) error {
 		}
 		if _, err := tx.Exec(string(sqlText)); err != nil {
 			_ = tx.Rollback()
-			return fmt.Errorf("migration %s: %w", name, err)
+			return s.migrationFailure(current, version, fmt.Errorf("migration %s: %w", name, err))
 		}
 		if _, err := tx.Exec(`INSERT INTO schema_version (version, applied_at) VALUES (?, ?)`, version, ts(time.Now())); err != nil {
 			_ = tx.Rollback()
-			return fmt.Errorf("recording migration %s: %w", name, err)
+			return s.migrationFailure(current, version, fmt.Errorf("recording migration %s: %w", name, err))
 		}
 		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("committing migration %s: %w", name, err)
+			return s.migrationFailure(current, version, fmt.Errorf("committing migration %s: %w", name, err))
 		}
 		current = version
 	}
 	s.head = current
 	s.appliedFull = start == 0 && current > 0
 	return nil
+}
+
+// RollbackError reports the version still recorded after a failed migration.
+// Earlier migrations in the same start may already have committed.
+type RollbackError struct {
+	Schema, Migration int
+	Err               error
+}
+
+func (e *RollbackError) Error() string { return e.Err.Error() }
+func (e *RollbackError) Unwrap() error { return e.Err }
+
+// SQLite can roll back on its own when a write fails. Check the committed
+// version from another connection even if Rollback or Commit returned an
+// error. The migration and its version row share a single transaction.
+func (s *Store) migrationFailure(before, migration int, cause error) error {
+	var driverErr *sqlite.Error
+	if errors.As(cause, &driverErr) && driverErr.Code()&0xff == sqlite3.SQLITE_FULL {
+		cause = fmt.Errorf("SQLITE_FULL: %w", cause)
+	}
+	if s.path == ":memory:" || s.path == "" {
+		return cause
+	}
+	db, err := sql.Open("sqlite", sqliteURI(s.path, "mode=ro"))
+	if err != nil {
+		return fmt.Errorf("%w; checking schema after failure: %v", cause, err)
+	}
+	defer func() { _ = db.Close() }()
+	var recorded int
+	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&recorded); err != nil {
+		return fmt.Errorf("%w; checking schema after failure: %v", cause, err)
+	}
+	if recorded != before {
+		return fmt.Errorf("%w; found schema %04d after failure", cause, recorded)
+	}
+	return &RollbackError{Schema: recorded, Migration: migration, Err: cause}
 }
 
 // AppliedFullSchema reports whether Open found no recorded schema version
