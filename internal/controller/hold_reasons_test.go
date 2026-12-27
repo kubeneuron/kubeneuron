@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -169,6 +170,68 @@ func TestAnApprovedStepHeldByAMaintenanceWindow(t *testing.T) {
 	requireOneHoldRowIn(t, st, inc.ID, types.StateAwaitingApproval, want)
 	if got := types.CurrentHold(mustTrail(t, st, inc.ID)); got == nil || got.Result != want {
 		t.Fatalf("current hold = %+v, want the window after approval", got)
+	}
+}
+
+// A window that is only taken to cover the node, because the node's labels
+// could not be read, is not reported as open for the node. A read that then
+// answers gives the hold its usual text, or ends it.
+func TestAHoldForAWindowThatWasNotReadSaysSo(t *testing.T) {
+	const (
+		noLabels = "the node's labels could not be read, so the step is held as if "
+		ends     = " covered this node. This hold ends when the window closes, or when the labels can be read and the window does not cover this node."
+		read     = "maintenance window rack is open for this node. This hold ends when the window closes or no longer covers this node."
+	)
+	for _, approved := range []bool{false, true} {
+		subject, state := "playbook prot held: ", types.StateEvaluating
+		if approved {
+			subject, state = "cordon held: ", types.StateAwaitingApproval
+		}
+		for _, tc := range []struct {
+			name, window string
+			labels       map[string]string // what the later read answers
+			unread, then string
+		}{
+			{"covers", "rack", map[string]string{"rack": "a"}, noLabels + "maintenance window rack" + ends, read},
+			{"does not cover", "rack", map[string]string{"rack": "b"}, noLabels + "maintenance window rack" + ends, ""},
+			{"without a name", "", map[string]string{"rack": "b"}, noLabels + "an open maintenance window" + ends, ""},
+		} {
+			t.Run(fmt.Sprintf("approved %v, %s", approved, tc.name), func(t *testing.T) {
+				book := disruptivePlaybook()
+				if approved {
+					book.Steps[0].Approval = "required"
+				}
+				c, st, inc := protectionFixture(t, book, nil, nil, nil)
+				if approved {
+					approveRound(t, c, st, inc.ID)
+				}
+				c.SetMaintenanceWindows([]config.MaintenanceWindow{{
+					Name: tc.window, StartsAt: time.Now().Add(-time.Hour), EndsAt: time.Now().Add(time.Hour),
+					MatchLabels: map[string]string{"rack": "a"},
+				}})
+				platform := &basePlatform{}
+				c.platform = &failedLabelLookup{labelerPlatform{Platform: platform}}
+				tickHolds(t, c, st, inc.ID, 5)
+				requireOneHoldRowIn(t, st, inc.ID, state, subject+tc.unread)
+
+				c.platform = &labelerPlatform{Platform: platform, labels: tc.labels}
+				row, _ := c.holds.last(inc.ID)
+				row.at = time.Now().Add(-holdRowInterval)
+				c.holds.remember(inc.ID, row)
+				tickHolds(t, c, st, inc.ID, 1)
+				waitStepDone(t, c, inc.ID)
+				rows, started := holdRows(t, st, inc.ID), stepStarted(mustTrail(t, st, inc.ID), "cordon")
+				if started != (tc.then == "") {
+					t.Fatalf("cordon started = %v after the labels were read, want %v", started, !started)
+				}
+				if started {
+					return
+				}
+				if len(rows) != 2 || rows[1].Result != subject+tc.then {
+					t.Fatalf("rows = %+v, want a second one %q", rows, subject+tc.then)
+				}
+			})
+		}
 	}
 }
 

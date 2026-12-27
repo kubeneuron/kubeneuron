@@ -45,8 +45,11 @@ type heldNote struct {
 type holdCause struct {
 	pauseUnreadable bool
 	window          string
-	denial          *safety.Denial
-	health          *healthRefusal
+	// windowUnread marks a window that is only taken to cover the node,
+	// because the node's labels could not be read.
+	windowUnread bool
+	denial       *safety.Denial
+	health       *healthRefusal
 	// undecided marks a check that cannot answer yet, where the same label
 	// also counts the check's refusal: the step waits for an answer.
 	undecided bool
@@ -254,7 +257,7 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 func (c *Controller) writeHold(ctx context.Context, inc *types.Incident, n heldNote) {
 	text := n.text
 	if text == "" {
-		text = c.holdText(ctx, inc, n)
+		text = c.holdText(inc, n)
 	}
 	if text == "" {
 		return
@@ -363,7 +366,7 @@ func withoutHoldEnds(trail []*types.AuditEntry) []*types.AuditEntry {
 
 // holdText says what holds the step and what ends that hold, in names and
 // numbers from the configuration only.
-func (c *Controller) holdText(ctx context.Context, inc *types.Incident, n heldNote) string {
+func (c *Controller) holdText(inc *types.Incident, n heldNote) string {
 	subject := n.step
 	if subject == "" {
 		subject = "playbook " + inc.Playbook
@@ -386,8 +389,12 @@ func (c *Controller) holdText(ctx context.Context, inc *types.Incident, n heldNo
 		return held + "the node is paused, because a GPUNodeConfig for it sets paused to true. This hold ends when that is set to false or the GPUNodeConfig is deleted."
 	case metrics.DeferMaintenanceWindow:
 		window := n.cause.window
-		if window == "" {
-			window, _ = c.activeMaintenanceWindow(ctx, inc.Target.Node)
+		if n.cause.windowUnread {
+			covered := "an open maintenance window"
+			if window != "" {
+				covered = "maintenance window " + window
+			}
+			return held + "the node's labels could not be read, so the step is held as if " + covered + " covered this node. This hold ends when the window closes, or when the labels can be read and the window does not cover this node."
 		}
 		if window == "" {
 			return held + "a maintenance window is open for this node. This hold ends when the window closes or no longer covers this node."
