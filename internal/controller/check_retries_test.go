@@ -1502,6 +1502,62 @@ func TestAChangeThatLooksAgainReadsTheConditionsOnce(t *testing.T) {
 	}
 }
 
+// A step that waits for the repair step of another incident reads the node
+// conditions about once a minute, however many passes it waits, and starts with
+// the time of the read it is recorded with.
+func TestAStepThatWaitsForAnotherRepairReadsTheConditionsOnceAMinute(t *testing.T) {
+	o := &observedNode{}
+	f := newResetlessFixture(t, map[string]*playbook.Playbook{"drain": {Name: "drain",
+		Steps: []playbook.Step{{Name: "drain", Action: "platform.drain"}}}})
+	f.readyReport(t)
+	now := time.Now()
+	owner := &types.Incident{ID: "inc-owner", Target: types.Target{Node: "node-a"}, Class: types.ClassFellOffBus,
+		State: types.StateNeedsHuman, RepairNodeUID: "node-uid-a", OpenedAt: now, UpdatedAt: now, StateChangedAt: now}
+	waiting := &types.Incident{ID: "inc-waits", Target: types.Target{Node: "node-a", GPUUUID: "GPU-a"}, Class: types.ClassECCDBE,
+		Vendor: types.AcceleratorVendorNVIDIA, State: types.StateEvaluating, Playbook: "drain",
+		RepairNodeUID: "node-uid-a", OpenedAt: now, UpdatedAt: now, StateChangedAt: now}
+	for _, inc := range []*types.Incident{owner, waiting} {
+		if err := f.st.CreateIncident(t.Context(), inc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.st.WithTx(t.Context(), func(tx store.Tx) error {
+		claimed, err := tx.ClaimRepairStep(t.Context(), "node-a", "node-uid-a", owner.ID, "", false, now)
+		if err == nil && !claimed {
+			err = errors.New("the owner did not get the repair step")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.c.platform = observedReset{f.platform, o}
+	_, passAt := passesAt(t, f.c)
+	for i, at := range []time.Duration{0, 10 * time.Second, 50 * time.Second, 61 * time.Second, 70 * time.Second, 120 * time.Second, 122 * time.Second} {
+		passAt(at)
+		if want := 1 + i/3; o.reads != want {
+			t.Fatalf("%d reads of the conditions at %s, want %d%s", o.reads, at, want, dump(trail(t, f.st, "inc-waits")))
+		}
+		if got := mustIncident(t, f.st, "inc-waits"); got.State != types.StateEvaluating {
+			t.Fatalf("state %s at %s while another incident repairs the node", got.State, at)
+		}
+	}
+	if err := f.st.WithTx(t.Context(), func(tx store.Tx) error { return tx.ReleaseHeldRepairStep(t.Context(), owner.ID) }); err != nil {
+		t.Fatal(err)
+	}
+	passAt(130 * time.Second)
+	for _, entry := range trail(t, f.st, "inc-waits") {
+		if entry.Action != "drain" || entry.ToState != types.StateExecuting {
+			continue
+		}
+		var saw types.NodeConditionSnapshot
+		if err := json.Unmarshal([]byte(entry.Params["node_conditions"]), &saw); err != nil || !saw.ObservedAt.Equal(observedAt(3)) {
+			t.Fatalf("the start carries %s: %v; want the time of the third read", entry.Params["node_conditions"], err)
+		}
+		return
+	}
+	t.Fatalf("the step did not start when the other repair ended%s", dump(trail(t, f.st, "inc-waits")))
+}
+
 // A change that its last look withdrew was not refused by the store: the next
 // one reads the conditions itself.
 func TestAWithdrawnChangeKeepsNoConditions(t *testing.T) {
