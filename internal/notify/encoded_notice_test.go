@@ -3,6 +3,8 @@
 package notify_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -31,7 +33,7 @@ func (s *rejectingSink) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestEncodedNoticeOnRejection(t *testing.T) {
 	const command = "kubeneuronctl resolve case-1"
-	id := strings.Repeat("界", 600)
+	longID := strings.Repeat("界", 600)
 	const url = "https://example.invalid"
 	sink := &rejectingSink{}
 	client := &http.Client{Transport: sink}
@@ -43,6 +45,11 @@ func TestEncodedNoticeOnRejection(t *testing.T) {
 	for name, n := range channels {
 		t.Run(name, func(t *testing.T) {
 			for _, long := range []bool{false, true} {
+				id := longID
+				if name == "pagerduty" && !long {
+					// A safe heading fits, but the deduplication key still needs hashing.
+					id = strings.Repeat("a", 256)
+				}
 				msg := strings.Repeat("<&\x01界", 1000) + command
 				if long {
 					msg = command + strings.Repeat("<&\x01界", 12000)
@@ -82,9 +89,20 @@ func TestEncodedNoticeOnRejection(t *testing.T) {
 						t.Fatal(err)
 					}
 					summary, detail := p.Payload.Summary, p.Payload.Details["message"]
-					if len(p.Key) != 71 || !strings.HasPrefix(p.Key, "sha256:") || p.Payload.Details["incident_id"] != id ||
-						len(summary) < 1022 || len(summary) > 1024 || !strings.HasSuffix(summary, "…") || strings.ContainsRune(summary+detail, utf8.RuneError) {
-						t.Fatal("invalid key or split summary or details")
+					const pointer = "This summary is shortened. Read the details of this event before you act."
+					want := pointer
+					if !long {
+						want = "KubeNeuron: a replacement machine of incident " + id + " needs an operator. " + pointer
+					}
+					if summary != want {
+						t.Fatalf("summary = %q, want %q", summary, want)
+					}
+					sum := sha256.Sum256([]byte("successor-kept/" + id + "/"))
+					if p.Key != "sha256:"+hex.EncodeToString(sum[:]) || p.Payload.Details["incident_id"] != id {
+						t.Fatal("unexpected deduplication key or incident ID")
+					}
+					if !strings.Contains(detail, command) || strings.ContainsRune(detail, utf8.RuneError) {
+						t.Fatal("missing command or split character in details")
 					}
 					plain := strings.ReplaceAll(msg, "\x01", " ")
 					if !long && detail != plain {
