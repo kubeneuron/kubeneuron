@@ -195,7 +195,7 @@ func TestStepNameIsNoProviderDecision(t *testing.T) {
 }
 
 func TestStepNameDoesNotChangePolicyHold(t *testing.T) {
-	for _, name := range []string{"recovery-unavailable", "recovery-available", "recovery-available-again", "notified", "notify-pending"} {
+	for _, name := range []string{"recovery-unavailable", "recovery-available", "recovery-available-again", "notified", noticeRecorded, "notify-pending"} {
 		t.Run(name, func(t *testing.T) {
 			c, inc := nameFixture(t)
 			ctx := t.Context()

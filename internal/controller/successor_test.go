@@ -1041,7 +1041,7 @@ func TestAddFirstUnavailablePoolHoldsWithTheReason(t *testing.T) {
 	if notifications := holdNotices(); notifications != 1 {
 		t.Fatalf("got %d pool hold notifications after 20 passes", notifications)
 	}
-	for _, action := range []string{"notify-pending", "notified"} {
+	for _, action := range []string{"notify-pending", noticeRecorded} {
 		count := 0
 		for _, entry := range entries {
 			if entry.Action == action {
@@ -1433,7 +1433,7 @@ func TestReportIncludesHeldAddFirstIncidentAfterManualClosure(t *testing.T) {
 	c, st, _ := successorFixture(t, recoverymode.Automatic, p, "")
 	id := openOn(t, c, "n1")
 	step(t, c, st, id, 10)
-	if !auditHas(trail(t, st, id), "recovery-unavailable", "no room below maxSize") || !auditHas(trail(t, st, id), "notified", "") {
+	if !auditHas(trail(t, st, id), "recovery-unavailable", "no room below maxSize") || !auditHas(trail(t, st, id), noticeRecorded, "") {
 		t.Fatal("hold was not established")
 	}
 	readReport := func() *types.RecoveryReport {

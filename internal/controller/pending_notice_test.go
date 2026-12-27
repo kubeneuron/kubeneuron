@@ -554,3 +554,107 @@ func TestStandaloneNoticeInsertResult(t *testing.T) {
 		})
 	}
 }
+
+type failHoldAudit struct{ *storesqlite.Store }
+
+func (s failHoldAudit) AppendAudit(ctx context.Context, e *types.AuditEntry) error {
+	if e.Action == noticeRecorded {
+		return errors.New("save failed")
+	}
+	return s.Store.AppendAudit(ctx, e)
+}
+
+func TestPendingHoldStillStored(t *testing.T) {
+	ctx := t.Context()
+	st := noticeStore(t)
+	openedWaiting(t, st, "inc-2")
+	n := &noticeChannel{}
+	c := noticeController(failHoldAudit{st}, n, nil)
+	inc := mustIncident(t, st, "inc-2")
+	if err := c.notifyAddFirstHold(ctx, inc, "replace", "reason", "help"); err == nil {
+		t.Fatal("missing error")
+	}
+	restarted := noticeController(st, n, nil)
+	if err := restarted.notifyAddFirstHold(ctx, inc, "replace", "reason", "help"); err != nil {
+		t.Fatal(err)
+	}
+	if n.count() != 0 || len(waitingNotices(t, st)) != 2 {
+		t.Fatalf("before sweep: %v", n.got())
+	}
+	restarted.sweepPendingNotices(ctx)
+	if got := n.got(); len(got) != 2 || got[0] != "opened inc-2 OPEN" || got[1] != "needs_human inc-2 NEEDS_HUMAN" || len(waitingNotices(t, st)) != 0 {
+		t.Fatalf("after sweep: %v", got)
+	}
+}
+
+func TestPendingHoldAlreadyDelivered(t *testing.T) {
+	ctx := t.Context()
+	st := noticeStore(t)
+	openedWaiting(t, st, "inc-2")
+	n := &noticeChannel{}
+	c := noticeController(failHoldAudit{st}, n, nil)
+	c.sweepPendingNotices(ctx)
+	inc := mustIncident(t, st, "inc-2")
+	if err := c.notifyAddFirstHold(ctx, inc, "replace", "reason", "help"); err == nil {
+		t.Fatal("missing error")
+	}
+	if n.count() != 2 || len(waitingNotices(t, st)) != 0 {
+		t.Fatalf("before retry: %v", n.got())
+	}
+	restarted := noticeController(st, n, nil)
+	if err := restarted.notifyAddFirstHold(ctx, inc, "replace", "reason", "help"); err != nil {
+		t.Fatal(err)
+	}
+	if n.count() != 2 || len(waitingNotices(t, st)) != 0 {
+		t.Fatalf("after retry: %v", n.got())
+	}
+}
+
+// An absent key is no proof of delivery. The notice could have expired,
+// or a controller that used the time in the key may have stored it.
+func TestPendingHoldWithoutMatchingKey(t *testing.T) {
+	for _, why := range []string{"expired", "old key"} {
+		t.Run(why, func(t *testing.T) {
+			ctx := t.Context()
+			st := noticeStore(t)
+			openedWaiting(t, st, "inc-2")
+			n := &noticeChannel{}
+			c := noticeController(failHoldAudit{st}, n, nil)
+			inc := mustIncident(t, st, "inc-2")
+			if err := c.notifyAddFirstHold(ctx, inc, "replace", "reason", "help"); err == nil {
+				t.Fatal("missing error")
+			}
+			restarted := noticeController(st, n, nil)
+			switch why {
+			case "expired":
+				restarted.ConfigureStoreRetention(24*time.Hour, 0)
+				if _, err := st.SQL.ExecContext(ctx, "UPDATE pending_notices SET created_at='2000-01-01T00:00:00Z'"); err != nil {
+					t.Fatal(err)
+				}
+				restarted.sweepPendingNotices(ctx)
+				if len(waitingNotices(t, st)) != 0 {
+					t.Fatal("notices did not expire")
+				}
+			case "old key":
+				if _, err := st.SQL.ExecContext(ctx, "UPDATE pending_notices SET dedup_key='inc-2/needs_human/recovery-hold/1722222222222222222' WHERE kind='needs_human'"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				if err := restarted.notifyAddFirstHold(ctx, inc, "replace", "reason", "help"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows, err := st.AuditEntries(ctx, inc.ID, "notified", "notice-recorded")
+			if err != nil || len(rows) != 1 || rows[0].Action != "notice-recorded" || rows[0].Result != "help" || n.count() != 0 {
+				t.Fatalf("audit=%v, err=%v, sends=%d", rows, err, n.count())
+			}
+			if why == "old key" {
+				restarted.sweepPendingNotices(ctx)
+				if got := n.got(); len(got) != 2 || got[0] != "opened inc-2 OPEN" || got[1] != "needs_human inc-2 NEEDS_HUMAN" {
+					t.Fatalf("sweep: %v", got)
+				}
+			}
+		})
+	}
+}

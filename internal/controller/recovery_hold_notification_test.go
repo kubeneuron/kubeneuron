@@ -45,10 +45,11 @@ func TestPendingHoldNotificationAfterControllerRestart(t *testing.T) {
 				_ = c.notifyAddFirstHold(t.Context(), inc, "cordon", reason, msg)
 			}()
 			entries := trail(t, st, inc.ID)
-			if !auditHas(entries, "recovery-unavailable", reason) || !auditHas(entries, "notify-pending", msg) || auditHas(entries, "notified", msg) {
+			if !auditHas(entries, "recovery-unavailable", reason) || !auditHas(entries, "notify-pending", msg) || auditHas(entries, noticeRecorded, msg) {
 				t.Fatal("interruption did not leave an unacknowledged intent")
 			}
-			restarted := &Controller{store: st, notifier: n}
+			restarted := restartWith(t, c, st, newSuccessorPlatform())
+			restarted.notifier = n
 			for range 3 {
 				if err := restarted.notifyAddFirstHold(t.Context(), inc, "cordon", reason, msg); err != nil {
 					t.Fatal(err)
@@ -60,7 +61,7 @@ func TestPendingHoldNotificationAfterControllerRestart(t *testing.T) {
 					count++
 				}
 			}
-			if count != tc.calls || !auditHas(trail(t, st, inc.ID), "notified", msg) {
+			if count != tc.calls || !auditHas(trail(t, st, inc.ID), noticeRecorded, msg) {
 				t.Fatalf("got %d dispatches, want %d and a persisted acknowledgement", count, tc.calls)
 			}
 		})

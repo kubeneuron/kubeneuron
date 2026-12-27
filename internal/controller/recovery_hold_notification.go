@@ -16,6 +16,10 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
+// noticeRecorded closes a notify-pending intent. It says only that the
+// intent was recorded. No audit entry here proves channel acceptance.
+const noticeRecorded = "notice-recorded"
+
 func recoveryHoldKey(incident string, auditID int64) string {
 	return fmt.Sprintf("%s/%s/recovery-hold/%d", incident, notify.EventNeedsHuman, auditID)
 }
@@ -34,6 +38,7 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 	c.policyAssessedMu.Lock()
 	newHold := false
 	send := false
+	recordOnly := false
 	var noticeID int64
 	err := c.store.WithTx(ctx, func(tx store.Tx) error {
 		trail, err := tx.AuditTrail(ctx, inc.ID)
@@ -68,16 +73,26 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 			if row.Control("recovery-available", "recovery-available-again") {
 				break
 			}
-			if !row.Control("notified", "notify-pending") {
+			if !row.Control("notified", noticeRecorded, "notify-pending") {
 				continue
 			}
 			if e.Result != msg {
 				break // the channels were last told something else
 			}
-			if e.Action == "notified" {
+			if e.Action != "notify-pending" { // includes legacy "notified"
 				return nil
 			}
 			send = true
+			if _, durable := c.store.(store.PendingNoticeStore); durable {
+				// Retry a matching row in order. An absent key can mean
+				// delivery, expiry or an older key still in the sweep.
+				// None of these warrants another direct send.
+				noticeID, err = tx.PendingNoticeID(ctx, recoveryHoldKey(inc.ID, e.ID))
+				if err != nil {
+					return err
+				}
+				recordOnly = noticeID == 0
+			}
 			return nil
 		}
 		send = true
@@ -105,13 +120,13 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 	if !send {
 		return nil
 	}
-	// A stored notice is sent again until a channel accepts it, so it
-	// counts as told once stored.
-	notice := &storedNotice{ev: notify.NotifyEvent{Incident: inc, Kind: notify.EventNeedsHuman, Message: msg}, incidentID: inc.ID, to: inc.State, id: noticeID}
-	if err := c.sendNotice(ctx, notice); err != nil && noticeID == 0 {
-		return err
+	if !recordOnly {
+		notice := &storedNotice{ev: notify.NotifyEvent{Incident: inc, Kind: notify.EventNeedsHuman, Message: msg}, incidentID: inc.ID, to: inc.State, id: noticeID}
+		if err := c.sendNotice(ctx, notice); err != nil && noticeID == 0 {
+			return err
+		}
 	}
-	return c.appendAudit(ctx, inc, "system", "notified", msg)
+	return c.appendAudit(ctx, inc, "system", noticeRecorded, msg)
 }
 
 func holdNotificationMessage(reason, action string) string {
