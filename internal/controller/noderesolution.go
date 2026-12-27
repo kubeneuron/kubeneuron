@@ -103,6 +103,13 @@ func (c *Controller) nodeLabels(ctx context.Context, node string) map[string]str
 	return labels
 }
 
+// A successful read that does not have the node, as nodeLabelsForConfinement
+// reports it. Any other error of it is labels that could not be read.
+var (
+	errNodeAbsent    = errors.New("does not exist")
+	errNodeNotListed = errors.New("is not present in the current inventory")
+)
+
 // Resolve an exact node first: the platform's accelerator list can omit a
 // live node while its device plugin is restarting. A read error must hold
 // the decision. Only platforms without an exact lookup use the
@@ -114,7 +121,7 @@ func (c *Controller) nodeLabelsForConfinement(ctx context.Context, node string) 
 			return nil, err
 		}
 		if !found {
-			return nil, fmt.Errorf("node %s does not exist", node)
+			return nil, fmt.Errorf("node %s %w", node, errNodeAbsent)
 		}
 		if labels == nil {
 			labels = map[string]string{}
@@ -135,14 +142,21 @@ func (c *Controller) nodeLabelsForConfinement(ctx context.Context, node string) 
 			}
 		}
 	}
-	if n, err := c.store.GetNode(ctx, node); err == nil && len(n.Labels) > 0 {
+	n, err := c.store.GetNode(ctx, node)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	if err == nil && len(n.Labels) > 0 {
 		return n.Labels, nil
 	}
 	if c.platform == nil {
 		return nil, fmt.Errorf("node %s labels are unavailable (no platform configured and not labeled in inventory)", node)
 	}
-	return nil, fmt.Errorf("node %s is not present in the current inventory", node)
+	return nil, fmt.Errorf("node %s %w", node, errNodeNotListed)
 }
+
+// errUnreadInventory is a failed read of the live node inventory.
+var errUnreadInventory = errors.New("the node inventory could not be read")
 
 // acceleratorNode resolves the current inventory object used for a
 // profile-gated accelerator action. A live platform result is authoritative
@@ -150,24 +164,30 @@ func (c *Controller) nodeLabelsForConfinement(ctx context.Context, node string) 
 // would allow stale node-name reuse during an outage. Store fallback exists
 // only for non-platform controller tests and integrations that explicitly
 // persist an immutable identity.
-func (c *Controller) acceleratorNode(ctx context.Context, node string) (*types.Node, bool) {
+//
+// The node is nil without an error when the read succeeded and does not have
+// the node. An error is a failed read, and says nothing about the node.
+func (c *Controller) acceleratorNode(ctx context.Context, node string) (*types.Node, error) {
 	if c.platform != nil {
 		nodes, err := c.platform.ListNodes(ctx)
 		if err != nil {
-			return nil, false
+			return nil, err
 		}
 		for i := range nodes {
 			if nodes[i].Name == node {
-				return &nodes[i], true
+				return &nodes[i], nil
 			}
 		}
-		return nil, false
+		return nil, nil
 	}
 	n, err := c.store.GetNode(ctx, node)
-	if err != nil {
-		return nil, false
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
 	}
-	return n, true
+	if err != nil {
+		return nil, err
+	}
+	return n, nil
 }
 
 func (c *Controller) nodePaused(ctx context.Context, name string) (bool, error) {

@@ -11,7 +11,6 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/action"
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
-	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -134,35 +133,17 @@ func (c *Controller) stepNotAllowed(ctx context.Context, inc *types.Incident, st
 
 // profileNodeLabels reads the labels of node for profile selection, found
 // false when the inventory read succeeded and does not list the node: no
-// profile selects a node that is gone. Like acceleratorNode, a live platform
-// listing is authoritative where there is one.
+// profile selects a node that is gone.
 func (c *Controller) profileNodeLabels(ctx context.Context, node string) (map[string]string, bool, error) {
-	var n *types.Node
-	if c.platform != nil {
-		nodes, err := c.platform.ListNodes(ctx)
-		if err != nil {
-			return nil, false, fmt.Errorf("the node inventory could not be read")
-		}
-		for i := range nodes {
-			if nodes[i].Name == node {
-				n = &nodes[i]
-				break
-			}
-		}
-	} else {
-		stored, err := c.store.GetNode(ctx, node)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-		case err != nil:
-			return nil, false, fmt.Errorf("the node could not be read")
-		default:
-			n = stored
-		}
-	}
-	if n == nil {
+	n, err := c.acceleratorNode(ctx, node)
+	switch {
+	case err != nil && c.platform == nil:
+		return nil, false, fmt.Errorf("the node could not be read")
+	case err != nil:
+		return nil, false, errUnreadInventory
+	case n == nil:
 		return nil, false, nil
-	}
-	if n.Labels == nil {
+	case n.Labels == nil:
 		return nil, false, fmt.Errorf("the node's labels could not be read")
 	}
 	return n.Labels, true, nil

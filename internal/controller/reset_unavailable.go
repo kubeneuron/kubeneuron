@@ -61,8 +61,8 @@ func (c *Controller) resetUnavailable(ctx context.Context, inc *types.Incident) 
 	return reason, ok
 }
 
-// checkResetUnavailable also reports a failed snapshot so that the
-// preflight can wait before a cordon or drain.
+// checkResetUnavailable also reports a failed snapshot, or a failed read of
+// the node, so that the preflight can wait before a cordon or drain.
 func (c *Controller) checkResetUnavailable(ctx context.Context, inc *types.Incident) (string, bool, error) {
 	if inc.Target.GPUUUID == "" {
 		return "", false, nil
@@ -82,8 +82,11 @@ func (c *Controller) checkResetUnavailable(ctx context.Context, inc *types.Incid
 	if !decision.ResetUnavailable(snapshot) || snapshot.Report.Vendor != types.AcceleratorVendorNVIDIA {
 		return "", false, nil
 	}
-	node, found := c.acceleratorNode(ctx, inc.Target.Node)
-	if !found || node.UID == "" || snapshot.Report.NodeUID != node.UID {
+	node, err := c.acceleratorNode(ctx, inc.Target.Node)
+	if err != nil {
+		return "", false, err
+	}
+	if node == nil || node.UID == "" || snapshot.Report.NodeUID != node.UID {
 		return "", false, nil
 	}
 	for _, reason := range snapshot.Report.ReadinessReasons {

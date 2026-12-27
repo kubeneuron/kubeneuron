@@ -529,6 +529,7 @@ func TestResetNotAllowedReadsTheLiveNodeAndProfiles(t *testing.T) {
 		install string
 		profile string
 		refused bool
+		unread  bool
 	}{
 		{name: "the profile allows the reset", profiles: []config.AcceleratorRuntimeProfile{allowing}},
 		{name: "a reload installs a profile without the reset", profiles: []config.AcceleratorRuntimeProfile{observing}, install: "reload", profile: observing.Name, refused: true},
@@ -541,7 +542,7 @@ func TestResetNotAllowedReadsTheLiveNodeAndProfiles(t *testing.T) {
 		{name: "a profile for other nodes only", profiles: []config.AcceleratorRuntimeProfile{elsewhere}, refused: true},
 		{name: "two profiles select the node", profiles: []config.AcceleratorRuntimeProfile{observing, second}},
 		{name: "the node is not listed", profiles: []config.AcceleratorRuntimeProfile{observing}, nodes: []types.Node{}},
-		{name: "the nodes cannot be listed", profiles: []config.AcceleratorRuntimeProfile{observing}, listErr: errors.New("list failed")},
+		{name: "the nodes cannot be listed", profiles: []config.AcceleratorRuntimeProfile{observing}, listErr: errors.New("list failed"), unread: true},
 		{name: "the node has no UID", profiles: []config.AcceleratorRuntimeProfile{observing},
 			nodes: []types.Node{{Name: "node-a", Labels: nodeA.Labels}}},
 		{name: "the node's labels are not read", profiles: []config.AcceleratorRuntimeProfile{observing},
@@ -576,9 +577,9 @@ func TestResetNotAllowedReadsTheLiveNodeAndProfiles(t *testing.T) {
 			}
 			inc := &types.Incident{ID: "inc-p", Target: types.Target{Node: "node-a", GPUUUID: "GPU-a"}, Vendor: types.AcceleratorVendorNVIDIA,
 				Playbook: "drain-and-reset", DryRun: tc.dryRun}
-			profile, refused := c.resetNotAllowed(context.Background(), inc)
-			if profile != tc.profile || refused != tc.refused {
-				t.Fatalf("resetNotAllowed = (%q, %v), want (%q, %v)", profile, refused, tc.profile, tc.refused)
+			profile, refused, err := c.resetNotAllowed(context.Background(), inc)
+			if profile != tc.profile || refused != tc.refused || (err != nil) != tc.unread {
+				t.Fatalf("resetNotAllowed = (%q, %v, %v), want (%q, %v, unread %v)", profile, refused, err, tc.profile, tc.refused, tc.unread)
 			}
 		})
 	}

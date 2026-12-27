@@ -43,25 +43,30 @@ func (e resetNotAllowedError) sentence() string {
 // no profile selects the node. Either way the reset gate refuses the step, so
 // holding it would only wait for the evidence deadline. ok is false when the
 // profile allows the reset, or when that cannot be told now (the
-// configuration not applied yet, the node, its UID or its labels not read,
-// profiles that overlap or are invalid): the gate then decides as before. The
+// configuration not applied yet, a node that is not listed or has no UID or no
+// labels, profiles that overlap or are invalid): the gate then decides as
+// before. err is a failed read of the node: before the first step the incident
+// waits for it, and at the reset step itself the gate reads the node again. The
 // node and the profiles are read live, as the gate reads them
 // (liveResetAuthority). Not for a dry-run incident, for which the gate is
 // waived (allowAcceleratorStep).
-func (c *Controller) resetNotAllowed(ctx context.Context, inc *types.Incident) (profile string, ok bool) {
+func (c *Controller) resetNotAllowed(ctx context.Context, inc *types.Incident) (profile string, ok bool, err error) {
 	if c.simulating(ctx, inc) || !c.runtimeConfig(ctx).profilesApplied {
-		return "", false
+		return "", false, nil
 	}
+	var unread unreadNodeError
 	resolved, _, err := c.liveResetAuthority(ctx, inc.Target)
 	switch {
 	case errors.Is(err, config.ErrNoAcceleratorRuntimeProfile):
-		return "", true
+		return "", true, nil
+	case errors.As(err, &unread):
+		return "", false, unread.cause
 	case err != nil:
-		return "", false
+		return "", false, nil
 	case !resolved.Allows(types.AcceleratorActionResetDevice, types.AcceleratorScopePhysicalDevice):
-		return resolved.Name, true
+		return resolved.Name, true, nil
 	}
-	return "", false
+	return "", false, nil
 }
 
 // refuseNotAllowedReset hands over the incident whose reset step the node's
@@ -71,7 +76,7 @@ func (c *Controller) refuseNotAllowedReset(ctx context.Context, inc *types.Incid
 	if !resetGated(step) {
 		return false, nil
 	}
-	profile, refused := c.resetNotAllowed(ctx, inc)
+	profile, refused, _ := c.resetNotAllowed(ctx, inc)
 	if !refused {
 		return false, nil
 	}

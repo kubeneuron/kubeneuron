@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -60,12 +61,7 @@ func (o ResetObstruction) String() string {
 // clear device; it produces no obstruction here and the node-side preflight
 // remains the backstop. An empty list means the node looked and found nothing.
 func resetObstructions(node *types.Node, holders []types.AgentDeviceHolder, forbidden []string) []ResetObstruction {
-	forbid := map[string]bool{}
-	for _, name := range forbidden {
-		if name = strings.TrimSpace(name); name != "" {
-			forbid[name] = true
-		}
-	}
+	forbid := forbiddenCommands(forbidden)
 	var out []ResetObstruction
 	for _, holder := range holders {
 		command := strings.TrimSpace(holder.Command)
@@ -103,6 +99,28 @@ func resetObstructions(node *types.Node, holders []types.AgentDeviceHolder, forb
 		return out[i].Holder.PID < out[j].Holder.PID
 	})
 	return dedupeObstructionsByCommand(out)
+}
+
+func forbiddenCommands(forbidden []string) map[string]bool {
+	forbid := map[string]bool{}
+	for _, name := range forbidden {
+		if name = strings.TrimSpace(name); name != "" {
+			forbid[name] = true
+		}
+	}
+	return forbid
+}
+
+// holdersJudgedWithoutLabels returns the holders that resetObstructions judges
+// without the node's labels: all but the GPU Operator's components, of which
+// the labels tell who manages them.
+func holdersJudgedWithoutLabels(holders []types.AgentDeviceHolder, forbidden []string) []types.AgentDeviceHolder {
+	forbid := forbiddenCommands(forbidden)
+	return slices.DeleteFunc(slices.Clone(holders), func(h types.AgentDeviceHolder) bool {
+		command := strings.TrimSpace(h.Command)
+		_, component := quiesceableComponents[command]
+		return component && !forbid[command]
+	})
 }
 
 // dedupeObstructionsByCommand keeps one entry per process. A holder of three
@@ -228,7 +246,7 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 	}
 	absent, err := c.resetVendorAbsentFromNode(ctx, inc, book)
 	if err != nil {
-		return unreadResetInventory{err}
+		return unreadResetInventory{error: err}
 	}
 	if absent != "" {
 		return mismatchedResetHandover(inc, book.Name, fmt.Errorf("playbook %q resets a %s GPU but node %s reports no %s runtime; that reset can never run: %w",
@@ -240,7 +258,7 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 	// after.
 	reason, unavailable, err := c.checkResetUnavailable(ctx, inc)
 	if err != nil {
-		return unreadResetInventory{err}
+		return unreadResetInventory{error: err}
 	}
 	if unavailable {
 		return resetUnavailableError{playbook: book.Name, node: inc.Target.Node, reason: reason}
@@ -251,7 +269,11 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 	// A runtime profile that does not allow the reset: the gate would refuse
 	// the step after the cordon and drain before it, whatever the agent
 	// reports. Live incidents only, as the gate is waived for a dry-run one.
-	if profile, refused := c.resetNotAllowed(ctx, inc); refused {
+	profile, refused, err := c.resetNotAllowed(ctx, inc)
+	if err != nil {
+		return unreadResetInventory{error: err}
+	}
+	if refused {
 		return resetNotAllowedError{playbook: book.Name, node: inc.Target.Node, profile: profile}
 	}
 	reports, ok := c.store.(store.AcceleratorReportStore)
@@ -269,7 +291,7 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 	}
 	report, err := reports.GetAcceleratorReport(ctx, inc.Target.Node, vendor)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return unreadResetInventory{err}
+		return unreadResetInventory{error: err}
 	}
 	if err != nil || report == nil || report.DeviceHolders == nil {
 		// No report, or an agent that did not look. The node-side preflight
@@ -277,8 +299,25 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 		// every fleet running an older agent.
 		return nil
 	}
-	node, _ := c.acceleratorNode(ctx, inc.Target.Node)
-	obstructions := resetObstructions(node, report.DeviceHolders, c.forbiddenHolders(ctx))
+	forbidden := c.forbiddenHolders(ctx)
+	holders := holdersJudgedWithoutLabels(report.DeviceHolders, forbidden)
+	node := &types.Node{Name: inc.Target.Node}
+	if len(holders) < len(report.DeviceHolders) {
+		// The labels of the Node object itself: the accelerator list omits a
+		// live node while its device plugin restarts, and labels that were not
+		// read are no sign that the GPU Operator does not manage a holder.
+		labels, err := c.nodeLabelsForConfinement(ctx, inc.Target.Node)
+		switch {
+		case err == nil:
+			node.Labels, holders = labels, report.DeviceHolders
+		case errors.Is(err, errNodeAbsent), errors.Is(err, errNodeNotListed):
+			// Without the Node nothing tells who manages a holder. The
+			// preflight on the node, right before the reset, still checks them.
+		case len(resetObstructions(node, holders, forbidden)) == 0:
+			return unreadResetInventory{error: err, labels: true}
+		}
+	}
+	obstructions := resetObstructions(node, holders, forbidden)
 	if len(obstructions) == 0 {
 		return nil
 	}
@@ -305,8 +344,44 @@ func resetGated(step *playbook.Step) bool {
 	return ok && def.CapabilityGate == action.CapabilityNVIDIAReset
 }
 
-// A failed lookup says nothing about the feasibility of a reset.
-type unreadResetInventory struct{ error }
+// A failed lookup says nothing about the feasibility of a reset. labels is
+// true when the node's labels are what could not be read.
+type unreadResetInventory struct {
+	error
+	labels bool
+}
+
+func (e unreadResetInventory) subject() string {
+	if e.labels {
+		return "the node's labels"
+	}
+	return "the node inventory"
+}
+
+// checkInfeasibleReset is refuseInfeasibleReset for the reconcile walk. A read
+// that failed is made again after checkTurnAge; until then the incident is held
+// by that failure, which is never taken for an answer.
+func (c *Controller) checkInfeasibleReset(ctx context.Context, inc *types.Incident, book *playbook.Playbook) error {
+	if !playbookResetsAGPU(book) {
+		return nil
+	}
+	key := retryKey{inc.ID, retryResetPreflight}
+	var unread unreadResetInventory
+	try, done := retryIn(ctx, key)
+	if !try {
+		if errors.As(lastFailure(ctx, key), &unread) {
+			return unread
+		}
+		return errRetryLater
+	}
+	err := c.refuseInfeasibleReset(ctx, inc, book)
+	if errors.As(err, &unread) {
+		done(unread)
+	} else {
+		done(nil)
+	}
+	return err
+}
 
 // resetVendorAbsentFromNode catches the same impossibility as
 // resetVendorMismatch, from the other side: the NODE, not the incident.
