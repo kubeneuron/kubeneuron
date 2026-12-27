@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
+	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/pkg/types"
+)
+
+// passRetryBudget is how long the failed tries of a reconcile pass may take
+// together, beside passCheckBudget. A try that has begun is finished, and when
+// the time is used up the one that waits longest is still made.
+const passRetryBudget = 2 * time.Second
+
+// errRetryLater is why an incident stays where it is without a new try: the
+// last one failed less than checkTurnAge ago, or the pass has no time left for
+// failed tries. Whoever returns it has asked and written nothing.
+var errRetryLater = owntext.Errorf("the last try failed; the next one is made later")
+
+// errNotSettled is why a look at a replacement is made again although nothing
+// failed: the provider is not done with it, or its delete may not be sent yet.
+// It is handed to done like a failure, so that the next look is a try like the
+// others.
+var errNotSettled = owntext.Errorf("the replacement is not settled yet; it is looked at again later")
+
+// retryPlace is a call of the reconcile pass that is made again after it
+// failed, or after it found a replacement not settled.
+type retryPlace string
+
+const (
+	retryUnsavedHandover  retryPlace = "unsaved-handover"
+	retryAbandoned        retryPlace = "abandoned-successor"
+	retryKept             retryPlace = "kept-successor"
+	retryRecordedDelete   retryPlace = "recorded-delete"
+	retryOverdueInterrupt retryPlace = "overdue-interruption"
+	retryCordonedNodes    retryPlace = "cordoned-nodes"
+	retryWorkers          retryPlace = "training-workers"
+	retryConditions       retryPlace = "node-conditions"
+)
+
+// retryKey is one incident's call; an empty incident is for a call that is the
+// same for all of them.
+type retryKey struct {
+	incident string
+	place    retryPlace
+}
+
+func (k retryKey) before(other retryKey) bool {
+	if k.incident != other.incident {
+		return k.incident < other.incident
+	}
+	return k.place < other.place
+}
+
+// passRetries is the part of checkTurns that spaces the tries of calls that
+// failed. An entry says only that the call is not made again yet: a place that
+// has to wait does what it did after the failure, and never takes the entry
+// for an answer.
+type passRetries struct {
+	entries map[retryKey]*retryEntry
+	answers map[retryKey]*unsavedAnswer
+	// failed is what the failed tries of the pass took.
+	failed time.Duration
+	// starter is the entry that waits longest when the pass begins: its try is
+	// made even when the time is used up.
+	starter retryKey
+	// walked is whether the pass came to every incident.
+	walked bool
+}
+
+type retryEntry struct {
+	due   time.Time // when the call may be tried again
+	last  time.Time // when the last try began; zero before the first
+	asked bool      // in this pass
+}
+
+// unsavedAnswer is what a live read answered while the write it was read for
+// did not go through. what is that write.
+type unsavedAnswer struct {
+	at    time.Time
+	what  string
+	value any
+	asked bool
+}
+
+func (r *passRetries) begin(now time.Time) {
+	r.failed, r.starter, r.walked = 0, retryKey{}, false
+	var first *retryEntry
+	for key, e := range r.entries {
+		e.asked = false
+		if e.due.After(now) {
+			continue
+		}
+		if first == nil || e.due.Before(first.due) || (e.due.Equal(first.due) && key.before(r.starter)) {
+			first, r.starter = e, key
+		}
+	}
+	for _, a := range r.answers {
+		a.asked = false
+	}
+}
+
+// end forgets the calls that a complete pass had no use for: their incident
+// moved on.
+func (r *passRetries) end() {
+	if !r.walked {
+		return
+	}
+	for key, e := range r.entries {
+		if !e.asked {
+			delete(r.entries, key)
+		}
+	}
+	for key, a := range r.answers {
+		if !a.asked {
+			delete(r.answers, key)
+		}
+	}
+}
+
+// walkedAll notes that the pass came to every incident.
+func (t *checkTurns) walkedAll() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.retries.walked = true
+}
+
+// retry is whether the pass makes the call of key now. The caller hands the
+// outcome to done. The first try is made at once unless earlier failures used
+// up the time of the pass; after a failure the next follows in checkTurnAge at
+// the earliest.
+func (t *checkTurns) retry(key retryKey) (try bool, done func(error)) {
+	return t.try(key, false, time.Time{})
+}
+
+// retryBy is retry for a call whose outcome counts differently after deadline:
+// the first try after it is made at once, whatever the last one left open and
+// however long the others of the pass took. A zero deadline is none.
+func (t *checkTurns) retryBy(key retryKey, deadline time.Time) (try bool, done func(error)) {
+	return t.try(key, false, deadline)
+}
+
+// repeat is retry for a call whose first try does not wait for the time of the
+// pass: only a call that failed before does.
+func (t *checkTurns) repeat(key retryKey) (try bool, done func(error)) {
+	return t.try(key, true, time.Time{})
+}
+
+func (t *checkTurns) try(key retryKey, firstAtOnce bool, deadline time.Time) (bool, func(error)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.inPass {
+		return true, func(error) {}
+	}
+	r, now := &t.retries, t.clock()
+	e := r.entries[key]
+	overdue := !deadline.IsZero() && now.After(deadline) && (e == nil || !e.last.After(deadline))
+	if e != nil {
+		e.asked = true
+		if e.due.After(now) && !overdue {
+			return false, nil
+		}
+	}
+	first := r.starter == key
+	if r.failed >= passRetryBudget && !first && !overdue && (e != nil || !firstAtOnce) {
+		if e == nil {
+			r.put(key, now, time.Time{})
+		}
+		return false, nil
+	}
+	if first {
+		r.starter = retryKey{}
+	}
+	return true, func(err error) { t.tried(key, now, err) }
+}
+
+func (r *passRetries) put(key retryKey, due, last time.Time) {
+	if r.entries == nil {
+		r.entries = map[retryKey]*retryEntry{}
+	}
+	r.entries[key] = &retryEntry{due: due, last: last, asked: true}
+}
+
+// tried ends the try of key that began at started. A write that another writer
+// was ahead of is no failure: the next pass works from the new row.
+func (t *checkTurns) tried(key retryKey, started time.Time, err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err == nil || errors.Is(err, store.ErrConflict) {
+		delete(t.retries.entries, key)
+		return
+	}
+	t.retries.failed += t.clock().Sub(started)
+	t.retries.put(key, started.Add(checkTurnAge), started)
+}
+
+// unsaved is what was read for the write what of key when that write failed
+// less than checkTurnAge after the read.
+func (t *checkTurns) unsaved(key retryKey, what string) (any, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a := t.retries.answers[key]
+	if !t.inPass || a == nil || a.what != what || t.clock().Sub(a.at) >= checkTurnAge {
+		return nil, false
+	}
+	a.asked = true
+	return a.value, true
+}
+
+// keepUnsaved keeps value, read at at, for the next try of the write.
+func (t *checkTurns) keepUnsaved(key retryKey, what string, at time.Time, value any) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.inPass {
+		return
+	}
+	if t.retries.answers == nil {
+		t.retries.answers = map[retryKey]*unsavedAnswer{}
+	}
+	t.retries.answers[key] = &unsavedAnswer{at: at, what: what, value: value, asked: true}
+}
+
+func (t *checkTurns) forgetUnsaved(key retryKey) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.retries.answers, key)
+}
+
+func (t *checkTurns) time() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.clock()
+}
+
+// passWalkKey marks the context of the reconcile walk: a person's request can
+// change an incident while a pass runs, and has nothing to repeat.
+type passWalkKey struct{}
+
+// passObservation is the observation of a node that a pass made for one change
+// of an incident, and when. at is zero for one that an earlier pass made.
+type passObservation struct {
+	key  retryKey
+	what string
+	at   time.Time
+}
+
+type passObservationKey struct{}
+
+// changeNodeContext is ctx with the observation of the node for the audit row
+// of one change of a pass: the one kept from a pass that could not save the
+// same change, or a new one. ctx is returned as it is when it has one already,
+// and outside the walk; the transitions of a running step are its own, and do
+// not repeat with the passes.
+func (c *Controller) changeNodeContext(ctx context.Context, inc *types.Incident, from types.IncidentState, change string) context.Context {
+	node := inc.Target.Node
+	if ctx.Value(nodeAuditKey{node}) != nil || ctx.Value(passWalkKey{}) == nil || c.isInFlight(inc.ID) {
+		return ctx
+	}
+	o := passObservation{key: retryKey{inc.ID, retryConditions}, what: string(from) + "/" + change + "/" + node}
+	if value, ok := c.turns.unsaved(o.key, o.what); ok {
+		ctx = context.WithValue(ctx, nodeAuditKey{node}, value)
+	} else {
+		o.at = c.turns.time()
+		ctx = c.withDecisionNodeContext(ctx, node)
+	}
+	return context.WithValue(ctx, passObservationKey{}, o)
+}
+
+// transitionNodeContext is changeNodeContext for one transition. The caller
+// hands the outcome of the write to saved. When the write fails, the next tries
+// of the same change record the same observation, with the time it was made, for
+// up to checkTurnAge. Nothing is decided from it.
+func (c *Controller) transitionNodeContext(ctx context.Context, inc *types.Incident, from, to types.IncidentState, action string) (observed context.Context, saved func(error)) {
+	observed = c.changeNodeContext(ctx, inc, from, string(to)+"/"+action)
+	o, ok := observed.Value(passObservationKey{}).(passObservation)
+	if !ok {
+		return observed, func(error) {}
+	}
+	return observed, func(err error) {
+		switch {
+		case err == nil || errors.Is(err, store.ErrConflict):
+			c.turns.forgetUnsaved(o.key)
+		case !o.at.IsZero():
+			c.turns.keepUnsaved(o.key, o.what, o.at, observed.Value(nodeAuditKey{inc.Target.Node}))
+		}
+	}
+}

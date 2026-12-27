@@ -414,8 +414,9 @@ func (c *Controller) finishSuccessorDeleteIf(ctx context.Context, inc *types.Inc
 }
 
 // sweepSuccessorDelete follows one recorded delete from the pool, within a
-// bounded time.
-func (c *Controller) sweepSuccessorDelete(ctx context.Context, inc *types.Incident) {
+// bounded time. It returns why the replacement is not settled yet, which it has
+// logged unless it is errNotSettled.
+func (c *Controller) sweepSuccessorDelete(ctx context.Context, inc *types.Incident) error {
 	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
 	operation := inc.Successor.Operation
@@ -424,9 +425,10 @@ func (c *Controller) sweepSuccessorDelete(ctx context.Context, inc *types.Incide
 		c.untouched.Delete(inc.ID + "/" + operation)
 	}
 	// Once per reason: nothing is sent again until it changes.
-	if err != nil && c.logOnce.first("add-first-delete/"+inc.ID+"/"+err.Error()) {
+	if err != nil && !errors.Is(err, errNotSettled) && c.logOnce.first("add-first-delete/"+inc.ID+"/"+err.Error()) {
 		c.warnSuccessor(ctx, inc, "checking a recorded add-first delete failed", err)
 	}
+	return err
 }
 
 func (c *Controller) followSuccessorDelete(ctx context.Context, inc *types.Incident) error {
@@ -471,13 +473,15 @@ func (c *Controller) followSuccessorDelete(ctx context.Context, inc *types.Incid
 	case observed != addfirst.Untouched || time.Since(seen.since) < untouchedBeforeRepeat<<seen.repeats:
 		// Going, a pool the operation does not explain yet, or untouched
 		// for too short a time: read again.
-		return nil
+		return errNotSettled
 	}
-	// A held repeat is not one: it is sent on the first pass the hold is
-	// gone, the pool still showing the instance untouched.
+	// A held repeat is not one: it is sent by the first look after the hold
+	// is gone, the pool still showing the instance untouched.
 	tried, err := c.repeatSuccessorDelete(ctx, inc)
 	if tried {
 		c.untouched.Store(key, untouchedDelete{repeats: seen.repeats + 1})
+	} else if err == nil {
+		return errNotSettled
 	}
 	return err
 }
@@ -550,7 +554,7 @@ func (c *Controller) repeatSuccessorDelete(ctx context.Context, inc *types.Incid
 		if errors.Is(err, mutation.ErrGroupIdentity) {
 			return true, c.handOverSuccessorCleanup(ctx, inc, groupIdentityHandover(inc.ID))
 		}
-		// Followed from the pool again on the next pass.
+		// Followed from the pool again by the next look.
 		return true, err
 	}
 	return true, c.endSuccessor(ctx, inc, types.SuccessorReplaced, "")

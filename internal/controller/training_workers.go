@@ -36,14 +36,30 @@ func (c *Controller) captureTrainingWorkers(ctx context.Context, inc *types.Inci
 	if saved, err := target.TrainingWorkers(ctx, inc.ID); err == nil && saved != nil {
 		return nil
 	}
+	// A listing that could not be saved is saved by the next tries: it is the
+	// earlier of the two.
+	key := retryKey{inc.ID, retryWorkers}
+	if unsaved, ok := c.turns.unsaved(key, inc.Target.Node); ok {
+		return target.SaveTrainingWorkers(ctx, inc.ID, unsaved.([]types.TrainingWorker))
+	}
+	try, done := c.turns.repeat(key)
+	if !try {
+		return nil
+	}
+	at := c.turns.time()
 	lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	workers, err := source.TrainingWorkers(lookup, inc.Target.Node)
+	done(err)
 	if err != nil {
 		c.log.Debug("training worker discovery unavailable", "incident", inc.ID, "err", err)
 		return nil
 	}
-	return target.SaveTrainingWorkers(ctx, inc.ID, workers)
+	if err := target.SaveTrainingWorkers(ctx, inc.ID, workers); err != nil {
+		c.turns.keepUnsaved(key, inc.Target.Node, at, workers)
+		return err
+	}
+	return nil
 }
 
 // IncidentTrainingWorkers reads the original allocation even after the pods disappear.

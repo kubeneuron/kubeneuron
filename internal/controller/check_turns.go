@@ -52,6 +52,8 @@ type checkTurns struct {
 	asked   map[string]bool
 	entries map[string]*checkTurn
 	sweeps  map[string]sweepTurn
+	// retries spaces the calls that failed. It has a time of its own.
+	retries passRetries
 }
 
 // checkTurn is one waiting incident's last turn and its place in the queue
@@ -116,6 +118,7 @@ func (t *checkTurns) begin() {
 	t.inPass, t.given, t.starts, t.spent = true, 0, 0, 0
 	t.asked = map[string]bool{}
 	t.starter = ""
+	t.retries.begin(t.clock())
 }
 
 // chooseStarter keeps the pass's check right before a step for the incident
@@ -144,6 +147,7 @@ func (t *checkTurns) end() {
 	// An incident that did not come to its step in the pass kept for it does
 	// not keep the place from the others.
 	t.leaveStartLocked(t.starter)
+	t.retries.end()
 }
 
 func (t *checkTurns) reset() {
@@ -151,6 +155,7 @@ func (t *checkTurns) reset() {
 	defer t.mu.Unlock()
 	t.entries = nil
 	t.sweeps = nil
+	t.retries = passRetries{}
 }
 
 // keep forgets every incident not in waiting.

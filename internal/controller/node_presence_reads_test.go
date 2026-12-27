@@ -821,7 +821,7 @@ func unsavedGoneNodeHandovers() map[string]func(*testing.T) (*Controller, refusi
 		},
 		"late successor, in the sweep": func(t *testing.T) (*Controller, refusingHandoverStore, *lateNode, string) {
 			c, st, node, id := late(t)
-			c.sweepSuccessor(t.Context(), mustIncident(t, st.Store, id), noReplacementWithin+"1h0m0s")
+			_ = c.sweepSuccessor(t.Context(), mustIncident(t, st.Store, id), noReplacementWithin+"1h0m0s")
 			return c, st, node, id
 		},
 		"late successor of an ended incident": func(t *testing.T) (*Controller, refusingHandoverStore, *lateNode, string) {
@@ -831,7 +831,7 @@ func unsavedGoneNodeHandovers() map[string]func(*testing.T) (*Controller, refusi
 			if err := st.UpdateIncident(t.Context(), inc); err != nil {
 				t.Fatal(err)
 			}
-			c.sweepSuccessor(t.Context(), mustIncident(t, st.Store, id), noReplacementWithin+"1h0m0s")
+			_ = c.sweepSuccessor(t.Context(), mustIncident(t, st.Store, id), noReplacementWithin+"1h0m0s")
 			return c, st, node, id
 		},
 		"late successor, in the step": func(t *testing.T) (*Controller, refusingHandoverStore, *lateNode, string) {

@@ -182,7 +182,7 @@ func (c *Controller) endWithRemovedMachineIf(ctx context.Context, inc *types.Inc
 	if !owner.State.Terminal() || cloudOperationUnsettled(owner) {
 		return false, nil
 	}
-	ctx = c.withDecisionNodeContext(ctx, inc.Target.Node)
+	ctx = c.withDecisionNodeContext(c.changeNodeContext(ctx, inc, inc.State, "removed-machine"), inc.Target.Node)
 	if resolution := verifiedResolution(owner, trail); owner.State == types.StateResolved && resolution != nil &&
 		removedThisMachine(inc, replacedMachine(owner, trail)) {
 		if !stillGone() {
