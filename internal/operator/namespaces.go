@@ -316,6 +316,5 @@ func (r *KubeNeuronReconciler) updateNamespaceNotPermitted(ctx context.Context, 
 	}) && before.Status.ObservedGeneration == installation.Generation {
 		return nil
 	}
-	r.event(installation, corev1.EventTypeWarning, namespaceNotPermitted, message)
-	return r.Status().Patch(ctx, installation, client.MergeFrom(before))
+	return r.patchReadyWithEvent(ctx, installation, before, namespaceNotPermitted, message)
 }

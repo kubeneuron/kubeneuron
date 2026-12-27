@@ -4,13 +4,17 @@ package operator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -20,6 +24,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
 )
@@ -101,20 +107,199 @@ func TestReconcileFailureKeepsDependencyTextOutOfEventsAndConditions(t *testing.
 
 func TestEventNoteStaysWithinTheEventsAPILimit(t *testing.T) {
 	short := "TLS material issued or renewed"
-	if got := eventNote(short); got != short {
+	if got := eventNote(short, false); got != short {
 		t.Fatalf("eventNote(%q) = %q, want it unchanged", short, got)
 	}
-	exact := strings.Repeat("a", maxEventNote)
-	if got := eventNote(exact); got != exact {
+	exact := strings.Repeat("a", maxEventNote-3) + "日"
+	if got := eventNote(exact, false); got != exact {
 		t.Fatalf("a note of exactly %d bytes was changed to %d bytes", maxEventNote, len(got))
 	}
-	for _, long := range []string{strings.Repeat("a", 3000), strings.Repeat("é", 1000), strings.Repeat("a", 1021) + "日本"} {
-		got := eventNote(long)
+	for _, long := range []string{strings.Repeat("a", 3000), strings.Repeat("é", 1000), strings.Repeat("a", 1022) + "日"} {
+		got := eventNote(long, false)
 		if len(got) > maxEventNote {
 			t.Errorf("eventNote of %d bytes is %d bytes, want at most %d", len(long), len(got), maxEventNote)
 		}
-		if !utf8.ValidString(got) || !strings.HasSuffix(got, "…") || !strings.HasPrefix(long, strings.TrimSuffix(got, "…")) {
-			t.Errorf("eventNote(%d bytes) = %q, want a valid prefix of the message and an ellipsis", len(long), got)
+		if !utf8.ValidString(got) || got != eventLogPointer {
+			t.Errorf("eventNote(%d bytes) = %q, want only the pointer", len(long), got)
+		}
+	}
+}
+
+// A list of permitted namespaces can put the end of an Event note
+// inside the service account name in the RoleBinding command. It can
+// even take the message past the limit on a condition in the CRD.
+func TestLongNamespaceEventOmitsTheCommand(t *testing.T) {
+	refused := errors.New("status patch refused")
+	for _, tc := range []struct {
+		name               string
+		count              int
+		failPatch, failLog bool
+		want               string
+	}{
+		{"written", 32, false, false, eventReadyPointer},
+		{"patch failed", 32, true, false, eventLogPointer},
+		{"log failed", 32, false, true, eventReadyPointer},
+		{"both failed", 32, true, true, ""},
+		{"longest names", 495, false, false, eventReadyPointer},
+		{"condition too long", 496, false, false, eventLogPointer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			installation := testKubeNeuron()
+			installation.Spec.Namespace = "compute"
+			events := record.NewFakeRecorder(2)
+			var log strings.Builder
+			r := &KubeNeuronReconciler{Recorder: events, eventLog: &log}
+			if tc.failLog {
+				reader, writer := io.Pipe()
+				_ = reader.Close()
+				r.eventLog = writer
+			}
+			for i := range tc.count {
+				name := fmt.Sprintf("training-%03d", i)
+				if tc.count > 32 {
+					name += strings.Repeat("a", 63-len(name))
+				}
+				r.InstallationNamespaces = append(r.InstallationNamespaces, name)
+			}
+			message := r.namespaceNotPermittedMessage(installation.Spec.Namespace)
+			if len(message) <= maxEventNote || !strings.Contains(message, "kubectl") || (len(message) > 32768) != (tc.count == 496) {
+				t.Fatalf("unexpected message of %d bytes", len(message))
+			}
+			r.Client = fake.NewClientBuilder().WithScheme(newOperatorScheme(t)).
+				WithStatusSubresource(installation).WithObjects(installation).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						if len(events.Events) != 0 {
+							t.Fatal("Event before the status write")
+						}
+						if tc.failPatch || len(message) > 32768 {
+							return refused
+						}
+						return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+					},
+				}).Build()
+			key := client.ObjectKeyFromObject(installation)
+			if err := r.Get(ctx, key, installation); err != nil {
+				t.Fatal(err)
+			}
+			err := r.updateNamespaceNotPermitted(ctx, installation, message)
+			if tc.failPatch || len(message) > 32768 {
+				if !errors.Is(err, refused) {
+					t.Fatalf("patch error lost: %v", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				var stored kubeneuronv1alpha1.KubeNeuron
+				if err := r.Get(ctx, key, &stored); err != nil {
+					t.Fatal(err)
+				}
+				if ready := meta.FindStatusCondition(stored.Status.Conditions, "Ready"); ready == nil || ready.Message != message {
+					t.Fatal("Ready lost the message")
+				}
+			}
+			if err == nil {
+				// No change to Ready means neither a second Event nor another line.
+				if err := r.updateNamespaceNotPermitted(ctx, installation, message); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tc.failLog {
+				var line map[string]string
+				if err := json.Unmarshal([]byte(log.String()), &line); err != nil || line["msg"] != message || line["installation"] != installation.Name || line["reason"] != namespaceNotPermitted {
+					t.Fatalf("operator log lost the message: %v", err)
+				}
+			}
+			if tc.want == "" {
+				if len(events.Events) != 0 {
+					t.Fatal("Event points to a message that was never written")
+				}
+				return
+			}
+			if len(events.Events) != 1 || <-events.Events != "Warning NamespaceNotPermitted "+tc.want || strings.Contains(tc.want, "kubectl") {
+				t.Fatalf("expected one Event with %q", tc.want)
+			}
+		})
+	}
+}
+
+// A second failure with the same message needs no status write. The
+// shortened Event must still have a destination, as must a TLS failure
+// on a pass that cannot set Ready.
+func TestLongReconcileFailureEvent(t *testing.T) {
+	// The shortened Event needs its own line even when ordinary logging is off.
+	ctx := ctrl.LoggerInto(t.Context(), logr.Discard())
+	installation := testKubeNeuron()
+	events := record.NewFakeRecorder(4)
+	var log strings.Builder
+	r := &KubeNeuronReconciler{
+		Client: fake.NewClientBuilder().WithScheme(newOperatorScheme(t)).
+			WithStatusSubresource(installation).WithObjects(installation).Build(),
+		Recorder: events, eventLog: &log,
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(installation), installation); err != nil {
+		t.Fatal(err)
+	}
+	failure := stepFailed("could not update "+strings.Repeat("a", 1024), errors.New(failureMarker))
+	for i, want := range []string{eventReadyPointer, eventLogPointer, eventLogPointer} {
+		log.Reset()
+		if i == 2 {
+			r.reportTLSFailure(ctx, installation, failure)
+		} else if err := r.updateReconcileFailure(ctx, installation, nil, failure); !errors.Is(err, failure) {
+			t.Fatalf("original error lost: %v", err)
+		}
+		if len(events.Events) != 1 || <-events.Events != "Warning ReconcileFailed "+want || !strings.Contains(log.String(), reconcileFailureText(failure)) || strings.Contains(log.String(), failureMarker) {
+			t.Fatalf("pass %d: expected the full failure in the log and an Event pointing to it or a newly written condition", i)
+		}
+	}
+}
+
+func TestLongEventLog(t *testing.T) {
+	installation := testKubeNeuron()
+	var log strings.Builder
+	r := &KubeNeuronReconciler{eventLog: &log}
+	message := strings.Repeat("a", maxEventNote) + "\nlast line"
+	r.event(installation, corev1.EventTypeNormal, "Test", message)
+	events := record.NewFakeRecorder(2)
+	r.Recorder = events
+	r.event(installation, corev1.EventTypeWarning, "Test", message[:maxEventNote])
+	if log.Len() != 0 {
+		t.Fatal("logged a message without a recorder or one that fit")
+	}
+	if len(events.Events) != 1 || <-events.Events != "Warning Test "+message[:maxEventNote] {
+		t.Fatal("a message that fit was changed")
+	}
+
+	// Use the production encoder as the reference for an ordinary line.
+	var reference strings.Builder
+	zap.New(zap.WriteTo(&reference)).Info(message, "installation", installation.Name, "reason", "Test")
+	var want map[string]string
+	if err := json.Unmarshal([]byte(reference.String()), &want); err != nil {
+		t.Fatal(err)
+	}
+	for _, eventType := range []string{corev1.EventTypeNormal, corev1.EventTypeWarning} {
+		log.Reset()
+		r.event(installation, eventType, "Test", message)
+		if len(events.Events) != 1 || <-events.Events != eventType+" Test "+eventLogPointer {
+			t.Fatal("missing shortened Event")
+		}
+		var got map[string]string
+		if err := json.Unmarshal([]byte(log.String()), &got); err != nil || strings.Count(log.String(), "\n") != 1 {
+			t.Fatalf("expected one JSON line: %v", err)
+		}
+		if eventType == corev1.EventTypeWarning {
+			want["level"] = "warn"
+		}
+		for _, ts := range []string{got["ts"], want["ts"]} {
+			if _, err := time.Parse(time.RFC3339, ts); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want["ts"] = got["ts"]
+		if !maps.Equal(got, want) {
+			t.Fatalf("operator log = %v, want %v", got, want)
 		}
 	}
 }

@@ -10,7 +10,7 @@ import (
 // failedStep names the step of a reconcile pass that failed, in the
 // operator's own words. The cause it wraps can be any text a Kubernetes
 // client, an admission webhook or a parser wrote; that text goes to the
-// operator log, and the step name to Events and conditions.
+// operator log, and the step name to conditions and to Events that fit.
 type failedStep struct {
 	step  string
 	cause error
@@ -44,9 +44,9 @@ func configurationInvalidNote(name string) string {
 	return fmt.Sprintf("The installation's configuration is not valid. Runtime resources are not updated until the configuration is valid. The ConfigurationValid condition of the KubeNeuron object %s says what is wrong: kubectl describe kubeneuron %s", name, name)
 }
 
-// reconcileFailureText is what Events and the Ready condition say about a
-// failed reconcile pass: the failed step and, when the operator wrote the
-// failure itself, its sentence. Any other cause stays in the operator log.
+// reconcileFailureText names the failed step and, when the operator wrote
+// the failure itself, includes its sentence. Any other cause stays in the
+// operator log. Ready gets the whole text even when the Event cannot.
 func reconcileFailureText(err error) string {
 	var detail string
 	var owned *ownedFailure
