@@ -194,10 +194,12 @@ Checked in unit tests; it has not run on a live cluster.
 plain text. For a step that is held, a `waits:` line shows the latest hold
 recorded and when it was recorded; it can be printed only while the incident
 is in `OPEN` or `EVALUATING`, or waits in `AWAITING_APPROVAL` with a round
-that was not rejected. The line can
+that was not rejected, or, for the hold of the readiness check on a
+replacement already under way, is in `EXECUTING`. The line can
 stay for a time after its hold has ended; the recorded time shows how old the
-entry is. Common holds (all deliberate; each tick retries all of them
-except the `NEEDS_HUMAN` holds, which wait for `kubeneuronctl resolve`):
+entry is. Common holds (a check made in turns can wait for a later pass; a
+running step can be waiting for the node or its agent, and the `NEEDS_HUMAN`
+cases below wait for `kubeneuronctl resolve`):
 
 | Stuck in | Likely hold |
 |---|---|
