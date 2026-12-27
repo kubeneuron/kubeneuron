@@ -470,29 +470,54 @@ restore_gpu_labels() {
 	done <<<"$labels"
 }
 
-restore_karpenter_pin() {
-	local snapshot=$1 node record patch attempt
+# Only the same live Node can supply a pin patch or release commands.
+read_release_node() {
+	cluster_read node "$1" "" | jq -ce --arg uid "$2" '
+		select(.metadata.uid == $uid and .metadata.deletionTimestamp == null and
+			(.kind == null or .kind == "Node") and (.spec | type == "object") and
+			(.spec.unschedulable == null or (.spec.unschedulable | type == "boolean")) and
+			(.spec.taints == null or (.spec.taints | type == "array" and all(.[]; .key | type == "string"))))'
+}
+
+# Keep handoffs and unverified reads out of both the pin fallback and
+# the list of commands. A failed patch can mean a handoff just arrived.
+check_node_holds() {
+	local snapshot=$1 node uid patch step prior action
 	node=$(jq -r '.metadata.name' <<<"$snapshot")
-	for attempt in 1 2; do
-		[[ $(jq -r '.metadata.annotations["karpenter.sh/do-not-disrupt"]' <<<"$snapshot") == true ]] || return 0
-		record=$(jq -r '.metadata.annotations["kubeneuron.io/cordon-restore"] // "unknown"' <<<"$snapshot")
-		case "$record" in
-		do-not-disrupt|unschedulable,do-not-disrupt) return 0 ;;
-		''|unschedulable) ;;
-		*) break ;;
-		esac
-		if another_installation; then break; fi
-		patch=$(jq -ce 'select(.metadata.resourceVersion | type == "string" and length > 0) |
-			{metadata:{resourceVersion:.metadata.resourceVersion, annotations:{"karpenter.sh/do-not-disrupt":null}}}' <<<"$snapshot") || break
-		if kubectl patch node "$node" --type=merge -p "$patch" >/dev/null; then
-			say "Removed the KubeNeuron Karpenter annotation on $node."
+	uid=$(jq -r '.metadata.uid' <<<"$snapshot")
+	action=$(jq -r "$node_marks"'pin_action' <<<"$snapshot")
+	# Check installations after inspecting the Node, then confirm its
+	# version immediately before each patch. After the second conflict
+	# inspect once more for advice only.
+	for step in inspect patch inspect patch inspect; do
+		[[ $action != handoff ]] || break
+		if [[ $step == patch ]]; then
+			if another_installation; then break; fi
+			prior=$(jq -r '.metadata.resourceVersion' <<<"$snapshot")
+		fi
+		if ! snapshot=$(read_release_node "$node" "$uid") || [[ -z $snapshot ]]; then
+			say "Node $node could not be verified (for example the read failed, or the node was replaced or is being deleted). This uninstall makes no further attempt to remove karpenter.sh/do-not-disrupt from it and prints no commands to remove that annotation, a cordon or a taint from it. If the node has a kubeneuron.io/cordon-handoff annotation, check with whoever set it before you change the node."
 			return 0
 		fi
-		if ((attempt == 1)); then
-			snapshot=$(cluster_read node "$node" "") && [[ -n $snapshot ]] || break
+		action=$(jq -r "$node_marks"'pin_action' <<<"$snapshot")
+		((restore_pins)) && [[ $action == remove ]] || break
+		[[ $step == patch ]] || continue
+		[[ $prior == "$(jq -r '.metadata.resourceVersion' <<<"$snapshot")" ]] || continue
+		patch=$(jq -c '{metadata:{resourceVersion:.metadata.resourceVersion, annotations:{"karpenter.sh/do-not-disrupt":null}}}' <<<"$snapshot")
+		if kubectl patch node "$node" --type=merge -p "$patch" >/dev/null; then
+			say "Removed the KubeNeuron Karpenter annotation on $node."
+			action=none
+			break
 		fi
 	done
-	say "Check who owns the Karpenter annotation on $node. If it is safe to remove, run: kubectl annotate node $node karpenter.sh/do-not-disrupt-"
+	if [[ $action == handoff ]]; then
+		say "Node $node has a kubeneuron.io/cordon-handoff annotation. This uninstall prints no commands to remove karpenter.sh/do-not-disrupt, a cordon or a taint from it. Check with whoever set the hand-off annotation before you change the node."
+		return 0
+	fi
+	if ((restore_pins)) && [[ $action != none ]]; then
+		say "Check who owns the Karpenter annotation on $node. If it is safe to remove, run: kubectl annotate node $node karpenter.sh/do-not-disrupt-"
+	fi
+	checked_nodes+="$snapshot"$'\n'
 }
 
 create_cleanup_pod() {
@@ -1240,22 +1265,33 @@ if ((UNINSTALL)); then
 		[[ -n $node_snapshot ]] || continue
 		restore_gpu_labels "$node_snapshot"
 	done <<<"$snapshots"
-	if ! another_installation; then
-		snapshots=$(jq -c '.items[] | select(.metadata.annotations["karpenter.sh/do-not-disrupt"] == "true" and
-			(.metadata.annotations | has("kubeneuron.io/cordon-restore") or has("kubeneuron.io/cordon-owners") or has("kubeneuron.io/cordon-reason")))' <<<"$nodes") || uninstall_read_failed "the node list"
-		while IFS= read -r node_snapshot; do
-			[[ -n $node_snapshot ]] || continue
-			restore_karpenter_pin "$node_snapshot"
-		done <<<"$snapshots"
-	fi
 	# A Node with the whole identity of a machine an incident's replacement
 	# deleted is still that machine's: it goes with the machine and gets no
 	# command to return it to service.
 	# shellcheck disable=SC2016 # $node and $machines are jq variables
-	node_marks='def cordoned: .spec.unschedulable and (.metadata.annotations["kubeneuron.io/cordon-owners"] or .metadata.annotations["kubeneuron.io/cordon-reason"]);
+	node_marks='def handed_off: .metadata.annotations | has("kubeneuron.io/cordon-handoff");
+		def pinned: .metadata.annotations | .["karpenter.sh/do-not-disrupt"] == "true" and
+			(has("kubeneuron.io/cordon-restore") or has("kubeneuron.io/cordon-owners") or has("kubeneuron.io/cordon-reason"));
+		def pin_action:
+			if handed_off then "handoff"
+			elif pinned then .metadata.annotations["kubeneuron.io/cordon-restore"] |
+				if . == "" or . == "unschedulable" then "remove"
+				elif . == "do-not-disrupt" or . == "unschedulable,do-not-disrupt" then "none"
+				else "review" end
+			else "none" end;
+		def cordoned: .spec.unschedulable and (.metadata.annotations["kubeneuron.io/cordon-owners"] or .metadata.annotations["kubeneuron.io/cordon-reason"]);
 		def tainted: any(.spec.taints[]?; .key == "kubeneuron.io/degraded");
 		def replaced_by($machines): . as $node | first($machines[] | select(.node == $node.metadata.name and .node_uid == $node.metadata.uid and
 			.provider_id == $node.spec.providerID and .boot_id == $node.status.nodeInfo.bootID)) // null;'
+	restore_pins=1
+	if another_installation; then restore_pins=0; fi
+	checked_nodes=""
+	snapshots=$(jq -c "$node_marks"'.items[] | select(handed_off or pinned or cordoned or tainted)' <<<"$nodes") || uninstall_read_failed "the node list"
+	while IFS= read -r node_snapshot; do
+		[[ -n $node_snapshot ]] || continue
+		check_node_holds "$node_snapshot"
+	done <<<"$snapshots"
+	nodes=$(jq -sc '{items:.}' <<<"$checked_nodes")
 	replaced_machines=$(jq -c '.replaced' <<<"$incident_check")
 	node_commands=$(jq -r --argjson machines "$replaced_machines" "$node_marks"'
 		.items[] | select(replaced_by($machines) == null) | .metadata.name as $n |
