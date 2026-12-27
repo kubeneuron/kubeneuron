@@ -417,7 +417,8 @@ func (c *Controller) finishSuccessorDeleteIf(ctx context.Context, inc *types.Inc
 // bounded time. It returns why the replacement is not settled yet, which it has
 // logged unless it is errNotSettled.
 func (c *Controller) sweepSuccessorDelete(ctx context.Context, inc *types.Incident) error {
-	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
+	c.facts.startSweep(inc.ID)
+	ctx, cancel := repeatTimeout(ctx)
 	defer cancel()
 	operation := inc.Successor.Operation
 	err := c.followSuccessorDelete(ctx, inc)
@@ -516,21 +517,32 @@ func (c *Controller) repeatSuccessorDelete(ctx context.Context, inc *types.Incid
 			hold = repeatHold{kind: holdOther, why: "the incident no longer handles the original node"}
 		}
 	}
+	logHeld := func(why string) {
+		if c.logOnce.first("add-first-held/" + inc.ID + "/" + why) {
+			c.log.Info("add-first delete not sent again", "incident", inc.ID, "operation", rec.Operation, "reason", stepLogText(why))
+		}
+	}
 	if hold.kind != "" {
 		why := hold.why
 		if why == "" {
 			why = hold.kind
 		}
-		if c.logOnce.first("add-first-held/" + inc.ID + "/" + why) {
-			c.log.Info("add-first delete not sent again", "incident", inc.ID, "operation", rec.Operation, "reason", stepLogText(why))
-		}
+		logHeld(why)
 		return false, nil
 	}
 	record := func() error {
+		if why := hold.pool.confirmRepeat(ctx, c, inc); why != "" {
+			logHeld(why)
+			return errRepeatHeld
+		}
 		if err := c.checkRepeatPublication(ctx, inc); err != nil {
 			return err
 		}
-		return c.claimSuccessorDelete(ctx, inc, pin)
+		err := c.claimSuccessorDelete(ctx, inc, pin)
+		if err == nil {
+			hold.pool.written()
+		}
+		return err
 	}
 	sent, found := false, addfirst.Finding(0)
 	if withIntents, ok := plat.(platform.SuccessorDeleteIntents); ok {

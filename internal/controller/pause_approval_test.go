@@ -18,7 +18,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-func setNodePaused(t *testing.T, st *sqlite.Store, name string, paused bool) {
+func setNodePaused(t *testing.T, st failoverStore, name string, paused bool) {
 	t.Helper()
 	ctx := context.Background()
 	n, err := st.GetNode(ctx, name)

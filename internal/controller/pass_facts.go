@@ -53,13 +53,14 @@ func (f trailFacts) lasting() bool { return f.alert.settled() }
 // passFacts keeps what the decisions of one reconcile pass read. Each
 // decision looks at every open incident and at every node of the pool; without
 // this, the reads of a pass grow with the square of the number of open
-// incidents. From one pass to the next it keeps only the lasting trail facts,
-// and outside a pass nothing uses them.
+// incidents. Only lasting trail facts and the wait for a readiness check
+// carry over to the next pass.
 type passFacts struct {
 	mu   sync.Mutex
 	pass *passReads
 	// lasting are the trail facts for the next pass.
 	lasting map[string]trailFacts
+	waiting map[string]time.Time
 }
 
 // passReads belongs to one pass. A read that ends after its pass is kept here
@@ -78,20 +79,64 @@ type passReads struct {
 	// share them and must not change them.
 	incidents map[string]*types.Incident
 	// nodesAt and readyAt are when the reads began, zero before the first.
-	nodes    []*types.Node
-	nodesAt  time.Time
-	ready    map[string]bool
-	readyErr error
-	readyAt  time.Time
+	nodes           []*types.Node
+	nodesAt         time.Time
+	ready           map[string]bool
+	readyErr        error
+	readyAt         time.Time
+	missing         map[string]readyAnswer
+	failedList      bool
+	failedGets      map[string]error
+	unwrittenChecks int
+	// Reserve one chance for the longest wait from the preceding pass.
+	reserved          string
+	deferAt           time.Time
+	waiting, deferred map[string]time.Time
 
 	tooling hostToolingReads
 }
 
-func (p *passFacts) begin() {
+func (p *passFacts) begin() { p.beginWithTurns(nil) }
+
+func (p *passFacts) beginWithTurns(turns *checkTurns) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.pass = &passReads{byID: map[string]trailFacts{}, incidents: map[string]*types.Incident{}}
 	maps.Copy(p.pass.byID, p.lasting)
+	p.pass.waiting = p.waiting
+	p.waiting = nil
+	// Even on a stopped clock, new deferrals must queue behind all
+	// those from earlier passes. Resolve ties within a pass by ID.
+	p.pass.deferAt = time.Now()
+	for id, since := range p.pass.waiting {
+		if !p.pass.deferAt.After(since) {
+			p.pass.deferAt = since.Add(time.Nanosecond)
+		}
+		// A paced sweep may not even be due in the next pass.
+		// Keep its place until it gets a turn, but reserve only when due.
+		if turns != nil {
+			if due, paced := turns.sweepDue(id); paced {
+				p.pass.deferReadiness(id)
+				if !due {
+					continue
+				}
+			}
+		}
+		if waitedLonger(id, since, p.pass.reserved, p.pass.waiting[p.pass.reserved]) {
+			p.pass.reserved = id
+		}
+	}
+}
+
+// startSweep drops the wait carried over while a repeat was not due.
+// Another guard can now hold the repeat before it needs a readiness check.
+// Keep the original age in waiting in case the check is deferred again.
+func (p *passFacts) startSweep(id string) {
+	if pass := p.current(); pass != nil {
+		pass.mu.Lock()
+		delete(pass.deferred, id)
+		pass.mu.Unlock()
+	}
 }
 
 func (p *passFacts) end() {
@@ -102,6 +147,16 @@ func (p *passFacts) end() {
 	}
 	p.pass.mu.Lock()
 	defer p.pass.mu.Unlock()
+	// A due sweep can miss its turn, for example if a newer version
+	// appeared in the active list. Keep it waiting, but move an unused
+	// reservation behind this pass's deferrals. Otherwise the same sweep
+	// can take the last chance away from every other pool on every pass.
+	if id := p.pass.reserved; id != "" {
+		if _, kept := p.pass.deferred[id]; kept {
+			p.pass.deferred[id] = p.pass.deferAt.Add(time.Nanosecond)
+		}
+	}
+	p.waiting = maps.Clone(p.pass.deferred)
 	p.lasting = map[string]trailFacts{}
 	for id, facts := range p.pass.byID {
 		if facts.lasting() {
@@ -117,6 +172,7 @@ func (p *passFacts) reset() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.lasting = nil
+	p.waiting = nil
 }
 
 // current is the running pass, or nil outside a pass.
@@ -233,6 +289,11 @@ func (c *Controller) passNodes(ctx context.Context) ([]*types.Node, error) {
 	return nodes, nil
 }
 
+type readyAnswer struct {
+	ready bool
+	err   error
+}
+
 type nodesWithLabels interface {
 	NodesReadyAndLabels(context.Context) (map[string]bool, map[string]map[string]string, error)
 }
@@ -271,14 +332,21 @@ func (c *Controller) poolNodeReady(ctx context.Context, platform nodeReadiness, 
 	}
 	pass.mu.Lock()
 	ready, err, readAt := pass.ready, pass.readyErr, pass.readyAt
+	failed := pass.failedList
+	getErr := pass.failedGets[node]
+	answer, found := pass.missing[node]
 	pass.mu.Unlock()
-	if time.Since(readAt) >= nodeReadAge {
+	if getErr != nil {
+		return false, getErr
+	}
+	if !failed && time.Since(readAt) >= nodeReadAge {
+		found = false
 		readAt = time.Now()
 		ready, err = all.NodesReady(ctx)
 		// A caller that was cancelled says nothing about the API server.
 		if ctx.Err() == nil {
 			pass.mu.Lock()
-			pass.ready, pass.readyErr, pass.readyAt = ready, err, readAt
+			pass.ready, pass.readyErr, pass.readyAt, pass.missing = ready, err, readAt, nil
 			pass.mu.Unlock()
 		}
 	}
@@ -288,7 +356,21 @@ func (c *Controller) poolNodeReady(ctx context.Context, platform nodeReadiness, 
 	if answer, ok := ready[node]; ok {
 		return answer, nil
 	}
-	return platform.NodeReady(ctx, node)
+	if found {
+		return answer.ready, answer.err
+	}
+	value, err := platform.NodeReady(ctx, node)
+	if ctx.Err() == nil {
+		pass.mu.Lock()
+		if pass.readyAt.Equal(readAt) {
+			if pass.missing == nil {
+				pass.missing = map[string]readyAnswer{}
+			}
+			pass.missing[node] = readyAnswer{value, err}
+		}
+		pass.mu.Unlock()
+	}
+	return value, err
 }
 
 // trailFactsOf reads the trail of inc, once in a pass while the incident does

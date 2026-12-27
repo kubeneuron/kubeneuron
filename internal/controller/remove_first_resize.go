@@ -30,6 +30,7 @@ const (
 
 // repeatHold is why a repeat may not be sent now; kind is "" when it may.
 type repeatHold struct {
+	pool   *readinessCheck
 	kind   string
 	policy string
 	// config is the text of a published configuration not yet loaded, or
@@ -99,7 +100,11 @@ func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident
 	if !ok || pol.ReplacementStrategy.Effective() != strategy {
 		return repeatHold{kind: holdOther, why: "no automatic " + string(strategy) + " policy applies"}, nil
 	}
-	if verdict, reason := c.authorizeByPolicy(ctx, inc, step, pol); verdict != policyRun {
+	var check readinessCheck
+	if verdict, reason := c.authorizeByPolicy(ctx, inc, step, pol, &check); verdict != policyRun {
+		if verdict == policyHold && (check.unread || check.tripCount != 0) {
+			check.recordRepeat(ctx, c, inc, reason)
+		}
 		return repeatHold{kind: holdOther, why: "policy " + pol.Name + " does not run the step now: " + reason}, nil
 	}
 	if reason, result := c.destructiveStepConfinement(ctx, inc, step); result != confinementAllowed {
@@ -108,7 +113,7 @@ func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident
 	if hold, skip, _ := c.policyRecoveryPreflight(ctx, inc, step, nil); hold != "" || skip != "" {
 		return repeatHold{kind: holdOther, why: "the recovery preflight holds the step: " + hold + skip}, nil
 	}
-	return repeatHold{}, nil
+	return repeatHold{pool: &check}, nil
 }
 
 // errRepeatHeld stops the platform before it sends a delete. A hold
@@ -209,11 +214,27 @@ func (c *Controller) sweepResize(ctx context.Context, inc *types.Incident, plat 
 		}
 		// Preflight and clearing a previous hold can outlast the
 		// publication that allowed this resize.
+		if why := hold.pool.confirmRepeat(ctx, c, inc); why != "" {
+			c.logHeld(inc, "resize", repeatHold{kind: holdOther, why: why})
+			if time.Since(rec.PlannedAt) > removeFirstDeadline {
+				return c.heldResize(ctx, inc, plat, repeatHold{kind: holdOther, why: why})
+			}
+			return nil
+		}
 		if held, _, _ := c.unloadedConfig(ctx, inc.ID, c.stepForLog(ctx, inc, "platform.replace_node"), nil); held != "" {
 			return nil
 		}
-		return c.continueRemoveFirst(ctx, inc, plat, *inc.CloudIdentity)
+		err := c.continueRemoveFirst(ctx, inc, plat, *inc.CloudIdentity)
+		if inc.RemoveFirst != nil && inc.RemoveFirst.State[removefirst.StateResizeOperation] != "" {
+			hold.pool.written()
+		}
+		return err
 	}
+	return c.heldResize(ctx, inc, plat, hold)
+}
+
+func (c *Controller) heldResize(ctx context.Context, inc *types.Incident, plat platform.PlannedRemoveFirstRecycler, hold repeatHold) error {
+	rec := inc.RemoveFirst
 	if hold.kind == holdApproval {
 		return c.sweepUnapprovableResize(ctx, inc, plat, hold)
 	}

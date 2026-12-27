@@ -726,6 +726,8 @@ func TestStatusHeldResize(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/incidents":
 			_ = json.NewEncoder(w).Encode([]types.Incident{inc})
+		case "/api/v1/incidents/inc-1":
+			_ = json.NewEncoder(w).Encode(httpapi.IncidentDetail{Incident: &inc})
 		case "/api/v1/pause":
 			_ = json.NewEncoder(w).Encode(map[string]bool{"paused": false})
 		default:
@@ -1406,7 +1408,7 @@ func TestClosedIncidentCommands(t *testing.T) {
 func TestStatusNamesIncidentsAndTheirCurrentHolds(t *testing.T) {
 	var incidents []*types.Incident
 	details := map[string]httpapi.IncidentDetail{}
-	for _, id := range []string{"open", "evaluating", "approved", "withdrawn", "pending", "rejected", "old", "changed", "unavailable", "executing"} {
+	for _, id := range []string{"open", "evaluating", "approved", "withdrawn", "pending", "rejected", "old", "changed", "unavailable", "executing", "repeat"} {
 		inc := &types.Incident{ID: id, State: types.StateAwaitingApproval, ApprovalEpoch: 2}
 		d := httpapi.IncidentDetail{Incident: inc, Audit: []*types.AuditEntry{{Action: "recovery-held", Result: "reason for " + id}}}
 		switch id {
@@ -1424,6 +1426,11 @@ func TestStatusNamesIncidentsAndTheirCurrentHolds(t *testing.T) {
 			inc.State = types.StateEvaluating
 		case "executing":
 			inc.State = types.StateExecuting
+		case "repeat":
+			inc.State = types.StateExecuting
+			inc.RemoveFirst = &types.RemoveFirstRecord{}
+			d.Audit[0].FromState, d.Audit[0].ToState = inc.State, inc.State
+			d.Audit[0].Params = map[string]string{types.HeldForParam: types.HeldForRepeatReadiness}
 		}
 		incidents = append(incidents, inc)
 		details[id] = d
@@ -1454,10 +1461,10 @@ func TestStatusNamesIncidentsAndTheirCurrentHolds(t *testing.T) {
 	if strings.Count(out, "wait reasons of ") != 1 || !strings.Contains(out, "wait reasons of 1 incident could not be read; run kubeneuronctl incidents show <id> for one of them\n") {
 		t.Errorf("want one unreadable detail, got %s", out)
 	}
-	if strings.Count(out, " waits: ") != 5 {
-		t.Fatalf("want only five current holds, got %s", out)
+	if strings.Count(out, " waits: ") != 6 {
+		t.Fatalf("want only six current holds, got %s", out)
 	}
-	for _, id := range []string{"open", "evaluating", "approved", "withdrawn", "pending"} {
+	for _, id := range []string{"open", "evaluating", "approved", "withdrawn", "pending", "repeat"} {
 		if !strings.Contains(out, "incident "+id+" waits: reason for "+id+"\n") {
 			t.Errorf("missing hold for %s in %s", id, out)
 		}
@@ -1566,5 +1573,27 @@ func TestWithheldAssessmentShowsUnknown(t *testing.T) {
 	out, err = runCommand(t, server.URL, "incidents", "show", "held", "--details")
 	if err != nil || !strings.Contains(out, "recovery:  unavailable [policy]") || !strings.Contains(out, "reason:    older denial") || strings.Contains(out, "recovery:  unknown") {
 		t.Errorf("details: %v\n%s", err, out)
+	}
+}
+
+func TestRepeatReadinessHold(t *testing.T) {
+	x := types.StateExecuting
+	inc := &types.Incident{State: x}
+	h := &types.AuditEntry{FromState: x, ToState: x, Action: "recovery-held"}
+	if currentHold(inc, "", []*types.AuditEntry{h}) != nil {
+		t.Fatal("unrelated hold shown while executing")
+	}
+	h.Params = map[string]string{types.HeldForParam: types.HeldForRepeatReadiness}
+	if currentHold(inc, "", []*types.AuditEntry{h}) != h {
+		t.Fatal("missing repeat wait")
+	}
+	for _, action := range []string{"add-first-delete-intent", "remove-first-delete-repeated", "remove-first-resizing", "remove-first-done"} {
+		if currentHold(inc, "", []*types.AuditEntry{h, {FromState: x, ToState: x, Action: action}}) != nil {
+			t.Errorf("wait after %s", action)
+		}
+	}
+	inc.State = types.StateEvaluating
+	if currentHold(inc, "", []*types.AuditEntry{h, {FromState: x, ToState: inc.State, Action: "recover", Result: "controller restarted mid-step; re-evaluating (idempotent action IDs)"}}) != h {
+		t.Fatal("restart lost the repeat hold")
 	}
 }

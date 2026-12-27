@@ -395,7 +395,7 @@ func TestQualifiedPairGateOverTheSuppliedLadders(t *testing.T) {
 						if !c.stepNeedsApproval(ctx, inc, step) {
 							continue
 						}
-						if verdict, reason := c.authorizeByPolicy(ctx, inc, step, pol); verdict == policyPark && strings.Contains(reason, " is not allowed on this node — ") {
+						if verdict, reason := c.authorizeByPolicy(ctx, inc, step, pol, &readinessCheck{}); verdict == policyPark && strings.Contains(reason, " is not allowed on this node — ") {
 							now = held
 						}
 					}

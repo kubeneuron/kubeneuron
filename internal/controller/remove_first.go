@@ -672,7 +672,7 @@ func (c *Controller) sweepRemoveFirstPlan(ctx context.Context, inc *types.Incide
 		}
 		return
 	}
-	sctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
+	sctx, cancel := repeatTimeout(ctx)
 	var err error
 	if removefirst.ResizeMaySend(inc.RemoveFirst.RemoveFirstPlan) {
 		err = c.sweepResize(sctx, inc, plat)
@@ -853,7 +853,8 @@ func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Inciden
 	if rec.DeleteActionID != actionID(inc) || rec.Phase != cloud.RemoveFirstDeleting {
 		return false, nil
 	}
-	if hold, err := c.repeatHold(ctx, inc, types.StateExecuting, types.StateEvaluating); err != nil || hold.kind != "" {
+	hold, err := c.repeatHold(ctx, inc, types.StateExecuting, types.StateEvaluating)
+	if err != nil || hold.kind != "" {
 		if err == nil {
 			c.logHeld(inc, "delete", hold)
 		}
@@ -873,19 +874,26 @@ func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Inciden
 	if err != nil || !ready {
 		return false, err
 	}
-	callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
+	callCtx, cancel := repeatTimeout(ctx)
 	defer cancel()
 	// Only a delete that goes out is recorded: a provider with no way to
 	// repeat it sends nothing. A repeat that could not be recorded is tried
 	// again on a later turn.
 	sent := false
 	err = target.RetryPinnedDelete(callCtx, *rec.DeleteTarget, rec.Pool, rec.MachineName, g, state, func() error {
+		if why := hold.pool.confirmRepeat(callCtx, c, inc); why != "" {
+			c.logHeld(inc, "delete", repeatHold{kind: holdOther, why: why})
+			return errRepeatHeld
+		}
 		if err := c.checkRepeatPublication(callCtx, inc); err != nil {
 			return err
 		}
 		recordErr := c.saveRemoveFirst(callCtx, inc, next, deleteRepeatAction,
 			fmt.Sprintf("the cloud still listed machine %s; sending its delete again", rec.MachineName))
 		sent = recordErr == nil
+		if sent {
+			hold.pool.written()
+		}
 		return recordErr
 	})
 	if errors.Is(err, errRepeatHeld) {

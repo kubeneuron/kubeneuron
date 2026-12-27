@@ -53,14 +53,14 @@ var errNodePausedLeaseEnded = errors.New("the node was paused by a GPUNodeConfig
 // startStep reserves a gate slot, moves the incident to EXECUTING, and runs
 // the step in its own goroutine.
 func (c *Controller) startStep(ctx context.Context, inc *types.Incident, step *playbook.Step, actor string) error {
-	return c.startStepWithAudit(ctx, inc, step, actor, nil)
+	return c.startStepWithAudit(ctx, inc, step, actor, nil, nil)
 }
 
 // startStepWithAudit is startStep with also, an audit entry written in the
 // transaction that moves the step into EXECUTING, after the transition's
 // own: the step starts with the entry or not at all. After it returns, the
 // step goroutine owns inc.
-func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident, step *playbook.Step, actor string, also *types.AuditEntry) error {
+func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident, step *playbook.Step, actor string, also *types.AuditEntry, pool *readinessCheck) error {
 	ctx = withEvaluatingStep(ctx, inc, step)
 	// A reload is a writer; admission is a reader.  Holding the read lock until
 	// the step has acquired its gate slot and durably entered EXECUTING gives the
@@ -408,7 +408,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		undoAdmission()
 		return err
 	}
-	if c.holdForConfig(ctx, inc, step, nil) {
+	if pool.holds(startCtx, c, inc, step) || c.holdForConfig(ctx, inc, step, nil) {
 		undoAdmission()
 		return nil
 	}
@@ -439,6 +439,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		}
 		return err
 	}
+	pool.written()
 	c.setInFlight(inc.ID, true)
 	// The step goroutine pins the engine that ADMITTED the step: it may run
 	// for many minutes, and re-reading the live engine after completion would

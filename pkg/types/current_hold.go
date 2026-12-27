@@ -21,24 +21,43 @@ func CurrentHold(trail []*AuditEntry) *AuditEntry {
 			continue
 		}
 		switch {
+		case repeatReadinessHold(held) && e.auditRow().RestartsStep():
+			// The sweep may have checked a repeat before the walk
+			// recovered the interrupted step in the same pass.
+			continue
 		case e.FromState != e.ToState:
 			held = nil
 		case e.auditRow().StepNamed():
 			continue
 		case isApprovalDecision(e.Action), holdSupersedingActions[e.Action]:
 			held = nil
+		case repeatReadinessHold(held) && repeatRecorded[e.Action]:
+			held = nil
 		case agentReportWaitEnds[e.Action]:
 			if held != nil && held.Params[HeldForParam] == HeldForAgentReport {
 				held = nil
 			}
-		case e.Action == "recovery-held" && e.ToState != StateExecuting:
+		case e.Action == "recovery-held" && (e.ToState != StateExecuting || repeatReadinessHold(e)):
 			held = e
 		}
 	}
 	return held
 }
 
+func repeatReadinessHold(e *AuditEntry) bool {
+	return e != nil && e.Params[HeldForParam] == HeldForRepeatReadiness
+}
+
+// These rows can follow the repeat check without a change of state.
+var repeatRecorded = map[string]bool{
+	"add-first-delete-intent": true, "remove-first-delete-repeated": true,
+	"remove-first-resizing": true, "remove-first-done": true,
+}
+
 const (
+	// HeldForRepeatReadiness marks a check of a recorded replacement,
+	// which can still be in EXECUTING after a controller restart.
+	HeldForRepeatReadiness = "repeat-readiness"
 	// HeldForParam, on a recovery-held row, names what the hold waits for.
 	HeldForParam = "held_for"
 	// HeldForAgentReport: only a metric alert reported the fault, and the

@@ -103,6 +103,12 @@ func autoFixture(t *testing.T, mode recoverymode.Mode, settings *recoverymode.Se
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	c, notifier := autoOnStore(t, st, mode, settings, poolNodes)
+	return c, st, notifier
+}
+
+func autoOnStore(t *testing.T, st failoverStore, mode recoverymode.Mode, settings *recoverymode.Settings, poolNodes int) (*Controller, *recordingNotifier) {
+	t.Helper()
 	ctx := context.Background()
 	for i := 1; i <= poolNodes; i++ {
 		if err := st.UpsertNode(ctx, &types.Node{Name: nodeName(i), Labels: map[string]string{"pool": "train"}}); err != nil {
@@ -115,7 +121,7 @@ func autoFixture(t *testing.T, mode recoverymode.Mode, settings *recoverymode.Se
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	c.SetTimings(time.Millisecond, 0) // tiny verification quiet window
 	qualifyAutoProfile(t, c)
-	return c, st, notifier
+	return c, notifier
 }
 
 // qualifyAutoProfile installs the profile the fixture policy qualifies, on

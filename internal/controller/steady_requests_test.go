@@ -470,8 +470,8 @@ func TestSteadyRequestsAutomaticHeldMissingPoolMemberReads(t *testing.T) {
 		inc.CloudIdentity = fleetPin(inc.Target.Node)
 	}
 	f.seed(t)
-	// Each decision reads every missing member again.
-	f.checkPasses(t, f.c.reconcile, liveRequests{nodeLists: 1, nodeGets: missing * waitingNodes})
+	// The limit holds every decision. Each missing member needs just one read.
+	f.checkPasses(t, f.c.reconcile, liveRequests{nodeLists: 1, nodeGets: missing})
 	f.wantReason(t, "already recovering 0 node(s), its limit")
 }
 

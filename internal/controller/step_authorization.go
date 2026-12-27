@@ -160,7 +160,8 @@ func stopsWork(action string) bool {
 // policy authorises: the policy runs it, holds it at a limit, or hands it to
 // a person.
 func (c *Controller) authorizeAutomatic(ctx context.Context, inc *types.Incident, step *playbook.Step, pol playbook.Policy) error {
-	verdict, reason := c.authorizeByPolicy(ctx, inc, step, pol)
+	var check readinessCheck
+	verdict, reason := c.authorizeByPolicy(ctx, inc, step, pol, &check)
 	switch verdict {
 	case policyRun:
 		// Recorded in the transaction that starts the step, so every step
@@ -179,7 +180,7 @@ func (c *Controller) authorizeAutomatic(ctx context.Context, inc *types.Incident
 			IncidentID: inc.ID, FromState: types.StateExecuting, ToState: types.StateExecuting,
 			Actor: policyActor(pol.Name), Action: policyAuthorisedAction, Params: params,
 			Result: policyAuthorisationNote(pol, now) + ": " + step.Name, DryRun: inc.DryRun,
-		})
+		}, &check)
 	case policyHold:
 		c.deferStep(inc, step, metrics.DeferAutomaticLimit)
 		c.logOnceStepHeld(inc, step, pol, reason)
@@ -188,12 +189,12 @@ func (c *Controller) authorizeAutomatic(ctx context.Context, inc *types.Incident
 		if held, err := c.holdForRepairOwner(ctx, inc, step); held || err != nil {
 			return err
 		}
-		return c.parkRound(ctx, inc, step, reason, map[string]string{parkKindParam: parkKindUnconfirmed})
+		return c.parkRound(ctx, inc, step, reason, map[string]string{parkKindParam: parkKindUnconfirmed}, &check)
 	default:
 		if held, err := c.holdForRepairOwner(ctx, inc, step); held || err != nil {
 			return err
 		}
-		return c.parkForApproval(ctx, inc, step,
-			fmt.Sprintf("automatic policy %s did not authorise this step: %s", pol.Name, reason))
+		return c.parkRound(ctx, inc, step,
+			fmt.Sprintf("automatic policy %s did not authorise this step: %s", pol.Name, reason), nil, &check)
 	}
 }
