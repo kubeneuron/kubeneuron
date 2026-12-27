@@ -727,7 +727,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Unmanaged pods destroyed by a forced drain (work that does NOT come back)",
+      "title": "Forced evictions accepted",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
@@ -741,7 +741,7 @@
       "targets": [
         {
           "expr": "sum(rate(kubeneuron_forced_unmanaged_evictions_total[5m]))",
-          "legendFormat": "destroyed/s",
+          "legendFormat": "pods without a controller · per second",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -749,7 +749,7 @@
           }
         }
       ],
-      "description": "Pods with no controller that a drain was told to evict anyway. Nothing recreates these — they are typically a `kubectl run` or the debug shell somebody left open on the node that is failing. Any sustained rate here means a playbook has params.force set on a rung that should not have it."
+      "description": "Pods without a controller whose eviction the Kubernetes API accepted during a forced drain. Accepted is not completed: the panel does not show that a pod ended. Nothing recreates such a pod when it ends, so its work is at risk — for example a `kubectl run` or a debug shell left open on the node. A rate here is a reason to check which playbook step sets `params.force`."
     },
     {
       "type": "timeseries",

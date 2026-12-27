@@ -139,12 +139,13 @@ rule — sees an unchanged `Drain`. An ordinary drain moves work; this one ends
 it. `RecycleNode` and `ReplaceNode` force approval because they destroy an
 instance; this destroys a tenant's running job.
 
-The pods a forced drain destroys are named in a warning in the controller's log
-(`forced drain is destroying pods that nothing will recreate`, field `pods`;
-the step's own output says only `drained <node>`) and counted by
+Each pod without a controller whose eviction Kubernetes accepts in a forced
+drain is named in a warning in the controller's log
+(`Kubernetes accepted a forced eviction of a pod without a controller`, field
+`pods`; the step's own output says only `drained <node>`) and counted by
 `kubeneuron_forced_unmanaged_evictions_total`, so "where did my job go" has an
 answer that does not depend on a Kubernetes Event for a pod that no longer
-exists.
+exists. Neither the warning nor the count shows that the pod ended.
 
 The trade-off is real in both directions. Without `force`, one transient bare
 pod makes that node undrainable — and because every rung of the shipped ladder

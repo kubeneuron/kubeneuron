@@ -197,22 +197,15 @@ var (
 		Help: "GPU workloads evicted by an evict_gpu_workload step, by problem class; a drain's evictions are not counted.",
 	}, []string{"reason"})
 
-	// ForcedUnmanagedEvictions counts pods destroyed by a drain that was told
-	// to proceed anyway — pods with no controller, which nothing recreates.
-	//
-	// Separate from WorkloadsEvicted because it is a different event. An
-	// ordinary eviction moves work; this one ends it, and the pods it ends are
-	// typically somebody's `kubectl run` or the debug shell an engineer left
-	// open on the node that is failing. A platform team should be able to see
-	// that this ever happens without reading the audit trail, and to alert if
-	// it starts happening often — a playbook with force set on the wrong rung
-	// looks exactly like a healthy fleet until somebody asks where their job
-	// went.
+	// ForcedUnmanagedEvictions counts pods without a controller whose
+	// eviction Kubernetes accepted during a forced drain. Acceptance does
+	// not establish that the pod ended. Nothing recreates such a pod if it
+	// ends, so work such as a debug session can be lost.
 	//
 	// No node label, for the reason given above WorkloadsEvicted.
 	ForcedUnmanagedEvictions = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "kubeneuron_forced_unmanaged_evictions_total",
-		Help: "Pods with no controller destroyed by a forced drain; nothing recreates these.",
+		Help: "Pods without a controller whose eviction the Kubernetes API accepted during a forced drain.",
 	})
 
 	// DestructiveStepsDeferred counts the times a guard stopped a destructive
