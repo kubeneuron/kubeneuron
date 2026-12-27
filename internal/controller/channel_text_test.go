@@ -518,7 +518,9 @@ func TestHandoverKeepsFailureCausePrivate(t *testing.T) {
 	err := fmt.Errorf("%s: %w", poison, context.DeadlineExceeded)
 	for _, h := range []handover{
 		outcomeUnknownHandover(inc, step, err, ""),
-		outcomeNotRecordedHandover(inc, step, err),
+		outcomeNotRecordedHandover(inc, step, auditStepOutcomeResult(step.Action, false, true), err),
+		outcomeNotRecordedHandover(inc, step, auditStepOutcomeResult(step.Action, true, true), err),
+		outcomeNotRecordedHandover(inc, step, auditStepOutcomeResult(step.Action, false, false), err),
 	} {
 		if cause := h.auditParams["cause"]; strings.Contains(cause, poison) || !strings.Contains(cause, "the step did not finish in time") {
 			t.Errorf("unclassified or missing cause: %q", cause)

@@ -77,11 +77,12 @@ func ApprovalQueuesFull(n Notifier) map[string]bool {
 	return full
 }
 
-// noticeOffer collects, during one OfferNotice, what became of the notice. It
-// is used only on the caller's goroutine.
+// noticeOffer collects, during one offer, what became of it. It is used only on
+// the caller's goroutine.
 type noticeOffer struct {
-	taken bool
-	full  []*Async
+	taken  bool
+	logged bool
+	full   []*Async
 }
 
 // OfferNotice sends ev, a notice with a stored copy, through n. It reports
@@ -99,4 +100,21 @@ func OfferNotice(ctx context.Context, n Notifier, ev NotifyEvent) (bool, error) 
 		}
 	}
 	return offer.taken, err
+}
+
+// OfferEvent sends ev, which has no stored copy, through n. It reports whether
+// a channel took it: queued it, or was called when it has no queue. Each
+// channel without room counts it as lost, as for a plain Notify. The log
+// counts as taking it only when it is the sole destination.
+func OfferEvent(ctx context.Context, n Notifier, ev NotifyEvent) (bool, error) {
+	if n == nil {
+		return false, nil
+	}
+	offer := &noticeOffer{}
+	ev.offer = offer
+	err := NotifyReported(ctx, n, ev)
+	for _, a := range offer.full {
+		a.eventLost(ev)
+	}
+	return offer.taken || (offer.logged && len(Channels(n)) == 0), err
 }

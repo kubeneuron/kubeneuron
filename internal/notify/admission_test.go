@@ -112,6 +112,46 @@ func TestOfferNoticeCountsALossOnlyWhenAnotherChannelTookIt(t *testing.T) {
 	}
 }
 
+// An event without a stored copy is lost on every channel that has no room, and
+// the caller learns when no channel took it.
+func TestOfferEventReportsWhetherAChannelTookIt(t *testing.T) {
+	ctx := context.Background()
+	full, other := stoppedWorker(&blockingNotifier{}, "slack"), stoppedWorker(&blockingNotifier{}, "webhook")
+	for i := range 192 {
+		if taken, err := OfferEvent(ctx, full, testEvent()); !taken || err != nil {
+			t.Fatalf("event %d: taken %v, %v", i, taken, err)
+		}
+	}
+	logOnly := &Log{Logger: slog.New(slog.DiscardHandler)}
+	stopped := stoppedWorker(&blockingNotifier{}, "pager")
+	stopped.stop()
+	down := &blockingNotifier{fail: true}
+	for _, tc := range []struct {
+		name          string
+		n             Notifier
+		taken, failed bool
+		lost          int
+	}{
+		{"the only queue is full", Multi{logOnly, full}, false, false, 1},
+		{"another queue has room", Multi{full, other}, true, false, 1},
+		{"a stopped queue", stopped, false, false, 0},
+		{"a channel without a queue", &blockingNotifier{}, true, false, 0},
+		{"a channel without a queue that fails", down, true, true, 0},
+		{"only the log", Multi{logOnly}, true, false, 0},
+		{"no notifier", nil, false, false, 0},
+		{"no destinations", Multi{}, false, false, 0},
+	} {
+		before := full.Drops.Summary().QueueFull.Count
+		taken, err := OfferEvent(ctx, tc.n, testEvent())
+		if lost := full.Drops.Summary().QueueFull.Count - before; taken != tc.taken || (err != nil) != tc.failed || lost != tc.lost {
+			t.Errorf("%s: taken %v, %v, %d lost", tc.name, taken, err, lost)
+		}
+	}
+	if lost := stopped.Drops.Summary().QueueFull.Count; lost != 0 {
+		t.Errorf("a stopped queue counted %d events as lost to a full queue", lost)
+	}
+}
+
 // A channel that refuses notices, 756 stored notices due every 15 minutes and an
 // approval request in each interval: the requests are queued, no notice is
 // lost, and once the channel is back everything is delivered.

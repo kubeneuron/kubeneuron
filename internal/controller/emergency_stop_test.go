@@ -299,14 +299,19 @@ func TestEmergencyDryRunStillRestoresAcceleratorStack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := c.executeStep(context.Background(), inc, &playbook.Step{
+	ctx, _ := c.pinSimulate(t.Context(), inc)
+	step := &playbook.Step{
 		Name: "restore", Action: "platform.restore_accelerator_stack",
-	})
+	}
+	result, err := c.executeStep(ctx, inc, step)
 	if err != nil {
 		t.Fatalf("execute compensating restore: %v", err)
 	}
 	if result == nil || strings.HasPrefix(result.Output, "DRY-RUN:") {
 		t.Fatalf("restore result = %+v; want a real compensating action", result)
+	}
+	if got, want := c.stepOutcome(ctx, inc, step, result, nil), auditStepOutcomeResult(step.Action, false, true); got != want {
+		t.Fatalf("restore outcome = %q, want %q", got, want)
 	}
 	if len(p.restored) != 1 || len(p.quiescedNodes) != 0 {
 		t.Fatalf("platform restore state = restored %v, pending %v; want one completed restore", p.restored, p.quiescedNodes)

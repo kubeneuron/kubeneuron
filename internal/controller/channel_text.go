@@ -138,7 +138,10 @@ func detailsHint(id string) string {
 
 // stepDoneMessage is the notification of a step that succeeded. Its output
 // is not in it: that is the agent's or the cloud's text, kept in the audit.
-func stepDoneMessage(step string, reported bool, id string) string {
+func stepDoneMessage(step string, simulated, reported bool, id string) string {
+	if simulated {
+		return "step " + step + ": dry run"
+	}
 	if !reported {
 		return "step " + step + " done"
 	}

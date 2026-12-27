@@ -17,6 +17,8 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/playbook"
+	"github.com/kubeneuron/kubeneuron/internal/safety"
 	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -707,5 +709,102 @@ func TestQueueFilledDuringTheReadLeavesTheNoticeDue(t *testing.T) {
 	}
 	if got := drops.Summary().QueueFull.Count; got != 0 {
 		t.Errorf("counted %d losses", got)
+	}
+}
+
+// A step's note that could not be stored is only as good as its one send: the
+// step fails when no channel took it, and otherwise does not.
+func TestStepNoteThatNothingTookFailsTheStep(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		insertErr    error
+		full, failed bool
+		waiting      int
+	}{
+		{"not stored, no room", errors.New("cannot save"), true, true, 0},
+		{"not stored, room", errors.New("cannot save"), false, false, 0},
+		{"stored, no room", nil, true, false, 1},
+		{"stored, room", nil, false, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := noticeStore(t)
+			openedWaiting(t, st, "inc-2")
+			if err := st.DeletePendingNotice(t.Context(), waitingNotices(t, st)[0].ID); err != nil {
+				t.Fatal(err)
+			}
+			drops := notify.NewDrops()
+			a := queueTo(&noticeChannel{}, "slack", drops)
+			if tc.full {
+				for range 192 {
+					_ = a.Notify(t.Context(), notify.NotifyEvent{Kind: notify.EventActionTaken})
+				}
+			}
+			c := noticeController(st, notify.Multi{a}, nil)
+			if tc.insertErr != nil {
+				c = noticeController(noticeInsertResult{st, tc.insertErr}, notify.Multi{a}, nil)
+			}
+			if err := c.InstallRuntimeConfig(RuntimeConfig{SafetyLimits: &safety.Limits{}}); err != nil {
+				t.Fatal(err)
+			}
+			inc := mustIncident(t, st, "inc-2")
+			res, err := c.executeStep(t.Context(), inc, &playbook.Step{
+				Name: "tell", Action: "notify.observe", Params: map[string]string{"note": "look at the node"},
+			})
+			if tc.failed != errors.Is(err, errNoteNotTaken) || (err == nil) != (res != nil && res.OK) || (!tc.failed && err != nil) {
+				t.Fatalf("result %+v, error %v", res, err)
+			}
+			if !tc.failed {
+				want := "notify.observe notice recorded"
+				if tc.insertErr != nil {
+					want = "notify.observe send requested"
+				}
+				if res.Output != want {
+					t.Errorf("output %q, want %q", res.Output, want)
+				}
+			}
+			lost := 0
+			if tc.failed {
+				lost = 1
+				if got := stepFailureDetail(err); got != errNoteNotTaken.Error() {
+					t.Errorf("the audit trail would say %q", got)
+				}
+			}
+			if got := drops.Summary().QueueFull.Count; got != lost || len(waitingNotices(t, st)) != tc.waiting {
+				t.Errorf("%d lost, %d waiting, want %d and %d", got, len(waitingNotices(t, st)), lost, tc.waiting)
+			}
+		})
+	}
+}
+
+func TestStepNoteAfterInsertFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		older     bool
+		wantCalls int
+	}{
+		{"behind an older notice", true, 0},
+		{"send failed", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := noticeStore(t)
+			openedWaiting(t, st, "inc-2")
+			if !tc.older {
+				if err := st.DeletePendingNotice(t.Context(), waitingNotices(t, st)[0].ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			n := &noticeChannel{refusing: true}
+			saveErr := errors.New("cannot save")
+			c := noticeController(noticeInsertResult{st, saveErr}, n, nil)
+			if err := c.InstallRuntimeConfig(RuntimeConfig{SafetyLimits: &safety.Limits{}}); err != nil {
+				t.Fatal(err)
+			}
+			res, err := c.executeStep(t.Context(), mustIncident(t, st, "inc-2"), &playbook.Step{
+				Name: "tell", Action: "notify.ticket", Params: map[string]string{"note": "look at the node"},
+			})
+			if res != nil || err == nil || errors.Is(err, saveErr) != tc.older || errors.Is(err, errNoteNotTaken) || n.count() != tc.wantCalls {
+				t.Fatalf("result %+v, error %v, calls %d", res, err, n.count())
+			}
+		})
 	}
 }

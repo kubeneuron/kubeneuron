@@ -298,13 +298,15 @@ func TestWalkApprovalExpiresAfterTTL(t *testing.T) {
 
 func TestRestartAfterApprovalDeadline(t *testing.T) {
 	for _, tc := range []struct {
-		name, wire, owner string
-		state             types.IncidentState
+		name, result, owner string
+		state               types.IncidentState
 	}{
 		{"own cordon", "", "self", types.StateNeedsHuman},
 		{"foreign cordon", "", "other-incident", types.StateExpired},
-		{"dispatch without result", "platform.drain", "", types.StateNeedsHuman},
-		{"observation", "notify.observe", "", types.StateExpired},
+		{"dispatch without result", auditStepStartResult("platform.drain"), "", types.StateNeedsHuman},
+		{"unknown outcome", auditStepOutcomeResult("platform.drain", false, false), "", types.StateNeedsHuman},
+		{"not started", auditStepNotStartedResult("platform.drain"), "", types.StateNeedsHuman},
+		{"observation", auditStepStartResult("notify.observe"), "", types.StateExpired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -321,14 +323,23 @@ func TestRestartAfterApprovalDeadline(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.wire != "" {
-				if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: inc.StateChangedAt.Add(-time.Second), ToState: types.StateExecuting, Action: "earlier", Result: auditStepStartResult(tc.wire)}); err != nil {
+			if tc.result != "" {
+				if err := st.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: id, Time: inc.StateChangedAt.Add(-time.Second), Actor: "system", Action: "earlier", Result: tc.result})); err != nil {
 					t.Fatal(err)
 				}
 			}
 			c = restartWith(t, c, st, p)
+			notifier := &recordingNotifier{}
+			c.notifier = notifier
 			c.SetTimings(0, time.Nanosecond)
 			drive(t, c, st, id, tc.state)
+			if tc.state == types.StateNeedsHuman {
+				const check = "Earlier steps of this incident may have changed the node."
+				rows := trail(t, st, id)
+				if !auditHas(rows, "approval-expired", check) || !notifier.hasMessage(check) {
+					t.Errorf("missing check in approval hand-over or notice%s", dump(rows))
+				}
+			}
 			for _, round := range []int{inc.ApprovalEpoch, inc.ApprovalEpoch + 1} {
 				for _, decision := range []types.ApprovalDecision{types.ApprovalApproved, types.ApprovalRejected} {
 					err := c.DecideApproval(ctx, id, "operator", "cli", decision, round, "", "")

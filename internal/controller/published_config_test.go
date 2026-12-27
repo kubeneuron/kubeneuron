@@ -397,7 +397,7 @@ func (p cordonCounter) Cordon(context.Context, string, string) error {
 // the controller still runs the Enabled configuration, the step waits, and
 // once DryRun is loaded it is simulated.
 func TestSwitchToDryRunAppliesToTheNextStep(t *testing.T) {
-	c, st, _ := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
+	c, st, notifier := autoFixture(t, recoverymode.Automatic, autoSettings(), 4)
 	c.platform = cordonCounter{&autoCloudPlatform{}, t}
 	kube := fake.NewSimpleClientset()
 	c.ConfigurePublishedConfig(kube.CoreV1().ConfigMaps("kube-neuron"), "kn")
@@ -424,10 +424,13 @@ func TestSwitchToDryRunAppliesToTheNextStep(t *testing.T) {
 	if err := c.InstallRuntimeConfig(rc); err != nil {
 		t.Fatal(err)
 	}
-	step(t, c, st, id, 20)
+	inc := step(t, c, st, id, 20)
 	_, results := auditActors(t, st, id)
 	if !containsString(results, "step-outcome: simulating platform.cordon") {
 		t.Fatalf("audit %q, want the cordon simulated under the loaded DryRun", results)
+	}
+	if inc.DryRun || !notifier.hasMessage("step cordon: dry run") || notifier.hasMessage("step cordon done") {
+		t.Fatalf("opening dry run = %t, want a live incident with a simulated cordon notice, got %+v", inc.DryRun, notifier.events)
 	}
 }
 

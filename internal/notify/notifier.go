@@ -337,8 +337,12 @@ func NotifyReported(ctx context.Context, n Notifier, ev NotifyEvent) error {
 			}
 			ev.Dropped = nil
 		}
-		if ev.offer != nil && !isLog {
-			ev.offer.taken = true
+		if ev.offer != nil {
+			if isLog {
+				ev.offer.logged = true
+			} else {
+				ev.offer.taken = true
+			}
 		}
 		ev.directDone, ev.offer = nil, nil
 		ev.Delivered = nil
