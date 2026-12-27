@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"sync"
@@ -50,6 +51,7 @@ type checkTurns struct {
 	starter string
 	asked   map[string]bool
 	entries map[string]*checkTurn
+	sweeps  map[string]sweepTurn
 }
 
 // checkTurn is one waiting incident's last turn and its place in the queue
@@ -148,6 +150,7 @@ func (t *checkTurns) reset() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.entries = nil
+	t.sweeps = nil
 }
 
 // keep forgets every incident not in waiting.
@@ -195,31 +198,31 @@ func (t *checkTurns) leaveStart(id string) {
 	t.leaveStartLocked(id)
 }
 
-// due is every incident whose next check is due, in the order of the turns.
-// Those that go before the others take every second turn at most while others
-// wait: every second turn at least goes to the one of the others that is due
-// longest.
-func (t *checkTurns) due() []string {
+type checkPlace struct {
+	id   string
+	jump bool
+	at   time.Time
+	plan *types.Incident // non-nil for a remove-first sweep
+}
+
+// order puts the due step checks and sweep observations in one queue.
+// Those that go before the others take every second turn at most while
+// others wait. The other turns go to those due longest.
+func (t *checkTurns) order(places []checkPlace) []checkPlace {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.clock()
-	type place struct {
-		id   string
-		jump bool
-		at   time.Time
-	}
-	var places []place
 	for id, e := range t.entries {
 		switch {
 		case e.jump:
-			places = append(places, place{id, true, e.jumpAt})
+			places = append(places, checkPlace{id: id, jump: true, at: e.jumpAt})
 		case e.queued:
-			places = append(places, place{id, false, e.due})
+			places = append(places, checkPlace{id: id, at: e.due})
 		case now.Sub(e.at) >= checkTurnAge:
-			places = append(places, place{id, false, e.at.Add(checkTurnAge)})
+			places = append(places, checkPlace{id: id, at: e.at.Add(checkTurnAge)})
 		}
 	}
-	slices.SortFunc(places, func(a, b place) int {
+	slices.SortFunc(places, func(a, b checkPlace) int {
 		if a.jump != b.jump {
 			if a.jump {
 				return -1
@@ -229,26 +232,33 @@ func (t *checkTurns) due() []string {
 		if n := a.at.Compare(b.at); n != 0 {
 			return n
 		}
-		if a.id < b.id {
+		if n := cmp.Compare(a.id, b.id); n != 0 {
+			return n
+		}
+		// The same incident can have an open plan and a waiting step.
+		if a.plan != nil && b.plan == nil {
 			return -1
 		}
-		return 1
+		if b.plan != nil && a.plan == nil {
+			return 1
+		}
+		return 0
 	})
 	jumps := 0
 	for jumps < len(places) && places[jumps].jump {
 		jumps++
 	}
 	first, others := places[:jumps], places[jumps:]
-	ids := make([]string, 0, len(places))
+	ordered := make([]checkPlace, 0, len(places))
 	for jump := !t.lastJumped; len(first)+len(others) > 0; jump = !jump {
 		from := &others
 		if len(others) == 0 || (jump && len(first) > 0) {
 			from = &first
 		}
-		ids = append(ids, (*from)[0].id)
+		ordered = append(ordered, (*from)[0])
 		*from = (*from)[1:]
 	}
-	return ids
+	return ordered
 }
 
 // ask is what incident id does at this point of the pass. first reports that
@@ -549,8 +559,8 @@ func stopAfterCheck(ctx context.Context) bool {
 // waits longest first, until the pass has no time left for them. It returns
 // the incidents it is through with: the walk advances the others, in its own
 // order.
-func (c *Controller) checkDue(ctx context.Context, incidents []*types.Incident) map[string]bool {
-	due := c.turns.due()
+func (c *Controller) checkDue(ctx context.Context, incidents []*types.Incident, plans []checkPlace) map[string]bool {
+	due := c.turns.order(plans)
 	if len(due) == 0 {
 		return nil
 	}
@@ -559,12 +569,28 @@ func (c *Controller) checkDue(ctx context.Context, incidents []*types.Incident) 
 		byID[inc.ID] = inc
 	}
 	through := map[string]bool{}
-	for _, id := range due {
+	for _, place := range due {
+		id := place.id
 		if !c.turns.room() {
 			break
 		}
 		inc := byID[id]
-		if inc == nil || c.isInFlight(id) {
+		if c.isInFlight(id) {
+			continue
+		}
+		if plan := place.plan; plan != nil {
+			// The active list was read after the open plans. A different
+			// version leaves this observation for the next pass.
+			if inc != nil && inc.Version != plan.Version {
+				continue
+			}
+			c.turns.sweep(plan, func() { c.sweepRemoveFirstPlan(ctx, plan) })
+			if inc != nil && (plan.State.Halted() || (plan.Version != inc.Version && !c.refreshAfterSweep(ctx, inc))) {
+				through[id] = true
+			}
+			continue
+		}
+		if inc == nil || through[id] {
 			continue
 		}
 		mark := &checkFirst{}

@@ -418,8 +418,11 @@ func TestRestartAfterTheGrowSendsTheDelete(t *testing.T) {
 		reads:  []removefirst.GrowObservation{{State: removefirst.GrowApplied, Size: 3}}, deleteState: removefirst.Listed}}
 	var out bytes.Buffer
 	r, st, id := lostGrow(t, p, &out)
+	clock := &passClock{t: time.Now()}
+	r.turns.now = clock.now
 	for range 3 {
 		r.reconcile(t.Context())
+		clock.add(checkTurnAge)
 		waitStepDone(t, r, id)
 	}
 	got := mustIncident(t, st, id)

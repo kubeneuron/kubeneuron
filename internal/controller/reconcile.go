@@ -17,6 +17,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
 	"github.com/kubeneuron/kubeneuron/internal/approval"
+	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/resizediff"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
@@ -92,7 +93,7 @@ func (c *Controller) reconcile(ctx context.Context) {
 	c.sweepPoolSizes(ctx)
 	c.sweepSuccessorNotices(ctx)
 	c.sweepPendingNotices(ctx)
-	c.sweepRemoveFirst(ctx)
+	plans, finish := c.collectRemoveFirst(ctx)
 	incidents, err := c.store.ListIncidents(ctx, store.IncidentFilter{
 		States: []types.IncidentState{
 			types.StateOpen, types.StateObserving, types.StateEvaluating,
@@ -101,6 +102,8 @@ func (c *Controller) reconcile(ctx context.Context) {
 	})
 	if err != nil {
 		c.log.Error("reconcile: listing incidents failed", "err", err)
+		c.checkDue(ctx, nil, plans)
+		finish()
 		return
 	}
 	c.facts.current().keep(incidents)
@@ -112,7 +115,8 @@ func (c *Controller) reconcile(ctx context.Context) {
 	}
 	c.holds.keep(held)
 	c.turns.keep(held)
-	through := c.checkDue(ctx, incidents)
+	through := c.checkDue(ctx, incidents, plans)
+	finish()
 	c.turns.chooseStarter()
 	for _, inc := range incidents {
 		if !through[inc.ID] && !c.isInFlight(inc.ID) {
@@ -495,9 +499,9 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 		rec.Version == 1 &&
 		rec.Operation == successorOperation(inc) && rec.DeleteActionID == actionID(inc) &&
 		rec.DeleteTarget != nil && inc.CloudIdentity != nil && *rec.DeleteTarget == *inc.CloudIdentity {
-		// The sweep owns the pinned delete, including retries. Starting the
-		// ordinary replacement step here would race that same operation.
-		if rec.Open() && (rec.Phase == cloud.RemoveFirstDeleting || rec.Phase == types.RemoveFirstGrowthHeld) {
+		// The sweep owns the grow and pinned delete, including retries. An
+		// ordinary replacement step here would race the same operation.
+		if rec.Open() && (rec.Phase == removefirst.PhaseGrowing || rec.Phase == cloud.RemoveFirstDeleting || rec.Phase == types.RemoveFirstGrowthHeld) {
 			return nil
 		}
 		if rec.Outcome == types.RemoveFirstDeleteConfirmed {
@@ -533,11 +537,11 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 				fmt.Sprintf("removal of the original machine confirmed; successor %s took over (operation %s)", rec.Node, rec.Operation), nil, "", true)
 		}
 	}
-	// A GKE plan of this attempt past the delete is the sweep's: its node is
-	// gone and is not admitted again. Ended restored, the step is done.
+	// From the recorded delete on, the sweep owns this attempt's GKE plan.
+	// A new step could send the delete before the plan's next turn.
 	if rec := inc.RemoveFirst; step.Action == "platform.replace_node" && rec != nil && rec.Version == 0 &&
 		rec.Operation == successorOperation(inc) && inc.CloudIdentity != nil && rec.Instance == inc.CloudIdentity.InstanceID &&
-		(rec.Open() && (rec.Phase == cloud.RemoveFirstResizing || rec.Phase == cloud.RemoveFirstDone) || rec.Outcome == types.RemoveFirstRestored) {
+		(rec.Open() && (rec.Phase == cloud.RemoveFirstDeleting || rec.Phase == cloud.RemoveFirstResizing || rec.Phase == cloud.RemoveFirstDone) || rec.Outcome == types.RemoveFirstRestored) {
 		if rec.Open() {
 			return nil
 		}

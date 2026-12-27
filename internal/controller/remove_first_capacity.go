@@ -208,7 +208,7 @@ func (c *Controller) settleCapacityGrow(ctx context.Context, inc *types.Incident
 
 // sweepGrow resumes a recorded grow without a step: the grow is never sent
 // again from here. A pool that shows it moves on to the delete, which the
-// next pass checks and repeats only as a new, fully authorized mutation.
+// next turn checks and repeats only as a new, fully authorized mutation.
 func (c *Controller) sweepGrow(ctx context.Context, inc *types.Incident) error {
 	ctx = c.prepareRemoveFirstHandover(ctx, inc)
 	rec := inc.RemoveFirst

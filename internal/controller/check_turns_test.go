@@ -28,8 +28,13 @@ import (
 func turnsDue(c *Controller) {
 	c.turns.mu.Lock()
 	defer c.turns.mu.Unlock()
+	now := time.Now()
+	for id, e := range c.turns.sweeps {
+		e.due = now
+		c.turns.sweeps[id] = e
+	}
 	for _, e := range c.turns.entries {
-		e.at = time.Now().Add(-checkTurnAge)
+		e.at = now.Add(-checkTurnAge)
 	}
 }
 

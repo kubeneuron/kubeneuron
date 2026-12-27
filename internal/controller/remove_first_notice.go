@@ -63,7 +63,7 @@ func (c *Controller) removeFirstHandoverSent(ctx context.Context, inc *types.Inc
 	}
 	// A controller that stopped between the move to NEEDS_HUMAN and the end
 	// of the record, or a channel that refused the notice, leaves the record
-	// open for the next pass, which must not tell the operator again.
+	// open for the next turn, which must not tell the operator again.
 	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return false, fmt.Errorf("reading whether the hand-over was sent: %w", err)

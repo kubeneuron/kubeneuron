@@ -611,21 +611,21 @@ func (c *Controller) endRemoveFirstNoticed(ctx context.Context, inc *types.Incid
 	return nil
 }
 
-// sweepRemoveFirst continues the open plans no step drives: after a restart
+// collectRemoveFirst gathers the open plans no step drives: after a restart
 // or a change of leader, or once the step has returned with the size still
 // being set back. A plan still at planned reached nothing in the cloud; with
 // its step gone, it is ended.
-func (c *Controller) sweepRemoveFirst(ctx context.Context) {
-	plat, ok := c.platform.(platform.PlannedRemoveFirstRecycler)
+func (c *Controller) collectRemoveFirst(ctx context.Context) ([]checkPlace, func()) {
+	_, ok := c.platform.(platform.PlannedRemoveFirstRecycler)
 	if !ok {
-		return
+		return nil, func() {}
 	}
 	open, err := c.store.ListIncidents(ctx, store.IncidentFilter{OpenRemoveFirst: true})
 	if err != nil {
 		c.log.Error("listing open remove-first plans failed", "err", stepLogError(err))
-		return
+		return nil, func() {}
 	}
-	defer func() {
+	finish := func() {
 		// Pools handed to an operator stay noted until the incident is
 		// resolved.
 		parked, err := c.store.ListIncidents(ctx, store.IncidentFilter{States: []types.IncidentState{types.StateNeedsHuman}})
@@ -633,55 +633,61 @@ func (c *Controller) sweepRemoveFirst(ctx context.Context) {
 			c.log.Warn("listing incidents for held pools failed", "err", stepLogError(err))
 		}
 		c.noteHeldResizes(append(slices.Clone(open), parked...))
-	}()
-	for _, inc := range open {
-		if c.isInFlight(inc.ID) {
-			continue
-		}
-		if rec := inc.RemoveFirst; rec.Version != 0 {
-			if rec.Version == 1 && rec.Phase == removefirst.PhaseGrowing {
-				if err := c.sweepGrow(ctx, inc); err != nil {
-					c.log.Warn("checking recorded grow failed",
-						"incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
-				}
-			} else if rec.Version == 1 {
-				// Once per reason: the delete is not sent until it changes.
-				if err := c.sweepTargetedDelete(ctx, inc); err != nil && c.logOnce.first("remove-first-delete/"+inc.ID+"/"+err.Error()) {
-					c.log.Warn("checking recorded delete failed; the delete is not sent",
-						"incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
-				}
-			}
-			continue
-		}
-		if inc.RemoveFirst.Phase == cloud.RemoveFirstPlanned {
-			if err := c.endRemoveFirst(ctx, inc, types.RemoveFirstNotStarted, "the step that planned it stopped before the delete; KubeNeuron sent neither a resize nor a delete to the cloud for it"); err != nil {
-				c.log.Error("recording an unstarted remove-first plan failed", "incident", inc.ID, "err", stepLogError(err))
-			}
-			continue
-		}
-		if inc.CloudIdentity == nil {
-			if err := c.parkMissingRemoveFirstIdentity(ctx, inc); err != nil {
-				c.log.Error("recording a remove-first plan for an operator failed", "incident", inc.ID, "err", stepLogError(err))
-			}
-			continue
-		}
-		sctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
-		var err error
-		if removefirst.ResizeMaySend(inc.RemoveFirst.RemoveFirstPlan) {
-			err = c.sweepResize(sctx, inc, plat)
-		} else {
-			// Not under repeatHold, unlike the resize: a pause, dry-run or a
-			// node pause does not hold it. While the old instance is present,
-			// this resends the plan's own delete with the same request ID,
-			// which Compute Engine runs once for as long as it keeps that ID.
-			sctx = c.prepareRemoveFirstHandover(sctx, inc)
-			err = c.continueRemoveFirst(sctx, inc, plat, *inc.CloudIdentity)
-		}
-		if err != nil {
-			c.log.Warn("continuing a remove-first replacement failed; retrying", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "operation", inc.RemoveFirst.Operation, "err", stepLogError(err))
-		}
-		cancel()
 	}
+	immediate, plans := c.turns.sweepPlaces(open)
+	for _, inc := range immediate {
+		if !c.isInFlight(inc.ID) {
+			c.sweepRemoveFirstPlan(ctx, inc)
+		}
+	}
+	return plans, finish
+}
+
+func (c *Controller) sweepRemoveFirstPlan(ctx context.Context, inc *types.Incident) {
+	plat := c.platform.(platform.PlannedRemoveFirstRecycler)
+	if rec := inc.RemoveFirst; rec.Version != 0 {
+		if rec.Version == 1 && rec.Phase == removefirst.PhaseGrowing {
+			if err := c.sweepGrow(ctx, inc); err != nil {
+				c.log.Warn("checking recorded grow failed",
+					"incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
+			}
+		} else if rec.Version == 1 {
+			// Once per reason: the delete is not sent until it changes.
+			if err := c.sweepTargetedDelete(ctx, inc); err != nil && c.logOnce.first("remove-first-delete/"+inc.ID+"/"+err.Error()) {
+				c.log.Warn("checking recorded delete failed; the delete is not sent",
+					"incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
+			}
+		}
+		return
+	}
+	if inc.RemoveFirst.Phase == cloud.RemoveFirstPlanned {
+		if err := c.endRemoveFirst(ctx, inc, types.RemoveFirstNotStarted, "the step that planned it stopped before the delete; KubeNeuron sent neither a resize nor a delete to the cloud for it"); err != nil {
+			c.log.Error("recording an unstarted remove-first plan failed", "incident", inc.ID, "err", stepLogError(err))
+		}
+		return
+	}
+	if inc.CloudIdentity == nil {
+		if err := c.parkMissingRemoveFirstIdentity(ctx, inc); err != nil {
+			c.log.Error("recording a remove-first plan for an operator failed", "incident", inc.ID, "err", stepLogError(err))
+		}
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
+	var err error
+	if removefirst.ResizeMaySend(inc.RemoveFirst.RemoveFirstPlan) {
+		err = c.sweepResize(sctx, inc, plat)
+	} else {
+		// Not under repeatHold, unlike the resize: a pause, dry-run or a
+		// node pause does not hold it. While the old instance is present,
+		// this resends the plan's own delete with the same request ID,
+		// which Compute Engine runs once for as long as it keeps that ID.
+		sctx = c.prepareRemoveFirstHandover(sctx, inc)
+		err = c.continueRemoveFirst(sctx, inc, plat, *inc.CloudIdentity)
+	}
+	if err != nil {
+		c.log.Warn("continuing a remove-first replacement failed; retrying", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "operation", inc.RemoveFirst.Operation, "err", stepLogError(err))
+	}
+	cancel()
 }
 
 func (c *Controller) observeDeleteTarget(ctx context.Context, rec *types.RemoveFirstRecord) (removefirst.Observation, error) {
@@ -871,7 +877,7 @@ func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Inciden
 	defer cancel()
 	// Only a delete that goes out is recorded: a provider with no way to
 	// repeat it sends nothing. A repeat that could not be recorded is tried
-	// again on the next pass.
+	// again on a later turn.
 	sent := false
 	err = target.RetryPinnedDelete(callCtx, *rec.DeleteTarget, rec.Pool, rec.MachineName, g, state, func() error {
 		if err := c.checkRepeatPublication(callCtx, inc); err != nil {

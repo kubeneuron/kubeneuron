@@ -348,9 +348,9 @@ func TestRemoveFirstRestartInEveryPhase(t *testing.T) {
 				}
 			})
 			r := restartWith(t, c, st, p)
-			inc := waitSettled(t, r, st, id, func(inc *types.Incident) bool {
+			inc := waitSettled(t, r, st, id, checkedEachPass(r, func(inc *types.Incident) bool {
 				return inc.RemoveFirst.Outcome == types.RemoveFirstRestored
-			})
+			}))
 			deletes, resizes := p.calls(inc.RemoveFirst.Operation)
 			want := 1
 			if tc.phase == cloud.RemoveFirstResizing {
@@ -380,7 +380,7 @@ func TestRemoveFirstRestartAfterALostDeleteAnswer(t *testing.T) {
 	})
 	p.set(func(p *plannedPlatform) { p.holdResize = false })
 	r := restartWith(t, c, st, p)
-	inc := waitSettled(t, r, st, id, func(inc *types.Incident) bool { return inc.RemoveFirst.Outcome == types.RemoveFirstRestored })
+	inc := waitSettled(t, r, st, id, checkedEachPass(r, func(inc *types.Incident) bool { return inc.RemoveFirst.Outcome == types.RemoveFirstRestored }))
 	if deletes, _ := p.calls(inc.RemoveFirst.Operation); deletes != 1 || p.size != p.before {
 		t.Fatalf("deletes=%d size=%d", deletes, p.size)
 	}
@@ -514,8 +514,8 @@ func TestRemoveFirstOnePlanPerPool(t *testing.T) {
 		t.Fatalf("the second node was deleted while the pool was short")
 	}
 	p.set(func(p *plannedPlatform) { p.holdResize = false; p.size = p.before - 1 })
-	waitSettled(t, c, st, first, planEnded)
-	inc := waitSettled(t, c, st, second, func(inc *types.Incident) bool { approved(inc); return planEnded(inc) })
+	waitSettled(t, c, st, first, checkedEachPass(c, planEnded))
+	inc := waitSettled(t, c, st, second, checkedEachPass(c, func(inc *types.Incident) bool { approved(inc); return planEnded(inc) }))
 	if inc.RemoveFirst.Outcome != types.RemoveFirstRestored || p.size != p.before {
 		t.Fatalf("second plan %+v size %d", inc.RemoveFirst, p.size)
 	}

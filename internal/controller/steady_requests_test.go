@@ -363,9 +363,17 @@ func TestSteadyRequestsLinkedInterruptionOriginalNodeAndEvents(t *testing.T) {
 	}, liveRequests{nodeGets: waitingNodes, eventLists: waitingNodes})
 }
 
-func TestSteadyRequestsGrowthHeldDeleteAndPoolObservations(t *testing.T) {
+func growthFleet(t *testing.T, n int) *waitingFleet {
+	t.Helper()
 	f := waitingBook(t, "platform.replace_node")
-	for _, inc := range f.incidents {
+	f.incidents = f.incidents[:n]
+	holdGrowth(f.incidents)
+	f.seed(t)
+	return f
+}
+
+func holdGrowth(incidents []*types.Incident) {
+	for _, inc := range incidents {
 		name := inc.Target.Node
 		inc.State = types.StateNeedsHuman
 		inc.CloudIdentity = fleetPin(name)
@@ -373,9 +381,18 @@ func TestSteadyRequestsGrowthHeldDeleteAndPoolObservations(t *testing.T) {
 			RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: inc.ID, Instance: inc.CloudIdentity.InstanceID, Pool: "pool-" + name,
 				Phase: types.RemoveFirstGrowthHeld, PlannedAt: inc.OpenedAt, State: map[string]string{stateCountBefore: "2"}}}
 	}
-	f.seed(t)
-	// Each open plan checks both the machine and the pool size on every pass.
-	f.checkPasses(t, f.c.reconcile, liveRequests{nodeGets: waitingNodes, deleteChecks: waitingNodes, growChecks: waitingNodes})
+}
+
+func TestSteadyRequestsGrowthHeldDeleteAndPoolObservations(t *testing.T) {
+	f := growthFleet(t, waitingNodes)
+	clock := &passClock{t: time.Now()}
+	f.c.turns.now = clock.now
+	f.checkPasses(t, f.c.reconcile, liveRequests{})
+	// When due, check both the machine and the pool again.
+	f.checkPasses(t, func(ctx context.Context) {
+		clock.add(checkTurnAge)
+		f.c.reconcile(ctx)
+	}, liveRequests{nodeGets: waitingNodes, deleteChecks: waitingNodes, growChecks: waitingNodes})
 }
 
 type waitingPoolPlatform struct{ *kubernetes.Platform }
