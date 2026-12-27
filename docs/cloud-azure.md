@@ -592,9 +592,18 @@ notification and continues once the tag is removed. When the pool also has a rep
 an operator whose outcome is not recorded, a remove-first replacement continues
 only once that outcome is recorded too; when the tag is removed first, it sends
 a second notification, which names the incident whose outcome is to be recorded.
-When the pool comes to wait for an operator only after this replacement has
-cordoned or drained its node, the replace step is refused instead: the incident
-goes to `NEEDS_HUMAN` and the node stays cordoned.
+While KubeNeuron cannot read from its workflow store whether a remove-first
+replacement in the pool is left for an operator, or, when one is, whether this
+replacement has already started to take its node out of service, it does not
+start the cordon, drain, GPU workload eviction or `ReplaceNode` step of a
+remove-first replacement, also after the node was cordoned; when the hold is
+recorded it reads `recovery unavailable: whether the node can be replaced by
+removing it first could not be read:` and the reason. The failed read sends no
+notification; the notification and the refusal described here come only after
+a successful read, if the pool still waits for an operator. When the pool
+comes to wait for an operator only after this replacement has cordoned or
+drained its node, the replace step is refused instead, once those reads
+succeed: the incident goes to `NEEDS_HUMAN` and the node stays cordoned.
 
 `kubeneuronctl pools` shows each pool as of its last check (`checked_at` in
 JSON). While it shows such a tag, the leader checks the pool again a minute

@@ -383,10 +383,20 @@ cordoned, until you record the outcome with `kubeneuronctl resolve <id>
 --cloud-operation-settled --reason "<what you found>"`; `kubeneuronctl status`
 lists the managed node group until then. The held incident sends one
 notification that names the incident to settle, and continues by itself once the
-outcome is recorded. When the node group comes to wait for an operator only
-after a replacement has cordoned or drained its node, that replacement's
-`ReplaceNode` step is refused instead: the incident goes to a person and the
-node stays cordoned. KubeNeuron takes the node group's name from the node's
+outcome is recorded. While KubeNeuron cannot read from its workflow store
+whether a remove-first replacement in the managed node group is left for an
+operator, or, when one is, whether this replacement has already started to
+take its node out of service, it does not start the cordon, drain, GPU
+workload eviction or `ReplaceNode` step of a remove-first replacement, also
+after the node was cordoned; when the hold is recorded it reads `recovery
+unavailable: whether the node can be replaced by removing it first could not
+be read:` and the reason. The failed read sends no notification; the
+notification and the refusal described here come only after a successful read,
+if the managed node group still waits for an operator. When the node group
+comes to wait for an operator only after a replacement has cordoned or drained
+its node, that replacement's `ReplaceNode` step is refused instead, once those
+reads succeed: the incident goes to a person and the node stays cordoned.
+KubeNeuron takes the node group's name from the node's
 `eks.amazonaws.com/nodegroup` label. A node without that label is not
 replaced (see [Operations](operations.md)). When KubeNeuron cannot
 identify the node group at the moment it is about to delete the old
