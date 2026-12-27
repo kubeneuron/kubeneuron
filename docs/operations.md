@@ -368,15 +368,15 @@ could not uncordon, and for a kept cordon whose mark the API server refused
 on the node, it is sent once per controller start or change of leader; when
 the mark is written later, the notice for the kept cordon is sent as well,
 once. For annotations KubeNeuron could not remove after an uncordon by hand,
-it is sent once per controller start or change of leader, after the API
-server has refused the change on three passes in a row, and again in the
-same run after a removal went through and three more passes were refused. It
-is also sent, with the incident, after the API server has refused three
-tries in a row to cordon an abandoned add-first replacement or to release
-that cordon while the replacement is still open (KubeNeuron makes a try that
-failed again about a minute later, or later when other calls that failed are
-waiting too), or has refused on three passes in a row the release of the
-cordon of a cloud interruption that has ended. After an add-first
+it is sent once per controller start or change of leader, after the API server
+has refused the change for the same node on three tries in a row, and again in
+the same run after a removal went through and three more tries for that node
+were refused. It is also sent, with the incident, after the API server has
+refused three tries in a row to cordon an abandoned add-first replacement or
+to release that cordon while the replacement is still open, or three tries in
+a row to release the cordon of a cloud interruption that has ended. In each of
+these cases KubeNeuron makes a try that failed again about a minute later, or
+later when other calls that failed are waiting too. After an add-first
 replacement was handed to an operator, or an operator recorded its outcome
 with `kubeneuronctl resolve --cloud-operation-settled`, every try to release
 KubeNeuron's cordon on the replacement's node that does not succeed counts:
@@ -408,8 +408,10 @@ notice is sent once per controller start or change of leader, and when the
 mark is written later, the notice for the kept taint is sent as well, once.
 When the taint `kubeneuron.io/degraded` was removed from a node outside
 KubeNeuron and KubeNeuron could not remove its records of that taint from
-the node, the notice is sent with no incident, under the same rule of three
-refused passes in a row. The same rule holds when the API server refuses
+the node, the notice is sent with no incident, after three refused tries in a
+row for the same node, which KubeNeuron makes about a minute apart, or later
+when other calls that failed are waiting too. The same rule holds when the API
+server refuses
 KubeNeuron's removal of the taint `kubeneuron.io/degraded` from a node: the
 notice is sent with no incident, and the node stays tainted until the
 removal goes through. A pass on which KubeNeuron keeps the taint for an
@@ -797,10 +799,12 @@ The incident frees its remediation slot, and its closing notification says
 that KubeNeuron did not remove the node. An open approval request no longer
 applies: an approve sent for it is refused. A Node registered again under
 the same name as a new object ends the incident at once
-(`node-recreated-outside`). The same check runs first during recovery
-verification, for an incident that recorded its Node's UID and is neither a
-simulation nor a cloud interruption: the controller reads the Node before it
-judges the recovery. A Node with the recorded UID passes the check.
+(`node-recreated-outside`). The same check runs during recovery verification,
+for an incident that recorded its Node's UID and is neither a simulation nor a
+cloud interruption: the controller reads the Node when the fault is reported
+again, before it resolves the incident or hands it over at the verification
+deadline, and about once a minute while other evidence is missing after the
+quiet period. A Node with the recorded UID passes the check.
 Otherwise, an incident with cloud work of its own on record (a remove-first
 replacement, an add-first replacement that may still have effects, or a
 recycle or replacement it started) keeps the checks of that work. For any
@@ -809,7 +813,8 @@ object the Node is, when another incident's replacement may account for the
 Node, or when the controller cannot check that, the recovery is not
 verified, with the reason `the node identity could not be confirmed`: before
 the verification deadline the controller records the reason on a
-`verify-waiting` audit row and reads again on a later pass; on a pass at or
+`verify-waiting` audit row when the fault was reported again or no other
+evidence is missing, and reads again on a later pass; on a pass at or
 after the deadline the incident goes to `NEEDS_HUMAN` with `verify-evidence`
 and that reason as its cause. When the incident's audit entries cannot be
 read, the reason is `cloud recovery history is unavailable`, and on a pass
@@ -1098,7 +1103,9 @@ KubeNeuron cordoned it.
 
 If KubeNeuron cannot make that change, for example because an admission policy
 denies it, the node can stay cordoned and the cordon janitor tries again on
-each of its passes, every 10 seconds. Every try that does not succeed counts:
+one of its next passes and, after a try of its own that failed, about a minute
+after that try began, or later when other calls that failed are waiting too.
+Every try that does not succeed counts:
 a read of the node that fails, a change that the API server refuses, and a
 change that gets no answer or an HTTP 5xx answer. The count starts again when
 a pass does not find the hold in its list of nodes. After three such tries in
@@ -1135,7 +1142,9 @@ leaves on the node depends on the incidents that hold it:
   uncordon step removes it.
 - The hold of an incident that ended without that step, in `NEEDS_HUMAN`,
   `EXPIRED`, `SUPERSEDED` or `RESOLVED`, goes on the next pass of the cordon
-  janitor. So does the hold of an incident that KubeNeuron has no record of,
+  janitor, or later when calls that failed have used up the time of that pass;
+  after a try that failed, as the paragraph before this list says. So does the
+  hold of an incident that KubeNeuron has no record of,
   for example because retention deleted it. A `successor-release/<id>` hold,
   the cordon on a replacement that KubeNeuron removes, goes once that removal
   has ended.
@@ -3309,7 +3318,11 @@ GPU, the quiesce stops the stack without that check.
 
 Monitoring is restored automatically once the incident stops running: the
 node's agent first restores the node's own state, then the controller turns
-the GPU Operator's components back on; both are retried on every pass. While
+the GPU Operator's components back on; the agent's part is tried again on
+every pass, except on a node where the last failed try of the controller's
+part began less than a minute ago, and the controller's part is tried again
+about a minute after a try that failed, or later when other calls that failed
+are waiting too. While
 the agent cannot run its restore, for example when it is down, the components
 the quiesce switched off stay off on that node, and the controller sends one
 notification that the restore keeps failing.

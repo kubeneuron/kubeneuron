@@ -859,7 +859,8 @@ cloud identity, only a Node created after the incident opened counts as
 another object. In `VERIFYING`, an incident that recorded its Node's UID,
 has no cloud work of its own on record and is neither a simulation nor a
 cloud interruption can end this way whatever its playbook: the controller
-reads the Node before it judges recurrence or recovery, and an agent
+reads the Node when the fault is reported again, and before it resolves the
+incident, and an agent
 registration or accelerator report with another UID is not evidence that the
 original node recovered. The cases in which verification waits instead are
 listed in [operations](operations.md). Before `VERIFYING`, an incident whose

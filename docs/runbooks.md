@@ -640,8 +640,9 @@ the silence.
    the restore for an incident that still runs or is not yet rewound, the
    counter does not grow.
 2. Clear the cause the error names, for example the node's agent (see
-   [KubeNeuronAgentDown](#kubeneuronagentdown)). The next janitor pass
-   restores the stack.
+   [KubeNeuronAgentDown](#kubeneuronagentdown)). The janitor then restores the
+   stack; after a try in which the controller's part failed, that can take
+   about a minute, or longer when other calls that failed are waiting too.
 3. Last resort, by hand on the node: set back to `true` the
    `nvidia.com/gpu.deploy.<component>` labels that the node annotation
    `kubeneuron.io/quiesced-accelerator-stack` lists, which the quiesce set to
