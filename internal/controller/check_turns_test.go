@@ -1477,6 +1477,36 @@ func TestIncidentIsCheckedOnceAnotherHoldEnds(t *testing.T) {
 	}
 }
 
+// An incident whose step still runs is the step's to change: a check that is
+// due waits until the step has ended.
+func TestRunningStepGetsNoCheck(t *testing.T) {
+	c, _, ids := waitingIncidents(t, recoverymode.Automatic, 1, 0)
+	p, began := paceChecks(c, 100*time.Millisecond, func(string, int) (string, error) {
+		return "the node's group is being changed", nil
+	})
+	if asked := p.pass(c, began); len(asked) != 1 {
+		t.Fatalf("the provider was asked %d times, want once", len(asked))
+	}
+	running := func(is bool) {
+		c.inFlightMu.Lock()
+		defer c.inFlightMu.Unlock()
+		if is {
+			c.inFlight[ids[0]] = true
+		} else {
+			delete(c.inFlight, ids[0])
+		}
+	}
+	running(true)
+	*began = began.Add(checkTurnAge)
+	if asked := p.pass(c, began); len(asked) != 0 {
+		t.Fatalf("the provider was asked about %v while its step runs", asked)
+	}
+	running(false)
+	if asked := p.pass(c, began); len(asked) != 1 {
+		t.Fatalf("the provider was asked %d times after the step ended, want once", len(asked))
+	}
+}
+
 // A turn that moves its incident leaves no answer and no place behind, and
 // counts against the pass.
 func TestTurnThatMovesItsIncidentLeavesNoAnswer(t *testing.T) {
