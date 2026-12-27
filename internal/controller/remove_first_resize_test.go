@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -328,6 +329,74 @@ func TestResizeApprovalWaitsForPoolSize(t *testing.T) {
 	}
 }
 
+// A pause or files that are not loaded hold a resize before the policy's
+// Approval mode does. The hour since the plan ends that wait too.
+func TestHeldResizeUnderApproval(t *testing.T) {
+	for _, hold := range []struct {
+		name, waitingFor, text string
+		set                    func(*testing.T, *Controller)
+	}{
+		{"paused", "remediation to be resumed", "Setting it back is waiting for remediation to be resumed. To restore capacity: run kubeneuronctl resume.",
+			func(_ *testing.T, r *Controller) { r.gate.Pause() }},
+		{"node paused", "the pause on node n1 to be lifted", "Setting it back is waiting for the pause on node n1 to be lifted. To restore capacity: set spec.paused to false in the GPUNodeConfig whose spec.nodeName is n1, or delete that GPUNodeConfig.",
+			func(t *testing.T, r *Controller) {
+				n, err := r.store.GetNode(t.Context(), "n1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				n.Paused = true
+				if err := r.store.UpsertNode(t.Context(), n); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{"digest", "the published configuration to be loaded", "held: the controller has not yet loaded the published configuration",
+			func(t *testing.T, r *Controller) {
+				kube := fake.NewSimpleClientset()
+				r.ConfigurePublishedConfig(kube.CoreV1().ConfigMaps("kube-neuron"), "kn")
+				loadDigest(t, r, "before")
+				publishDigest(t, kube, "after")
+			}},
+		{"files", "the configuration files to be loaded", "held: " + filesHeldReason,
+			func(_ *testing.T, r *Controller) { failReloads(r, 2, true) }},
+	} {
+		for _, pool := range []struct {
+			name, line, text, overdue string
+			err                       error
+		}{
+			{"unread", "pool gpu: replacement of n1 is waiting for %s (incident %s); the pool's size could not be read",
+				"The size of node pool gpu could not be read; node n1 was removed and the pool size has not been set back yet. ",
+				"could not confirm that the pool size was set back", context.DeadlineExceeded},
+			{"short", "pool gpu: 3 of 4 nodes — replacement of n1 is waiting for %s (incident %s)",
+				"Pool gpu has 3 of 4 nodes: node n1 was removed and the pool size has not been set back yet. ",
+				"Pool gpu has had 3 of 4 nodes for more than an hour", nil},
+		} {
+			t.Run(hold.name+"/"+pool.name, func(t *testing.T) {
+				p, r, st, id := resizeNext(t)
+				r.SetEngine(modeEngine(t, recoverymode.Approval, nil))
+				hold.set(t, r)
+				p.set(func(p *plannedPlatform) { p.sizeErr = pool.err })
+				r.sweepRemoveFirst(t.Context())
+				got := mustIncident(t, st, id)
+				if want := fmt.Sprintf(pool.line, hold.waitingFor, id); types.RemoveFirstHeld(got) != want {
+					t.Fatalf("held line %q, want %q", types.RemoveFirstHeld(got), want)
+				}
+				if got.State != types.StateExecuting || !got.RemoveFirst.Open() || len(told(r, id)) != 0 ||
+					!auditHas(trail(t, st, id), "remove-first-held", pool.text+hold.text) {
+					t.Fatalf("state=%s record=%+v%s", got.State, got.RemoveFirst, dump(trail(t, st, id)))
+				}
+
+				endedAs(t, st, id, got.State, 2*removeFirstDeadline)
+				r.sweepRemoveFirst(t.Context())
+				got = mustIncident(t, st, id)
+				if _, sent := p.calls(got.RemoveFirst.Operation); sent != 0 || got.State != types.StateNeedsHuman ||
+					got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator || !strings.Contains(got.RemoveFirst.Reason, pool.overdue) || len(told(r, id)) != 1 {
+					t.Fatalf("resizes=%d state=%s record=%+v notices=%d", sent, got.State, got.RemoveFirst, len(told(r, id)))
+				}
+			})
+		}
+	}
+}
+
 type resizeReads struct {
 	*plannedPlatform
 	onRead func(string)
@@ -415,6 +484,72 @@ func TestResizeHandoverChecksPublication(t *testing.T) {
 			}
 			if got.State != want || got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator || len(told(r, id)) != 1 {
 				t.Fatalf("retry: state=%s record=%+v notices=%d", got.State, got.RemoveFirst, len(told(r, id)))
+			}
+		})
+	}
+}
+
+// A publication that stops matching while the hand-over is prepared puts
+// off the hand-over of a short pool after the hour too. The next sweep finds
+// the mismatch at the start, where it no longer holds an overdue resize. A
+// pool whose size cannot be read is handed over at once.
+func TestOverdueResizeHandoverChecksPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		missing, unread bool
+	}{
+		{"short, changed", false, false},
+		{"short, unreadable", true, false},
+		{"unread, changed", false, true},
+		{"unread, unreadable", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, r, st, id := resizeNext(t)
+			endedAs(t, st, id, types.StateExecuting, 2*removeFirstDeadline)
+			r.SetEngine(modeEngine(t, recoverymode.Approval, nil))
+			kube := fake.NewSimpleClientset()
+			maps := kube.CoreV1().ConfigMaps("kube-neuron")
+			r.ConfigurePublishedConfig(maps, "kn")
+			loadDigest(t, r, "approval")
+			publishDigest(t, kube, "approval")
+			if tc.unread {
+				p.set(func(p *plannedPlatform) { p.sizeErr = context.DeadlineExceeded })
+			}
+			changes := 0
+			r.platform = resizeReads{p, func(at string) {
+				if at != "pool" {
+					return
+				}
+				changes++
+				if !tc.missing {
+					publishDigest(t, kube, "dry-run")
+				} else if err := maps.Delete(t.Context(), "kn-runtime", metav1.DeleteOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			handedOver := func() bool {
+				t.Helper()
+				got := mustIncident(t, st, id)
+				if _, sent := p.calls(got.RemoveFirst.Operation); sent != 0 {
+					t.Fatalf("sent %d resizes", sent)
+				}
+				if got.State == types.StateExecuting && got.RemoveFirst.Open() && len(told(r, id)) == 0 {
+					return false
+				}
+				if got.State != types.StateNeedsHuman || got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator || len(told(r, id)) != 1 {
+					t.Fatalf("state=%s record=%+v notices=%d", got.State, got.RemoveFirst, len(told(r, id)))
+				}
+				return true
+			}
+			r.sweepRemoveFirst(t.Context())
+			if got := handedOver(); changes != 1 || got != tc.unread {
+				t.Fatalf("changes=%d handed over %v, want %v%s", changes, got, tc.unread, dump(trail(t, st, id)))
+			}
+			// The publication still does not match.
+			r.platform = p
+			r.sweepRemoveFirst(t.Context())
+			if !handedOver() {
+				t.Fatalf("not handed over by the next sweep%s", dump(trail(t, st, id)))
 			}
 		})
 	}
