@@ -1141,10 +1141,25 @@ func listedAfterRestart(t *testing.T) (*Controller, *sqlite.Store, *retryCountin
 
 func prepareListedDelete(t *testing.T, c *Controller, st failoverStore) string {
 	t.Helper()
-	id := openOn(t, c, "n1")
+	return prepareDeleteRepeat(t, c, st, "n1", "train", recoverymode.RemoveFirst)
+}
+
+func prepareDeleteRepeat(t *testing.T, c *Controller, st failoverStore, node, pool string, order recoverymode.Strategy) string {
+	t.Helper()
+	id := openOn(t, c, node)
 	ctx := t.Context()
 	inc := mustIncident(t, st, id)
 	inc.State, inc.StepIndex, inc.Playbook = types.StateExecuting, 2, "cloud-replace"
+	if order == recoverymode.AddFirst {
+		now := time.Now()
+		inc.Successor = &types.SuccessorRecord{
+			Successor: cloud.Successor{
+				Operation: successorOperation(inc), Instance: inc.CloudIdentity.InstanceID,
+				Pool: pool, Phase: cloud.SuccessorCreated,
+			},
+			ReadyAt: &now, Node: "new-" + node, NodeUID: "new-uid-" + node,
+		}
+	}
 	if err := st.UpdateIncident(ctx, inc); err != nil {
 		t.Fatal(err)
 	}
@@ -1156,7 +1171,13 @@ func prepareListedDelete(t *testing.T, c *Controller, st failoverStore) string {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.claimDeleteIntent(ctx, inc, pin, "train", pin.InstanceID, ""); err != nil {
+	var err error
+	if order == recoverymode.AddFirst {
+		err = c.claimSuccessorDelete(ctx, inc, pin)
+	} else {
+		err = c.claimDeleteIntent(ctx, inc, pin, pool, pin.InstanceID, "")
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	return id

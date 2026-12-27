@@ -129,8 +129,8 @@ func TestReadinessConfirmationInAPass(t *testing.T) {
 	}
 }
 
-// The first read allows the repeat. Failure of the last read must
-// withhold both the record and the provider call.
+// A failed policy read or a failed confirmation must withhold both
+// the repeat record and the provider call.
 type repeatReadiness struct {
 	lists  int
 	reason string
@@ -138,6 +138,9 @@ type repeatReadiness struct {
 
 func (p *repeatReadiness) NodesReady(ctx context.Context) (map[string]bool, error) {
 	p.lists++
+	if p.reason == "policy" {
+		return nil, errors.New("list failed")
+	}
 	if p.lists == 2 {
 		if p.reason == "timeout" {
 			<-ctx.Done()
@@ -152,7 +155,10 @@ func (p *repeatReadiness) NodesReady(ctx context.Context) (map[string]bool, erro
 }
 
 func TestReadinessBeforeRepeatingAMutation(t *testing.T) {
-	for name, reason := range map[string]string{"timeout": "timeout", "failed": "cannot be read", "mismatch": readinessMismatch, "turn": readinessTurn} {
+	for name, reason := range map[string]string{
+		"policy": "policy", "timeout": "timeout", "failed": "cannot be read",
+		"mismatch": readinessMismatch, "turn": readinessTurn,
+	} {
 		t.Run(name, func(t *testing.T) { checkRepeatReadiness(t, reason) })
 	}
 }
@@ -160,6 +166,9 @@ func TestReadinessBeforeRepeatingAMutation(t *testing.T) {
 func checkRepeatReadiness(t *testing.T, reason string) {
 	stores := readinessStores
 	wantReason := reason
+	if reason == "policy" {
+		wantReason = "held by policy " + autoPolicy + ": the readiness of pool node "
+	}
 	if reason == "timeout" {
 		wantReason = "cannot be read"
 		// Let the provider deadline expire on the test clock. The database
@@ -173,11 +182,26 @@ func checkRepeatReadiness(t *testing.T, reason string) {
 	begin := func(c *Controller, r *repeatReadiness) int {
 		r.reason = reason
 		c.facts.begin()
+		if reason == "policy" {
+			return 1
+		}
 		if reason == readinessTurn {
 			c.facts.current().unwrittenChecks = 2
 			return 1
 		}
 		return 2
+	}
+	checkHold := func(t *testing.T, st failoverStore, id string) {
+		t.Helper()
+		rows := trail(t, st, id)
+		for _, row := range rows {
+			if row.Params[types.HeldForParam] == types.HeldForReplacementRepeat {
+				t.Fatalf("generic hold after readiness check%s", dump(rows))
+			}
+		}
+		if h := types.CurrentHold(rows); h == nil || h.Params[types.HeldForParam] != types.HeldForRepeatReadiness || !strings.Contains(h.Result, wantReason) {
+			t.Fatalf("repeat hold missing%s", dump(rows))
+		}
 	}
 	stores(t, "remove first delete", func(t *testing.T, st failoverStore) {
 		p := &retryCountingPlatform{plannedPlatform: newPlannedPlatform(), state: removefirst.Listed, stays: true}
@@ -197,9 +221,7 @@ func checkRepeatReadiness(t *testing.T, reason string) {
 		if r.lists != wantLists || p.deletes != 0 || auditHas(trail(t, st, id), deleteRepeatAction, "") {
 			t.Fatalf("lists=%d deletes=%d%s", r.lists, p.deletes, dump(trail(t, st, id)))
 		}
-		if h := types.CurrentHold(trail(t, st, id)); h == nil || h.Params[types.HeldForParam] != types.HeldForRepeatReadiness || !strings.Contains(h.Result, wantReason) {
-			t.Fatalf("repeat hold missing%s", dump(trail(t, st, id)))
-		}
+		checkHold(t, st, id)
 	})
 	stores(t, "add first delete", func(t *testing.T, st failoverStore) {
 		p := newCrashingCloud(nodeLingers, afterIntent)
@@ -224,9 +246,7 @@ func checkRepeatReadiness(t *testing.T, reason string) {
 		if r.lists != wantLists || p.deleteMade() || intents(trail(t, st, id)) != 1 {
 			t.Fatalf("lists=%d deleted=%t%s", r.lists, p.deleteMade(), dump(trail(t, st, id)))
 		}
-		if h := types.CurrentHold(trail(t, st, id)); h == nil || h.Params[types.HeldForParam] != types.HeldForRepeatReadiness || !strings.Contains(h.Result, wantReason) {
-			t.Fatalf("repeat hold missing%s", dump(trail(t, st, id)))
-		}
+		checkHold(t, st, id)
 	})
 	stores(t, "resize", func(t *testing.T, st failoverStore) {
 		p := newPlannedPlatform()
@@ -246,9 +266,7 @@ func checkRepeatReadiness(t *testing.T, reason string) {
 		if _, sent := p.calls(got.RemoveFirst.Operation); r.lists != wantLists || sent != 0 || !got.RemoveFirst.Open() {
 			t.Fatalf("lists=%d resizes=%d record=%+v", r.lists, sent, got.RemoveFirst)
 		}
-		if h := types.CurrentHold(trail(t, st, id)); h == nil || h.Params[types.HeldForParam] != types.HeldForRepeatReadiness || !strings.Contains(h.Result, wantReason) {
-			t.Fatalf("repeat hold missing%s", dump(trail(t, st, id)))
-		}
+		checkHold(t, st, id)
 	})
 }
 
@@ -644,4 +662,59 @@ func TestSkippedSweepDoesNotKeepReadinessTurn(t *testing.T) {
 			c.facts.end()
 		}
 	})
+}
+
+// Two confirmations without a saved decision would exhaust the allowance
+// for this pass. Each saved repeat must leave the next incident a turn.
+func TestSavedDeleteRepeatsLeaveAnotherTurn(t *testing.T) {
+	for _, order := range []recoverymode.Strategy{recoverymode.RemoveFirst, recoverymode.AddFirst} {
+		readinessStores(t, string(order), func(t *testing.T, st failoverStore) {
+			ctx := t.Context()
+			p := &retryCountingPlatform{plannedPlatform: newPlannedPlatform(), state: removefirst.Listed, stays: true}
+			c, _ := successorOnStore(t, st, recoverymode.Automatic, p.successorPlatform, order, 0)
+			a := &repeatAnswers{}
+			c.platform = struct {
+				*retryCountingPlatform
+				*repeatAnswers
+			}{p, a}
+			// Keep the three incidents within the pool's breaker limit.
+			for i := 5; i <= 6; i++ {
+				if err := st.UpsertNode(ctx, &types.Node{Name: nodeName(i), Labels: map[string]string{"pool": "train"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Use distinct cloud pools: a remove-first delete reserves its pool.
+			var ids []string
+			for i := 1; i <= 3; i++ {
+				ids = append(ids, prepareDeleteRepeat(t, c, st, nodeName(i), "cloud-"+nodeName(i), order))
+			}
+			// Same-class incidents opened together would otherwise look shared.
+			for _, id := range ids {
+				c.appendEvidenceRow(ctx, mustIncident(t, st, id), map[string]string{"fault_location": `{"location":"this-node","rule":"test"}`})
+			}
+			c.facts.begin()
+			defer c.facts.end()
+			for _, id := range ids {
+				inc := mustIncident(t, st, id)
+				var sent bool
+				var err error
+				if order == recoverymode.AddFirst {
+					sent, err = c.repeatSuccessorDelete(ctx, inc)
+				} else {
+					sent, err = c.retryTargetedDelete(ctx, inc, removefirst.Listed)
+				}
+				rows := trail(t, st, id)
+				saved := auditHas(rows, deleteRepeatAction, "")
+				if order == recoverymode.AddFirst {
+					saved = intents(rows) == 2
+				}
+				if err != nil || !sent || !saved {
+					t.Fatalf("%s: sent=%t saved=%t err=%v%s", inc.Target.Node, sent, saved, err, dump(rows))
+				}
+			}
+			if a.lists != 4 {
+				t.Fatalf("readiness lists=%d, want one initial read and three confirmations", a.lists)
+			}
+		})
+	}
 }
