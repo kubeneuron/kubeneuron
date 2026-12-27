@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	v1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
+	"github.com/kubeneuron/kubeneuron/internal/action"
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
@@ -543,23 +545,23 @@ func TestPanelPlaybookProgressListsOnlyTheSteps(t *testing.T) {
 	const unknown = "node quickstart-demo is not in the cluster, and KubeNeuron had no record of it when the incident opened; the incident cannot be remediated and is closed"
 	cases := map[string]incident{
 		"node-unknown": {"RESOLVED", []entry{{"", "OPEN", "open", ""}, {"OPEN", "OBSERVING", "observe", "observing"}, {"OBSERVING", "RESOLVED", "node-unknown", unknown}}},
-		"executing":    {"EXECUTING", []entry{{"OPEN", "EVALUATING", "evaluate", ""}, {"EVALUATING", "EXECUTING", "drain", ""}, {"EXECUTING", "EVALUATING", "drain", "hold"}, {"EVALUATING", "EXECUTING", "reboot", ""}}},
-		"retried":      {"EXECUTING", []entry{{"EVALUATING", "EXECUTING", "drain", ""}, {"EXECUTING", "EVALUATING", "drain", ""}, {"EVALUATING", "EXECUTING", "reboot", ""}, {"EXECUTING", "EVALUATING", "reboot", ""}, {"EVALUATING", "EXECUTING", "drain", ""}}},
-		"verifying":    {"VERIFYING", []entry{{"EVALUATING", "EXECUTING", "reboot", ""}, {"EXECUTING", "VERIFYING", "reboot", ""}}},
-		"resolved":     {"RESOLVED", []entry{{"EVALUATING", "EXECUTING", "reboot", ""}, {"EXECUTING", "VERIFYING", "reboot", ""}, {"VERIFYING", "RESOLVED", "verify", "GPU healthy again"}}},
+		"executing":    {"EXECUTING", []entry{{"OPEN", "EVALUATING", "evaluate", ""}, {"EVALUATING", "EXECUTING", "drain", ""}, {"EXECUTING", "EVALUATING", "drain", types.StepCompleteNote}, {"EVALUATING", "EXECUTING", "reboot", ""}}},
+		"retried":      {"EXECUTING", []entry{{"EVALUATING", "EXECUTING", "drain", ""}, {"EXECUTING", "EVALUATING", "drain", types.StepCompleteNote}, {"EVALUATING", "EXECUTING", "reboot", ""}, {"EXECUTING", "EVALUATING", "reboot", types.StepCompleteNote}, {"EVALUATING", "EXECUTING", "drain", ""}}},
+		"verifying":    {"VERIFYING", []entry{{"EVALUATING", "EXECUTING", "reboot", ""}, {"EXECUTING", "VERIFYING", "reboot", types.PlaybookCompleteNote}}},
+		"resolved":     {"RESOLVED", []entry{{"EVALUATING", "EXECUTING", "reboot", ""}, {"EXECUTING", "VERIFYING", "reboot", types.PlaybookCompleteNote}, {"VERIFYING", "RESOLVED", "verify", "GPU healthy again"}}},
 		"manual":       {"RESOLVED", []entry{{"OPEN", "NEEDS_HUMAN", "escalate", "no playbook"}, {"NEEDS_HUMAN", "RESOLVED", "manual-resolve", ""}}},
 		"open":         {"OPEN", []entry{{"", "OPEN", "open", ""}}},
 		"escaped":      {"EXECUTING", []entry{{"EVALUATING", "EXECUTING", "<b>x</b>", ""}}},
-		"approval":     {"AWAITING_APPROVAL", []entry{{"EVALUATING", "EXECUTING", "cordon", ""}, {"EXECUTING", "EVALUATING", "cordon", ""}, {"EVALUATING", "AWAITING_APPROVAL", "reboot", "step requires human approval"}}},
+		"approval":     {"AWAITING_APPROVAL", []entry{{"EVALUATING", "EXECUTING", "cordon", ""}, {"EXECUTING", "EVALUATING", "cordon", types.StepCompleteNote}, {"EVALUATING", "AWAITING_APPROVAL", "reboot", "step requires human approval"}}},
 		"approved":     {"EXECUTING", []entry{{"EVALUATING", "AWAITING_APPROVAL", "reboot", ""}, {"AWAITING_APPROVAL", "EXECUTING", "reboot", ""}}},
-		"rejected":     {"NEEDS_HUMAN", []entry{{"EVALUATING", "EXECUTING", "cordon", ""}, {"EXECUTING", "EVALUATING", "cordon", ""}, {"EVALUATING", "AWAITING_APPROVAL", "reboot", ""}, {"AWAITING_APPROVAL", "NEEDS_HUMAN", "reject", "rejected"}}},
-		"again":        {"AWAITING_APPROVAL", []entry{{"EVALUATING", "EXECUTING", "reboot", ""}, {"EXECUTING", "EVALUATING", "reboot", ""}, {"EVALUATING", "AWAITING_APPROVAL", "reboot", ""}}},
+		"rejected":     {"NEEDS_HUMAN", []entry{{"EVALUATING", "EXECUTING", "cordon", ""}, {"EXECUTING", "EVALUATING", "cordon", types.StepCompleteNote}, {"EVALUATING", "AWAITING_APPROVAL", "reboot", ""}, {"AWAITING_APPROVAL", "NEEDS_HUMAN", "reject", "rejected"}}},
+		"again":        {"AWAITING_APPROVAL", []entry{{"EVALUATING", "EXECUTING", "reboot", ""}, {"EXECUTING", "EVALUATING", "reboot", types.StepCompleteNote}, {"EVALUATING", "AWAITING_APPROVAL", "reboot", ""}}},
 		"expired":      {"EXPIRED", []entry{{"EVALUATING", "AWAITING_APPROVAL", "reboot", ""}, {"AWAITING_APPROVAL", "EXPIRED", "approval-ttl", "no decision in time"}}},
 	}
 	var got map[string]struct{ HTML, Closed string }
-	panelScript(t, []string{"recoveryActionLabel", "playbookLadder"}, `
+	panelScript(t, []string{"recoveryActionLabel", "confirmedStep", "stepProgress", "playbookLadder"}, `
 const cases = JSON.parse(process.argv[1]);
-process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, c]) => [k, playbookLadder({state: c.state}, c.audit)]))));
+process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, c]) => [k, playbookLadder({state: c.state}, c.audit.map(e => ({actor: "system", ...e})))]))));
 `, cases, &got)
 	for name, want := range map[string]struct {
 		steps  []string
@@ -600,6 +602,153 @@ process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map
 			if !strings.Contains(html, ">"+empty+"</span>") {
 				t.Errorf("%s: empty ladder = %s, want %q", name, html, empty)
 			}
+		}
+	}
+}
+
+// The recovery writers use private literals. Feed their actual action names
+// and result formats to the panel so a change on either side breaks this test.
+func recoveryCompletions(t *testing.T) map[string]string {
+	t.Helper()
+	read := func(file string) string {
+		t.Helper()
+		b, err := os.ReadFile("../internal/controller/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if !regexp.MustCompile(`auditStepStartPrefix\s*=\s*"step-start: "`).MatchString(read("report.go")) {
+		t.Fatal("check the panel's step start marker")
+	}
+	writer := regexp.MustCompile(`"system", "(recover-(?:confirmed|restored)-[a-z-]+)",\s*(?:fmt.Sprintf\()?"([^"]+)"`)
+	results := map[string]string{}
+	for _, m := range writer.FindAllStringSubmatch(read("reconcile.go"), -1) {
+		results[m[1]] = strings.ReplaceAll(m[2], "%s", "swap")
+	}
+	if len(results) != 5 {
+		t.Fatalf("check the panel's recovery confirmations: %v", results)
+	}
+	return results
+}
+
+// The detail API sends the audit in insertion order. Only a recorded success
+// of the latest start under a name earns a tick, even after a change of leader.
+func TestPanelPlaybookCompletion(t *testing.T) {
+	type row = types.AuditEntry
+	const evaluating, executing, verifying = types.StateEvaluating, types.StateExecuting, types.StateVerifying
+	replace, ok := action.ByPlaybookAction(v1alpha1.ActionReplaceNode)
+	if !ok {
+		t.Fatal("no replacement action")
+	}
+	recycle, ok := action.ByPlaybookAction(v1alpha1.ActionRecycleNode)
+	if !ok {
+		t.Fatal("no recycle action")
+	}
+	start := row{FromState: evaluating, ToState: executing, Actor: "policy:auto", Action: "swap", Result: "step-start: " + replace.Wire}
+	restart := row{FromState: executing, ToState: evaluating, Actor: "system", Action: "recover", Result: "controller restarted mid-step; re-evaluating (idempotent action IDs)"}
+	outcome := row{FromState: executing, ToState: executing, Actor: "system", Action: "swap", Result: "step-outcome: executing platform.replace_node"}
+	end := func(result string) row {
+		return row{FromState: executing, ToState: evaluating, Actor: "system", Action: "swap", Result: result}
+	}
+	complete := end(types.StepCompleteNote)
+	otherActor, otherStep := complete, complete
+	otherActor.Actor, otherStep.Action = "operator", "other"
+	cases := map[string][]row{
+		"restart":        {start, restart},
+		"outcome only":   {start, outcome, restart},
+		"failed":         {start, outcome, end("cloud recovery unavailable")},
+		"withheld":       {start, end(types.AuditDetailsWithheld)},
+		"bundle skipped": {start, end(types.NoBundleScriptMessage)},
+		"wrong state":    {start, end(types.PlaybookCompleteNote)},
+		"wrong actor":    {start, otherActor},
+		"wrong name":     {start, otherStep},
+		"new attempt":    {start, complete, start, restart},
+		"superseded":     {start, {FromState: executing, ToState: types.StateSuperseded, Actor: "system", Action: "swap", Result: types.StepCompleteNote}},
+		"dry run":        {start, end(types.DryRunPrefix + " would replace")},
+		"completed":      {start, restart, start, complete},
+	}
+	// Both release candidates wrote firstNonBlank(output, note). An
+	// ordinary read withholds the older output but keeps today's note.
+	old := end("instance removed")
+	oldHold := end("cloud recovery unavailable")
+	oldFinal := old
+	oldFinal.ToState = verifying
+	markedHold := oldHold
+	markedHold.Params = map[string]string{types.AuditDetailParam: "hold detail"}
+	marked := complete
+	marked.Params = map[string]string{types.AuditDetailParam: old.Result}
+	ordinary := types.WithholdDetails([]*row{&old, &marked, &oldHold, &oldFinal, &markedHold})
+	cases["old output"] = []row{start, *ordinary[0]}
+	cases["marked output"] = []row{start, *ordinary[1]}
+	cases["old hold"] = []row{start, *ordinary[2]}
+	cases["old final"] = []row{start, *ordinary[3]}
+	cases["marked hold"] = []row{start, *ordinary[4]}
+	cases["retry after old output"] = []row{start, *ordinary[0], start, restart}
+	hiddenRestart := *types.WithholdDetails([]*row{&restart})[0]
+	cases["withheld restart"] = []row{start, hiddenRestart}
+	recoverStep := start
+	recoverStep.Action = "recover"
+	cases["withheld restart of recover"] = []row{recoverStep, hiddenRestart}
+	for _, name := range []string{"recover-confirmed-delete", "step-outcome"} {
+		first, same := start, outcome
+		first.Action, same.Action = name, name
+		cases[name+" as a step"] = []row{first, same, restart}
+	}
+	done := map[string]bool{"completed": true, "marked output": true}
+	for action, result := range recoveryCompletions(t) {
+		first := start
+		if action == "recover-confirmed-recycle" {
+			first.Result = "step-start: " + recycle.Wire
+		}
+		confirmation := row{FromState: evaluating, ToState: evaluating, Actor: "system", Action: action, Result: result}
+		cases[action] = []row{first, restart, confirmation}
+		done[action] = true
+		if action == "recover-confirmed-delete" {
+			cases["confirmed after old hold"] = []row{first, *ordinary[2], confirmation}
+			done["confirmed after old hold"] = true
+		}
+		confirmation.ToState = verifying
+		cases[action+" final"] = []row{first, restart, confirmation}
+		done[action+" final"] = true
+		wrong := confirmation
+		wrong.FromState = types.StateAwaitingApproval
+		cases[action+" wrong source state"] = []row{first, restart, wrong}
+		if action == "recover-confirmed-recycle" || action == "recover-confirmed-replace" {
+			wrong = confirmation
+			wrong.Result = strings.Replace(result, "step swap ", "step other ", 1)
+			cases[action+" names another step"] = []row{first, restart, wrong}
+		}
+		wrong = confirmation
+		wrong.Actor = "operator"
+		cases[action+" actor"] = []row{first, restart, wrong}
+		wrong = confirmation
+		wrong.Result = "pending"
+		cases[action+" result"] = []row{first, restart, wrong}
+		first.Result = "step-start: platform.drain"
+		cases[action+" unrelated"] = []row{first, restart, confirmation}
+	}
+	var got map[string]string
+	panelScript(t, []string{"recoveryActionLabel", "confirmedStep", "stepProgress", "playbookLadder"}, `
+const cases = JSON.parse(process.argv[1]);
+const result = Object.fromEntries(Object.entries(cases).map(([k, audit]) =>
+  [k, playbookLadder({state: audit.at(-1).to_state}, audit).html]));
+result.stale = playbookLadder({state:"EXECUTING"}, cases.restart).html;
+process.stdout.write(JSON.stringify(result));
+`, cases, &got)
+	cases["stale"] = cases["restart"]
+	for name, audit := range cases {
+		label := audit[0].Action
+		want := `<span class="step">` + label + ` · no completion recorded</span>`
+		if done[name] {
+			want = `<span class="step done">✓ ` + label + `</span>`
+		} else if name == "old output" || name == "old hold" || name == "old final" || name == "withheld restart of recover" {
+			want = `<span class="step">` + label + ` · completion not shown</span>`
+		} else if name == "dry run" {
+			want = `<span class="step">swap · dry run</span>`
+		}
+		if got[name] != want {
+			t.Errorf("%s: got %s, want %s", name, got[name], want)
 		}
 	}
 }

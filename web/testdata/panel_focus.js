@@ -156,6 +156,80 @@ async function resultsOver(p, name, place, first, second, top) {
 }
 
 const cases = {
+  // A switch to DryRun after the incident opens leaves both the incident
+  // and its audit rows marked live. Each step has its own result.
+  async "Playbook progress after a switch to dry run"(html) {
+    const inc = incident("inc-1", {state: "RESOLVED", dry_run: false, playbook: "repair"});
+    const steps = ["cordon", "drain", "replace"];
+    const audit = steps.flatMap((action, i) => {
+      const wire = action === "replace" ? "platform.replace_node" : "platform." + action;
+      return [
+        {action, dry_run: false, actor: "policy:auto", from_state: "EVALUATING", to_state: "EXECUTING", result: "step-start: " + wire},
+        {action, dry_run: false, actor: "system", from_state: "EXECUTING", to_state: i === 2 ? "VERIFYING" : "EVALUATING",
+          result: "DRY-RUN: would execute " + wire + " on n1"},
+      ];
+    });
+    audit.push({actor: "system", from_state: "VERIFYING", to_state: "RESOLVED", action: "resolve", result: "healthy"});
+    const p = await panel(html, "incidents", {incidents: [inc], "incidents/inc-1": {incident: inc, audit}});
+    await p.click(filterButton(p, "all"));
+    await openByKey(p);
+    assert.equal(p.$("dLadder").textContent, "cordon · dry rundrain · dry runreplace · dry run");
+  },
+  async "Playbook progress across a restart"(html) {
+    for (const order of ["add", "remove"]) {
+      const row = (from_state, to_state, action, result) => ({from_state, to_state, action, result, actor: "system"});
+      const start = row("EVALUATING", "EXECUTING", "replace", "step-start: platform.replace_node");
+      const audit = [
+        row("EVALUATING", "EXECUTING", "cordon", "step-start: platform.cordon"),
+        row("EXECUTING", "EVALUATING", "cordon", "step complete; evaluating next step"),
+        row("EVALUATING", "EXECUTING", "drain", "step-start: platform.drain"),
+        row("EXECUTING", "EVALUATING", "drain", "step complete; evaluating next step"),
+        start,
+        row("EXECUTING", "EVALUATING", "recover", "controller restarted mid-step; re-evaluating (idempotent action IDs)"),
+      ];
+      const inc = incident("inc-1", {state: "EVALUATING", playbook: "repair", step_index: 2, attempt: 1,
+        [order === "add" ? "successor" : "remove_first"]: {operation: "op-1"}});
+      const route = "incidents/inc-1";
+      const detail = {incident: inc, audit: [...audit]};
+      const p = await panel(html, "incidents", {incidents: [inc], [route]: detail});
+      await openByKey(p);
+      const progress = () => p.$("dLadder").textContent;
+      const before = progress();
+      assert.equal(before, "✓ cordon✓ drainreplace · no completion recorded");
+      await p.poll();
+      assert.equal(progress(), before);
+      await p.press("Escape");
+      await openByKey(p);
+      assert.equal(progress(), before);
+      const advance = async (state, entry) => {
+        audit.push(entry);
+        const next = {...inc, state, resource_version: p.routes.incidents[0].resource_version + 1};
+        p.routes.incidents = [next];
+        p.routes[route] = {incident: next, audit};
+        await p.poll();
+      };
+      if (order === "add") {
+        await advance("EXECUTING", start);
+        assert.equal(progress(), "✓ cordon✓ drain◌ replace");
+        await advance("VERIFYING", row("EXECUTING", "VERIFYING", "replace", "playbook complete; verifying quiet window"));
+        assert.equal(progress(), "✓ cordon✓ drain✓ replace");
+      } else {
+        await advance("NEEDS_HUMAN", row("EVALUATING", "NEEDS_HUMAN", "escalate", "check the pool"));
+        assert.equal(progress(), before);
+      }
+      const late = p.routes[route];
+      let answer;
+      p.routes[route] = new Promise(resolve => { answer = resolve; });
+      await p.poll();
+      await p.press("Escape");
+      const focus = p.focus;
+      answer(late);
+      await settle();
+      assert(!p.isOpen());
+      p.at(focus, "late playbook progress");
+      assert.deepEqual(p.sent, []);
+    }
+  },
   // Enter on the ID opens the drawer on its heading, never on a decision.
   async "opens by key"(html) {
     for (const [view, box] of [["incidents", "incRows"], ["overview", "feed"]]) {
