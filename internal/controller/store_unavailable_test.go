@@ -168,7 +168,7 @@ func TestRepeatedBatchJoinsTheIncidentsItOpened(t *testing.T) {
 		if !maps.Equal(got, seen) {
 			t.Errorf("%s: signals by node = %v, want %v", when, got, seen)
 		}
-		c.sendWaitingNotices(ctx, st, "", true)
+		c.sweepPendingNotices(ctx)
 		notices := map[string]int{}
 		told.mu.Lock()
 		defer told.mu.Unlock()

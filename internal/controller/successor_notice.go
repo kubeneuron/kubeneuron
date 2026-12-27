@@ -138,8 +138,15 @@ func goneNodeSuccessorHandover(inc *types.Incident) handover {
 // automation is paused too: it changes nothing in the cluster, and the
 // machine it is about is billed meanwhile.
 func (c *Controller) sweepSuccessorNotices(ctx context.Context) {
+	try, done := c.turns.repeat(retryKey{place: retryOperationList})
+	if !try {
+		c.turns.missedNoticeList(retryOperationNotice)
+		return
+	}
 	waiting, err := c.store.ListIncidents(ctx, store.IncidentFilter{SuccessorNotice: true})
+	done(err)
 	if err != nil {
+		c.turns.missedNoticeList(retryOperationNotice)
 		c.log.Error("listing successor notices failed", "err", err)
 		return
 	}
@@ -225,23 +232,44 @@ func (c *Controller) sendSuccessorNotice(ctx context.Context, inc *types.Inciden
 	} else if s.Outcome != types.SuccessorHandedOver {
 		// An operator settled the operation before any channel took the
 		// notice: they know of the machine.
-		return c.endSuccessorNotice(ctx, inc.ID, s.Operation, types.SuccessorNoticeDropped, successorNoticeDroppedAction, "the operation was settled first")
+		try, done := c.operationNoticeTurn(inc.ID, s.Operation)
+		if !try {
+			return nil
+		}
+		err := c.endSuccessorNotice(ctx, inc.ID, s.Operation, types.SuccessorNoticeDropped, successorNoticeDroppedAction, "the operation was settled first")
+		done(err)
+		return err
 	}
 	return c.sendOperationNotice(ctx, inc, kind, s.Operation, s.Notice, func(ctx context.Context, state, action, result string) error {
 		return c.endSuccessorNotice(ctx, inc.ID, s.Operation, state, action, result)
 	})
 }
 
+// A wait belongs to one operation, never the next replacement of the node.
+func (c *Controller) operationNoticeTurn(id, op string) (bool, func(error)) {
+	return c.turns.repeat(retryKey{fmt.Sprintf("%q/%q", id, op), retryOperationNotice})
+}
+
 // sendOperationNotice sends operation's notice when it is due, and calls end once a
 // channel accepted it. With no channel but the log, it calls end once the log
-// has the notice; when end fails, the next pass logs it again.
+// has the notice; when end fails, a later pass logs it again.
 func (c *Controller) sendOperationNotice(ctx context.Context, inc *types.Incident, kind notify.EventKind, operation, message string,
 	end func(ctx context.Context, state, action, result string) error) error {
+	if inc == nil {
+		return errors.New("cannot send an operation notice without its incident")
+	}
+	try, done := c.operationNoticeTurn(inc.ID, operation)
+	if !try {
+		return nil
+	}
+	var storeErr error
+	defer func() { done(storeErr) }()
 	if len(notify.Channels(c.notifier)) == 0 {
 		if err := c.notify(ctx, notify.NotifyEvent{Kind: kind, Incident: inc, Message: message}); err != nil {
 			return err
 		}
-		return end(ctx, types.SuccessorNoticeSkipped, "successor-notice-skipped", "no notification channel")
+		storeErr = end(ctx, types.SuccessorNoticeSkipped, "successor-notice-skipped", "no notification channel")
+		return storeErr
 	}
 	due, before := c.successorNotices.due(inc.ID, operation, time.Now())
 	if !due {
@@ -250,6 +278,7 @@ func (c *Controller) sendOperationNotice(ctx context.Context, inc *types.Inciden
 	// A channel can have accepted an earlier send since inc was read.
 	waits, err := c.operationNoticeWaits(ctx, inc.ID, operation)
 	if err != nil {
+		storeErr = err
 		c.successorNotices.again(inc.ID, operation)
 		return fmt.Errorf("read whether the notice still waits: %w", err)
 	}

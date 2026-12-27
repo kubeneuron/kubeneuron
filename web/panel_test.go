@@ -2078,6 +2078,12 @@ if(hold(X, "", [repeat, other]) !== "other check" || hold(X, "", [other, repeat]
   throw new Error("missing changed repeat reason");
 for(const action of ["add-first-delete-intent","remove-first-delete-repeated","remove-first-resizing","remove-first-done"])
   if(hold(X, "", [repeat,other,row(3,X,X,action,"sent")]) !== null) throw new Error("wait after " + action);
+const preview = {...row(4, A, A, "recovery-held", "preview"), params:{held_for:"impact-preview"}};
+const repark = {...row(5, A, A, "approval-approved", "re-parking: wait"), actor:"system"};
+if(currentHold({incident:{state:A}, audit:[preview]}) !== preview ||
+   currentHold({incident:{state:A}, audit:[row(0,A,A,"recovery-held","old")]}) ||
+   hold(A, "approved", [preview]) !== "preview" || hold(A, "", [preview]) ||
+   !hold(A, "approved", [{...preview, result:"automatic policy test held: waiting"}]) || hold(A, "approved", [preview,repark])) throw Error("preview hold");
 process.stdout.write(JSON.stringify({
   open: hold("OPEN", "", [row(0, "OPEN", "OPEN", "open", ""), row(1, "OPEN", "OPEN", "recovery-held", "a")]),
   outcome: hold(E, "", [row(0, E, E, "recovery-held", "step-outcome: executing platform.drain")]),
