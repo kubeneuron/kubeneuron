@@ -133,8 +133,8 @@ func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident
 	if reason, result := c.destructiveStepConfinement(ctx, inc, step); result != confinementAllowed {
 		return repeatHold{kind: holdOther, why: "the step is not confined: " + reason}, nil
 	}
-	if hold, skip, _ := c.policyRecoveryPreflight(ctx, inc, step, nil); hold != "" || skip != "" {
-		return repeatHold{kind: holdOther, why: "the recovery preflight holds the step: " + hold + skip}, nil
+	if preflightHold, skip, _ := c.policyRecoveryPreflight(ctx, inc, step, nil); preflightHold != "" || skip != "" {
+		return repeatHold{kind: holdOther, why: "the recovery preflight holds the step: " + preflightHold + skip}, nil
 	}
 	return repeatHold{pool: &check}, nil
 }
