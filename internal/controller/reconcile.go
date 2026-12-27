@@ -1070,8 +1070,14 @@ func (c *Controller) resumeApprovalRound(ctx context.Context, inc *types.Inciden
 			if err != nil || done {
 				held = &playbook.Step{Name: firstNonBlank(decision.StepName, "the approved step")}
 			}
-			if c.holdForConfig(ctx, inc, held, nil) {
-				return nil // approval stays recorded; it is decided under the loaded configuration
+			if c.holdUnloadedConfig(ctx, inc, held) {
+				return nil
+			}
+			// A missing step or a withdrawal can lead straight to a
+			// hand-over. A match earlier in the pass cannot decide either.
+			if (err != nil || done || decision.Decision == types.ApprovalWithdrawn) &&
+				c.holdForConfig(ctx, inc, held, nil) {
+				return nil
 			}
 		}
 		if err != nil || done {
@@ -1106,6 +1112,19 @@ func (c *Controller) resumeApprovalRound(ctx context.Context, inc *types.Inciden
 				c.log.Debug("maintenance window active, holding approved step",
 					"incident", inc.ID, "node", inc.Target.Node, "window", window)
 				return nil // execute once the window closes; approval stays recorded
+			}
+			// A denial can only hold the approval. Avoid a live read
+			// per waiting incident while the gate would refuse it.
+			// startStep still asks the gate for admission.
+			if denied := c.gateWouldDeny(ctx, inc, step); denied != nil {
+				c.deferForGateDenial(inc, step, denied)
+				metrics.GateDenials.Inc()
+				return nil
+			}
+			// Check live before startStep can hand the incident to a
+			// person. A changed request went through parkRound's own check.
+			if c.holdForConfig(ctx, inc, step, nil) {
+				return nil
 			}
 			return c.startStep(ctx, inc, step, decision.Actor)
 		case types.ApprovalRejected:
