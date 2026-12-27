@@ -78,6 +78,12 @@ func (e RoundEnded) Is(target error) bool { return target == ErrConflict }
 
 // IncidentFilter narrows ListIncidents.
 type IncidentFilter struct {
+	// PlanPool restricts a successor or remove-first listing to the named
+	// pool and pinned provider. Empty names still compare for equality.
+	PlanPool *PlanPool
+	// MachineUID keeps live (non-dry-run) replacement candidates with
+	// this pinned Node UID or remove-first delete target UID.
+	MachineUID string
 	// IDs restricts results to these incidents. A nil slice leaves IDs unrestricted.
 	IDs    []string
 	States []types.IncidentState
@@ -112,6 +118,9 @@ type IncidentFilter struct {
 	// exact boundary must compare the returned timestamps themselves.
 	ActiveSince time.Time
 }
+
+// PlanPool identifies a pool by name and the scheme of the pinned provider ID.
+type PlanPool struct{ Provider, Name string }
 
 // IncidentVersion says which version of an incident the store holds.
 type IncidentVersion struct {

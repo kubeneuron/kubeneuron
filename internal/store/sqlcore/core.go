@@ -35,7 +35,9 @@ type DBTX interface {
 
 // Queries holds every statement implementation over a DBTX.
 type Queries struct {
-	db DBTX
+	// Postgres selects the expression indexes of PostgreSQL migration 0039.
+	Postgres bool
+	db       DBTX
 }
 
 // rebindDB rewrites placeholders for the dialect before delegating; the
@@ -152,7 +154,7 @@ type transaction struct {
 }
 
 func (c *Core) txQueries(tx *sql.Tx) *transaction {
-	return &transaction{Queries: Queries{db: c.wrap(tx)}, nodeLock: c.NodeLock, rowLock: c.RowLock}
+	return &transaction{Queries: Queries{db: c.wrap(tx), Postgres: c.Postgres}, nodeLock: c.NodeLock, rowLock: c.RowLock}
 }
 
 // wrap applies the dialect rebind to direct transaction statements.
@@ -716,6 +718,12 @@ func (q *Queries) ListIncidents(ctx context.Context, f store.IncidentFilter) ([]
 	if f.Node != "" {
 		qs += ` AND node=?`
 		args = append(args, f.Node)
+	}
+	if f.PlanPool != nil {
+		qs += q.planPool(f, &args)
+	}
+	if f.MachineUID != "" {
+		qs += q.machineCandidates(f.Node, f.MachineUID, &args)
 	}
 	if f.OpenSuccessor {
 		qs += ` AND successor_open=1`

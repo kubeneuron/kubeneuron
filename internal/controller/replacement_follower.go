@@ -75,7 +75,15 @@ func startedReplacement(trail []*types.AuditEntry) bool {
 // step, which may have removed it without recording so. It is nil when no
 // incident did either.
 func (c *Controller) machineReplacer(ctx context.Context, inc *types.Incident) (*types.Incident, []*types.AuditEntry, error) {
-	others, err := c.store.ListIncidents(ctx, store.IncidentFilter{Node: inc.Target.Node})
+	uid := inc.RepairNodeUID
+	if inc.CloudIdentity != nil {
+		uid = inc.CloudIdentity.NodeUID
+	}
+	if uid == "" {
+		// removedThisMachine requires a nonempty UID.
+		return nil, nil, nil
+	}
+	others, err := c.store.ListIncidents(ctx, store.IncidentFilter{Node: inc.Target.Node, MachineUID: uid})
 	if err != nil {
 		return nil, nil, err
 	}

@@ -84,7 +84,7 @@ func openPoolSize(ctx context.Context, st incidentLister, provider, pool string)
 	if pool == "" {
 		return nil, nil
 	}
-	waiting, err := st.ListIncidents(ctx, store.IncidentFilter{SuccessorNotice: true})
+	waiting, err := st.ListIncidents(ctx, store.IncidentFilter{SuccessorNotice: true, PlanPool: &store.PlanPool{Provider: provider, Name: pool}})
 	if err != nil {
 		return nil, err
 	}
@@ -204,17 +204,18 @@ func (c *Controller) sweepPoolSizes(ctx context.Context) {
 // the pool of inc's ended operation: an add-first one that asked for its
 // successor, or a remove-first one that is planned.
 func poolSizeBusy(ctx context.Context, st incidentLister, inc *types.Incident) (bool, error) {
-	adding, err := st.ListIncidents(ctx, store.IncidentFilter{OpenSuccessor: true})
+	pool, provider := inc.Successor.Pool, providerOf(inc)
+	scope := &store.PlanPool{Provider: provider, Name: pool}
+	adding, err := st.ListIncidents(ctx, store.IncidentFilter{OpenSuccessor: true, PlanPool: scope})
 	if err != nil {
 		return false, err
 	}
-	pool, provider := inc.Successor.Pool, providerOf(inc)
 	for _, other := range adding {
 		if s := other.Successor; s.Pool == pool && s.Phase != "" && !s.UnrequestedPlan() && providerOf(other) == provider {
 			return true, nil
 		}
 	}
-	removing, err := st.ListIncidents(ctx, store.IncidentFilter{OpenRemoveFirst: true})
+	removing, err := st.ListIncidents(ctx, store.IncidentFilter{OpenRemoveFirst: true, PlanPool: scope})
 	if err != nil {
 		return false, err
 	}
@@ -229,7 +230,8 @@ func poolSizeBusy(ctx context.Context, st incidentLister, inc *types.Incident) (
 // anotherPoolSizeOpen reports whether a follow-up of another incident on the
 // same pool is open: its write may settle this one too.
 func (c *Controller) anotherPoolSizeOpen(ctx context.Context, inc *types.Incident) (bool, error) {
-	waiting, err := c.store.ListIncidents(ctx, store.IncidentFilter{SuccessorNotice: true})
+	scope := &store.PlanPool{Provider: providerOf(inc), Name: inc.Successor.Pool}
+	waiting, err := c.store.ListIncidents(ctx, store.IncidentFilter{SuccessorNotice: true, PlanPool: scope})
 	if err != nil {
 		return false, err
 	}

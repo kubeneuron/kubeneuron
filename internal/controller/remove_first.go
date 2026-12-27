@@ -252,7 +252,8 @@ func (c *Controller) recordDeleteIntent(ctx context.Context, inc *types.Incident
 // poolPlanOpen is another incident's open plan on the pool of rec, or one
 // left for an operator and not settled, read in tx.
 func poolPlanOpen(ctx context.Context, tx store.Tx, inc *types.Incident, rec *types.RemoveFirstRecord) error {
-	open, err := tx.ListIncidents(ctx, store.IncidentFilter{OpenRemoveFirst: true})
+	scope := &store.PlanPool{Provider: providerOf(inc), Name: rec.Pool}
+	open, err := tx.ListIncidents(ctx, store.IncidentFilter{OpenRemoveFirst: true, PlanPool: scope})
 	if err != nil {
 		return err
 	}
@@ -267,7 +268,7 @@ func poolPlanOpen(ctx context.Context, tx store.Tx, inc *types.Incident, rec *ty
 			return err
 		}
 	}
-	held, err := tx.ListIncidents(ctx, store.IncidentFilter{UnsettledRemoveFirst: true})
+	held, err := tx.ListIncidents(ctx, store.IncidentFilter{UnsettledRemoveFirst: true, PlanPool: scope})
 	if err != nil {
 		return err
 	}
@@ -298,7 +299,8 @@ func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Inciden
 	if pool == "" {
 		return nil, nil
 	}
-	held, err := c.store.ListIncidents(ctx, store.IncidentFilter{UnsettledRemoveFirst: true})
+	scope := &store.PlanPool{Provider: providerOf(inc), Name: pool}
+	held, err := c.store.ListIncidents(ctx, store.IncidentFilter{UnsettledRemoveFirst: true, PlanPool: scope})
 	if err != nil {
 		diagnostic := stepLogError(err)
 		if c.logOnce.first("pool-held/" + inc.ID + "/" + diagnostic) {
