@@ -1118,7 +1118,10 @@ No GPU hardware run on record has called this route (`GET /api/v1/nodes/{node}/t
 ### Impact preview
 
 With `spec.safety.impactPreview.enabled` (the default), every park and re-park for
-approval computes, under the policy `budget` (default 15s, at most 60s), a
+approval, once it has its turn (a park can wait for it on later passes),
+computes, under the policy `budget` (default 15s, at most 60s; the budget
+covers the computation, not the wait for the turn and not the saving of the
+audit entry after it), a
 durable `impact-preview/v1` record for `(incident, round)`: the node and its
 [device topology classification](#device-topology-read-only),
 the pending step and the coordinating disruptions downstream of it
