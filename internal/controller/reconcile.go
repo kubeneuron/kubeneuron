@@ -2132,12 +2132,14 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 		observationSaved(err)
 		return err
 	}
-	observationSaved(nil)
 	if stepBusy {
+		// The incident did not change: the next pass makes the same try.
+		observationSaved(errRepairStepBusy)
 		inc.State = from
 		inc.StateChangedAt = fence
 		return errRepairStepBusy
 	}
+	observationSaved(nil)
 	committed = true
 	if notice != nil {
 		notice.id = noticeID

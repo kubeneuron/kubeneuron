@@ -199,8 +199,8 @@ func (t *checkTurns) tried(key retryKey, started time.Time, err error) {
 	t.retries.put(key, started.Add(checkTurnAge), started)
 }
 
-// unsaved is what was read for the write what of key when that write failed
-// less than checkTurnAge after the read.
+// unsaved is what was read less than checkTurnAge ago for the write what of
+// key, when that write did not go through.
 func (t *checkTurns) unsaved(key retryKey, what string) (any, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -252,10 +252,10 @@ type passObservation struct {
 type passObservationKey struct{}
 
 // changeNodeContext is ctx with the observation of the node for the audit row
-// of one change of a pass: the one kept from a pass that could not save the
-// same change, or a new one. ctx is returned as it is when it has one already,
-// and outside the walk; the transitions of a running step are its own, and do
-// not repeat with the passes.
+// of one change of a pass: the one kept from a pass in which the same change
+// did not go through, or a new one. ctx is returned as it is when it has one
+// already, and outside the walk; the transitions of a running step are its own,
+// and do not repeat with the passes.
 func (c *Controller) changeNodeContext(ctx context.Context, inc *types.Incident, from types.IncidentState, change string) context.Context {
 	node := inc.Target.Node
 	if ctx.Value(nodeAuditKey{node}) != nil || ctx.Value(passWalkKey{}) == nil || c.isInFlight(inc.ID) {
@@ -272,9 +272,10 @@ func (c *Controller) changeNodeContext(ctx context.Context, inc *types.Incident,
 }
 
 // transitionNodeContext is changeNodeContext for one transition. The caller
-// hands the outcome of the write to saved. When the write fails, the next tries
-// of the same change record the same observation, with the time it was made, for
-// up to checkTurnAge. Nothing is decided from it.
+// hands the outcome of the write to saved. When the write fails, or the change
+// waits for the repair step of another incident, the next tries of the same
+// change record the same observation, with the time it was made, for up to
+// checkTurnAge. Nothing is decided from it.
 func (c *Controller) transitionNodeContext(ctx context.Context, inc *types.Incident, from, to types.IncidentState, action string) (observed context.Context, saved func(error)) {
 	observed = c.changeNodeContext(ctx, inc, from, string(to)+"/"+action)
 	o, ok := observed.Value(passObservationKey{}).(passObservation)
