@@ -202,16 +202,20 @@ func TestOperatorWithoutAnswersStopsBeforeTheNextLeads(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			leases := fake.NewClientset()
-			old := (&replica{leases: leases, id: "old", lock: tc.lock, stuck: tc.stuck}).run(t)
-			await(t, "the work of the first operator", old.working)
-			next := (&replica{leases: leases, id: "new"}).run(t)
-			time.Sleep(3 * time.Second)
-			tc.lock.cut.Store(true)
-			takesOver(t, old, next)
-			if old.code != 0 || old.err != nil && !errors.Is(old.err, errNotLeading) {
-				t.Fatalf("the old leader ended with status %d and %v, want 0 and %v", old.code, old.err, errNotLeading)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				// Runs last, so that everything in the bubble has ended.
+				t.Cleanup(func() { time.Sleep(time.Minute) })
+				leases := fake.NewClientset()
+				old := (&replica{leases: leases, id: "old", lock: tc.lock, stuck: tc.stuck}).run(t)
+				await(t, "the work of the first operator", old.working)
+				next := (&replica{leases: leases, id: "new"}).run(t)
+				time.Sleep(3 * time.Second)
+				tc.lock.cut.Store(true)
+				takesOver(t, old, next)
+				if old.code != 0 || old.err != nil && !errors.Is(old.err, errNotLeading) {
+					t.Fatalf("the old leader ended with status %d and %v, want 0 and %v", old.code, old.err, errNotLeading)
+				}
+			})
 		})
 	}
 }
@@ -253,31 +257,35 @@ func TestStoppedOperatorHandsTheLeaseOver(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			leases := fake.NewClientset()
-			old := (&replica{leases: leases, id: "old"}).run(t)
-			await(t, "the work of the first operator", old.working)
-			next := (&replica{leases: leases, id: "new"}).run(t)
-			time.Sleep(time.Second)
-			stopped := time.Now()
-			stop(old)
-			await(t, "the end of the first operator", old.ended)
-			if isClosed(next.working) {
-				t.Fatal("the next operator works at once, while requests of the first can still be on their way")
-			}
-			lease, err := leases.CoordinationV1().Leases("kube-neuron").Get(context.Background(), "kubeneuron-operator.kubeneuron.io", metav1.GetOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if holder, seconds := *lease.Spec.HolderIdentity, *lease.Spec.LeaseDurationSeconds; holder != "old" || seconds != 2 {
-				t.Fatalf("the Lease was left to %q for %d s, want old and 2 s", holder, seconds)
-			}
-			takesOver(t, old, next)
-			if took := time.Since(stopped); took < 2*time.Second || took > 8*time.Second {
-				t.Fatalf("the next operator worked after %v, want 2 to 8 s", took)
-			}
-			if old.code != 0 {
-				t.Fatalf("status %d, want 0", old.code)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				// Runs last, so that everything in the bubble has ended.
+				t.Cleanup(func() { time.Sleep(time.Minute) })
+				leases := fake.NewClientset()
+				old := (&replica{leases: leases, id: "old"}).run(t)
+				await(t, "the work of the first operator", old.working)
+				next := (&replica{leases: leases, id: "new"}).run(t)
+				time.Sleep(time.Second)
+				stopped := time.Now()
+				stop(old)
+				await(t, "the end of the first operator", old.ended)
+				if isClosed(next.working) {
+					t.Fatal("the next operator works at once, while requests of the first can still be on their way")
+				}
+				lease, err := leases.CoordinationV1().Leases("kube-neuron").Get(context.Background(), "kubeneuron-operator.kubeneuron.io", metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if holder, seconds := *lease.Spec.HolderIdentity, *lease.Spec.LeaseDurationSeconds; holder != "old" || seconds != 2 {
+					t.Fatalf("the Lease was left to %q for %d s, want old and 2 s", holder, seconds)
+				}
+				takesOver(t, old, next)
+				if took := time.Since(stopped); took < 2*time.Second || took > 8*time.Second {
+					t.Fatalf("the next operator worked after %v, want 2 to 8 s", took)
+				}
+				if old.code != 0 {
+					t.Fatalf("status %d, want 0", old.code)
+				}
+			})
 		})
 	}
 }
@@ -296,17 +304,21 @@ func TestStuckOperatorEndsWithinTheLease(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := (&replica{leases: fake.NewClientset(), id: "this", stuck: true}).run(t)
-			await(t, "the work", r.working)
-			stopped := time.Now()
-			tc.stop(r)
-			await(t, "the end of the process", r.ended)
-			if took := time.Since(stopped); took > 15*time.Second {
-				t.Fatalf("the process ran for %v after the stop", took)
-			}
-			if r.code != tc.code || r.err != nil {
-				t.Fatalf("status %d and %v from start, want %d from an end at once", r.code, r.err, tc.code)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				// Runs last, so that everything in the bubble has ended.
+				t.Cleanup(func() { time.Sleep(time.Minute) })
+				r := (&replica{leases: fake.NewClientset(), id: "this", stuck: true}).run(t)
+				await(t, "the work", r.working)
+				stopped := time.Now()
+				tc.stop(r)
+				await(t, "the end of the process", r.ended)
+				if took := time.Since(stopped); took > 15*time.Second {
+					t.Fatalf("the process ran for %v after the stop", took)
+				}
+				if r.code != tc.code || r.err != nil {
+					t.Fatalf("status %d and %v from start, want %d from an end at once", r.code, r.err, tc.code)
+				}
+			})
 		})
 	}
 }
@@ -384,32 +396,38 @@ func TestFailedOperatorReportsTheError(t *testing.T) {
 // A Lease that names another replica ends the work and the process at the
 // next look at it.
 func TestOperatorStopsWhenTheLeaseNamesAnother(t *testing.T) {
-	t.Parallel()
-	leases := fake.NewClientset()
-	r := (&replica{leases: leases, id: "this", lock: &cutLock{update: true}}).run(t)
-	await(t, "the work", r.working)
-	// An API server refuses a renewal of a record that changed since. The
-	// stand-in client would accept it.
-	r.lock.cut.Store(true)
-	client := leases.CoordinationV1().Leases("kube-neuron")
-	lease, err := client.Get(context.Background(), "kubeneuron-operator.kubeneuron.io", metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	other := "other"
-	lease.Spec.HolderIdentity = &other
-	if _, err := client.Update(context.Background(), lease, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	changed := time.Now()
-	await(t, "the end of the work", r.stopped)
-	await(t, "the end of the process", r.ended)
-	if took := time.Since(changed); took > 6*time.Second {
-		t.Fatalf("the process ended after %v, want the next renewal", took)
-	}
-	if r.code != 0 || r.err != nil && !errors.Is(r.err, errNotLeading) {
-		t.Fatalf("status %d and %v, want 0", r.code, r.err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		// Runs last, so that everything in the bubble has ended.
+		t.Cleanup(func() { time.Sleep(time.Minute) })
+		leases := fake.NewClientset()
+		r := (&replica{leases: leases, id: "this", lock: &cutLock{update: true}}).run(t)
+		await(t, "the work", r.working)
+		// The first renewal comes with the work. The stand-in client would let it
+		// write over the change below, so it has to be done by then.
+		time.Sleep(time.Second)
+		// An API server refuses a renewal of a record that changed since. The
+		// stand-in client would accept it.
+		r.lock.cut.Store(true)
+		client := leases.CoordinationV1().Leases("kube-neuron")
+		lease, err := client.Get(context.Background(), "kubeneuron-operator.kubeneuron.io", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := "other"
+		lease.Spec.HolderIdentity = &other
+		if _, err := client.Update(context.Background(), lease, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		changed := time.Now()
+		await(t, "the end of the work", r.stopped)
+		await(t, "the end of the process", r.ended)
+		if took := time.Since(changed); took > 2*time.Second {
+			t.Fatalf("the process ended after %v, want the next renewal", took)
+		}
+		if r.code != 0 || r.err != nil && !errors.Is(r.err, errNotLeading) {
+			t.Fatalf("status %d and %v, want 0", r.code, r.err)
+		}
+	})
 }
 
 // Only a stop that is part of the design ends with status 0.
