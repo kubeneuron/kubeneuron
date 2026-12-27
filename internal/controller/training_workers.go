@@ -15,6 +15,7 @@ type trainingWorkerSource interface {
 
 type trainingWorkerStore interface {
 	SaveTrainingWorkers(context.Context, string, []types.TrainingWorker) error
+	TrainingWorkers(context.Context, string) ([]types.TrainingWorker, error)
 }
 
 // captureTrainingWorkers records the allocation before the first recovery step.
@@ -27,6 +28,12 @@ func (c *Controller) captureTrainingWorkers(ctx context.Context, inc *types.Inci
 	}
 	target, ok := c.store.(trainingWorkerStore)
 	if !ok {
+		return nil
+	}
+	// The store keeps the first observation only, an empty one included: an
+	// incident that stays OPEN over several passes is not looked up again. An
+	// observation that cannot be read does not hold the incident.
+	if saved, err := target.TrainingWorkers(ctx, inc.ID); err == nil && saved != nil {
 		return nil
 	}
 	lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
