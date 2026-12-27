@@ -322,6 +322,7 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 	nodes, err := controller.QuiescedNodes(ctx)
 	if err != nil {
 		c.log.Warn("listing quiesced nodes failed, will retry", "err", err)
+		passMissed(ctx)
 		return
 	}
 	// ONE bounded wait for the whole pass, not one after another per node: the
@@ -342,6 +343,7 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 	waiting := 0
 	owners := c.pinnedAcceleratorIncidentIDsByNode()
 	for _, node := range nodes {
+		due := retryDue(ctx, retryKey{node, retryStackRestore})
 		incidentIDs, held := owners[node]
 		incidentID := strings.Join(incidentIDs, ",")
 		if held {
@@ -380,6 +382,11 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 				continue
 			}
 		}
+		if !due {
+			// The agent did its half, and the call after it failed less than
+			// checkTurnAge ago. Another agent action now would change nothing.
+			continue
+		}
 		// The node's own state is the other half. Restoring only the
 		// Kubernetes side would leave the persistence daemon stopped and
 		// persistence mode off — a node quietly left in a state nobody chose,
@@ -401,7 +408,12 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 			c.reportStuckRestore(ctx, node)
 			continue
 		}
+		try, done := retryIn(ctx, retryKey{node, retryStackRestore})
+		if !try {
+			continue
+		}
 		restored, err := c.restoreAcceleratorStack(ctx, node)
+		done(err)
 		if err != nil {
 			metrics.StackRestoreFailures.Inc()
 			c.log.Warn("restoring accelerator stack failed, will retry",
@@ -494,7 +506,8 @@ func newRestoreActionID() (string, error) {
 // after a failure it tries the recorded state again.
 //
 // Attempts have no end while the node stays quiesced: one at a time per node,
-// at most one new one per janitor pass. Each failed pass counts in
+// at most one new one per janitor pass, and none for checkTurnAge after the
+// platform's half failed. Each failed attempt counts in
 // metrics.StackRestoreFailures and is logged; reportStuckRestore tells a
 // person.
 func (c *Controller) restoreAcceleratorHost(ctx context.Context, orphanedIncidentID, nodeName string) error {
