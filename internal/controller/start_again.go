@@ -107,6 +107,60 @@ func (c *Controller) startAgainAfterSimulation(ctx context.Context, inc *types.I
 	return true, nil
 }
 
+// startAgainUntried starts the playbook of inc again when its signal came back
+// and its steps run for real now, but the present attempt did not try the
+// repair: the next playbook is for a repair that did not hold. While steps are
+// simulated, the rehearsal goes on to the next playbook as before, and after the
+// last attempt the incident goes to an operator as before. An error means the
+// trail could not be read, and the incident stays as it is. It reports whether
+// the playbook started again.
+func (c *Controller) startAgainUntried(ctx context.Context, inc *types.Incident, reason failure) (bool, error) {
+	if c.simulating(ctx, inc) || inc.Attempt >= maxEscalationAttempts {
+		return false, nil
+	}
+	facts, err := c.trailFactsOf(ctx, inc)
+	if err != nil {
+		return false, err
+	}
+	if !c.untried(ctx, inc, facts.runs) {
+		return false, nil
+	}
+	inc.StepIndex = 0
+	if err := c.beginAttempt(ctx, inc, startAgainAction, startAgainResult, map[string]string{"cause": reason.cause()}, false); err != nil {
+		return false, err
+	}
+	c.log.Info("the repair was only simulated; the playbook starts again from its first step",
+		"incident", inc.ID, "playbook", inc.Playbook, "simulated", facts.runs.Simulated)
+	return true, nil
+}
+
+// untried reports whether runs are no try of the playbook of inc: a step of the
+// repair was only simulated, or no step ran for real. A step that the loaded
+// playbook no longer has, or an action that is not registered, may be part of
+// the repair.
+func (c *Controller) untried(ctx context.Context, inc *types.Incident, runs auditrows.Runs) bool {
+	if len(runs.Simulated) > 0 && len(runs.Real) == 0 {
+		return true
+	}
+	var steps []playbook.Step
+	if rc := c.runtimeConfig(ctx); rc != nil && rc.Engine != nil {
+		if book, ok := rc.Engine.Playbook(inc.Playbook); ok {
+			steps = book.Steps
+		}
+	}
+	return slices.ContainsFunc(runs.Simulated, func(name string) bool {
+		if slices.Contains(runs.Real, name) {
+			return false
+		}
+		at := slices.IndexFunc(steps, func(s playbook.Step) bool { return s.Name == name })
+		if at < 0 {
+			return true
+		}
+		def, ok := action.ByWire(steps[at].Action)
+		return !ok || def.Repairs()
+	})
+}
+
 // startedAgainUnasked reports whether the incident of trail went back to its
 // first step and no approval was asked for since.
 func startedAgainUnasked(trail []*types.AuditEntry) bool {

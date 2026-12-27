@@ -1636,12 +1636,12 @@ const (
 // beginAttempt raises the attempt number of inc and stores inc and the row that
 // begins the attempt in one transaction. Nothing else raises that number, so
 // the trail has a row between the steps of two attempts, and firstStepStart
-// stops there. An escalation goes to EVALUATING; a return to the quiesce step or
-// to the first step keeps the state.
+// stops there. An escalation goes to EVALUATING, and so does a return to the first
+// step from VERIFYING; any other return keeps the state.
 func (c *Controller) beginAttempt(ctx context.Context, inc *types.Incident, action, result string, params map[string]string, completed bool) error {
 	inc.Attempt++
 	result += attemptSuffix(inc.Attempt)
-	if action == escalateAction {
+	if action == escalateAction || inc.State == types.StateVerifying {
 		return c.transitionWithRepairStep(ctx, inc, types.StateEvaluating, "system", action, result, params, "", completed)
 	}
 	return c.store.WithTx(ctx, func(tx store.Tx) error {

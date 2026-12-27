@@ -164,6 +164,29 @@ func (d Definition) ReadsParam(name string) bool {
 	return slices.Contains(d.Params, name)
 }
 
+// notRepairs is the short list of actions that repair nothing: they read, check,
+// tell somebody, or take back what an earlier step did.
+var notRepairs = []string{
+	"notify.observe",
+	"notify.ticket",
+	"platform.checkpoint_warning",
+	"agent.idle_check",
+	"agent.wait_idle",
+	"agent.collect_bundle",
+	"agent.run_diag",
+	"verify.gpu_health",
+	"verify.node_health",
+	"platform.uncordon",
+	"platform.restore_accelerator_stack",
+}
+
+// Repairs reports whether the action is part of a repair, the steps that make
+// the node safe to work on included. An action that notRepairs does not name is
+// one, so a new action counts as a repair until somebody lists it.
+func (d Definition) Repairs() bool {
+	return !slices.Contains(notRepairs, d.Wire)
+}
+
 // UnreadParams returns, sorted, the names in params that the action does not
 // read.
 func (d Definition) UnreadParams(params map[string]string) []string {
