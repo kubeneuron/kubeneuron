@@ -41,6 +41,11 @@ func TestRetryChecksSpaceBeforeNewestMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkSpaceBeforeMigration(t, newest)
+}
+
+func checkSpaceBeforeMigration(t *testing.T, newest int) {
+	t.Helper()
 	path, db := migrationCopy(t, newest-1)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)

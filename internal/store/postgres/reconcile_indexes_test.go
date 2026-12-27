@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/stdlib"
@@ -109,5 +110,47 @@ func TestLongReconcileKeys(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// PostgreSQL renders IN lists as array comparisons in pg_indexes.
+func TestReconcileIndexPredicates(t *testing.T) {
+	s, err := Open(t.Context(), storetest.PostgresSchema(t, postgresDSN(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	want := map[string]string{
+		"idx_successor_notice_pending_pool": "(successor_notice_pending = 1)",
+		"idx_successor_open_pool":           "(successor_open = 1)",
+		"idx_remove_first_open_pool":        "(remove_first_open = 1)",
+		"idx_remove_first_unsettled_pool":   "(remove_first_unsettled = 1)",
+		"idx_live_machine":                  "((dry_run = 0) AND (cloud_identity <> 'null'::text))",
+		"idx_live_delete_target":            "((dry_run = 0) AND (remove_first <> 'null'::text))",
+		"idx_node_open":                     "(state <> ALL (ARRAY['RESOLVED'::text, 'EXPIRED'::text, 'SUPERSEDED'::text]))",
+		"idx_open_interruptions":            "((class = 'cloud-interruption'::text) AND (state = ANY (ARRAY['OPEN'::text, 'OBSERVING'::text, 'EVALUATING'::text, 'AWAITING_APPROVAL'::text, 'EXECUTING'::text, 'VERIFYING'::text, 'NEEDS_HUMAN'::text])))",
+		"idx_node_ended":                    "(state = ANY (ARRAY['RESOLVED'::text, 'EXPIRED'::text, 'SUPERSEDED'::text]))",
+		"idx_autonomy_live":                 "((kind = 'gpu-autonomy-plan'::text) AND (state <> ALL (ARRAY['RolledBack'::text, 'Expired'::text])))",
+		"idx_health_queued":                 "((kind = 'health-check-run'::text) AND (state = 'queued'::text))",
+		"idx_actions_outstanding":           "(state = ANY (ARRAY['pending'::text, 'leased'::text]))",
+		"idx_audit_action":                  "",
+		"idx_audit_entered":                 "(from_state <> to_state)",
+		"idx_audit_authorised":              "((to_state = 'EXECUTING'::text) AND (from_state <> 'EXECUTING'::text))",
+		"idx_audit_replacement":             "((dry_run = 0) AND (result = ANY (ARRAY['step-start: platform.replace_node'::text, 'executing platform.replace_node'::text, 'step-outcome: executing platform.replace_node'::text, 'step-outcome: unknown platform.replace_node'::text])))",
+		"idx_job_checkpoint":                "(kind = 'checkpoint'::text)",
+	}
+	names := storetest.ReconcileIndexes()
+	if len(names) != len(want) {
+		t.Fatalf("got %d index names, want %d", len(names), len(want))
+	}
+	for _, name := range names {
+		var definition string
+		if err := s.sqlDB.QueryRow("SELECT indexdef FROM pg_indexes WHERE schemaname=current_schema() AND indexname=$1", name).Scan(&definition); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_, got, _ := strings.Cut(definition, " WHERE ")
+		if predicate, ok := want[name]; !ok || got != predicate {
+			t.Errorf("%s: WHERE %q, want %q", name, got, predicate)
+		}
 	}
 }
