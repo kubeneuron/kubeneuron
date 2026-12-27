@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -272,8 +273,9 @@ func (p *secondLookupFails) NodeLabels(ctx context.Context, node string) (map[st
 }
 
 // A window that is taken as active only because the node's labels could not be
-// read holds a request, but does not satisfy one that may run in a window
-// alone.
+// read neither satisfies a request that runs in a window alone nor is given as
+// the reason that blocks another. A request that runs in and out of a window
+// goes on.
 func TestGuessedMaintenanceWindowAdmitsNothing(t *testing.T) {
 	now := time.Now().UTC()
 	n := newHealthCheckNode(t, now, true)
@@ -287,9 +289,103 @@ func TestGuessedMaintenanceWindowAdmitsNothing(t *testing.T) {
 	if _, err := n.c.BuildDecisionSnapshot(t.Context(), "gpu-a", needs); !errors.Is(err, operations.ErrUnavailable) {
 		t.Fatalf("a request that needs the window: err %v, want unavailable", err)
 	}
-	s, err := n.c.BuildDecisionSnapshot(t.Context(), "gpu-a", decision.Request{Class: decision.ActionDiagnostic})
-	if err != nil || !s.MaintenanceActive {
-		t.Fatalf("a request a window holds: active %v, err %v; want held", s.MaintenanceActive, err)
+	for _, class := range []decision.ActionClass{decision.ActionObserve, decision.ActionDiagnostic, decision.ActionSimulate,
+		decision.ActionRemediate, decision.ActionAutonomous} {
+		if _, err := n.c.BuildDecisionSnapshot(t.Context(), "gpu-a", decision.Request{Class: class}); !errors.Is(err, operations.ErrUnavailable) {
+			t.Fatalf("a %s request that a window blocks: err %v, want unavailable", class, err)
+		}
+	}
+	quick := decision.Request{Class: decision.ActionDiagnostic, AllowDuringMaintenance: true}
+	if s, err := n.c.BuildDecisionSnapshot(t.Context(), "gpu-a", quick); err != nil || !decision.Evaluate(s).Permitted() {
+		t.Fatalf("a request that runs in and out of a window: %+v, err %v; want permitted", decision.Evaluate(s), err)
+	}
+}
+
+// The outcome of a failed health check whose result could not be read names the
+// GPUs with persistence mode off also while a maintenance window could not be
+// checked against the node.
+func TestUnreadMaintenanceWindowKeepsThePersistenceModeNote(t *testing.T) {
+	now := time.Now().UTC()
+	n := newHealthCheckNode(t, now, false)
+	ctx := t.Context()
+	report := runtimeContractReport("gpu-a", "gpu-a-uid", now)
+	report.Devices[0].Attributes = map[string]string{
+		types.DeviceAttributeNVIDIAGPUIndex:        "0",
+		types.DeviceAttributeNVIDIAPersistenceMode: types.PersistenceModeDisabled,
+	}
+	if err := n.st.UpsertAcceleratorReport(ctx, &report); err != nil {
+		t.Fatal(err)
+	}
+	run, _, err := n.c.Operations().CreateHealthCheck(ctx, "alice", operations.HealthCheckRequest{
+		Node: "gpu-a", Profile: operations.HealthCheckQuick, Reason: "check", IdempotencyKey: "quick",
+	})
+	if err != nil || run.State != "queued" {
+		t.Fatalf("health check = %+v, %v; want queued", run, err)
+	}
+	claimed, err := n.st.ClaimNextAction(ctx, "gpu-a", "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.st.CompleteClaimedAction(ctx, claimed.Action.ID, claimed.LeaseToken, "", types.ActionResult{
+		ActionID: claimed.Action.ID, Error: "exit status 226", Diag: "v1;result=unread;reason=no-json",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	n.c.SetMaintenanceWindows([]config.MaintenanceWindow{{Name: "service", StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour),
+		MatchLabels: map[string]string{"pool": "h100"}}})
+	p := &secondLookupFails{labelledNodes: n.platform}
+	n.c.platform = p
+	if err := n.c.Operations().ReconcileHealthChecks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ended, err := n.c.Operations().GetHealthCheck(ctx, run.ID)
+	if err != nil || ended.State != "failed" || !strings.Contains(ended.Outcome, "persistence mode off on GPU 0.") {
+		t.Fatalf("run = %s %q, %v; want failed with the GPU named", ended.State, ended.Outcome, err)
+	}
+	if p.lookups != 2 {
+		t.Fatalf("%d label lookups, want the one of the node and the failed one of the window", p.lookups)
+	}
+}
+
+// An autonomy plan's window without a selector counts although the labels
+// for another window it names could not be read, and only a named window does.
+func TestAutonomyWindowWithoutASelectorNeedsNoLabels(t *testing.T) {
+	now := time.Now().UTC()
+	window := func(name, pool string) config.MaintenanceWindow {
+		w := config.MaintenanceWindow{Name: name, StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour)}
+		if pool != "" {
+			w.MatchLabels = map[string]string{"pool": pool}
+		}
+		return w
+	}
+	over := window("over", "")
+	over.EndsAt = now.Add(-time.Minute)
+	windows := []config.MaintenanceWindow{window("pool", "a100"), window("other", "h100"), window("fleet", ""), over}
+	for _, tc := range []struct {
+		names   []string
+		active  bool
+		unread  string
+		lookups int
+	}{
+		{[]string{"fleet"}, true, "", 0},
+		{[]string{"pool", "other", "fleet"}, true, "", 1},
+		{[]string{"pool", "other"}, false, "pool", 1},
+		{[]string{"other", "over"}, false, "other", 1},
+		{[]string{"over"}, false, "", 0},
+	} {
+		t.Run(strings.Join(tc.names, ","), func(t *testing.T) {
+			n := newHealthCheckNode(t, now, true)
+			n.c.SetMaintenanceWindows(windows)
+			p := &secondLookupFails{labelledNodes: n.platform, lookups: 1}
+			n.c.platform = p
+			active, err := n.c.autonomyMaintenanceWindowActive(t.Context(), "gpu-a", tc.names)
+			if active != tc.active || (err != nil) != (tc.unread != "") || p.lookups != 1+tc.lookups {
+				t.Fatalf("active %v, err %v after %d lookups; want %v, unread %q, %d", active, err, p.lookups-1, tc.active, tc.unread, tc.lookups)
+			}
+			if err != nil && !strings.Contains(err.Error(), `"`+tc.unread+`"`) {
+				t.Fatalf("err %v, want the first unread window %q named", err, tc.unread)
+			}
+		})
 	}
 }
 

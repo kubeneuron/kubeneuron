@@ -627,6 +627,80 @@ func TestWithdrawnResetRoundIsHandedOverAfterARestart(t *testing.T) {
 	}
 }
 
+// unreadWindowPlatform is a resetlessPlatform that reads the node's labels.
+// The lookup number failAt fails: a decision snapshot reads the node's labels
+// first and then those the maintenance window is checked with.
+type unreadWindowPlatform struct {
+	*resetlessPlatform
+	failAt  int
+	lookups int
+}
+
+func (p *unreadWindowPlatform) NodeLabels(context.Context, string) (map[string]string, bool, error) {
+	if p.lookups++; p.lookups == p.failAt {
+		return nil, false, errors.New("node cache unavailable")
+	}
+	return map[string]string{"accelerator": "nvidia-h100"}, true, nil
+}
+
+// The agent's report alone says that a reset cannot succeed. A maintenance
+// window that could not be checked against the node leaves that answer as it
+// is: the ladder moves on, the approval request is withdrawn, and the handover
+// quotes the report.
+func TestUnreadMaintenanceWindowKeepsTheResetlessAnswer(t *testing.T) {
+	unread := func(t *testing.T, f *resetlessFixture) *unreadWindowPlatform {
+		t.Helper()
+		now := time.Now()
+		p := &unreadWindowPlatform{resetlessPlatform: f.platform}
+		f.c.platform = p
+		f.c.SetMaintenanceWindows([]config.MaintenanceWindow{{Name: "service", StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour),
+			MatchLabels: map[string]string{"pool": "h100"}}})
+		return p
+	}
+	t.Run("before the first step", func(t *testing.T) {
+		f := newResetlessFixture(t, map[string]*playbook.Playbook{"drain-and-reset": resetPlaybook("reboot"), "reboot": rebootPlaybook()})
+		f.report(t, time.Now(), noReset)
+		f.open(t, "inc-early", "drain-and-reset", false)
+		p := unread(t, f)
+		p.failAt = 3 // the pass checks the window itself first
+		if got := f.advance(t, "inc-early"); got.Playbook != "reboot" || p.lookups < p.failAt {
+			t.Fatalf("%s on %s after %d lookups, want the next playbook: %s", got.State, got.Playbook, p.lookups, dump(trail(t, f.st, "inc-early")))
+		}
+	})
+	t.Run("the request is withdrawn", func(t *testing.T) {
+		f := lateResetlessFixture(t, "reboot")
+		p := unread(t, f)
+		if got := f.advance(t, "inc-late"); got.State != types.StateAwaitingApproval {
+			t.Fatalf("%s, want the reset step waiting for approval", got.State)
+		}
+		f.report(t, time.Now(), noReset)
+		p.failAt, p.lookups = 2, 0
+		w, err := f.c.withdrawUnavailableReset(t.Context(), mustIncident(t, f.st, "inc-late"))
+		if err != nil || w == nil || w.Channel != types.ApprovalChannelResetUnavailable || p.lookups != 2 {
+			t.Fatalf("withdrawal = %+v (err %v) after %d lookups", w, err, p.lookups)
+		}
+	})
+	t.Run("the handover quotes the report", func(t *testing.T) {
+		f := lateResetlessFixture(t, "reboot")
+		p := unread(t, f)
+		if got := f.advance(t, "inc-late"); got.State != types.StateAwaitingApproval {
+			t.Fatalf("%s, want the reset step waiting for approval", got.State)
+		}
+		f.report(t, time.Now(), noReset)
+		if w, err := f.c.withdrawUnavailableReset(t.Context(), mustIncident(t, f.st, "inc-late")); err != nil || w == nil {
+			t.Fatalf("withdrawal = %+v (err %v)", w, err)
+		}
+		p.failAt, p.lookups = 2, 0
+		got := f.advance(t, "inc-late")
+		entries := trail(t, f.st, "inc-late")
+		last := entries[len(entries)-1]
+		if got.State != types.StateNeedsHuman || last.Action != "quarantine" || p.lookups != 2 ||
+			!strings.Contains(last.Result, "The agent reports: "+noPCIResetReason) {
+			t.Fatalf("%s after %d lookups, last audit %s %q; want the handover with the report's reason", got.State, p.lookups, last.Action, last.Result)
+		}
+	})
+}
+
 // Only a reset step's round is withdrawn: the reboot step the ladder moves
 // on to waits for its approval on the same report.
 func TestResetlessReportLeavesOtherApprovalRequestsWaiting(t *testing.T) {

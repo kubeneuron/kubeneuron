@@ -67,9 +67,12 @@ func (c *Controller) checkResetUnavailable(ctx context.Context, inc *types.Incid
 	if inc.Target.GPUUUID == "" {
 		return "", false, nil
 	}
+	// The agent's report answers this, so the request is one that does not
+	// depend on a maintenance window. The reset gate builds its own.
 	snapshot, err := c.BuildDecisionSnapshot(ctx, inc.Target.Node, decision.Request{
 		Class: decision.ActionRemediate, AcceleratorAction: types.AcceleratorActionResetDevice,
 		Scope: types.AcceleratorScopePhysicalDevice, TargetDeviceID: inc.Target.GPUUUID,
+		AllowDuringMaintenance: true,
 	})
 	// Only a missing node returns ErrNotFound directly. Errors from
 	// the other snapshot reads are wrapped, including a failed list.
