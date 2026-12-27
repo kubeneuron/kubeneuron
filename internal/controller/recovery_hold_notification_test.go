@@ -114,3 +114,49 @@ func TestHoldNotificationMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestHoldNotificationAfterUpgrade(t *testing.T) {
+	const reason = "recovery unavailable: the pool is autoscaled"
+	for _, tc := range []struct {
+		name, closing, current string
+		ended                  bool
+		want                   int
+	}{
+		{"same reason", "notified", reason, false, 0},
+		{"changed reason", "notified", "recovery unavailable: the pool spans zones", false, 1},
+		{"new episode", "notified", reason, true, 1},
+		{"pending only", "", reason, false, 1},
+		{"changed advice", noticeRecorded, reason, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, st, _ := successorFixture(t, recoverymode.Automatic, newSuccessorPlatform(), "")
+			inc := mustIncident(t, st, openOn(t, c, "n1"))
+			appendRows(t, c, inc, controlNote("recovery-unavailable", "cordon: "+reason), controlNote("notify-pending", reason))
+			if tc.closing != "" {
+				appendRows(t, c, inc, controlNote(tc.closing, reason))
+			}
+			if tc.ended {
+				appendRows(t, c, inc, controlNote("recovery-available", "available"))
+			}
+			n := &noticeChannel{}
+			msg := holdNotificationMessage(tc.current, "check the pool configuration")
+			for range 2 {
+				restarted := restartWith(t, c, st, newSuccessorPlatform())
+				restarted.notifier = n
+				if err := restarted.notifyAddFirstHold(t.Context(), inc, "cordon", tc.current, msg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if waiting := len(waitingNotices(t, st)); n.count() != tc.want || waiting != 0 {
+				t.Fatalf("got %d sends and %d waiting, want %d sends and none waiting", n.count(), waiting, tc.want)
+			}
+			rows, err := st.AuditEntries(t.Context(), inc.ID, noticeRecorded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if auditHas(rows, noticeRecorded, msg) != (tc.want == 1) {
+				t.Fatal("unexpected closing entry for the new message")
+			}
+		})
+	}
+}

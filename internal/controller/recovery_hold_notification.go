@@ -76,6 +76,11 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 			if !row.Control("notified", noticeRecorded, "notify-pending") {
 				continue
 			}
+			// Earlier releases saved just the reason under "notified",
+			// even when the channel message also included advice.
+			if e.Action == "notified" && e.Result == reason {
+				return nil
+			}
 			if e.Result != msg {
 				break // the channels were last told something else
 			}
