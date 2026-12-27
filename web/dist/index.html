@@ -2393,8 +2393,7 @@ const AGENT_REPORT_WAIT_ENDS = new Set(["alert-matched", "node-confirmed"]);
    row, so the row is shown with the time it was recorded. */
 function currentHold(d){
   const inc = d.incident;
-  if(inc.state !== "OPEN" && inc.state !== "EVALUATING" && inc.state !== "EXECUTING" && !(inc.state === "AWAITING_APPROVAL" && Number(inc.approval_epoch) > 0 &&
-      d.decision !== "rejected")) return null;
+  if(inc.state !== "OPEN" && inc.state !== "EVALUATING" && inc.state !== "EXECUTING" && !(inc.state === "AWAITING_APPROVAL" && d.decision !== "rejected")) return null;
   let held = null;
   for(const e of (Array.isArray(d.audit) ? d.audit : [])){
     if(!e) continue;
@@ -2403,7 +2402,11 @@ function currentHold(d){
         e.result === "controller restarted mid-step; re-evaluating (idempotent action IDs)") continue;
     if(e.from_state !== e.to_state){ held = null; continue; }
     // Same-state step rows can also carry a hold or approval action as their name.
-    if(sameStateStep(e)) continue;
+    if(e.action === "recovery-held" && e.params?.held_for === "impact-preview"){ held = e; continue; }
+    if(sameStateStep(e)){
+      if(e.to_state === "AWAITING_APPROVAL" && held?.params?.held_for === "impact-preview") held = null;
+      continue;
+    }
     if(e.action === "approval-approved" || e.action === "approval-rejected" || e.action === "approval-withdrawn" ||
         HOLD_SUPERSEDING_ACTIONS.has(e.action)) held = null;
     else if(AGENT_REPORT_WAIT_ENDS.has(e.action)){ if(held && (held.params || {}).held_for === "alert-node-report") held = null; }
@@ -2411,6 +2414,10 @@ function currentHold(d){
     else if(e.action === "recovery-held" && (e.to_state !== "EXECUTING" || (e.params || {}).held_for === "repeat-readiness")) held = e;
   }
   if(inc.state === "EXECUTING" && held && held.to_state !== inc.state) return null;
+  if(inc.state === "AWAITING_APPROVAL"){
+    const preview = held?.params?.held_for === "impact-preview";
+    if(Number(inc.approval_epoch) > 0 ? preview && !d.decision : !preview) return null;
+  }
   return held;
 }
 function nodeConditionsSummary(detail){

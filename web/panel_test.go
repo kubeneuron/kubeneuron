@@ -2072,6 +2072,12 @@ const round = decision => [row(0, E, E, "recovery-held", "old"), row(1, E, A, "r
   row(3, A, A, "approval-" + decision, "")];
 const X = "EXECUTING", repeat = {...row(1,X,X,"recovery-held","wait"), params:{held_for:"repeat-readiness"}};
 const hold = (state, decision, audit) => { const h = currentHold({incident: {state, approval_epoch: 2}, decision, audit}); return h ? h.result : null; };
+const preview = {...row(4, A, A, "recovery-held", "preview"), params:{held_for:"impact-preview"}};
+const repark = {...row(5, A, A, "approval-approved", "re-parking: wait"), actor:"system"};
+if(currentHold({incident:{state:A}, audit:[preview]}) !== preview ||
+   currentHold({incident:{state:A}, audit:[row(0,A,A,"recovery-held","old")]}) ||
+   hold(A, "approved", [preview]) !== "preview" || hold(A, "", [preview]) ||
+   !hold(A, "approved", [{...preview, result:"automatic policy test held: waiting"}]) || hold(A, "approved", [preview,repark])) throw Error("preview hold");
 process.stdout.write(JSON.stringify({
   open: hold("OPEN", "", [row(0, "OPEN", "OPEN", "open", ""), row(1, "OPEN", "OPEN", "recovery-held", "a")]),
   outcome: hold(E, "", [row(0, E, E, "recovery-held", "step-outcome: executing platform.drain")]),

@@ -27,7 +27,14 @@ func CurrentHold(trail []*AuditEntry) *AuditEntry {
 			continue
 		case e.FromState != e.ToState:
 			held = nil
+		case e.Action == "recovery-held" && e.Params[HeldForParam] == HeldForImpactPreview:
+			// A step name at the start of the text can look like a park.
+			held = e
 		case e.auditRow().StepNamed():
+			// A fresh park may leave the state unchanged.
+			if e.ToState == StateAwaitingApproval && held != nil && held.Params[HeldForParam] == HeldForImpactPreview {
+				held = nil
+			}
 			continue
 		case isApprovalDecision(e.Action), holdSupersedingActions[e.Action]:
 			held = nil
@@ -63,6 +70,8 @@ const (
 	// HeldForAgentReport: only a metric alert reported the fault, and the
 	// incident waits for the next report of the node's agent.
 	HeldForAgentReport = "alert-node-report"
+	// HeldForImpactPreview marks the wait before a new approval round.
+	HeldForImpactPreview = "impact-preview"
 )
 
 // agentReportWaitEnds are the rows that end a HeldForAgentReport hold and no

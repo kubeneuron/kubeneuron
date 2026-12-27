@@ -925,6 +925,19 @@ func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *p
 	if pool.holds(ctx, c, inc, step) || c.holdForConfig(ctx, inc, step, nil) {
 		return nil
 	}
+	// Take the turn before changing the round or starting its TTL. Once
+	// parked, finish the preview and offer the request in the same turn.
+	if c.runtimeConfig(ctx).Impact.Enabled {
+		try, done := c.turns.retry(retryKey{inc.ID, retryImpactPreview})
+		if !try {
+			c.holds.note(inc.ID, heldNote{
+				text:   step.Name + " held: waiting for its turn to prepare the impact preview; KubeNeuron has not asked for approval of this step in a new round yet",
+				params: map[string]string{types.HeldForParam: types.HeldForImpactPreview, types.AuditDetailParam: ""},
+			})
+			return nil
+		}
+		defer done(nil)
+	}
 	from := inc.State
 	if from != types.StateAwaitingApproval {
 		if err := playbook.Transition(inc, types.StateAwaitingApproval); err != nil {
@@ -978,16 +991,9 @@ func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *p
 	if from == types.StateAwaitingApproval {
 		c.log.Warn("re-parking for a fresh approval", "incident", inc.ID, "step", step.Name, "reason", note)
 	}
-	// The round is committed. Two bounded things happen before this park
-	// returns: the advisory to the workloads (its own budget) and the impact
-	// preview (its own budget). The preview is gathered BEFORE the human is
-	// notified, deliberately, so the notification carries its summary and
-	// digest — that budget (impactPreview.budget, 15s by default) is the
-	// most the notification can be delayed by. The advisory runs beside it,
-	// not before it, and is waited for only after the notification is
-	// handed off, so it never adds to that delay; the park as a whole, and
-	// the reconcile pass it is part of, spends at most the longer of the two
-	// budgets here, never their sum.
+	// The advisory runs beside the preview. The request waits for the
+	// preview, including its separate audit deadline, but is handed off
+	// before we wait for the advisory.
 	var advised sync.WaitGroup
 	advised.Add(1)
 	go func() {

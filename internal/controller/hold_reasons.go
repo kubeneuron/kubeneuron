@@ -20,7 +20,7 @@ import (
 // same step, a changed hold is written at most this often, so two holds that
 // alternate (a full cap and a cooldown, a pause read that fails and recovers)
 // cannot write a row per tick. The hold in force when the interval has passed
-// is the one written.
+// is the one written. A wait before an impact preview is shown at once.
 const holdRowInterval = time.Minute
 
 // heldNote is a hold met by one pass of the walk, written when the pass ends.
@@ -274,7 +274,10 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 	if n.ifNone && (ok && row.key == key && row.text != "" || c.showsRecoveryHeld(ctx, inc, key)) {
 		return
 	}
-	if ok && row.key == key && (row.text == text && row.since == since || now.Sub(row.at) < holdRowInterval) {
+	// Make a deferred round visible even after a recent hold. The same
+	// wait is still written only once, and a different hold waits its turn.
+	preview := n.params[types.HeldForParam] == types.HeldForImpactPreview
+	if ok && row.key == key && (row.text == text && row.since == since || !preview && now.Sub(row.at) < holdRowInterval) {
 		return
 	}
 	if err := c.store.AppendAudit(ctx, &types.AuditEntry{

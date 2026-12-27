@@ -234,6 +234,8 @@ type PendingNoticeStore interface {
 	AddPendingNotice(ctx context.Context, n *PendingNotice) (bool, error)
 	// ListPendingNotices returns the waiting notices, oldest first.
 	ListPendingNotices(ctx context.Context) ([]*PendingNotice, error)
+	// OldestPendingNotice returns the first waiting row of incidentID, or nil.
+	OldestPendingNotice(ctx context.Context, incidentID string) (*PendingNotice, error)
 	// OlderPendingNotice reports whether a notice of the same incident
 	// written before notice id still waits.
 	OlderPendingNotice(ctx context.Context, incidentID string, id int64) (bool, error)

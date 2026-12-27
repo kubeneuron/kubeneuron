@@ -60,15 +60,34 @@ func (q *Queries) ListPendingNotices(ctx context.Context) ([]*store.PendingNotic
 	defer func() { _ = rows.Close() }()
 	var out []*store.PendingNotice
 	for rows.Next() {
-		var n store.PendingNotice
-		var state, created string
-		if err := rows.Scan(&n.ID, &n.Kind, &n.IncidentID, &n.Node, &state, &n.DedupKey, &n.Message, &created); err != nil {
+		n, err := scanNotice(rows)
+		if err != nil {
 			return nil, err
 		}
-		n.State, n.CreatedAt = types.IncidentState(state), parseTS(created)
-		out = append(out, &n)
+		out = append(out, n)
 	}
 	return out, rows.Err()
+}
+
+// OldestPendingNotice follows the (incident_id, id) index after delivery.
+func (q *Queries) OldestPendingNotice(ctx context.Context, incidentID string) (*store.PendingNotice, error) {
+	n, err := scanNotice(q.db.QueryRowContext(ctx, `
+		SELECT id, kind, incident_id, node, state, dedup_key, message, created_at
+		FROM pending_notices WHERE incident_id=? ORDER BY id LIMIT 1`, incidentID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return n, err
+}
+
+func scanNotice(row interface{ Scan(...any) error }) (*store.PendingNotice, error) {
+	var n store.PendingNotice
+	var state, created string
+	if err := row.Scan(&n.ID, &n.Kind, &n.IncidentID, &n.Node, &state, &n.DedupKey, &n.Message, &created); err != nil {
+		return nil, err
+	}
+	n.State, n.CreatedAt = types.IncidentState(state), parseTS(created)
+	return &n, nil
 }
 
 func (q *Queries) OlderPendingNotice(ctx context.Context, incidentID string, id int64) (bool, error) {

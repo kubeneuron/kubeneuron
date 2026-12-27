@@ -13,7 +13,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// passRetryBudget is how long the failed tries of a reconcile pass may take
+// passRetryBudget is how long failed tries and parks with previews may take
 // together, beside passCheckBudget. A try that has begun is finished, and when
 // the time is used up the one that waits longest is still made.
 const passRetryBudget = 2 * time.Second
@@ -47,6 +47,11 @@ const (
 	retryOverdueInterrupt retryPlace = "overdue-interruption"
 	retryCordonedNodes    retryPlace = "cordoned-nodes"
 	retryWorkers          retryPlace = "training-workers"
+	retryPendingList      retryPlace = "pending-list"
+	retryPendingRow       retryPlace = "pending-row"
+	retryOperationList    retryPlace = "operation-list"
+	retryOperationNotice  retryPlace = "operation-notice"
+	retryImpactPreview    retryPlace = "impact-preview"
 	retryConditions       retryPlace = "node-conditions"
 	retryNodeRecreated    retryPlace = "node-recreated"
 	retryVerifyEvidence   retryPlace = "verify-evidence"
@@ -100,7 +105,7 @@ func (k retryKey) before(other retryKey) bool {
 type passRetries struct {
 	entries map[retryKey]*retryEntry
 	answers map[retryKey]*unsavedAnswer
-	// failed is what the failed tries of the pass took.
+	// failed includes time spent parking rounds with an impact preview.
 	failed time.Duration
 	// starter is the entry that waits longest when the pass begins: its try is
 	// made even when the time is used up.
@@ -156,6 +161,12 @@ func (r *passRetries) begin(now time.Time) {
 	var least time.Time
 	for key, e := range r.entries {
 		e.asked = false
+		// The notice cannot be tried until its list succeeds. Reserving
+		// the turn for the row could leave the list waiting forever.
+		if key.place == retryPendingRow && r.entries[retryKey{place: retryPendingList}] != nil ||
+			key.place == retryOperationNotice && r.entries[retryKey{place: retryOperationList}] != nil {
+			continue
+		}
 		if e.due.After(now) {
 			continue
 		}
@@ -414,7 +425,10 @@ func (t *checkTurns) try(key retryKey, firstAtOnce bool, deadline time.Time, not
 		}
 	}
 	first := r.starter == key
-	if r.failed >= passRetryBudget && !first && !urgent && !overdue && (e != nil || !firstAtOnce) {
+	// Do not let a newly arrived park jump ahead of the reserved preview,
+	// even when the walk comes to the new one first.
+	waitForPreview := key.place == retryImpactPreview && r.starter.place == retryImpactPreview
+	if !first && !urgent && !overdue && (e != nil || !firstAtOnce) && (r.failed >= passRetryBudget || waitForPreview) {
 		if e == nil {
 			r.put(key, now, time.Time{})
 		}
@@ -438,7 +452,12 @@ func (r *passRetries) put(key retryKey, due, last time.Time) {
 func (t *checkTurns) tried(key retryKey, started time.Time, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if err == nil || errors.Is(err, store.ErrConflict) {
+	// A park pays for the whole round start even on success. It never
+	// leaves a failed-call delay for a later round.
+	if key.place == retryImpactPreview {
+		t.retries.failed += t.clock().Sub(started)
+	}
+	if err == nil || errors.Is(err, store.ErrConflict) || key.place == retryImpactPreview {
 		delete(t.retries.entries, key)
 		return
 	}

@@ -1298,7 +1298,8 @@ func TestShowNamesTheCurrentHold(t *testing.T) {
 		old    = "cordon held: KubeNeuron is paused for all nodes. This hold ends when the pause is lifted, for example with kubeneuronctl resume."
 		window = "cordon held: maintenance window weekly is open for this node. This hold ends when the window closes or no longer covers this node."
 		// The incident waits for approval but carries no round number.
-		noRound = "awaiting approval without a round"
+		noRound       = "awaiting approval without a round"
+		legacyPreview = "waiting for the first numbered round"
 	)
 	row := func(minute int, from, to types.IncidentState, action, result string) types.AuditEntry {
 		return types.AuditEntry{Time: at.Add(time.Duration(minute) * time.Minute), FromState: from, ToState: to, Actor: "system", Action: action, Result: result}
@@ -1340,11 +1341,13 @@ func TestShowNamesTheCurrentHold(t *testing.T) {
 			row(3, types.StateEvaluating, types.StateEvaluating, "wait-for-node-repair", "waiting for the repair of the node by another incident")), ""},
 		{"rejected round", types.StateAwaitingApproval, "rejected", append(round("rejected"),
 			row(4, types.StateAwaitingApproval, types.StateAwaitingApproval, "recovery-held", window)), ""},
+		{"preview before a fresh request", types.StateAwaitingApproval, "", []types.AuditEntry{{Time: at, FromState: types.StateAwaitingApproval, ToState: types.StateAwaitingApproval, Action: "recovery-held", Params: map[string]string{types.HeldForParam: types.HeldForImpactPreview}, Result: "preview"}}, ""},
+		{legacyPreview, types.StateAwaitingApproval, "", []types.AuditEntry{{Time: at, FromState: types.StateAwaitingApproval, ToState: types.StateAwaitingApproval, Action: "recovery-held", Params: map[string]string{types.HeldForParam: types.HeldForImpactPreview}, Result: "preview"}}, "waits:     preview (recorded 2026-12-09T10:00:00Z)\n"},
 		{noRound, types.StateAwaitingApproval, "", round("approved")[:3], ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			epoch := 2
-			if tc.name == noRound {
+			if tc.name == noRound || tc.name == legacyPreview {
 				epoch = 0
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1408,7 +1411,7 @@ func TestClosedIncidentCommands(t *testing.T) {
 func TestStatusNamesIncidentsAndTheirCurrentHolds(t *testing.T) {
 	var incidents []*types.Incident
 	details := map[string]httpapi.IncidentDetail{}
-	for _, id := range []string{"open", "evaluating", "approved", "withdrawn", "pending", "rejected", "old", "changed", "unavailable", "executing", "repeat"} {
+	for _, id := range []string{"open", "evaluating", "approved", "withdrawn", "pending", "legacy", "rejected", "old", "changed", "unavailable", "executing", "repeat"} {
 		inc := &types.Incident{ID: id, State: types.StateAwaitingApproval, ApprovalEpoch: 2}
 		d := httpapi.IncidentDetail{Incident: inc, Audit: []*types.AuditEntry{{Action: "recovery-held", Result: "reason for " + id}}}
 		switch id {
@@ -1417,6 +1420,9 @@ func TestStatusNamesIncidentsAndTheirCurrentHolds(t *testing.T) {
 		case "old":
 			d.Decision = "approved"
 			d.Audit = append(d.Audit, &types.AuditEntry{Action: "approval-approved"})
+		case "legacy":
+			inc.ApprovalEpoch = 0
+			d.Audit[0].Params = map[string]string{types.HeldForParam: types.HeldForImpactPreview}
 		case "changed":
 			d.Incident = &types.Incident{ID: id, State: types.StateAwaitingApproval, ApprovalEpoch: 3}
 			d.Decision = "approved"
@@ -1461,10 +1467,11 @@ func TestStatusNamesIncidentsAndTheirCurrentHolds(t *testing.T) {
 	if strings.Count(out, "wait reasons of ") != 1 || !strings.Contains(out, "wait reasons of 1 incident could not be read; run kubeneuronctl incidents show <id> for one of them\n") {
 		t.Errorf("want one unreadable detail, got %s", out)
 	}
-	if strings.Count(out, " waits: ") != 6 {
-		t.Fatalf("want only six current holds, got %s", out)
+	want := []string{"open", "evaluating", "approved", "withdrawn", "pending", "legacy", "repeat"}
+	if strings.Count(out, " waits: ") != len(want) {
+		t.Fatalf("want only %d current holds, got %s", len(want), out)
 	}
-	for _, id := range []string{"open", "evaluating", "approved", "withdrawn", "pending", "repeat"} {
+	for _, id := range want {
 		if !strings.Contains(out, "incident "+id+" waits: reason for "+id+"\n") {
 			t.Errorf("missing hold for %s in %s", id, out)
 		}

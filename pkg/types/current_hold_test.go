@@ -105,3 +105,17 @@ func TestCurrentHoldEndsAtASupersedingRow(t *testing.T) {
 		}
 	}
 }
+
+func TestCurrentHoldClearsPreviewOnNewRound(t *testing.T) {
+	wait := StateAwaitingApproval
+	held := &AuditEntry{FromState: wait, ToState: wait, Action: "recovery-held", Params: map[string]string{HeldForParam: HeldForImpactPreview}, Result: "automatic policy test held: waiting"}
+	park := &AuditEntry{FromState: wait, ToState: wait, Actor: "system", Action: "approval-approved", Result: "re-parking: wait"}
+	if CurrentHold([]*AuditEntry{held}) != held || CurrentHold([]*AuditEntry{held, park}) != nil {
+		t.Fatal("preview wait must last until the new round")
+	}
+	held.Params = nil
+	held.Result = "ordinary hold"
+	if CurrentHold([]*AuditEntry{held, park}) != held {
+		t.Fatal("a step name ended an unrelated hold")
+	}
+}

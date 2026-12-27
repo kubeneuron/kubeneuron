@@ -31,6 +31,27 @@ func PendingNotices(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 		}
 	}
 
+	t.Run("OldestNoticeBelongsToOneIncident", func(t *testing.T) {
+		s, ctx := open(t), t.Context()
+		for _, n := range []*store.PendingNotice{notice("other", "opened", "1"), notice("here", "opened", "2"), notice("other", "closed", "3"), notice("here", "closed", "4")} {
+			if _, err := s.AddPendingNotice(ctx, n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, key := range []string{"2", "4"} {
+			n, err := s.OldestPendingNotice(ctx, "here")
+			if err != nil || n == nil || n.IncidentID != "here" || n.DedupKey != key || n.CreatedAt.IsZero() {
+				t.Fatalf("oldest = %+v, %v, want key %s", n, err, key)
+			}
+			if err := s.DeletePendingNotice(ctx, n.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n, err := s.OldestPendingNotice(ctx, "here"); n != nil || err != nil {
+			t.Fatalf("exhausted: %+v, %v", n, err)
+		}
+	})
+
 	t.Run("PendingNoticeCommitsWithTheIncidentWrite", func(t *testing.T) {
 		s := open(t)
 		ctx := context.Background()
