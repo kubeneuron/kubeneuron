@@ -194,8 +194,8 @@ Checked in unit tests; it has not run on a live cluster.
 plain text. For a step that is held, a `waits:` line shows the latest hold
 recorded and when it was recorded; it can be printed only while the incident
 is in `OPEN` or `EVALUATING`, or waits in `AWAITING_APPROVAL` with a round
-that was not rejected, or, for the hold of the readiness check on a
-replacement already under way, is in `EXECUTING`. The line can
+that was not rejected, or, for a hold on a repeat of the delete or resize of
+a replacement already under way, is in `EXECUTING`. The line can
 stay for a time after its hold has ended; the recorded time shows how old the
 entry is. Common holds (a check made in turns can wait for a later pass; a
 running step can be waiting for the node or its agent, and the `NEEDS_HUMAN`
