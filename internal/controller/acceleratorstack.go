@@ -4,7 +4,7 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -324,15 +324,22 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 		c.log.Warn("listing quiesced nodes failed, will retry", "err", err)
 		return
 	}
-	// ONE bounded wait budget for the whole pass, not per node: the janitor
-	// runs on its own goroutine (round 8), but K quiesced nodes with dead
-	// agents must still cost one budget, not K of them — an unbounded pass
-	// starves the OTHER janitors sharing this goroutine and stretches
-	// recovery latency for every node behind the stuck one. Healthy restores
-	// are fast and share the budget; nodes the budget ran out on retry next
-	// pass, where their already-enqueued actions re-attach.
+	// ONE bounded wait for the whole pass, not one after another per node: the
+	// janitor runs on its own goroutine (round 8), but K quiesced nodes with
+	// dead agents must still cost one wait, not K of them — an unbounded pass
+	// starves the OTHER janitors sharing this goroutine. The nodes wait side
+	// by side, so one whose agent does not answer takes nothing from the
+	// others. A node whose wait ran out retries next pass, where its
+	// already-enqueued action re-attaches.
 	ctx, cancel := context.WithTimeout(ctx, acceleratorHostRestoreWait)
 	defer cancel()
+	type hostRestore struct {
+		node        string
+		incidentIDs []string
+		err         error
+	}
+	answers := make(chan hostRestore, len(nodes))
+	waiting := 0
 	owners := c.pinnedAcceleratorIncidentIDsByNode()
 	for _, node := range nodes {
 		incidentIDs, held := owners[node]
@@ -377,7 +384,17 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 		// Kubernetes side would leave the persistence daemon stopped and
 		// persistence mode off — a node quietly left in a state nobody chose,
 		// with nothing left running to notice.
-		if err := c.restoreAcceleratorHost(ctx, incidentID, node); err != nil {
+		waiting++
+		go func() {
+			answers <- hostRestore{node, incidentIDs, c.restoreAcceleratorHost(ctx, incidentID, node)}
+		}()
+	}
+	// Everything after the wait stays on this goroutine, in the order in which
+	// the nodes answer.
+	for range waiting {
+		answer := <-answers
+		node, incidentID := answer.node, strings.Join(answer.incidentIDs, ",")
+		if err := answer.err; err != nil {
 			metrics.StackRestoreFailures.Inc()
 			c.log.Warn("restoring node accelerator state failed, will retry",
 				"node", node, "incident", incidentID, "err", err)
@@ -393,10 +410,8 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 			continue
 		}
 		c.forgetStuckRestore(node)
-		if held {
-			for _, id := range incidentIDs {
-				c.forgetPinnedAcceleratorEvidence(id)
-			}
+		for _, id := range answer.incidentIDs {
+			c.forgetPinnedAcceleratorEvidence(id)
 		}
 		if len(restored) != 0 {
 			c.log.Info("restored accelerator stack on a node no playbook is driving",
@@ -439,60 +454,26 @@ func (c *Controller) forgetStuckRestore(node string) {
 	delete(c.cordonReported.seen, "stack-restore/"+node+"/")
 }
 
-// restoreActionID picks the identity for THIS restore attempt.
-//
-// A deterministic per-node ID was right for one thing and wrong for another.
-// Right: a janitor pass that returns before the agent finishes must re-attach
-// to the SAME action next pass rather than stacking a second one. Wrong: once
-// an attempt has terminated, the next attempt has to be a NEW action — and not
-// only to the controller's queue. The AGENT keeps a durable journal keyed on
-// the same ID and never forgets, so re-dispatching a reported ID is refused
-// with "cannot claim reported action" and the restore silently never runs
-// again. Rounds 18 and 19 cleared the queue row and left the journal, so the
-// fix was correct in intent and inert in fact.
-//
-// So the identity carries an attempt index, and the index advances only when
-// the previous attempt is over. Probing the queue answers that without any new
-// durable state: a row that is absent or still live IS this attempt; a
-// terminal row means that attempt finished and the next index begins a fresh
-// one, to the agent as well as to the queue.
-//
-// The finished row is dropped as we pass it, so a node that needs many
-// attempts does not accumulate one row per attempt until retention.
-const maxRestoreAttempts = 64
-
-func (c *Controller) restoreActionID(ctx context.Context, nodeName string) (string, error) {
-	for attempt := 0; attempt < maxRestoreAttempts; attempt++ {
-		h := sha256.Sum256(fmt.Appendf(nil, "%s|restore-accelerator-host|%d", nodeName, attempt))
-		id := hex.EncodeToString(h[:8])
-		queued, err := c.store.GetAction(ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			return id, nil // never dispatched: this attempt is ours
-		}
-		if err != nil {
-			return "", fmt.Errorf("reading the restore queue for %s: %w", nodeName, err)
-		}
-		if !queued.Terminal() {
-			return id, nil // still in flight: re-attach, do not stack
-		}
-		// Terminal. That attempt is over; free its row and try the next index.
-		if err := c.store.DiscardCompletedAction(ctx, id); err != nil {
-			return "", fmt.Errorf("clearing restore attempt %d for %s: %w", attempt, nodeName, err)
-		}
+// newRestoreActionID returns the ID of a new restore attempt. It is random: an
+// attempt must be a new action to the agent too, which keeps a durable journal
+// keyed on the ID and refuses one it has reported, and an ID derived from the
+// queue's rows can come back once those rows are gone. Whether an attempt is
+// already in flight is the queue's answer, not the ID's.
+func newRestoreActionID() (string, error) {
+	var id [8]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
 	}
-	return "", fmt.Errorf("node %s has exhausted %d restore attempts without succeeding; its accelerator host needs a human",
-		nodeName, maxRestoreAttempts)
+	return hex.EncodeToString(id[:]), nil
 }
 
 // restoreAcceleratorHost puts the node's own accelerator state back: the
 // persistence daemon and persistence mode that the quiesce turned off.
 //
-// The action ID is derived from the node alone, not from a playbook step,
-// because this runs when no step is executing (and, for an unowned quiesce,
-// with no incident either). It stays deterministic so a retry re-attaches to
-// the same queued action instead of stacking new ones — which is right WITHIN
-// one restore attempt and wrong across them, so any finished row is discarded
-// first. See the DiscardCompletedAction call below.
+// The action ID is a new one, not a playbook step's, because this runs when no
+// step is executing (and, for an unowned quiesce, with no incident either).
+// While the node has an unfinished restore of an earlier pass, or of another
+// controller, the queue keeps that one and this pass waits for its result.
 //
 // Action.IncidentID is DELIBERATELY empty. The janitor acts precisely when no
 // active incident owns the quiesce — the owner is halted or gone — and the
@@ -503,12 +484,19 @@ func (c *Controller) restoreActionID(ctx context.Context, nodeName string) (stri
 // bounded wait polling an action no agent would ever receive. Provenance
 // belongs in params, where the claim guard does not read it.
 //
-// The wait bound comes from the CALLER's context: the janitor grants one
-// shared acceleratorHostRestoreWait budget per pass across all nodes, so a
-// dead agent cannot starve the other janitors on this goroutine or the other
-// nodes behind it. agentrpc's enqueue is idempotent on the action ID, so the
-// agent keeps executing after the janitor stops waiting and a later pass
-// re-attaches to the same action and collects its stored result.
+// The wait bound comes from the CALLER's context: every node of a janitor pass
+// waits at the same time, for acceleratorHostRestoreWait at most, so a dead
+// agent cannot starve the other janitors or the other nodes. The agent keeps
+// executing after the janitor stops waiting, and a later pass re-attaches to
+// the action while it is in flight. A result that arrives between two passes
+// is not collected: the next pass sends another attempt. After a success that
+// one changes nothing, because the agent has removed the state it recorded;
+// after a failure it tries the recorded state again.
+//
+// Attempts have no end while the node stays quiesced: one at a time per node,
+// at most one new one per janitor pass. Each failed pass counts in
+// metrics.StackRestoreFailures and is logged; reportStuckRestore tells a
+// person.
 func (c *Controller) restoreAcceleratorHost(ctx context.Context, orphanedIncidentID, nodeName string) error {
 	if c.actuator == nil {
 		return nil
@@ -524,16 +512,16 @@ func (c *Controller) restoreAcceleratorHost(ctx context.Context, orphanedInciden
 	// It is also present on some passes and absent on others, because the
 	// caller only knows the owner when the quiesce was held, and the agent's
 	// durable journal rejects a second dispatch of one ID with different
-	// params. That is safe only because the ID below carries an attempt index:
-	// each ID is dispatched once, and a re-attach conflicts away in the queue
-	// so the agent always sees the params the row was created with.
+	// params. That is safe only because the ID below is new for each attempt
+	// and a re-attach leaves the queued row as it is, so the agent always sees
+	// the params the row was created with.
 	params := map[string]string{"host_state_key": nodeName}
 	if orphanedIncidentID != "" {
 		params["orphaned_incident"] = orphanedIncidentID
 	}
-	actionID, err := c.restoreActionID(ctx, nodeName)
+	actionID, err := newRestoreActionID()
 	if err != nil {
-		return err
+		return fmt.Errorf("choosing a restore attempt ID for %s: %w", nodeName, err)
 	}
 
 	result, err := c.actuator.Execute(ctx, node, types.Action{
@@ -557,11 +545,12 @@ func (c *Controller) restoreAcceleratorHost(ctx context.Context, orphanedInciden
 const acceleratorHostRestoreTimeout = 2 * time.Minute
 
 // acceleratorHostRestoreWait bounds how long ONE janitor pass may spend
-// waiting for restore results, across every quiesced node together. It is
+// waiting for restore results, for every quiesced node at the same time. It is
 // deliberately much shorter than the actions' execution timeout: the wait
 // blocks the janitor goroutine (never the walk, since round 8), while the
-// actions themselves keep running on their agents and are collected on later
-// passes. A var only so tests can prove the bound without waiting it out.
+// actions themselves keep running on their agents and a later pass re-attaches
+// to those in flight. A var only so tests can prove the bound without waiting
+// it out.
 var acceleratorHostRestoreWait = 30 * time.Second
 
 // isActiveIncidentState reports whether an incident is still being driven.

@@ -2389,8 +2389,9 @@ func (q *Queries) CancelUnheldAction(ctx context.Context, actionID string) (bool
 
 // terminalActionStates is the SQL half of types.QueuedAction.Terminal(): the
 // three states from which an action can never make further progress. Written
-// once so the prune, the discard and the Go predicate cannot disagree about
-// how many there are — which they have, repeatedly, one omission per round.
+// once so the prune, the enqueue of a restore and the Go predicate cannot
+// disagree about how many there are — which they have, repeatedly, one
+// omission per round.
 const terminalActionStates = `('done','dead','cancelled')`
 
 // terminalEventStates is the same idea for the event outbox, which
@@ -2399,33 +2400,56 @@ const terminalActionStates = `('done','dead','cancelled')`
 // is how the question is asked here.
 const terminalEventStates = `('done','dead')`
 
-// DiscardCompletedAction removes a finished queue row so a caller that
-// derives a DETERMINISTIC action ID can start a fresh attempt.
+// EnqueueUnlessUnfinished queues a, an action that no incident owns, unless
+// node already has an unfinished one of its type that no incident owns. It
+// returns the ID of the action that counts: a's own, or that of the unfinished
+// one, the oldest of several, which is also the one the agent gets first.
 //
-// EnqueueAction is idempotent on the ID (ON CONFLICT DO NOTHING) and completed
-// rows live for the retention window — 90 days by default. That combination is
-// right for a retry inside one attempt and wrong across attempts: the second
-// attempt silently re-attaches to the first one's stored result, returning it
-// with no agent involved at all. A failed first attempt therefore wedges every
-// later one, and a successful one makes a genuinely new attempt report success
-// it never performed.
+// The check and the insert are one transaction under the node's lock, the one
+// a claim takes, so of several callers one queues its action and the others
+// get the ID of that one.
 //
-// All THREE terminal states, matching the prune query above: 'done' completed,
-// 'dead' exhausted its attempt budget, 'cancelled' was tombstoned. Omitting
-// 'dead' left the worst case open — an agent that crash-loops or is restarted
-// by its own ladder's reboot rung fails eight claims, the row dead-letters, and
-// from then on the discard matches nothing, the enqueue conflicts away, and
-// agentrpc polls a row it can never claim until the caller's deadline. The
-// janitor's restore budget is SHARED across every quiesced node, so that one
-// node consumes it on every tick and starves the rest, and the condition
-// self-heals only when retention drops the row — ninety days by default.
-//
-// Only a terminal row is removed, so this can never race a live claim: an
-// action still pending or leased is left exactly where it is.
-func (q *Queries) DiscardCompletedAction(ctx context.Context, actionID string) error {
-	_, err := q.db.ExecContext(ctx,
-		`DELETE FROM actions WHERE id=? AND state IN `+terminalActionStates, actionID)
-	return err
+// Finished ones go in the same transaction, in all three terminal states: a
+// node that needs many attempts does not keep a row for each until retention,
+// and none of them, whose stored result no agent would replace, is taken for
+// the attempt in flight. a's ID must be new: an agent refuses an ID it has
+// reported, whether or not the queue still has its row.
+func (c *Core) EnqueueUnlessUnfinished(ctx context.Context, node string, a types.Action) (string, error) {
+	if a.IncidentID != "" {
+		return "", fmt.Errorf("enqueue unless unfinished: action %s belongs to incident %s", a.ID, a.IncidentID)
+	}
+	tx, err := c.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("enqueue unless unfinished: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	w := c.wrap(tx)
+	if c.NodeLock != "" {
+		if _, err := w.ExecContext(ctx, c.NodeLock, node); err != nil {
+			return "", fmt.Errorf("enqueue unless unfinished: lock node %s: %w", node, err)
+		}
+	}
+	if _, err := w.ExecContext(ctx,
+		`DELETE FROM actions WHERE node=? AND type=? AND incident_id='' AND state IN `+terminalActionStates,
+		node, string(a.Type)); err != nil {
+		return "", fmt.Errorf("enqueue unless unfinished: drop finished actions: %w", err)
+	}
+	id := a.ID
+	err = w.QueryRowContext(ctx,
+		`SELECT id FROM actions WHERE node=? AND type=? AND incident_id='' AND state NOT IN `+terminalActionStates+`
+		ORDER BY created_at, id LIMIT 1`, node, string(a.Type)).Scan(&id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if err := (&Queries{db: w}).EnqueueAction(ctx, node, a); err != nil {
+			return "", fmt.Errorf("enqueue unless unfinished: %w", err)
+		}
+	case err != nil:
+		return "", fmt.Errorf("enqueue unless unfinished: read unfinished actions: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("enqueue unless unfinished: commit: %w", err)
+	}
+	return id, nil
 }
 
 func (q *Queries) GetAction(ctx context.Context, actionID string) (*types.QueuedAction, error) {

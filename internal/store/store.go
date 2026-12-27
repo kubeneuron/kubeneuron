@@ -355,6 +355,12 @@ type Store interface {
 	// (an operational resource of kind health-check-run with the action's ID,
 	// no longer queued) is not available: nothing waits for its result.
 	EnqueueAction(ctx context.Context, node string, a types.Action) error
+	// EnqueueUnlessUnfinished queues a, an action that no incident owns,
+	// unless node already has an unfinished one of its type that no incident
+	// owns, and returns the ID of the action that counts: a's own or the
+	// oldest unfinished one's. Finished ones are removed. All of it is one
+	// transaction, so of several callers only one queues. a's ID must be new.
+	EnqueueUnlessUnfinished(ctx context.Context, node string, a types.Action) (string, error)
 	ClaimNextAction(ctx context.Context, node, bootID string, leaseDuration time.Duration) (*types.QueuedAction, error)
 	// CompleteClaimedAction conditionally completes an action only when the
 	// supplied lease token still owns an unexpired lease. It returns
@@ -376,12 +382,6 @@ type Store interface {
 	NextPendingAction(ctx context.Context, node string) (*types.QueuedAction, error)
 	CompleteAction(ctx context.Context, actionID string, res types.ActionResult) error
 	GetAction(ctx context.Context, actionID string) (*types.QueuedAction, error)
-	// DiscardCompletedAction drops a TERMINAL row — completed, dead-lettered
-	// or cancelled — so a caller with a deterministic action ID can begin a new
-	// attempt instead of re-reading the previous one's stored result or
-	// conflicting with a row no agent can ever claim. Pending and leased rows
-	// are untouched.
-	DiscardCompletedAction(ctx context.Context, actionID string) error
 
 	// Node inventory / state
 	UpsertNode(ctx context.Context, n *types.Node) error

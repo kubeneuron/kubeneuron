@@ -87,11 +87,20 @@ func (a *Actuator) rebootedSince(ctx context.Context, node types.Node, act types
 // action's: Execute fails with actuator.ErrStoredActionDiffers and leaves it
 // as it is, so a changed step is never recorded with an earlier action's
 // result.
+//
+// A host restore that no incident owns is one per node: while the node has an
+// unfinished one, Execute waits for that one's result and act is not queued.
 func (a *Actuator) Execute(ctx context.Context, node types.Node, act types.Action) (*types.ActionResult, error) {
 	if node.Name == "" {
 		return nil, fmt.Errorf("agentrpc: node name is required")
 	}
-	if err := a.store.EnqueueAction(ctx, node.Name, act); err != nil {
+	if act.Type == types.ActionRestoreAcceleratorHost && act.IncidentID == "" {
+		id, err := a.store.EnqueueUnlessUnfinished(ctx, node.Name, act)
+		if err != nil {
+			return nil, fmt.Errorf("agentrpc: %w", err)
+		}
+		act.ID = id
+	} else if err := a.store.EnqueueAction(ctx, node.Name, act); err != nil {
 		return nil, fmt.Errorf("agentrpc: enqueue: %w", err)
 	}
 	tick := time.NewTicker(resultPollInterval)

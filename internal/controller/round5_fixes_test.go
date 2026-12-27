@@ -8,6 +8,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 // blockingActuator models an agent that never answers: like the real agentrpc
 // actuator, Execute returns only when the caller's context dies.
 type blockingActuator struct {
+	mu       sync.Mutex
 	captured []types.Action
 }
 
@@ -32,7 +34,9 @@ func (a *blockingActuator) Capabilities() []types.ActionType {
 func (a *blockingActuator) Healthy(context.Context, types.Node) error { return nil }
 
 func (a *blockingActuator) Execute(ctx context.Context, _ types.Node, act types.Action) (*types.ActionResult, error) {
+	a.mu.Lock()
 	a.captured = append(a.captured, act)
+	a.mu.Unlock()
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
