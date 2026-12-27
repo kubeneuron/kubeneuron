@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"html"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -197,6 +198,95 @@ func TestPanelTablesStackAtTheMeasuredWidth(t *testing.T) {
 	} {
 		if !strings.Contains(block[1], rule) || strings.Count(page, rule) != 1 {
 			t.Errorf("%s is not a rule for 1200 px and less only", rule)
+		}
+	}
+}
+
+// On the narrow layout a cell is named after its column. A message that spans
+// the row (loading, denied, failed, empty) belongs to no column and gets no
+// name; a data cell keeps its own. Above that width no cell is named. The test
+// weighs the rules as a browser does: more IDs first, then more classes,
+// attributes and pseudo-classes.
+func TestPanelSpanningMessagesCarryNoColumnName(t *testing.T) {
+	raw, err := dist.ReadFile("dist/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	block := regexp.MustCompile(`(?s)\n@media \(max-width:(\d+)px\)\{\n(  \.acts,.*?)\n\}\n`).FindStringSubmatch(page)
+	if block == nil {
+		t.Fatal("no rules for the narrow layout")
+	}
+	limit, err := strconv.Atoi(block[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	const spanning = ".acts td[colspan]:not(#_)::before"
+	column := regexp.MustCompile(`^#(\w+) td:nth-child\((\d+)\)::before$`)
+	type rule struct {
+		table        string // empty: every table with controls
+		child        int
+		ids, classes int
+		content      string
+	}
+	var rules []rule
+	for _, m := range regexp.MustCompile(`(?m)^\s*([^\n{}]+)\{content:([^;{}]+)\}$`).FindAllStringSubmatch(block[2], -1) {
+		if m[1] == spanning {
+			rules = append(rules, rule{ids: 1, classes: 2, content: m[2]})
+			continue
+		}
+		c := column.FindStringSubmatch(m[1])
+		if c == nil {
+			t.Fatalf("this test cannot weigh %s", m[1])
+		}
+		child, _ := strconv.Atoi(c[2])
+		rules = append(rules, rule{c[1], child, 1, 1, strings.Trim(m[2], `"`)})
+	}
+	if n := strings.Count(block[2], "content:"); n != len(rules) {
+		t.Fatalf("read %d of %d names", len(rules), n)
+	}
+	name := func(width int, table string, child int, spans bool) string {
+		won := rule{content: "none"}
+		for _, r := range rules {
+			applies := r.table == table && r.child == child || r.table == "" && spans
+			if width > limit || !applies {
+				continue
+			}
+			if r.ids > won.ids || r.ids == won.ids && r.classes >= won.classes {
+				won = r
+			}
+		}
+		return won.content
+	}
+	for _, view := range []struct {
+		table, first string
+		columns      int
+	}{
+		{"incRows", "Incident", 7},
+		{"candidateRows", "ID", 6},
+		{"healthRows", "ID", 5},
+		{"simulationRows", "ID", 5},
+		{"autonomyRows", "Plan", 6},
+	} {
+		if !regexp.MustCompile(`<table class="card acts">.*?(?s:.{0,400}?)<tbody id="` + view.table + `">`).MatchString(page) {
+			t.Errorf("%s is not in a table with controls", view.table)
+		}
+		for _, width := range []int{390, 1200, 1201} {
+			if got := name(width, view.table, 1, true); got != "none" {
+				t.Errorf("%s at %d px: a message across the row starts with %q", view.table, width, got)
+			}
+			want := view.first
+			if width == 1201 {
+				want = "none"
+			}
+			if got := name(width, view.table, 1, false); got != want {
+				t.Errorf("%s at %d px: the first cell of a data row is named %q, want %q", view.table, width, got, want)
+			}
+			for child := 2; child <= view.columns; child++ {
+				if got := name(width, view.table, child, false); (got == "none") != (width == 1201) {
+					t.Errorf("%s at %d px: cell %d of a data row is named %q", view.table, width, child, got)
+				}
+			}
 		}
 	}
 }
