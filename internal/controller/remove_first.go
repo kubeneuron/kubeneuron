@@ -772,6 +772,10 @@ func (c *Controller) sweepTargetedDelete(ctx context.Context, inc *types.Inciden
 			}
 			return c.settleDeletedTarget(ctx, inc)
 		}
+		// The size alone cannot show which machine left the pool.
+		if !listed {
+			return c.waitForGrowthEvidence(ctx, inc, err)
+		}
 		return c.checkRefusedPool(ctx, inc)
 	}
 	read, _ := c.untouched.Load(key)

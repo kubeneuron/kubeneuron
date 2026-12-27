@@ -125,6 +125,7 @@ func TestRefusedAfterGrowth(t *testing.T) {
 			if p.deletes != 1 || len(sink.events) != 1 || types.RemoveFirstHeld(mustIncident(t, st, id)) != held {
 				t.Fatalf("deletes %d events %v", p.deletes, sink.events)
 			}
+			p.deleteState = removefirst.Listed
 			p.reads[0] = removefirst.GrowObservation{State: removefirst.GrowChanged, Size: 2}
 			c.sweepRemoveFirst(ctx)
 			end := mustIncident(t, st, id)
@@ -409,5 +410,60 @@ func TestAKSTargetChangedOnRepeat(t *testing.T) {
 	got := mustIncident(t, st, id)
 	if p.deletes != 1 || got.State != types.StateNeedsHuman || got.RemoveFirst.Open() || !strings.Contains(got.RemoveFirst.Reason, aksTargetChanged) {
 		t.Fatalf("attempts=%d state=%s record=%+v", p.deletes, got.State, got.RemoveFirst)
+	}
+}
+
+func TestGrowthHoldRequiresTheOriginalMachineAndSize(t *testing.T) {
+	for _, name := range []string{"target unread", "unknown", "changed", "deallocating", "size unread", "no size", "late listing", "late deletion"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			p := newRefusedPool()
+			c, st := plannedFixture(t, p.plannedPlatform)
+			c.platform = p
+			id := openOn(t, c, "n1")
+			if _, err := c.recycleNodeStep(ctx, mustIncident(t, st, id), true); err == nil {
+				t.Fatal("expected refusal")
+			}
+			p.reads[0] = removefirst.GrowObservation{State: removefirst.GrowNotApplied, Size: 2}
+			switch name {
+			case "unknown":
+				p.deleteState = removefirst.Unknown
+			case "changed":
+				p.deleteState = removefirst.IdentityChanged
+			case "deallocating":
+				p.deleteState = removefirst.ListedDeallocate
+			case "size unread":
+				p.readErr = errors.New("pool unread")
+			case "no size":
+				p.reads[0] = removefirst.GrowObservation{}
+			default:
+				c.platform = unreadableHeldTarget{p}
+			}
+			c.sweepRemoveFirst(ctx)
+			inc := mustIncident(t, st, id)
+			if !inc.RemoveFirst.Open() || types.RemoveFirstHeld(inc) == "" || p.deletes != 1 || p.settles != 0 {
+				t.Fatalf("lost hold or retried: %+v", inc.RemoveFirst)
+			}
+			inc.RemoveFirst.PlannedAt = time.Now().Add(-removeFirstDeadline - time.Minute)
+			if err := st.UpdateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			want, settles := types.RemoveFirstNeedsOperator, 0
+			switch name {
+			case "late listing":
+				c.platform = p
+				want = types.RemoveFirstNotStarted
+			case "late deletion":
+				c.platform = p
+				p.deleteState = removefirst.Deleted
+				p.settle = removefirst.SettleResult{Confirmed: true}
+				want, settles = types.RemoveFirstDeleteConfirmed, 1
+			}
+			c.sweepRemoveFirst(ctx)
+			got := mustIncident(t, st, id)
+			if got.RemoveFirst.Open() || got.RemoveFirst.Outcome != want || p.deletes != 1 || p.settles != settles {
+				t.Fatalf("want %s, got %+v deletes=%d settlements=%d", want, got.RemoveFirst, p.deletes, p.settles)
+			}
+		})
 	}
 }

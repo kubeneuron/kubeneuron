@@ -92,15 +92,28 @@ func (c *Controller) checkRefusedPool(ctx context.Context, inc *types.Incident) 
 	rec := inc.RemoveFirst
 	before, err := strconv.ParseInt(rec.State[stateCountBefore], 10, 32)
 	if err != nil || before <= 0 {
-		return fmt.Errorf("missing original size of pool %s", rec.Pool)
+		return c.waitForGrowthEvidence(ctx, inc, fmt.Errorf("missing original size of pool %s", rec.Pool))
 	}
 	g := removefirst.Grow{Pool: rec.Pool, Machine: rec.MachineName, Marker: rec.State[stateMarker], Before: int32(before), Target: int32(before) + 1}
 	obs, err := c.observeGrow(ctx, g)
-	if err != nil || obs.Size != g.Before {
-		return err
+	if err != nil || obs.Size <= 0 {
+		return c.waitForGrowthEvidence(ctx, inc, err)
+	}
+	if obs.Size != g.Before {
+		return nil
 	}
 	return c.endRemoveFirst(ctx, inc, types.RemoveFirstNotStarted,
 		fmt.Sprintf("Pool %s is back to %d nodes after the refused deletion.", rec.Pool, before))
+}
+
+// A failed read keeps the hold until the first inconclusive check after
+// the deadline. A confirmed deletion follows settlement instead.
+func (c *Controller) waitForGrowthEvidence(ctx context.Context, inc *types.Incident, err error) error {
+	if time.Since(inc.RemoveFirst.PlannedAt) <= removeFirstDeadline {
+		return err
+	}
+	c.logRemoveFirstHandover(ctx, inc, err)
+	return c.parkRemoveFirst(ctx, inc, aksUnconfirmed)
 }
 
 // The audit survives delivery of the pending row. Match the held operation:
