@@ -3,13 +3,16 @@
 package kubernetes
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -2329,8 +2332,8 @@ func TestAcceleratorCountVendorMatrix(t *testing.T) {
 // kubectl drain refuses on local data and makes you type
 // --delete-emptydir-data. Refusing here would be wrong: nearly every serious
 // GPU workload mounts an emptyDir for /dev/shm, so a refusal would make almost
-// every GPU node in a real fleet undrainable. The pod reschedules; only the
-// data does not follow it. So the drain proceeds and says what it destroyed.
+// every GPU node in a real fleet undrainable. The drain warns about the volumes
+// before requesting eviction. It cannot tell whether a pod will be replaced.
 func TestLocalScratchIsNamedNotRefused(t *testing.T) {
 	withScratch := func(name string, medium corev1.StorageMedium) corev1.Pod {
 		return corev1.Pod{
@@ -2549,5 +2552,207 @@ func TestInjectedAgentAuthClient(t *testing.T) {
 	p := &Platform{client: client}
 	if p.AgentAuthClient() != client {
 		t.Fatal("expected injected client for authentication")
+	}
+}
+
+func TestForcedEvictionsCountAcceptedPodsOnce(t *testing.T) {
+	old := drainPollInterval
+	drainPollInterval = time.Millisecond
+	defer func() { drainPollInterval = old }()
+	bare := pod("bare", nil, corev1.PodRunning, false)
+	bare.UID = "first"
+	client := fake.NewSimpleClientset(bare)
+	p := &Platform{client: client}
+	counter := metrics.ForcedUnmanagedEvictions
+	start := testutil.ToFloat64(counter)
+	attempts := 0
+	var answer error
+	var logged bytes.Buffer
+	saved := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(saved) })
+	before := start
+	client.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		attempts++
+		if testutil.ToFloat64(counter) != before || logged.Len() != 0 {
+			t.Error("counted before the API answered")
+		}
+		return true, nil, answer
+	})
+	// Leave the same pod listed even after acceptance, like a stuck drain.
+	drain := func(name string, err error, want float64) {
+		t.Helper()
+		answer = err
+		attempts = 0
+		before = testutil.ToFloat64(counter)
+		logged.Reset()
+		if err := p.Drain(t.Context(), "n1", platform.DrainOptions{Force: true, Timeout: 30 * time.Millisecond}); err == nil || attempts == 0 {
+			t.Fatalf("%s: drain error %v, attempts %d", name, err, attempts)
+		}
+		if got := strings.Count(logged.String(), "pods=default/bare"); got != int(want-(before-start)) {
+			t.Errorf("%s: unexpected log %q", name, logged.String())
+		}
+		if got := testutil.ToFloat64(counter) - start; got != want {
+			t.Errorf("%s: counted %v, want %v", name, got, want)
+		}
+	}
+	drain("failed", errors.New("refused"), 0)
+	drain("budget refused", budgetRefusal(), 0)
+	drain("already gone", apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, bare.Name), 0)
+	drain("accepted", nil, 1)
+	drain("same pod", nil, 1)
+	pods := client.CoreV1().Pods(bare.Namespace)
+	if err := pods.Delete(t.Context(), bare.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	bare.UID = "second"
+	if _, err := pods.Create(t.Context(), bare, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	drain("new pod under the same name", nil, 2)
+}
+
+func TestForcedEvictionsCountOnlyAfterRetry(t *testing.T) {
+	old := drainPollInterval
+	drainPollInterval = time.Millisecond
+	defer func() { drainPollInterval = old }()
+	bare := pod("bare", nil, corev1.PodRunning, false)
+	bare.UID = "bare"
+	ending := pod("ending", nil, corev1.PodRunning, false)
+	now := metav1.Now()
+	ending.DeletionTimestamp = &now
+	client := fake.NewSimpleClientset(bare, ending, pod("managed", controllerRef("ReplicaSet"), corev1.PodRunning, false))
+	counter := metrics.ForcedUnmanagedEvictions
+	start := testutil.ToFloat64(counter)
+	var evicted []string
+	evictByDeleting(client, &evicted)
+	attempts := 0
+	client.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		ev := action.(k8stesting.CreateAction).GetObject().(*policyv1.Eviction)
+		if ev.Name == bare.Name {
+			attempts++
+			if testutil.ToFloat64(counter) != start {
+				t.Error("counted before acceptance")
+			}
+			if attempts == 1 {
+				return true, nil, budgetRefusal()
+			}
+		}
+		return false, nil, nil
+	})
+	p := &Platform{client: client}
+	if err := p.Drain(t.Context(), "n1", platform.DrainOptions{Force: true, Timeout: 5 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	if got := testutil.ToFloat64(counter) - start; attempts != 2 || got != 1 {
+		t.Fatalf("attempts %d, counted %v, want two attempts and one pod", attempts, got)
+	}
+}
+
+func TestForcedEvictionsPartialDrain(t *testing.T) {
+	first, last := pod("a", nil, corev1.PodRunning, false), pod("b", nil, corev1.PodRunning, false)
+	first.UID, last.UID = "a", "b"
+	client := fake.NewSimpleClientset(first, last)
+	p := &Platform{client: client}
+	start := testutil.ToFloat64(metrics.ForcedUnmanagedEvictions)
+	client.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		ev := action.(k8stesting.CreateAction).GetObject().(*policyv1.Eviction)
+		if ev.Name == last.Name {
+			return true, nil, errors.New("refused")
+		}
+		return true, nil, nil
+	})
+	for range 2 {
+		if err := p.Drain(t.Context(), "n1", platform.DrainOptions{Force: true, Timeout: time.Second}); err == nil {
+			t.Fatal("expected refusal")
+		}
+		if got := testutil.ToFloat64(metrics.ForcedUnmanagedEvictions) - start; got != 1 {
+			t.Fatalf("counted %v, want only the first pod", got)
+		}
+	}
+}
+
+func TestOverlappingForcedEvictions(t *testing.T) {
+	p := &Platform{}
+	a := pod("a", nil, corev1.PodRunning, false)
+	b := pod("b", nil, corev1.PodRunning, false)
+	a.UID, b.UID = "a", "b"
+	first := p.trackEvictions("n1", nil, []corev1.Pod{*a})
+	previous := p.countedEvictions("n1")
+	second := p.trackEvictions("n1", nil, []corev1.Pod{*a, *b})
+	first[a.UID].Store(true)
+	p.trackEvictions("n1", first, nil)
+	late := p.trackEvictions("n1", previous, []corev1.Pod{*a})
+	if !second[a.UID].Load() || !late[a.UID].Load() {
+		t.Fatal("a delayed reply lost the first count")
+	}
+	if p.countedEvictions("n1")[b.UID] != second[b.UID] {
+		t.Fatal("an earlier drain forgot a later eviction")
+	}
+}
+
+// The first drain lists the pod, gets a budget refusal and waits. Another
+// drain lists it too and gets an acceptance. The first drain then retries
+// from its original list, which still has no deletion timestamp.
+func TestForcedEvictionRetryOverlapsAnotherDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bare := pod("bare", nil, corev1.PodRunning, false)
+		bare.UID = "same"
+		client := fake.NewSimpleClientset(bare)
+		p := &Platform{client: client}
+		start := testutil.ToFloat64(metrics.ForcedUnmanagedEvictions)
+		requests := 0
+		client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			requests++
+			if requests == 1 {
+				return true, nil, budgetRefusal()
+			}
+			if requests == 2 {
+				ending := bare.DeepCopy()
+				now := metav1.Now()
+				ending.DeletionTimestamp = &now
+				return true, nil, client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), ending, bare.Namespace)
+			}
+			return true, nil, nil
+		})
+		opts := platform.DrainOptions{Force: true, Timeout: 3 * drainPollInterval}
+		first := make(chan error, 1)
+		go func() { first <- p.Drain(t.Context(), "n1", opts) }()
+		synctest.Wait()
+		if requests != 1 {
+			t.Fatalf("first drain made %d requests before retry", requests)
+		}
+		second := p.Drain(t.Context(), "n1", opts)
+		if err := <-first; err == nil || second == nil {
+			t.Fatal("both drains should time out waiting for termination")
+		}
+		if got := testutil.ToFloat64(metrics.ForcedUnmanagedEvictions) - start; requests != 3 || got != 1 {
+			t.Fatalf("requests %d, counted %v, want one pod after two acceptances", requests, got)
+		}
+	})
+}
+
+func TestScratchWarningBeforeRefusedEviction(t *testing.T) {
+	bare := pod("bare", nil, corev1.PodRunning, false)
+	bare.UID = "bare"
+	bare.Spec.Volumes = []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	client := fake.NewSimpleClientset(bare)
+	refused := errors.New("refused")
+	client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, refused
+	})
+	var logged bytes.Buffer
+	saved := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(saved) })
+	p := &Platform{client: client}
+	if err := p.Drain(t.Context(), "n1", platform.DrainOptions{Force: true}); !errors.Is(err, refused) {
+		t.Fatalf("expected refusal, got %v", err)
+	}
+	if got := logged.String(); !strings.Contains(got, "drain found pods with emptyDir volumes that are not memory-backed; data in such a volume does not move with a pod") || !strings.Contains(got, "pods=default/bare") || strings.Count(got, "level=WARN") != 1 {
+		t.Fatalf("scratch warning on refusal: %q", got)
 	}
 }
