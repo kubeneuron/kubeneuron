@@ -52,15 +52,27 @@ func (s *preflightReadStore) DecisionTrail(ctx context.Context, id string) ([]*t
 }
 
 func (s *preflightReadStore) ListAcceleratorReports(ctx context.Context, node string) ([]*types.AgentAcceleratorReport, error) {
-	if s.fail == "reports" && node == "n1" && s.failures == 0 {
+	if (s.fail == "reports" || s.fail == "snapshot") && node == "n1" && s.failures == 0 {
 		s.failures++
+		if s.fail == "snapshot" {
+			// An empty list succeeds. A list error is not a missing node.
+			return nil, store.ErrNotFound
+		}
 		return nil, errors.New("reports failed")
 	}
 	return s.AcceleratorReportStore.ListAcceleratorReports(ctx, node)
 }
 
+func (s *preflightReadStore) GetAcceleratorReport(ctx context.Context, node string, vendor types.AcceleratorVendor) (*types.AgentAcceleratorReport, error) {
+	if s.fail == "holders" && node == "n1" && s.failures == 0 {
+		s.failures++
+		return nil, errors.New("holders failed")
+	}
+	return s.AcceleratorReportStore.GetAcceleratorReport(ctx, node, vendor)
+}
+
 func TestUnreadablePreflight(t *testing.T) {
-	for _, read := range []string{"unsettled", "trail", "pending", "reports"} {
+	for _, read := range []string{"unsettled", "trail", "pending", "reports", "snapshot", "holders"} {
 		t.Run(read+"/sqlite", func(t *testing.T) {
 			st, err := sqlite.Open(":memory:")
 			if err != nil {
@@ -96,7 +108,7 @@ func checkUnreadablePreflight(t *testing.T, base failoverStore, read string) {
 	}
 	var id string
 	reason := "whether the node can be replaced by removing it first could not be read"
-	if read == "reports" {
+	if read == "reports" || read == "snapshot" || read == "holders" {
 		book := &playbook.Playbook{Name: "reset-nv", Target: "gpu", Steps: []playbook.Step{
 			{Name: "cordon", Action: "platform.cordon"},
 			{Name: "reset", Action: "agent.gpu_reset"},
@@ -110,9 +122,14 @@ func checkUnreadablePreflight(t *testing.T, base failoverStore, read string) {
 		if err := st.UpsertNode(ctx, &types.Node{Name: "n1", UID: "uid-n1", AgentLastSeen: now}); err != nil {
 			t.Fatal(err)
 		}
-		id = "vendorless"
+		id = "reset"
+		// A known vendor skips the separate list at the vendor check.
+		var vendor types.AcceleratorVendor
+		if read != "reports" {
+			vendor = types.AcceleratorVendorNVIDIA
+		}
 		if err := st.CreateIncident(ctx, &types.Incident{
-			ID: id, Target: types.Target{Node: "n1", GPUUUID: "GPU-n1"},
+			ID: id, Vendor: vendor, Target: types.Target{Node: "n1", GPUUUID: "GPU-n1"},
 			Class: types.ClassECCDBE, State: types.StateEvaluating, Playbook: book.Name,
 			OpenedAt: now, UpdatedAt: now, StateChangedAt: now,
 		}); err != nil {
@@ -156,7 +173,7 @@ func checkUnreadablePreflight(t *testing.T, base failoverStore, read string) {
 		if e.ToState == types.StateExecuting {
 			t.Fatal("step started despite the failed read")
 		}
-		if strings.Contains(e.Result, "list failed") || strings.Contains(e.Result, "trail failed") || strings.Contains(e.Result, "reports failed") {
+		if strings.Contains(e.Result, "list failed") || strings.Contains(e.Result, "trail failed") || strings.Contains(e.Result, read+" failed") || strings.Contains(e.Result, store.ErrNotFound.Error()) {
 			t.Fatal("raw store error in the audit")
 		}
 		if e.Action == "recovery-held" {

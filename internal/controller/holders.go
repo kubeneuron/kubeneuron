@@ -5,6 +5,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -237,7 +238,11 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 	// the guest has no PCI reset for the device: the ladder moves on before the
 	// cordon and drain a reset step would otherwise follow and then be held
 	// after.
-	if reason, unavailable := c.resetUnavailable(ctx, inc); unavailable {
+	reason, unavailable, err := c.checkResetUnavailable(ctx, inc)
+	if err != nil {
+		return unreadResetInventory{err}
+	}
+	if unavailable {
 		return resetUnavailableError{playbook: book.Name, node: inc.Target.Node, reason: reason}
 	}
 	if c.simulating(ctx, inc) {
@@ -263,6 +268,9 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 		vendor = types.AcceleratorVendorNVIDIA
 	}
 	report, err := reports.GetAcceleratorReport(ctx, inc.Target.Node, vendor)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return unreadResetInventory{err}
+	}
 	if err != nil || report == nil || report.DeviceHolders == nil {
 		// No report, or an agent that did not look. The node-side preflight
 		// stays the backstop; refusing on absent evidence would block resets on

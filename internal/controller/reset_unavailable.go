@@ -14,6 +14,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/approval"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -54,19 +55,36 @@ var resetProbeDetail = regexp.MustCompile(`^the kernel (exposes no PCI reset for
 // declare — and the reset gate then holds the step as it always has. The fact does not change on its own, so it is read for a
 // dry-run incident too.
 func (c *Controller) resetUnavailable(ctx context.Context, inc *types.Incident) (reason string, ok bool) {
+	// At the reset step itself the admission gate still checks the
+	// evidence. Only a proven refusal moves the ladder on early.
+	reason, ok, _ = c.checkResetUnavailable(ctx, inc)
+	return reason, ok
+}
+
+// checkResetUnavailable also reports a failed snapshot so that the
+// preflight can wait before a cordon or drain.
+func (c *Controller) checkResetUnavailable(ctx context.Context, inc *types.Incident) (string, bool, error) {
 	if inc.Target.GPUUUID == "" {
-		return "", false
+		return "", false, nil
 	}
 	snapshot, err := c.BuildDecisionSnapshot(ctx, inc.Target.Node, decision.Request{
 		Class: decision.ActionRemediate, AcceleratorAction: types.AcceleratorActionResetDevice,
 		Scope: types.AcceleratorScopePhysicalDevice, TargetDeviceID: inc.Target.GPUUUID,
 	})
-	if err != nil || !decision.ResetUnavailable(snapshot) || snapshot.Report.Vendor != types.AcceleratorVendorNVIDIA {
-		return "", false
+	// Only a missing node returns ErrNotFound directly. Errors from
+	// the other snapshot reads are wrapped, including a failed list.
+	if err == store.ErrNotFound {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if !decision.ResetUnavailable(snapshot) || snapshot.Report.Vendor != types.AcceleratorVendorNVIDIA {
+		return "", false, nil
 	}
 	node, found := c.acceleratorNode(ctx, inc.Target.Node)
 	if !found || node.UID == "" || snapshot.Report.NodeUID != node.UID {
-		return "", false
+		return "", false, nil
 	}
 	for _, reason := range snapshot.Report.ReadinessReasons {
 		if types.ResetUnsupported(reason) {
@@ -75,12 +93,12 @@ func (c *Controller) resetUnavailable(ctx context.Context, inc *types.Incident) 
 				if c.log != nil {
 					c.log.Info("reset probe refused the device", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "agent.gpu_reset"), "err", stepLogText(reason))
 				}
-				return gpu + " cannot be reset", true
+				return gpu + " cannot be reset", true, nil
 			}
-			return reason, true
+			return reason, true, nil
 		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 // refuseUnavailableReset moves the ladder on from a reset step the node's
