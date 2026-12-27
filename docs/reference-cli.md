@@ -119,7 +119,7 @@ replacement is waiting for `a successful configuration reload` (see
   provider does not let KubeNeuron take the node out of service: how many, why
   and what to do.
 - When notifications were lost since the controller started, a block that
-  counts them by cause, `queue full` and `delivery failed after retries`, with
+  counts them by cause, `no room in queue` and `delivery failed after retries`, with
   the approval requests among them and the time and channel of the last loss,
   and says what to check.
 - The incident counts by state. An `ecc-dbe-history` incident in `OBSERVING`
