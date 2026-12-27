@@ -42,13 +42,13 @@ func (s *preflightReadStore) ListIncidents(ctx context.Context, f store.Incident
 	return s.failoverStore.ListIncidents(ctx, f)
 }
 
-func (s *preflightReadStore) DecisionTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
+func (s *preflightReadStore) AuditMatches(ctx context.Context, id string, f store.AuditFilter) ([]*types.AuditEntry, error) {
 	if s.afterList && s.fail == "trail" {
 		s.afterList = false
 		s.failures++
 		return nil, errors.New("trail failed")
 	}
-	return s.failoverStore.DecisionTrail(ctx, id)
+	return s.failoverStore.AuditMatches(ctx, id, f)
 }
 
 func (s *preflightReadStore) ListAcceleratorReports(ctx context.Context, node string) ([]*types.AgentAcceleratorReport, error) {

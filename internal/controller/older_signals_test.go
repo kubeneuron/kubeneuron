@@ -429,6 +429,15 @@ func (s *afterTrailStore) DecisionTrail(ctx context.Context, id string) ([]*type
 	return entries, err
 }
 
+func (s *afterTrailStore) AuditMatches(ctx context.Context, id string, f store.AuditFilter) ([]*types.AuditEntry, error) {
+	entries, err := s.Store.AuditMatches(ctx, id, f)
+	if hook := s.hook; hook != nil {
+		s.hook = nil
+		hook()
+	}
+	return entries, err
+}
+
 // A signal names the vendor while a verify step waits: the step then asks for
 // that vendor's report, not for an NVIDIA one.
 func TestVerifyStepReadsTheVendorThatIsStoredNow(t *testing.T) {

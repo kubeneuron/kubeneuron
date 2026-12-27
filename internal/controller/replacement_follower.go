@@ -94,7 +94,7 @@ func (c *Controller) machineReplacer(ctx context.Context, inc *types.Incident) (
 			!removedThisMachine(inc, removedMachine(other)) && !removedThisMachine(inc, other.CloudIdentity) {
 			continue
 		}
-		trail, err := c.decisionTrail(ctx, other.ID)
+		trail, err := c.store.AuditMatches(ctx, other.ID, replacementEvidence(types.StateResolved))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -217,4 +217,12 @@ func (c *Controller) supersedeByOwner(ctx context.Context, inc *types.Incident, 
 		return err
 	}
 	return c.sendNotice(ctx, notice)
+}
+
+// Include older outcomes, completed cloud operations and the closing
+// transition together so that verifiedResolution can check their order.
+func replacementEvidence(state types.IncidentState) store.AuditFilter {
+	return store.AuditFilter{Entered: state, Replacement: true, Actions: []string{
+		"remove-first-" + types.RemoveFirstDeleteConfirmed, "remove-first-" + types.RemoveFirstRestored, "successor-" + types.SuccessorReplaced,
+	}}
 }

@@ -123,7 +123,7 @@ func (c *Controller) waitForGrowthEvidence(ctx context.Context, inc *types.Incid
 // The audit survives delivery of the pending row. Match the held operation:
 // another attempt on this incident can leave a different extra node.
 func (c *Controller) queueGrowthNotice(ctx context.Context, tx store.Tx, inc *types.Incident) (*storedNotice, error) {
-	rows, err := tx.AuditTrail(ctx, inc.ID)
+	rows, err := tx.AuditEntries(ctx, inc.ID, growthHoldAction)
 	if err != nil {
 		return nil, err
 	}

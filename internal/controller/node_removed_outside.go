@@ -11,6 +11,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -65,7 +66,7 @@ func (c *Controller) nodeMarkOf(ctx context.Context, inc *types.Incident) (nodeM
 	if m, ok := c.nodeMarks.Load(inc.ID); ok {
 		return m.(nodeMark), nil
 	}
-	trail, err := c.decisionTrail(ctx, inc.ID)
+	trail, err := c.store.AuditMatches(ctx, inc.ID, store.AuditFilter{Actions: []string{nodeFoundAction, nodeNotFoundAction}})
 	if err != nil {
 		return nodeMark{}, err
 	}
@@ -115,7 +116,7 @@ func (c *Controller) nodeFoundAgain(ctx context.Context, inc *types.Incident) {
 // first read recorded here: the reconcile pass ends it from what the pool
 // shows (followKeptSuccessor).
 func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Incident, nodes *nodePresenceReads) {
-	trail, err := c.decisionTrail(ctx, inc.ID)
+	trail, err := c.store.AuditMatches(ctx, inc.ID, cloudStepEvidence())
 	if err != nil {
 		c.log.Warn("reading the history of an incident whose node is gone failed", "incident", inc.ID, "err", stepLogError(err))
 		return
@@ -244,7 +245,7 @@ func (c *Controller) checkNodeRecreated(ctx context.Context, inc *types.Incident
 	} else if found && uid == opened {
 		return false, "", nil
 	}
-	trail, err := c.decisionTrail(ctx, inc.ID)
+	trail, err := c.store.AuditMatches(ctx, inc.ID, cloudStepEvidence())
 	if err != nil {
 		c.log.Warn("reading the history of an incident whose node was registered again failed", "incident", inc.ID, "err", stepLogError(err))
 		return false, "cloud recovery history is unavailable", nil
@@ -373,7 +374,7 @@ func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Inciden
 	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
 	presence, ok := c.platform.(platform.NodePresence)
-	trail, err := c.decisionTrail(ctx, inc.ID)
+	trail, err := c.store.AuditMatches(ctx, inc.ID, cloudStepEvidence())
 	if err != nil {
 		c.warnSuccessor(ctx, inc, "reading the history of a kept successor failed", err)
 		return
@@ -503,4 +504,10 @@ func unconfirmedMachineRemovalHandover(inc *types.Incident) handover {
 		Check:   fmt.Sprintf("Check that pool %s has the machines you expect, then run", s.Pool),
 		Command: settlementCommand(inc.ID),
 	}
+}
+
+func cloudStepEvidence() store.AuditFilter {
+	const wire = "platform.recycle_node"
+	return store.AuditFilter{Actions: []string{nodeFoundAction, nodeNotFoundAction}, Replacement: true,
+		Results: []string{auditStepStartResult(wire), auditExecutingResult(wire), auditStepOutcomeResult(wire, false, true), auditStepOutcomeResult(wire, false, false)}}
 }

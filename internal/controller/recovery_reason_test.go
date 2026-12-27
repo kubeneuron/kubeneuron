@@ -97,6 +97,11 @@ func (s *trailReads) DecisionTrail(ctx context.Context, id string) ([]*types.Aud
 	return s.Store.DecisionTrail(ctx, id)
 }
 
+func (s *trailReads) AuditMatches(ctx context.Context, id string, f store.AuditFilter) ([]*types.AuditEntry, error) {
+	s.reads++
+	return s.Store.AuditMatches(ctx, id, f)
+}
+
 // A failed successor retry reads the incident's trail once for the detail
 // of its last retry, and remembers it after.
 func TestLastSuccessorRetryReadsTheTrailOnce(t *testing.T) {

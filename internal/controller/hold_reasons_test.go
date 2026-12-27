@@ -495,3 +495,32 @@ func TestADryRunIsNotHeldByHealth(t *testing.T) {
 		t.Fatalf("incident still at its first step in EVALUATING, want the simulated step run")
 	}
 }
+
+// A new approval round can end the previous hold without a state change.
+// The step name is arbitrary. Keep the same restart decision as a full trail.
+func TestHoldAfterSameStateApprovalRequest(t *testing.T) {
+	c, st, inc := protectionFixture(t, disruptivePlaybook(), nil, nil, nil)
+	ctx := t.Context()
+	inc.State = types.StateAwaitingApproval
+	for _, row := range []*types.AuditEntry{
+		{Action: recoveryHeldAction, Result: "waiting", Params: map[string]string{types.HeldForParam: "impact-preview"}},
+		{Action: "arbitrary-step", Result: "re-parking: different step"},
+	} {
+		row.IncidentID, row.Actor, row.Time = inc.ID, "system", time.Now()
+		row.FromState, row.ToState = inc.State, inc.State
+		if err := st.AppendAudit(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trail, err := st.AuditTrail(ctx, inc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.holds.reset()
+	c.holds.note(inc.ID, heldNote{text: "another hold"})
+	c.recordHold(ctx, inc, inc.State)
+	wrote := len(holdRows(t, st, inc.ID)) == 2
+	if want := types.CurrentHold(trail) == nil; wrote != want {
+		t.Fatalf("after a new round, wrote another hold = %v, full trail says %v", wrote, want)
+	}
+}

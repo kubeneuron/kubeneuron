@@ -238,6 +238,11 @@ func (s *countedCloudAuditStore) DecisionTrail(ctx context.Context, id string) (
 	s.reads++
 	return s.Store.DecisionTrail(ctx, id)
 }
+
+func (s *countedCloudAuditStore) AuditMatches(ctx context.Context, id string, f store.AuditFilter) ([]*types.AuditEntry, error) {
+	s.reads++
+	return s.Store.AuditMatches(ctx, id, f)
+}
 func TestCloudWaitingAssessmentCacheDoesNotCacheExecutionGate(t *testing.T) {
 	pin := cloud.NodeIdentity{Node: "node-a", NodeUID: "uid", ProviderID: "aws:///zone/i-1", InstanceID: "i-1", BootID: "boot"}
 	p := &changingEligibilityPlatform{verdict: cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairOff, ReplaceAllowed: true}}

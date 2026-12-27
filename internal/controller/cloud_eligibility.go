@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/auditrows"
@@ -110,15 +111,13 @@ func (c *Controller) cloudRecoveryEligibility(ctx context.Context, inc *types.In
 // A refusal at the final boundary must hold the same step, never escalate.
 var errCloudRecoveryUnavailable = errors.New(auditrows.CloudRecoveryUnavailable)
 
+var disruptiveActions = []string{"platform.cordon", "platform.drain", "platform.evict_gpu_workload", "platform.recycle_node", "platform.replace_node"}
+
 // takesNodeOutOfService reports whether a step of the action takes the node
 // out of service: it stops new work landing on the node, moves work off it,
 // or restarts or removes it.
 func takesNodeOutOfService(action string) bool {
-	switch action {
-	case "platform.cordon", "platform.drain", "platform.evict_gpu_workload", "platform.recycle_node", "platform.replace_node":
-		return true
-	}
-	return false
+	return slices.Contains(disruptiveActions, action)
 }
 
 // cloudLogHint ends a reason whose provider message stays out of the

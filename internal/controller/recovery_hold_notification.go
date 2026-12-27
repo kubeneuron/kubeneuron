@@ -41,7 +41,7 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 	recordOnly := false
 	var noticeID int64
 	err := c.store.WithTx(ctx, func(tx store.Tx) error {
-		trail, err := tx.AuditTrail(ctx, inc.ID)
+		trail, err := tx.AuditEntries(ctx, inc.ID, "recovery-unavailable", "recovery-available", "recovery-available-again", "notified", noticeRecorded, "notify-pending")
 		if err != nil {
 			return err
 		}

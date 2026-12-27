@@ -54,6 +54,10 @@ func (successorLogAuditFailure) DecisionTrail(context.Context, string) ([]*types
 	return nil, errors.New("trail: " + successorLogSecret)
 }
 
+func (successorLogAuditFailure) AuditMatches(context.Context, string, store.AuditFilter) ([]*types.AuditEntry, error) {
+	return nil, errors.New("trail: " + successorLogSecret)
+}
+
 // A failed pool read or close needs the same diagnostic on retry and on
 // handover, including when handover itself succeeds and returns nil.
 func TestSuccessorLogFilterDeleteAndKept(t *testing.T) {

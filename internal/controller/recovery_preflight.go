@@ -345,7 +345,7 @@ func (c *Controller) lastPolicyAssessment(ctx context.Context, id string) (strin
 	if last, ok := c.policyAssessed[id]; ok {
 		return last, nil
 	}
-	trail, err := c.decisionTrail(ctx, id)
+	trail, err := c.store.AuditMatches(ctx, id, store.AuditFilter{Actions: []string{"recovery-unavailable", "recovery-available", "recovery-available-again"}})
 	if err != nil {
 		return "", err
 	}

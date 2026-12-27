@@ -553,6 +553,13 @@ func (s *staleStore) DecisionTrail(ctx context.Context, id string) ([]*types.Aud
 	return s.Store.DecisionTrail(ctx, id)
 }
 
+func (s *staleStore) AuditMatches(ctx context.Context, id string, f store.AuditFilter) ([]*types.AuditEntry, error) {
+	if s.trailErr != nil {
+		return nil, s.trailErr
+	}
+	return s.Store.AuditMatches(ctx, id, f)
+}
+
 func (s *staleStore) ListIncidents(ctx context.Context, f store.IncidentFilter) ([]*types.Incident, error) {
 	if s.listErr != nil {
 		return nil, s.listErr

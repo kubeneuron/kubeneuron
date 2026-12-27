@@ -231,7 +231,7 @@ func (c *Controller) RemovedMachineOf(ctx context.Context, node string) (bool, e
 // is inc's own fault, which would otherwise have counted as the fault coming
 // back.
 func (c *Controller) recordReplacedNodeSignal(ctx context.Context, tx store.Tx, inc *types.Incident, sig types.Signal, node signalNode, recurrence bool, interruptionID string) (ingestOutcome, error) {
-	trail, err := tx.AuditTrail(ctx, inc.ID)
+	trail, err := tx.AuditEntries(ctx, inc.ID, replacedNodeSignalAction)
 	if err != nil {
 		return ingestOutcome{}, err
 	}

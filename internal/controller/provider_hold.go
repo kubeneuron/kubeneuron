@@ -258,7 +258,7 @@ func (c *Controller) providerHoldLocked(ctx context.Context, inc *types.Incident
 	if s := c.providerHolds[inc.ID]; s != nil && c.holdStands(inc.ID, s, now) {
 		return s, nil
 	}
-	trail, err := c.decisionTrail(ctx, inc.ID)
+	trail, err := c.store.AuditMatches(ctx, inc.ID, store.AuditFilter{Actions: []string{providerRecoveryUnavailable, providerRecoveryAvailable, providerRecoveryNotified, providerNoticeRecorded, withdrawnAction}})
 	if err != nil {
 		return nil, err
 	}

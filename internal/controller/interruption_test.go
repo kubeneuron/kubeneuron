@@ -607,6 +607,13 @@ func (s *countingStore) DecisionTrail(ctx context.Context, id string) ([]*types.
 	return s.Store.DecisionTrail(ctx, id)
 }
 
+func (s *countingStore) AuditMatches(ctx context.Context, id string, f store.AuditFilter) ([]*types.AuditEntry, error) {
+	s.mu.Lock()
+	s.trails++
+	s.mu.Unlock()
+	return s.Store.AuditMatches(ctx, id, f)
+}
+
 func (s *countingStore) reads() (lists, trails int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

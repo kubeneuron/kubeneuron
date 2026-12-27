@@ -310,7 +310,11 @@ func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Inciden
 	}
 	for _, other := range held {
 		if other.ID != inc.ID && other.RemoveFirst.Pool == pool && providerOf(other) == providerOf(inc) {
-			trail, err := c.decisionTrail(ctx, inc.ID)
+			var starts []string
+			for _, action := range disruptiveActions {
+				starts = append(starts, auditStepStartResult(action))
+			}
+			trail, err := c.store.AuditMatches(ctx, inc.ID, store.AuditFilter{Results: starts})
 			if err != nil {
 				return nil, err
 			}

@@ -187,6 +187,12 @@ func (r Row) NeedsResult() bool {
 	return r.From == r.To && (r.To == executing || r.To == evaluating || r.To == awaiting)
 }
 
+// ApprovalRequestPrefixes lists the possible starts of the result of a
+// repeated request. A match still needs the provenance checks in StepNamed.
+func ApprovalRequestPrefixes() []string {
+	return slices.Clone(stepResultPrefixes[awaiting])
+}
+
 // Same-state rows under a step name include repeated requests, step notes
 // and outcomes recovered after a restart. Keep the panel's table in sync.
 var stepResultPrefixes = map[string][]string{

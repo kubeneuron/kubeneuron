@@ -29,6 +29,14 @@ func (s *trailCounter) DecisionTrail(ctx context.Context, id string) ([]*types.A
 	return s.Store.DecisionTrail(ctx, id)
 }
 
+func (s *trailCounter) AuditMatches(ctx context.Context, id string, f store.AuditFilter) ([]*types.AuditEntry, error) {
+	s.reads++
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.Store.AuditMatches(ctx, id, f)
+}
+
 // The trails that a pass reads grow with the number of open incidents, not
 // with its square: each decision of an Automatic policy looks at all of them.
 // A pass reads none of an incident that the pass before it knows and that has

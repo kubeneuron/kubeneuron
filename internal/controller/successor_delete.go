@@ -262,7 +262,7 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 // attempt. Such a step may have sent its delete. A trail that cannot be read
 // counts as one with a start of an earlier version.
 func (c *Controller) replaceStartedUnrecorded(ctx context.Context, inc *types.Incident) bool {
-	trail, err := c.decisionTrail(ctx, inc.ID)
+	trail, err := c.store.AuditMatches(ctx, inc.ID, store.AuditFilter{Replacement: true})
 	if err != nil {
 		if c.log != nil {
 			c.log.Warn("reading the history of a replacement failed", "incident", inc.ID,

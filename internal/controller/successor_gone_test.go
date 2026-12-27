@@ -465,3 +465,7 @@ type trailOf struct {
 func (s *trailOf) DecisionTrail(context.Context, string) ([]*types.AuditEntry, error) {
 	return s.trail, s.err
 }
+
+func (s *trailOf) AuditMatches(context.Context, string, store.AuditFilter) ([]*types.AuditEntry, error) {
+	return s.trail, s.err
+}

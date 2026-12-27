@@ -76,6 +76,19 @@ func (e RoundEnded) Error() string {
 
 func (e RoundEnded) Is(target error) bool { return target == ErrConflict }
 
+// AuditFilter selects the union of these kinds of evidence in audit order.
+// An entry matching more than one condition is returned once. Empty selects none.
+type AuditFilter struct {
+	Actions          []string
+	Results          []string
+	Entered          types.IncidentState // changes to this state
+	Transitions      bool                // all changes of state
+	Replacement      bool                // live replacement step records, including earlier formats
+	RepeatedRequests bool                // possible new rounds within AWAITING_APPROVAL
+	ExecutionWitness bool                // one row within EXECUTING, for evidence a step ran
+	Terminal         bool                // rows in any terminal state
+}
+
 // IncidentFilter narrows ListIncidents.
 type IncidentFilter struct {
 	// Nonterminal includes parked and unknown states, excluding only terminal ones.
@@ -200,6 +213,7 @@ type Tx interface {
 	// PromoteIncidentTarget. On success inc has the index and the new version.
 	SetIncidentGPUIndex(ctx context.Context, inc *types.Incident, index int) error
 	AuditTrail(ctx context.Context, incidentID string) ([]*types.AuditEntry, error)
+	AuditMatches(ctx context.Context, incidentID string, filter AuditFilter) ([]*types.AuditEntry, error)
 	// AuditEntries is AuditTrail limited to the entries with the given
 	// actions, for a check that does not need the whole trail.
 	AuditEntries(ctx context.Context, incidentID string, actions ...string) ([]*types.AuditEntry, error)
@@ -308,6 +322,9 @@ type Store interface {
 	// Audit log (append-only)
 	AppendAudit(ctx context.Context, e *types.AuditEntry) error
 	AuditTrail(ctx context.Context, incidentID string) ([]*types.AuditEntry, error)
+	AuditMatches(ctx context.Context, incidentID string, filter AuditFilter) ([]*types.AuditEntry, error)
+	// AuthorisedSince checks for an entry into execution by actor at or after since.
+	AuthorisedSince(ctx context.Context, incidentID, actor string, since time.Time) (bool, error)
 	// DecisionTrail is AuditTrail without the rows that regrouped the incident
 	// by its fault location and that a later such row replaced. Their number
 	// grows with the open incidents, and no decision reads them.

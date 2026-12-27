@@ -36,6 +36,13 @@ func (s *unreadable) DecisionTrail(ctx context.Context, id string) ([]*types.Aud
 	return s.Store.DecisionTrail(ctx, id)
 }
 
+func (s *unreadable) AuditMatches(ctx context.Context, id string, f store.AuditFilter) ([]*types.AuditEntry, error) {
+	if id == s.trail {
+		return nil, errors.New("database is locked")
+	}
+	return s.Store.AuditMatches(ctx, id, f)
+}
+
 // heartbeat records that the node's agent last registered at seen, as
 // RegisterNode does.
 func heartbeat(t *testing.T, st *sqlite.Store, node string, seen time.Time) {

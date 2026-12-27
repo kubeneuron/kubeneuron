@@ -110,7 +110,7 @@ func (c *Controller) releaseRepairsOfClosedIncidents(ctx context.Context) {
 				return err
 			}
 			release, followers, err := releasedAfterClose(inc, func() ([]*types.AuditEntry, error) {
-				return tx.AuditTrail(ctx, owner)
+				return tx.AuditMatches(ctx, owner, replacementEvidence(inc.State))
 			})
 			if err != nil || !release {
 				return err
@@ -183,7 +183,7 @@ func (c *Controller) releaseRepairStepsOfClosedIncidents(ctx context.Context) {
 				return err
 			}
 			release, _, err := releasedAfterClose(inc, func() ([]*types.AuditEntry, error) {
-				return tx.AuditTrail(ctx, inc.ID)
+				return tx.AuditMatches(ctx, inc.ID, replacementEvidence(inc.State))
 			})
 			if err != nil || !release {
 				return err

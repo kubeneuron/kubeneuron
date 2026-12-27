@@ -912,15 +912,12 @@ func (q *Queries) AppendAuditWithID(ctx context.Context, e *types.AuditEntry) (i
 }
 
 func (q *Queries) AuditTrail(ctx context.Context, incidentID string) ([]*types.AuditEntry, error) {
-	return q.auditEntries(ctx, incidentID, nil)
+	return q.auditRows(ctx, "incident_id=?", incidentID)
 }
 
 // AuditEntries implements store.Tx.
 func (q *Queries) AuditEntries(ctx context.Context, incidentID string, actions ...string) ([]*types.AuditEntry, error) {
-	if len(actions) == 0 {
-		return nil, nil
-	}
-	return q.auditEntries(ctx, incidentID, actions)
+	return q.AuditMatches(ctx, incidentID, store.AuditFilter{Actions: actions})
 }
 
 // LastNodeAuditIncident checks just the rows for the action, without loading
@@ -947,17 +944,6 @@ func (q *Queries) LastNodeAuditIncident(ctx context.Context, node, action, key, 
 		}
 	}
 	return "", rows.Err()
-}
-
-func (q *Queries) auditEntries(ctx context.Context, incidentID string, actions []string) ([]*types.AuditEntry, error) {
-	if len(actions) == 0 {
-		return q.auditRows(ctx, `incident_id=?`, incidentID)
-	}
-	args := []any{incidentID}
-	for _, action := range actions {
-		args = append(args, action)
-	}
-	return q.auditRows(ctx, `incident_id=? AND action IN (?`+strings.Repeat(`, ?`, len(actions)-1)+`)`, args...)
 }
 
 // regroupingRow matches the audit row the controller appends to an open

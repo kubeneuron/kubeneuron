@@ -383,16 +383,7 @@ func (c *Controller) openIncidents(ctx context.Context) ([]*types.Incident, erro
 // policy writes (a held step, the authorisation note) do not count, or a held
 // incident would itself use up the limit that holds it.
 func (c *Controller) authorisedBy(ctx context.Context, incidentID, actor string, since time.Time) (bool, error) {
-	trail, err := c.decisionTrail(ctx, incidentID)
-	if err != nil {
-		return false, err
-	}
-	for _, e := range trail {
-		if e.Actor == actor && e.ToState == types.StateExecuting && e.FromState != types.StateExecuting && !e.Time.Before(since) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return c.store.AuthorisedSince(ctx, incidentID, actor, since)
 }
 
 // policyAuthorisationRefusal is the defence in depth behind authorizeAndStartStep:

@@ -920,6 +920,13 @@ func (s *unreadableIncident) DecisionTrail(ctx context.Context, id string) ([]*t
 	return s.Store.DecisionTrail(ctx, id)
 }
 
+func (s *unreadableIncident) AuditMatches(ctx context.Context, id string, f store.AuditFilter) ([]*types.AuditEntry, error) {
+	if id == s.incident {
+		return nil, s.err
+	}
+	return s.Store.AuditMatches(ctx, id, f)
+}
+
 func (s *unreadableIncident) GetNode(ctx context.Context, name string) (*types.Node, error) {
 	if name == s.node {
 		return nil, s.err

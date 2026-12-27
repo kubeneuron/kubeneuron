@@ -13,6 +13,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -252,7 +253,10 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 		// trail says which hold was written last and when: the same hold is
 		// not written again, and another waits out the interval from that
 		// row.
-		if trail, err := c.decisionTrail(ctx, inc.ID); err == nil {
+		filter := currentHoldEvidence()
+		// A new round can end a preview wait under any step name.
+		filter.RepeatedRequests = state == types.StateAwaitingApproval
+		if trail, err := c.store.AuditMatches(ctx, inc.ID, filter); err == nil {
 			if cur := types.CurrentHold(trail); cur != nil {
 				row, ok = heldRow{key: key, text: cur.Result, since: cur.Params["config_reload_failed_since"], at: cur.Time}, true
 				// Restore the first-check note's ifNone behaviour after
@@ -296,7 +300,9 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 // answer is remembered, so a queue of incidents does not read its trails on
 // every pass.
 func (c *Controller) showsRecoveryHeld(ctx context.Context, inc *types.Incident, key string) bool {
-	trail, err := c.decisionTrail(ctx, inc.ID)
+	trail, err := c.store.AuditMatches(ctx, inc.ID, store.AuditFilter{Transitions: true, Terminal: true, Actions: []string{
+		"verify-owner-replacement", "node-repair-released", "wait-for-repair-step", "wait-for-node-repair",
+		"provider-recovery-unavailable", "provider-recovery-available", "recovery-unavailable", "recovery-available", "recovery-available-again"}})
 	if err != nil {
 		return true
 	}

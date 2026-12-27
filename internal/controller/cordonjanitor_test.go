@@ -977,6 +977,10 @@ func (s unavailableRecoveryAuditStore) DecisionTrail(context.Context, string) ([
 	return nil, errors.New("audit unavailable")
 }
 
+func (s unavailableRecoveryAuditStore) AuditMatches(context.Context, string, store.AuditFilter) ([]*types.AuditEntry, error) {
+	return nil, errors.New("audit unavailable")
+}
+
 func TestVanishedNodeCannotResolveWithMissingRecoveryHistory(t *testing.T) {
 	for _, missing := range []string{"playbook", "audit", "non-cloud-playbook"} {
 		t.Run(missing, func(t *testing.T) {

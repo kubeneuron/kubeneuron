@@ -111,7 +111,7 @@ func (c *Controller) recordReplacedNodeDevices(ctx context.Context, inc *types.I
 	if !reported || !ok {
 		return nil
 	}
-	trail, err := c.decisionTrail(ctx, inc.ID)
+	trail, err := c.store.AuditMatches(ctx, inc.ID, store.AuditFilter{Actions: []string{replacedDevicesAction}})
 	if err != nil {
 		return err
 	}
@@ -196,7 +196,7 @@ func (c *Controller) recordReplacementPool(ctx context.Context, inc *types.Incid
 	if pool == "" {
 		return nil
 	}
-	trail, err := c.decisionTrail(ctx, inc.ID)
+	trail, err := c.store.AuditMatches(ctx, inc.ID, store.AuditFilter{Actions: []string{replacementPoolAction}, Results: []string{auditStepStartResult("platform.replace_node")}})
 	if err != nil {
 		return err
 	}
@@ -293,7 +293,10 @@ func replacedByStep(inc *types.Incident, e *types.AuditEntry) bool {
 // the target and succeeded. A replacement whose result is not known yet is
 // not one: it is left to the recycle check, which holds it.
 func (c *Controller) findCloudReplacement(ctx context.Context, inc *types.Incident) (*cloudReplacement, error) {
-	trail, err := c.decisionTrail(ctx, inc.ID)
+	filter := replacementEvidence("")
+	filter.Actions = append(filter.Actions, replacementPoolAction, replacementInstanceAction, replacedDevicesAction)
+	filter.Results = []string{auditStepStartResult("platform.recycle_node")}
+	trail, err := c.store.AuditMatches(ctx, inc.ID, filter)
 	if err != nil {
 		return nil, err
 	}

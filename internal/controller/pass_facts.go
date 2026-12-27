@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/evidence"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -310,7 +311,7 @@ func (c *Controller) trailFactsOf(ctx context.Context, inc *types.Incident) (tra
 
 func (c *Controller) readTrailFacts(ctx context.Context, inc *types.Incident) (trailFacts, error) {
 	readAt := time.Now()
-	trail, err := c.decisionTrail(ctx, inc.ID)
+	trail, err := c.store.AuditMatches(ctx, inc.ID, policyEvidence())
 	if err != nil {
 		return trailFacts{}, err
 	}
@@ -354,4 +355,21 @@ func (c *Controller) countsAsUnhealthy(ctx context.Context, inc *types.Incident)
 		pass.put(inc.ID, facts)
 	}
 	return *facts.corroborated, nil
+}
+
+// currentHoldEvidence includes same-state decisions and confirmations.
+// Hold deduplication also needs repeated approval requests. These cannot
+// end a wait for an agent report, the only hold policyEvidence checks.
+func currentHoldEvidence() store.AuditFilter {
+	return store.AuditFilter{Transitions: true, Actions: append(types.HoldSupersedingActions(),
+		"approval-approved", "approval-rejected", "approval-withdrawn", recoveryHeldAction, alertMatchedAction, evidence.ConfirmAction)}
+}
+
+// readAlertRecord also needs to know if the incident ever ran, even when
+// the only surviving evidence is an entry within EXECUTING.
+func policyEvidence() store.AuditFilter {
+	f := currentHoldEvidence()
+	f.ExecutionWitness = true
+	f.Actions = append(f.Actions, openAction, policyAuthorisedAction)
+	return f
 }
