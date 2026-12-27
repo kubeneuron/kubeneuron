@@ -66,6 +66,7 @@ func TestAddFirstOnGKEDoesNotEndWhileTheOldMachineRemains(t *testing.T) {
 					t.Fatalf("state = %s, successor %+v; want it read again%s", inc.State, inc.Successor, dump(trail(t, st, id)))
 				}
 				overdueNow(t)
+				afterRetryWait(c)
 			}
 			inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.State.Halted() || inc.State == types.StateVerifying })
 			entries := trail(t, st, id)

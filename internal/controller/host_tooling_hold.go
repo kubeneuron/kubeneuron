@@ -82,7 +82,7 @@ func (c *Controller) applyHostTooling(ctx context.Context, inc *types.Incident, 
 	if a.verdict == hostToolingHandOver {
 		// The agent can recover while we read the node and the trail for
 		// the handover. Only the final reading decides what to do.
-		ctx = c.withDecisionNodeContext(ctx, inc.Target.Node)
+		ctx = c.withDecisionNodeContext(c.changeNodeContext(ctx, inc, inc.State, "host-tooling"), inc.Target.Node)
 		hold = c.incidentHold(ctx, inc)
 		note = c.removingSignalNote(ctx, inc)
 		a.refusal, a.verdict = c.nodeHostToolingRefusal(ctx, inc.Target.Node, time.Now())

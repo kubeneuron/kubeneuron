@@ -397,6 +397,7 @@ func TestHandoverTheStoreRefusesIsSavedLater(t *testing.T) {
 			want := strings.ReplaceAll(text, controlID, id)
 			requests, released, replaced, plain, drained := sp.counts()
 			pass := func() {
+				afterRetryWait(c)
 				c.reconcile(t.Context())
 				waitStepDone(t, c, id)
 			}
@@ -449,6 +450,7 @@ func TestIncidentEndsBeforeItsHandoverIsSaved(t *testing.T) {
 				}
 				st.refuse.Store(false)
 				for range 2 {
+					afterRetryWait(c)
 					c.reconcile(t.Context())
 					c.sweepSuccessorNotices(t.Context())
 				}
@@ -506,6 +508,7 @@ func TestHandoverSavedLaterReleasesTheSuccessor(t *testing.T) {
 				plat.failing.Store(failure != nil)
 				c.platform = plat
 				pass := func() {
+					afterRetryWait(c)
 					c.reconcile(ctx)
 					waitStepDone(t, c, id)
 				}
@@ -558,9 +561,9 @@ func TestHandoverSavedLaterReleasesTheSuccessor(t *testing.T) {
 	}
 }
 
-// A release that failed is tried again on each pass until the hand-over is
-// saved: when it succeeds first, the node is back in service and the saved
-// text has no warning.
+// A release that failed is tried again with the hand-over that is not saved
+// yet: when it succeeds first, the node is back in service and the saved text
+// has no warning.
 func TestHoldReleasedBeforeItsHandoverIsSavedLeavesNoWarning(t *testing.T) {
 	ctx := t.Context()
 	cases := savedHandoverCases()
@@ -570,6 +573,7 @@ func TestHoldReleasedBeforeItsHandoverIsSavedLeavesNoWarning(t *testing.T) {
 	plat.failing.Store(true)
 	c.platform = plat
 	pass := func() {
+		afterRetryWait(c)
 		c.reconcile(ctx)
 		waitStepDone(t, c, id)
 	}
@@ -628,6 +632,7 @@ func TestStopBeforeAHandoverIsSavedStartsNoNextPlaybook(t *testing.T) {
 				c = restartWith(t, c, st.Store, plat)
 				c.store = st
 				pass := func() {
+					afterRetryWait(c)
 					c.reconcile(t.Context())
 					waitStepDone(t, c, id)
 				}

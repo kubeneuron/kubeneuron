@@ -123,6 +123,7 @@ func (c *Controller) reconcile(ctx context.Context) {
 			c.advanceOne(ctx, inc)
 		}
 	}
+	c.turns.walkedAll()
 	// Health-check completion is a read of the existing durable action queue;
 	// it never dispatches a new action.  Keeping it in the controller tick
 	// means agent loss, safety-stop cancellation and timeout survive process
@@ -142,10 +143,13 @@ func (c *Controller) advanceOne(ctx context.Context, inc *types.Incident) {
 	// The state this pass read: a refused transition has already moved
 	// inc.State in memory. The step this starts owns inc.
 	id, state := inc.ID, inc.State
-	err := c.advance(ctx, inc)
+	err := c.advance(context.WithValue(ctx, passWalkKey{}, true), inc)
 	if err == nil {
 		c.turns.settle(id)
 		return
+	}
+	if errors.Is(err, errRetryLater) {
+		return // the try that failed was logged
 	}
 	if errors.Is(err, store.ErrConflict) {
 		// Another writer changed the incident after the pass listed it: the
@@ -1253,7 +1257,13 @@ func (c *Controller) expireApproval(ctx context.Context, inc *types.Incident) er
 	changed := approvalRepairStarted(trail)
 	if !changed {
 		if janitor, ok := c.platform.(platform.CordonJanitor); ok {
+			// The list is the same for every incident, and so is its failure.
+			try, done := c.turns.retry(retryKey{place: retryCordonedNodes})
+			if !try {
+				return errRetryLater
+			}
 			nodes, err := janitor.CordonedNodes(ctx)
+			done(err)
 			if err != nil {
 				return err
 			}
@@ -1964,7 +1974,8 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 		release = hadSlotBit
 		inc.RemediationSlotHeld = false
 	}
-	params = markStepEnd(from, to, actor, c.decisionNodeContext(ctx, inc.Target.Node, params))
+	observed, observationSaved := c.transitionNodeContext(ctx, inc, from, to, action)
+	params = markStepEnd(from, to, actor, c.decisionNodeContext(observed, inc.Target.Node, params))
 	ending := takePendingStepAudit(ctx, inc, from)
 	notice := takeNotice(ctx, inc, to)
 	request := takeOperatorRequest(ctx, inc)
@@ -2118,8 +2129,10 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 			// The halting write never committed; restore the caller's snapshot.
 			inc.RemediationSlotHeld = hadSlotBit
 		}
+		observationSaved(err)
 		return err
 	}
+	observationSaved(nil)
 	if stepBusy {
 		inc.State = from
 		inc.StateChangedAt = fence

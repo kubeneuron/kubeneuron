@@ -112,9 +112,9 @@ func TestSuccessorLogFilterDeleteAndKept(t *testing.T) {
 					ToState: inc.State, Actor: "system", Action: nodeNotFoundAction, Result: keptNodeNotFoundMessage(inc)}); err != nil {
 					t.Fatal(err)
 				}
-				c.followKeptSuccessor(ctx, inc)
+				_ = c.followKeptSuccessor(ctx, inc)
 			} else {
-				c.sweepSuccessorDelete(ctx, inc)
+				_ = c.sweepSuccessorDelete(ctx, inc)
 			}
 			requireSuccessorLog(t, logs, tc.msg, tc.diagnostic)
 			saved := mustIncident(t, st, inc.ID).Successor
@@ -176,7 +176,7 @@ func TestSuccessorLogFilterCleanup(t *testing.T) {
 			case "prepare and hand over":
 				p.ambiguousErr = fmt.Errorf("prepare: %s: %w", successorLogSecret, cloud.ErrReplacementCapacity)
 				p.releaseErr = fmt.Errorf("release: %s: %w", successorLogSecret, cloud.ErrNeedsOperator)
-				c.sweepSuccessor(ctx, inc, "ended")
+				_ = c.sweepSuccessor(ctx, inc, "ended")
 				requireSuccessorLog(t, logs, "checking a requested successor before cleanup failed", "prepare")
 				requireSuccessorLog(t, logs, "removing a successor needs an operator", "release")
 				if s := mustIncident(t, st, inc.ID).Successor; s.Outcome != types.SuccessorHandedOver || strings.Contains(s.Reason, "PRIVATE") {
@@ -184,16 +184,16 @@ func TestSuccessorLogFilterCleanup(t *testing.T) {
 				}
 			case "presence":
 				p.presenceErr = diagnosticHold("presence: " + successorLogSecret)
-				c.sweepSuccessor(ctx, inc, "ended")
+				_ = c.sweepSuccessor(ctx, inc, "ended")
 				requireSuccessorLog(t, logs, "checking the original node before successor cleanup failed", "presence")
 			case "release":
 				p.releaseErr = diagnosticHold("release: " + successorLogSecret)
-				c.sweepSuccessor(ctx, inc, "ended")
+				_ = c.sweepSuccessor(ctx, inc, "ended")
 				requireSuccessorLog(t, logs, sweepFailedLine, "release")
 			case "kept write":
 				c.store = successorLogWriteFailure{st}
 				p.removeOutside("n1", false)
-				c.sweepSuccessor(ctx, inc, "ended")
+				_ = c.sweepSuccessor(ctx, inc, "ended")
 				requireSuccessorLog(t, logs, "recording a kept successor failed", "store")
 			case "close":
 				c.store = successorLogWriteFailure{st}

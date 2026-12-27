@@ -106,9 +106,10 @@ func recordedBefore(t *testing.T, st *sqlite.Store, id string, d time.Duration) 
 	}
 }
 
-// passes runs n reconcile passes.
+// passes runs n reconcile passes, each past the wait after a failed try.
 func passes(c *Controller, n int) {
 	for range n {
+		afterRetryWait(c)
 		c.reconcile(context.Background())
 	}
 }
@@ -216,6 +217,7 @@ func TestAddFirstRestartAtEachPointOfTheReplacement(t *testing.T) {
 			t.Fatalf("state = %s, delete made %t: want it waiting before the delete is sent again%s", inc.State, cc.deleteMade(), dump(entries))
 		}
 		untouchedFor(c, inc, 2*untouchedBeforeRepeat)
+		afterRetryWait(c)
 		inc, entries = reconcileUntil(t, c, st, id, endedOrHeld)
 		resolvedReplaced(t, cc.honestCloud, inc, entries)
 		if n := intents(entries); n != 2 {
@@ -353,6 +355,7 @@ func TestAddFirstRepeatOfTheDeleteWaitsForThePause(t *testing.T) {
 		t.Fatalf("state = %s, delete made %t, want the repeat held by the pause%s", inc.State, cc.deleteMade(), dump(trail(t, st, id)))
 	}
 	c.gate.Resume()
+	afterRetryWait(c)
 	inc, entries := reconcileUntil(t, c, st, id, endedOrHeld)
 	resolvedReplaced(t, cc.honestCloud, inc, entries)
 }

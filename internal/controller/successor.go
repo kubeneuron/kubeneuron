@@ -1055,7 +1055,7 @@ func successorHoldKeptWarning(node string) string {
 // keeps it for the next try. The hand-over is kept in memory only: a
 // controller that starts finds the operation open and follows it from the
 // cloud, as after any stop.
-func (c *Controller) retryUnsavedHandover(ctx context.Context, inc *types.Incident) error {
+func (c *Controller) retryUnsavedHandover(ctx context.Context, inc *types.Incident) (err error) {
 	v, ok := c.unsavedHandovers.Load(inc.ID)
 	if !ok {
 		return nil
@@ -1065,6 +1065,11 @@ func (c *Controller) retryUnsavedHandover(ctx context.Context, inc *types.Incide
 		c.unsavedHandovers.Delete(inc.ID)
 		return nil
 	}
+	try, done := c.turns.retry(retryKey{inc.ID, retryUnsavedHandover})
+	if !try {
+		return fmt.Errorf("%w: %w", errHandoverUnsaved, errRetryLater)
+	}
+	defer func() { done(err) }()
 	if h.fallback == nil && h.notice == "" {
 		// The incident may have ended since: the notice is then the only
 		// word an operator gets.
@@ -1092,7 +1097,7 @@ func (c *Controller) retryUnsavedHandover(ctx context.Context, inc *types.Incide
 			return nil
 		}
 	}
-	err := c.endSuccessorWithFallback(ctx, inc, types.SuccessorHandedOver, reason, h.notice, fallback)
+	err = c.endSuccessorWithFallback(ctx, inc, types.SuccessorHandedOver, reason, h.notice, fallback)
 	if err != nil {
 		// The next try does both again, from the text without the warning.
 		c.unsavedHandovers.Store(inc.ID, h)
@@ -1311,6 +1316,15 @@ func (c *Controller) successorCleanupFailed(ctx context.Context, inc *types.Inci
 	return c.handOverAfterSuccessorHold(ctx, inc, cordoned, h)
 }
 
+// successorCleanupDeadline is when another failure hands the cleanup of rec to
+// an operator; zero while none has failed.
+func successorCleanupDeadline(rec *types.SuccessorRecord) time.Time {
+	if rec.CleanupFailedAt == nil {
+		return time.Time{}
+	}
+	return rec.CleanupFailedAt.Add(removeFirstDeadline)
+}
+
 func successorCleanupOverdue(rec *types.SuccessorRecord) bool {
 	return rec.CleanupFailedAt != nil && time.Since(*rec.CleanupFailedAt) >= removeFirstDeadline
 }
@@ -1489,7 +1503,7 @@ func (c *Controller) sweepSuccessors(ctx context.Context) {
 			continue
 		}
 		if _, unsaved := c.unsavedHandovers.Load(inc.ID); unsaved {
-			if err := c.retryUnsavedHandover(ctx, inc); err != nil {
+			if err := c.retryUnsavedHandover(ctx, inc); err != nil && !errors.Is(err, errRetryLater) {
 				c.warnSuccessor(ctx, inc, "saving the hand-over of a replacement failed; retrying", err)
 			}
 			continue
@@ -1497,52 +1511,61 @@ func (c *Controller) sweepSuccessors(ctx context.Context) {
 		if inc.Successor.DeleteIntentAt != nil {
 			// The delete may have reached the cloud: the successor may be
 			// all that is left of the old node, and is never released.
-			c.sweepSuccessorDelete(ctx, inc)
+			hour := inc.Successor.DeleteIntentAt.Add(removeFirstDeadline)
+			if try, done := c.turns.retryBy(retryKey{inc.ID, retryRecordedDelete}, hour); try {
+				done(c.sweepSuccessorDelete(ctx, inc))
+			}
 			continue
 		}
 		if keptSuccessor(inc) {
-			c.followKeptSuccessor(ctx, inc)
+			if try, done := c.turns.retryBy(retryKey{inc.ID, retryKept}, c.keptSuccessorDeadline(ctx, inc)); try {
+				done(c.followKeptSuccessor(ctx, inc))
+			}
 			continue
 		}
 		why := c.successorAbandoned(ctx, inc)
 		if why == "" {
 			continue
 		}
-		c.sweepSuccessor(ctx, inc, why)
+		if try, done := c.turns.retryBy(retryKey{inc.ID, retryAbandoned}, successorCleanupDeadline(inc.Successor)); try {
+			done(c.sweepSuccessor(ctx, inc, why))
+		}
 	}
 }
 
 // sweepSuccessor releases one abandoned successor within a bounded time, so a
 // cloud API that does not answer cannot stall the reconcile pass. A plan
 // nothing was requested for has no successor to keep, so it ends as not
-// created whether or not the node it was to replace is still there.
-func (c *Controller) sweepSuccessor(ctx context.Context, inc *types.Incident, why string) {
+// created whether or not the node it was to replace is still there. It returns
+// why the successor is not settled yet, which it has logged.
+func (c *Controller) sweepSuccessor(ctx context.Context, inc *types.Incident, why string) error {
 	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
 	gone, err := c.successorNodeGone(ctx, inc)
 	if gone {
-		if err := c.keepSweptSuccessor(ctx, inc, why); err != nil {
+		err := c.keepSweptSuccessor(ctx, inc, why)
+		if err != nil {
 			c.log.Error("recording a kept successor failed", "incident", inc.ID,
 				"step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
 		}
-		return
+		return err
 	}
 	if err != nil {
 		if err = c.successorCleanupFailed(ctx, inc, "", err); err != nil {
 			c.warnSuccessor(ctx, inc, "checking the original node before successor cleanup failed", err)
-			return
+			return err
 		}
 	} else {
 		err = c.releaseSuccessor(ctx, inc, why)
 	}
 	if err == nil {
 		c.failedReleases.reset(inc.ID, successorSweepRefusals)
-		return
+		return nil
 	}
 	var refused successorHoldRefused
 	if !errors.As(err, &refused) {
 		c.warnSuccessor(ctx, inc, "removing an abandoned successor failed; retrying", err)
-		return
+		return err
 	}
 	if c.logOnce.first("successor-sweep/" + refused.node + "/" + inc.ID) {
 		c.warnSuccessor(ctx, inc, "removing an abandoned successor failed; retrying", err)
@@ -1550,6 +1573,7 @@ func (c *Controller) sweepSuccessor(ctx context.Context, inc *types.Incident, wh
 	if c.failedReleases.add(inc.ID, successorSweepRefusals) >= abandonedReleaseNoticeAfter {
 		c.reportSuccessorKept(ctx, inc, refused.node, refused.cordon, err)
 	}
+	return err
 }
 
 // successorSweepRefusals counts in failedReleases, per incident, the sweeps in

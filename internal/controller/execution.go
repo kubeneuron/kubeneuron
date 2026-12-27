@@ -403,7 +403,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		}
 	}
 	// The audit lookup can itself outlast a change of agent or publication.
-	startCtx := c.withDecisionNodeContext(ctx, inc.Target.Node)
+	startCtx := c.withDecisionNodeContext(c.changeNodeContext(ctx, inc, inc.State, "step-start"), inc.Target.Node)
 	if handled, err := c.recheckHostTooling(startCtx, inc); handled || err != nil {
 		undoAdmission()
 		return err
@@ -1769,7 +1769,7 @@ func (c *Controller) tryQuarantine(ctx context.Context, inc *types.Incident, rea
 	// record its outcome if the publication changes.
 	step, _ := ctx.Value(stepHandoverKey{}).(*playbook.Step)
 	if step != nil && (inc.State == types.StateEvaluating || inc.State == types.StateAwaitingApproval) {
-		nctx = c.withDecisionNodeContext(nctx, inc.Target.Node)
+		nctx = c.withDecisionNodeContext(c.changeNodeContext(nctx, inc, inc.State, "quarantine"), inc.Target.Node)
 		if c.holdForConfig(nctx, inc, step, nil) {
 			return false, nil
 		}

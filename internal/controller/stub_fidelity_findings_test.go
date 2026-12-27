@@ -48,6 +48,7 @@ func TestStubFidelityAddFirstRestartWhileTheOldInstanceTerminates(t *testing.T) 
 	crashWhen(t, c, st, id, func(*types.Incident) bool { return h.deleteMade() })
 	h.setHang(false)
 	c = restartWith(t, c, st, h)
+	passes(c, 3) // two that see it leaving, one that does not
 	inc, entries := reconcileUntil(t, c, st, id, endedOrHeld)
 	if inc.State != types.StateResolved {
 		t.Fatalf("state = %s, want RESOLVED once the old instance left its group%s", inc.State, dump(entries))

@@ -556,7 +556,7 @@ func (c *Controller) refuseUnrecyclableNode(ctx context.Context, inc *types.Inci
 	// a second refusal and the current publication can move the incident.
 	reason := errorFailure("refusing recycle_node before requesting approval", cloud.ErrRecycleNotViable, cloudMachine(inc, step.Action))
 	next, h := c.escalation(ctx, inc, reason)
-	ctx = c.withDecisionNodeContext(ctx, inc.Target.Node)
+	ctx = c.withDecisionNodeContext(c.changeNodeContext(ctx, inc, inc.State, "recycle-refused"), inc.Target.Node)
 	if next == nil {
 		h = c.withRemovingSignals(ctx, inc, h)
 	}

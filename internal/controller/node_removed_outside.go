@@ -363,27 +363,44 @@ func keptSuccessor(inc *types.Incident) bool {
 		s.Open() && s.Operation == successorOperation(inc) && s.ReadyAt != nil && s.DeleteIntentAt == nil
 }
 
+// keptSuccessorDeadline is when followKeptSuccessor hands inc's replacement to
+// an operator unless its pool has settled; zero while no read found the Node
+// gone, or when the history cannot be read.
+func (c *Controller) keptSuccessorDeadline(ctx context.Context, inc *types.Incident) time.Time {
+	trail, err := c.decisionTrail(ctx, inc.ID)
+	if err != nil {
+		return time.Time{}
+	}
+	mark := lastNodeMark(trail)
+	if mark.notFound.IsZero() {
+		return time.Time{}
+	}
+	return mark.notFound.Add(removeFirstDeadline)
+}
+
 // followKeptSuccessor ends inc, which keptSuccessor holds for, from what the
 // pool shows, once its Node is confirmed gone: the janitor recorded the first
 // read that found none, which it does only when no other incident's
 // replacement removed the machine, a read after the others finds none either,
 // and no recycle or replace step of inc's started. It runs on the reconcile
-// pass, which starts inc's steps, so no step starts meanwhile.
-func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Incident) {
+// pass, which starts inc's steps, so no step starts meanwhile. It returns
+// nil when the replacement is closed or not followed yet, and an error while
+// it needs another look: the read or write that failed, or errNotSettled.
+func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Incident) error {
 	ctx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 	defer cancel()
 	presence, ok := c.platform.(platform.NodePresence)
 	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		c.warnSuccessor(ctx, inc, "reading the history of a kept successor failed", err)
-		return
+		return err
 	}
 	if !ok || cloudStepStarted(trail) {
-		return
+		return nil
 	}
 	mark := lastNodeMark(trail)
 	if mark.notFound.IsZero() || time.Since(mark.notFound) < nodeGoneConfirmation {
-		return
+		return nil
 	}
 	// What the writes need is read first: the observation of the node for the
 	// audit, then the pool. The Node is read after them: before a hand-over,
@@ -408,10 +425,10 @@ func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Inciden
 	case err == nil && observed == addfirst.Settled:
 		if err = c.finishSuccessorDeleteIf(ctx, inc, stillGone); err == nil {
 			c.endWithKeptSuccessor(ctx, inc)
-			return
+			return nil
 		}
 		if errors.Is(err, errOldNodeNotGone) {
-			return
+			return errNotSettled
 		}
 		if h, ok := oldInstanceHandover(inc, err, overdue); ok {
 			err = handOver(h)
@@ -430,10 +447,14 @@ func (c *Controller) followKeptSuccessor(ctx context.Context, inc *types.Inciden
 		err = handOver(unconfirmedMachineRemovalHandover(inc))
 	}
 	// Going, a pool the operation does not explain or one not read: read
-	// again on the next pass. Logged once per reason.
+	// again by the next look. A failure is logged once per reason.
 	if err != nil && c.logOnce.first("kept-successor/"+inc.ID+"/"+err.Error()) {
 		c.warnSuccessor(ctx, inc, "following the successor of a node removed outside KubeNeuron failed", err)
 	}
+	if err == nil && inc.Successor.Open() {
+		return errNotSettled
+	}
+	return err
 }
 
 // endWithKeptSuccessor ends inc, whose operation closed with its successor

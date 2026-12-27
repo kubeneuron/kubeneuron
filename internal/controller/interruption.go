@@ -1345,16 +1345,29 @@ func (c *Controller) overdueInterruption(ctx context.Context, inc *types.Inciden
 	if !ok || interruptionOwner(notices) != "" || time.Now().Before(notice.due().Add(interruptionOverdue)) {
 		return false, nil
 	}
+	var outcome error
 	if presence, ok := c.platform.(platform.NodePresence); ok {
 		// A node that is gone, or cannot be read, is the janitors' to close.
-		if exists, err := presence.NodeExists(ctx, inc.Target.Node); err != nil || !exists {
+		try, done := c.turns.retry(retryKey{inc.ID, retryOverdueInterrupt})
+		if !try {
+			return false, nil
+		}
+		defer func() { done(outcome) }()
+		exists, err := presence.NodeExists(ctx, inc.Target.Node)
+		if err != nil || !exists {
+			outcome = errors.Join(errOverdueNodeNotRead, err)
 			return false, nil
 		}
 	}
-	return true, c.quarantine(ctx, inc, handover{
+	outcome = c.quarantine(ctx, inc, handover{
 		What:        fmt.Sprintf("The cloud announced %s for node %s, but %s after the deadline the node is still there and the notice is still on it. KubeNeuron keeps its cordon on the node until this incident is closed.", notice.Kind, inc.Target.Node, interruptionOverdue),
 		Check:       "Check the instance with the cloud provider. Then run",
 		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"deadline": notice.due().UTC().Format(time.RFC3339)},
 	})
+	return true, outcome
 }
+
+// errOverdueNodeNotRead is the outcome of a read that did not find the node of
+// an overdue interruption, for the time of the next read.
+var errOverdueNodeNotRead = errors.New("the node of an overdue interruption was not found or not read")
