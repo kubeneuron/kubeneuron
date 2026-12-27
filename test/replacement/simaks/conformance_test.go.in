@@ -138,8 +138,19 @@ func TestKindSimulatorRestartAfterGrow(t *testing.T) {
 		t.Fatalf("observed %+v, %v", obs, err)
 	}
 	grow.Snapshot = obs.Snapshot
-	if err := p.DeleteListedMachine(t.Context(), testInstance(1), testPool, grow.Machine, grow); err != nil {
+	records := 0
+	record := func() error {
+		if restored.snapshot.Calls != 0 {
+			t.Fatal("delete sent before it was recorded")
+		}
+		records++
+		return nil
+	}
+	if err := p.DeleteListedMachine(t.Context(), testInstance(1), testPool, grow.Machine, grow, record); err != nil {
 		t.Fatal(err)
+	}
+	if records != 1 {
+		t.Fatalf("delete recorded %d times, want once", records)
 	}
 	if _, err := p.SettleGrownPool(t.Context(), testPool, grow.Machine, testInstance(1), grow); err != nil {
 		t.Fatal(err)
