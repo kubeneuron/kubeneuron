@@ -28,6 +28,12 @@ func resizeNext(t *testing.T) (*plannedPlatform, *Controller, *sqlite.Store, str
 	t.Helper()
 	p := newPlannedPlatform()
 	c, st := plannedFixture(t, p)
+	id := prepareResize(t, c, st, p)
+	return p, restartWith(t, c, st, p), st, id
+}
+
+func prepareResize(t *testing.T, c *Controller, st failoverStore, p *plannedPlatform) string {
+	t.Helper()
 	id := openOn(t, c, "n1")
 	ctx := t.Context()
 	inc := mustIncident(t, st, id)
@@ -52,7 +58,7 @@ func resizeNext(t *testing.T) (*plannedPlatform, *Controller, *sqlite.Store, str
 		t.Fatal(err)
 	}
 	p.set(func(p *plannedPlatform) { p.gone[pin.InstanceID], p.size = true, p.before-1 })
-	return p, restartWith(t, c, st, p), st, id
+	return id
 }
 
 type automaticResizeRead struct {

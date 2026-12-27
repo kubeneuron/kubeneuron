@@ -19,6 +19,19 @@ type sweepTurn struct {
 	due       time.Time
 }
 
+// Only the remove-first plan (delete or resize) and a recorded add-first
+// delete can carry a readiness wait between looks. A look after the hour
+// can be early, but hands over instead of sending another delete.
+func (t *checkTurns) sweepDue(id string) (due, paced bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e, ok := t.sweeps[id]; ok {
+		return !t.clock().Before(e.due), true
+	}
+	e := t.retries.entries[retryKey{id, retryRecordedDelete}]
+	return e != nil && !t.clock().Before(e.due), e != nil
+}
+
 func pacedPlan(rec *types.RemoveFirstRecord) bool {
 	return rec.Version == 1 || (rec.Version == 0 && rec.Phase != cloud.RemoveFirstPlanned)
 }

@@ -189,7 +189,7 @@ func plannedFixture(t *testing.T, p *plannedPlatform) (*Controller, *sqlite.Stor
 }
 
 // restartWith is a new controller process on the same store and platform.
-func restartWith(t *testing.T, c *Controller, st *sqlite.Store, p platform.Platform) *Controller {
+func restartWith(t *testing.T, c *Controller, st failoverStore, p platform.Platform) *Controller {
 	t.Helper()
 	live := safety.Limits{MaxConcurrentRemediations: 8, MaxConcurrentReboots: 8}
 	r := New(st, st, nil, safety.NewGate(live), safety.NewFlapDetector(100, time.Hour), p, nil, &recordingNotifier{},
@@ -206,7 +206,7 @@ func restartWith(t *testing.T, c *Controller, st *sqlite.Store, p platform.Platf
 
 // crashWhen runs reconcile passes until cond holds, then ends the process:
 // its context is cancelled and its step goroutines stop.
-func crashWhen(t *testing.T, c *Controller, st *sqlite.Store, id string, cond func(*types.Incident) bool) {
+func crashWhen(t *testing.T, c *Controller, st failoverStore, id string, cond func(*types.Incident) bool) {
 	t.Helper()
 	ctx, crash := context.WithCancel(context.Background())
 	deadline := time.Now().Add(10 * time.Second)
@@ -1004,7 +1004,7 @@ func TestUnknownDeleteExpiresFromOpeningTime(t *testing.T) {
 
 // repeatDue has the controller have read the incident's recorded
 // remove-first delete untouched long enough to send it again.
-func repeatDue(t *testing.T, c *Controller, st *sqlite.Store, id string) {
+func repeatDue(t *testing.T, c *Controller, st failoverStore, id string) {
 	t.Helper()
 	inc := mustIncident(t, st, id)
 	c.untouched.Store("remove-first/"+id+"/"+inc.RemoveFirst.Operation, untouchedDelete{since: time.Now().Add(-2 * untouchedBeforeRepeat)})
@@ -1135,6 +1135,12 @@ func listedAfterRestart(t *testing.T) (*Controller, *sqlite.Store, *retryCountin
 	t.Helper()
 	p := &retryCountingPlatform{plannedPlatform: newPlannedPlatform(), state: removefirst.Listed, stays: true}
 	c, st := plannedFixture(t, p.plannedPlatform)
+	id := prepareListedDelete(t, c, st)
+	return restartWith(t, c, st, p), st, p, id
+}
+
+func prepareListedDelete(t *testing.T, c *Controller, st failoverStore) string {
+	t.Helper()
 	id := openOn(t, c, "n1")
 	ctx := t.Context()
 	inc := mustIncident(t, st, id)
@@ -1153,7 +1159,7 @@ func listedAfterRestart(t *testing.T) (*Controller, *sqlite.Store, *retryCountin
 	if err := c.claimDeleteIntent(ctx, inc, pin, "train", pin.InstanceID, ""); err != nil {
 		t.Fatal(err)
 	}
-	return restartWith(t, c, st, p), st, p, id
+	return id
 }
 
 // untouchedSince moves the first untouched reading of the incident's

@@ -145,7 +145,7 @@ func drainFirstEngine(t *testing.T, settings *recoverymode.Settings) *playbook.E
 
 // waitForOnePass opens an incident for each signal and brings all of them to
 // where the next pass decides about their first step.
-func waitForOnePass(t *testing.T, c *Controller, st *sqlite.Store, signals ...types.Signal) []*types.Incident {
+func waitForOnePass(t *testing.T, c *Controller, st failoverStore, signals ...types.Signal) []*types.Incident {
 	t.Helper()
 	ctx := context.Background()
 	for _, sig := range signals {
@@ -287,8 +287,12 @@ func TestLimitsHoldInAPassThatReadsOnce(t *testing.T) {
 				}
 				p.mu.Lock()
 				defer p.mu.Unlock()
-				if shared && (p.lists != 1 || len(p.gets) != 0) {
-					t.Fatalf("%d lists and %d single reads of the readiness, want one list", p.lists, len(p.gets))
+				want := 1 + tc.started // ordinary list, then a live confirmation per start
+				if tc.trips {
+					want++
+				}
+				if shared && (p.lists != want || len(p.gets) != 0) {
+					t.Fatalf("%d lists and %d single reads of the readiness, want %d lists", p.lists, len(p.gets), want)
 				}
 				if !shared && p.lists != 0 {
 					t.Fatalf("%d lists of the readiness, want each decision to read for itself", p.lists)
@@ -483,10 +487,11 @@ func TestNodeReadsOfAPassHaveAnAge(t *testing.T) {
 	c.facts.begin()
 	read("in the next pass", 1, 1)
 
-	// A node that the list lacks is asked for by its name, each time.
+	// A node that the list lacks is asked for by its name, once per list.
 	c.facts.begin()
 	p.unlisted = map[string]bool{"n1": true, "n3": true}
-	read("two nodes are not in the list", 1, 1, "n1", "n3", "n1", "n3")
+	read("two nodes are not in the list", 1, 1, "n1", "n3")
+	age(nodeReadAge)
 	p.getErr = errors.New("connection refused")
 	if ready, err := c.poolNodeReady(ctx, p, "n1"); err == nil || ready {
 		t.Fatalf("a failed read of a node = %v, %v", ready, err)
@@ -585,7 +590,7 @@ func TestUnreadablePoolHoldsTheStepsOfAPass(t *testing.T) {
 		gets int
 	}{
 		{"the list fails", &readyPlatform{listErr: refused}, "n4", 0},
-		{"a node is not in the list and its read fails", &readyPlatform{unlisted: map[string]bool{"n6": true}, getErr: refused}, "n6", 3},
+		{"a node is not in the list and its read fails", &readyPlatform{unlisted: map[string]bool{"n6": true}, getErr: refused}, "n6", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			settings := autoSettings()

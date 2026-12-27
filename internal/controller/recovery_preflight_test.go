@@ -47,7 +47,7 @@ func cordonDrainThen(name, action, escalate string) *playbook.Playbook {
 	return book
 }
 
-func trail(t *testing.T, st *sqlite.Store, id string) []*types.AuditEntry {
+func trail(t *testing.T, st failoverStore, id string) []*types.AuditEntry {
 	t.Helper()
 	entries, err := st.AuditTrail(context.Background(), id)
 	if err != nil {

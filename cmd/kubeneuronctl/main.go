@@ -1592,7 +1592,8 @@ func decidedRound(inc *types.Incident, decision, channel string, audit []*types.
 // statusHold counts a failed detail read separately from a successful read
 // showing that the incident has moved on or has no current hold.
 func statusHold(c *client, inc *types.Incident) (*types.AuditEntry, error) {
-	if inc.ID == "" || (inc.State != types.StateOpen && inc.State != types.StateEvaluating &&
+	repeat := inc.State == types.StateExecuting && (inc.Successor.Open() || inc.RemoveFirst.Open())
+	if inc.ID == "" || (!repeat && inc.State != types.StateOpen && inc.State != types.StateEvaluating &&
 		(inc.State != types.StateAwaitingApproval || inc.ApprovalEpoch <= 0)) {
 		return nil, nil
 	}
@@ -1639,6 +1640,11 @@ func undecidedHold(c *client, id string) *types.AuditEntry {
 // records fewer holds, so it shows fewer.
 func currentHold(inc *types.Incident, decision string, trail []*types.AuditEntry) *types.AuditEntry {
 	switch {
+	case inc.State == types.StateExecuting:
+		if h := types.CurrentHold(trail); h != nil && h.ToState == inc.State && h.Params[types.HeldForParam] == types.HeldForRepeatReadiness {
+			return h
+		}
+		return nil
 	case inc.State == types.StateOpen, inc.State == types.StateEvaluating:
 	case inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 && decision != string(types.ApprovalRejected):
 	default:

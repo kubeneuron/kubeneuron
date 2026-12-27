@@ -486,7 +486,7 @@ func TestPublicationChangesDuringPass(t *testing.T) {
 			var err error
 			switch path {
 			case "park":
-				err = c.parkRound(ctx, inc, next, "approval required", nil)
+				err = c.parkRound(ctx, inc, next, "approval required", nil, nil)
 			case "start", "reboot":
 				c.gate.ApplyLimits(safety.Limits{MaxConcurrentRemediations: 1, MaxConcurrentReboots: 1, DryRun: true})
 				err = c.startStep(ctx, inc, next, actor)

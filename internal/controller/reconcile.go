@@ -84,7 +84,7 @@ func (c *Controller) reconcile(ctx context.Context) {
 	defer func(start time.Time) {
 		metrics.ReconcileSeconds.Observe(time.Since(start).Seconds())
 	}(time.Now())
-	c.facts.begin()
+	c.facts.beginWithTurns(&c.turns)
 	defer c.facts.end()
 	c.turns.begin()
 	defer c.turns.end()
@@ -837,7 +837,7 @@ func (c *Controller) verifyAfterOwnersReplacement(ctx context.Context, inc *type
 // the approved action, and a re-park orphans every stale decision by
 // construction rather than by timestamp comparison.
 func (c *Controller) parkForApproval(ctx context.Context, inc *types.Incident, step *playbook.Step, note string) error {
-	return c.parkRound(ctx, inc, step, note, nil)
+	return c.parkRound(ctx, inc, step, note, nil, nil)
 }
 
 // takeUnfenced gives inc, a pass's copy of an incident, everything that other
@@ -919,12 +919,12 @@ func quietInState(_ context.Context, _ store.Tx, fresh *types.Incident) (bool, e
 
 // parkRound is parkForApproval with params on the park's audit entry, which
 // also names the round when there are any.
-func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *playbook.Step, note string, params map[string]string) error {
+func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *playbook.Step, note string, params map[string]string, pool *readinessCheck) error {
 	if handled, err := c.recheckHostTooling(withEvaluatingStep(ctx, inc, step), inc); handled || err != nil {
 		return err
 	}
 	// The operator can publish another configuration during the pass.
-	if c.holdForConfig(ctx, inc, step, nil) {
+	if pool.holds(ctx, c, inc, step) || c.holdForConfig(ctx, inc, step, nil) {
 		return nil
 	}
 	from := inc.State
@@ -976,6 +976,7 @@ func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *p
 	}); err != nil {
 		return err
 	}
+	pool.written()
 	if from == types.StateAwaitingApproval {
 		c.log.Warn("re-parking for a fresh approval", "incident", inc.ID, "step", step.Name, "reason", note)
 	}

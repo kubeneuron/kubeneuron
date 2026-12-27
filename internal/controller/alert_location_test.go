@@ -70,6 +70,21 @@ func alertFixture(t *testing.T, class types.ProblemClass) (*Controller, *sqlite.
 func alertFixtureWith(t *testing.T, class types.ProblemClass, settings *recoverymode.Settings) (*Controller, *sqlite.Store, *recordingNotifier, func(string) string) {
 	t.Helper()
 	c, st, notifier := autoFixture(t, recoverymode.Automatic, settings, 4)
+	setupAlertPolicy(t, c, class, settings)
+	return c, st, notifier, func(id string) string {
+		// The agent's next report after the incident opened lists the GPU, as
+		// on a node that the alert is really about.
+		agentReports(t, st, "n1", "GPU-n1")
+		inc := step(t, c, st, id, 50)
+		if inc.State == types.StateAwaitingApproval {
+			return string(inc.State) + ": " + parkReason(t, st, id)
+		}
+		return string(inc.State)
+	}
+}
+
+func setupAlertPolicy(t *testing.T, c *Controller, class types.ProblemClass, settings *recoverymode.Settings) {
+	t.Helper()
 	book := &playbook.Playbook{Name: "cloud-replace", Target: "node", Steps: []playbook.Step{
 		{Name: "cordon", Action: "platform.cordon"},
 		{Name: "drain", Action: "platform.drain", Approval: "required"},
@@ -84,16 +99,6 @@ func alertFixtureWith(t *testing.T, class types.ProblemClass, settings *recovery
 	}
 	c.SetEngine(engine)
 	c.platform = &evidencePlatform{nodes: map[string]*evidence.Node{"n1": healthyEvidenceNode()}}
-	return c, st, notifier, func(id string) string {
-		// The agent's next report after the incident opened lists the GPU, as
-		// on a node that the alert is really about.
-		agentReports(t, st, "n1", "GPU-n1")
-		inc := step(t, c, st, id, 50)
-		if inc.State == types.StateAwaitingApproval {
-			return string(inc.State) + ": " + parkReason(t, st, id)
-		}
-		return string(inc.State)
-	}
 }
 
 // openRow is the row the controller writes when a signal of source opens inc.

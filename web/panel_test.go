@@ -2070,6 +2070,7 @@ const row = (m, from, to, action, result) => ({time: "2026-12-09T10:0" + m + ":0
 const E = "EVALUATING", A = "AWAITING_APPROVAL";
 const round = decision => [row(0, E, E, "recovery-held", "old"), row(1, E, A, "reboot", ""), row(2, A, A, "recovery-held", "before"),
   row(3, A, A, "approval-" + decision, "")];
+const X = "EXECUTING", repeat = {...row(1,X,X,"recovery-held","wait"), params:{held_for:"repeat-readiness"}};
 const hold = (state, decision, audit) => { const h = currentHold({incident: {state, approval_epoch: 2}, decision, audit}); return h ? h.result : null; };
 process.stdout.write(JSON.stringify({
   open: hold("OPEN", "", [row(0, "OPEN", "OPEN", "open", ""), row(1, "OPEN", "OPEN", "recovery-held", "a")]),
@@ -2082,6 +2083,10 @@ process.stdout.write(JSON.stringify({
   approvedNone: hold(A, "approved", round("approved")),
   // A reason can start like the text of a request; the vote still ends the hold.
   reason: hold(A, "approved", round("approved").slice(0, 3).concat([{...row(3, A, A, "approval-approved", "re-parking: wait"), actor: "Pat"}])),
+  repeat: hold(X, "", [repeat]),
+  unrelated: hold(X, "", [row(1,X,X,"recovery-held","other")]),
+  resumed: hold(E, "", [repeat,row(2,X,E,"recover","controller restarted mid-step; re-evaluating (idempotent action IDs)")]),
+  sent: hold(X, "", [repeat,row(2,X,X,"remove-first-resizing","sent")]),
   reasonOfSystem: hold(A, "approved", round("approved").slice(0, 3).concat([{...row(3, A, A, "approval-approved", "re-parking: wait"), actor: "system", params: {node_conditions: "{}"}}])),
   // The request of a step named like a vote ends nothing.
   request: hold(A, "approved", round("approved").slice(0, 3).concat([{...row(3, A, A, "approval-approved", "re-parking: wait"), actor: "system"}])),
@@ -2110,7 +2115,7 @@ process.stdout.write(JSON.stringify({
 		t.Fatalf("%v: %s", err, out)
 	}
 	want := map[string]any{"open": "a", "outcome": nil, "cleared": "a", "parked": nil, "evaluating": "b", "moved": nil, "approved": "after", "approvedNone": nil,
-		"reason": nil, "reasonOfSystem": nil, "request": "before",
+		"reason": nil, "reasonOfSystem": nil, "repeat": "wait", "unrelated": nil, "resumed": "wait", "sent": nil, "request": "before",
 		"withdrawn": "after", "undecided": "before", "rejected": nil, "rc": nil}
 	for k, v := range want {
 		if got[k] != v {

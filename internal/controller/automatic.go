@@ -66,7 +66,7 @@ func (c *Controller) automaticPolicyFor(ctx context.Context, inc *types.Incident
 
 // authorizeByPolicy decides whether an automatic policy authorises the next
 // step of an incident now.
-func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident, step *playbook.Step, pol playbook.Policy) (policyVerdict, string) {
+func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident, step *playbook.Step, pol playbook.Policy, check *readinessCheck) (policyVerdict, string) {
 	auto := pol.Automatic
 	if nodeLevelAction(step) {
 		return policyPark, nodeLevelAlphaReason
@@ -148,15 +148,23 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 			unhealthy[other.Target.Node] = true
 		}
 	}
+	*check = readinessCheck{step: step.Name, policy: pol, members: len(nodes.members), faults: len(unhealthy)}
 	if readiness, ok := c.platform.(nodeReadiness); ok && !interruption {
+		if all, ok := c.platform.(nodesReadiness); ok {
+			check.pass, check.all, check.one = c.facts.current(), all, readiness
+		}
 		// In the order of the names, so an API server that does not answer
 		// gives the same reason in each pass.
 		for _, name := range slices.Sorted(maps.Keys(nodes.members)) {
 			if unhealthy[name] {
 				continue
 			}
+			if check.pass != nil {
+				check.names = append(check.names, name)
+			}
 			ready, err := c.poolNodeReady(ctx, readiness, name)
 			if err != nil {
+				check.unread = true
 				// An unreadable pool looks like a shared cause, which is
 				// exactly what the breaker exists for: never read it as healthy.
 				return policyHold, fmt.Sprintf("the readiness of pool node %s cannot be read (%s)", name, c.ownReason(inc.ID, err))
@@ -166,11 +174,19 @@ func (c *Controller) authorizeByPolicy(ctx context.Context, inc *types.Incident,
 			}
 		}
 	}
-	if members := len(nodes.members); members > 0 && len(unhealthy) >= auto.MinUnhealthy() && len(unhealthy)*100 > auto.MaxUnhealthyPercent*members {
+	if check.trips(len(unhealthy)) {
 		reason := fmt.Sprintf("circuit breaker: %d of %d nodes in the pool are unhealthy, above %d%%",
-			len(unhealthy), members, auto.MaxUnhealthyPercent)
+			len(unhealthy), check.members, auto.MaxUnhealthyPercent)
+		check.tripCount = len(unhealthy)
+		if hold := check.confirm(ctx, c, inc); hold != "" {
+			return policyHold, hold
+		}
 		if err := c.tripBreaker(ctx, pol, inc, reason); err != nil {
 			c.log.Error("recording the circuit breaker trip failed", "policy", pol.Name, "err", stepLogError(err))
+		} else {
+			check.written()
+			// The recorded trip alone now requires approval.
+			check.pass = nil
 		}
 		return policyPark, reason
 	}

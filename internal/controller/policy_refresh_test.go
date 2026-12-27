@@ -197,7 +197,7 @@ func TestPolicyBreakerDuringHold(t *testing.T) {
 				check := func(want policyVerdict, part, order string) {
 					t.Helper()
 					st.order = nil
-					v, reason := c.authorizeByPolicy(ctx, target, step, pol)
+					v, reason := c.authorizeByPolicy(ctx, target, step, pol, &readinessCheck{})
 					tripped, err := c.breakerTripped(ctx, pol)
 					t.Logf("%v trip %v %q", st.order, tripped, reason)
 					if err != nil || tripped != (want == policyPark) || v != want || !strings.Contains(reason, part) {
@@ -288,7 +288,7 @@ func TestPolicyRefreshBeforeStartOrTrip(t *testing.T) {
 			defer c.facts.end()
 			check := func(want policyVerdict, part string, n int) {
 				t.Helper()
-				verdict, reason := c.authorizeByPolicy(ctx, target, step, pol)
+				verdict, reason := c.authorizeByPolicy(ctx, target, step, pol, &readinessCheck{})
 				if verdict != want || !strings.Contains(reason, part) || counter.versions != n {
 					t.Fatalf("got %v %q, %d version reads, want %v %q, %d", verdict, reason, counter.versions, want, part, n)
 				}

@@ -564,7 +564,7 @@ func successorOnStore(t *testing.T, st failoverStore, mode recoverymode.Mode, p 
 
 // registerSuccessorAgent keeps the simulated agent reporting while the test runs.
 // Replacement verification needs a heartbeat after the successor becomes ready.
-func registerSuccessorAgent(t *testing.T, st *sqlite.Store, gpus int) {
+func registerSuccessorAgent(t *testing.T, st failoverStore, gpus int) {
 	t.Helper()
 	node := &types.Node{Name: successorNodeName, UID: "uid-" + successorNodeName}
 	for i := 0; i < gpus; i++ {

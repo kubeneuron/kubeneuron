@@ -346,7 +346,7 @@ func TestManualSignalDoesNotLocateTheFault(t *testing.T) {
 	})
 }
 
-func incidentOn(t *testing.T, st *sqlite.Store, node string) string {
+func incidentOn(t *testing.T, st store.Store, node string) string {
 	t.Helper()
 	incidents, err := st.ListIncidents(context.Background(), store.IncidentFilter{Node: node})
 	if err != nil || len(incidents) != 1 {

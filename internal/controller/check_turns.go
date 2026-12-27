@@ -121,6 +121,11 @@ func (t *checkTurns) begin() {
 	t.retries.begin(t.clock())
 }
 
+// waitedLonger breaks ties by incident ID for both kinds of last check.
+func waitedLonger(id string, since time.Time, firstID string, firstSince time.Time) bool {
+	return firstID == "" || since.Before(firstSince) || (since.Equal(firstSince) && id < firstID)
+}
+
 // chooseStarter keeps the pass's check right before a step for the incident
 // that waits longest for it, among those whose last check still stands. It
 // comes after the turns: they renew the checks of a pass that began more than
@@ -129,13 +134,13 @@ func (t *checkTurns) chooseStarter() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.clock()
+	var since time.Time
 	for id, e := range t.entries {
 		if e.startSince.IsZero() || !e.passed || now.Sub(e.at) >= checkTurnAge {
 			continue
 		}
-		if first := t.entries[t.starter]; first == nil || e.startSince.Before(first.startSince) ||
-			(e.startSince.Equal(first.startSince) && id < t.starter) {
-			t.starter = id
+		if waitedLonger(id, e.startSince, t.starter, since) {
+			t.starter, since = id, e.startSince
 		}
 	}
 }
@@ -595,7 +600,10 @@ func (c *Controller) checkDue(ctx context.Context, incidents []*types.Incident, 
 			if inc != nil && inc.Version != plan.Version {
 				continue
 			}
-			c.turns.sweep(plan, func() { c.sweepRemoveFirstPlan(ctx, plan) })
+			c.turns.sweep(plan, func() {
+				c.facts.startSweep(id)
+				c.sweepRemoveFirstPlan(ctx, plan)
+			})
 			if inc != nil && (plan.State.Halted() || (plan.Version != inc.Version && !c.refreshAfterSweep(ctx, inc))) {
 				through[id] = true
 			}
