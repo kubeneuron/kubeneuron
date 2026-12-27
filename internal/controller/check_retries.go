@@ -44,7 +44,7 @@ const (
 )
 
 // retryKey is one incident's call; an empty incident is for a call that is the
-// same for all of them.
+// same for all of them. A janitor's call that is for a node has the node there.
 type retryKey struct {
 	incident string
 	place    retryPlace
@@ -71,6 +71,9 @@ type passRetries struct {
 	starter retryKey
 	// walked is whether the pass came to every incident.
 	walked bool
+	// missed is whether the pass left some calls out, because it could not
+	// read what they are for.
+	missed bool
 }
 
 type retryEntry struct {
@@ -89,7 +92,7 @@ type unsavedAnswer struct {
 }
 
 func (r *passRetries) begin(now time.Time) {
-	r.failed, r.starter, r.walked = 0, retryKey{}, false
+	r.failed, r.starter, r.walked, r.missed = 0, retryKey{}, false, false
 	var first *retryEntry
 	for key, e := range r.entries {
 		e.asked = false
@@ -106,13 +109,14 @@ func (r *passRetries) begin(now time.Time) {
 }
 
 // end forgets the calls that a complete pass had no use for: their incident
-// moved on.
-func (r *passRetries) end() {
+// moved on. A pass that left some out cannot tell those, so it forgets only the
+// ones that could be made again by now.
+func (r *passRetries) end(now time.Time) {
 	if !r.walked {
 		return
 	}
 	for key, e := range r.entries {
-		if !e.asked {
+		if !e.asked && (!r.missed || !e.due.After(now)) {
 			delete(r.entries, key)
 		}
 	}
@@ -128,6 +132,36 @@ func (t *checkTurns) walkedAll() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.retries.walked = true
+}
+
+// passTurnsKey marks the context of a pass with the checkTurns of its loop.
+type passTurnsKey struct{}
+
+func withPassTurns(ctx context.Context, t *checkTurns) context.Context {
+	return context.WithValue(ctx, passTurnsKey{}, t)
+}
+
+// retryIn is retry in the pass that ctx is of: the reconcile walk and the
+// janitors run beside each other, and each spaces its own tries. Outside a pass
+// the call is made.
+func retryIn(ctx context.Context, key retryKey) (try bool, done func(error)) {
+	t, _ := ctx.Value(passTurnsKey{}).(*checkTurns)
+	if t == nil {
+		return true, func(error) {}
+	}
+	return t.retry(key)
+}
+
+// passMissed notes that the pass ctx is of left some calls out, because it
+// could not read what they are for.
+func passMissed(ctx context.Context) {
+	t, _ := ctx.Value(passTurnsKey{}).(*checkTurns)
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.retries.missed = true
 }
 
 // retry is whether the pass makes the call of key now. The caller hands the

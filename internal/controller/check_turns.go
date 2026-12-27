@@ -147,7 +147,7 @@ func (t *checkTurns) end() {
 	// An incident that did not come to its step in the pass kept for it does
 	// not keep the place from the others.
 	t.leaveStartLocked(t.starter)
-	t.retries.end()
+	t.retries.end(t.clock())
 }
 
 func (t *checkTurns) reset() {

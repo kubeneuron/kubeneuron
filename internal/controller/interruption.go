@@ -171,6 +171,7 @@ func (c *Controller) pollInterruptions(ctx context.Context) {
 	notices, err := reader.NodeInterruptions(ctx)
 	if err != nil {
 		c.log.Warn("could not read announced interruptions", "err", err)
+		passMissed(ctx)
 		return
 	}
 	queue, queued := c.platform.(cloudInterruptionQueue)
@@ -273,6 +274,7 @@ func (c *Controller) pollInterruptions(ctx context.Context) {
 	incidents, err := c.openInterruptionIncidents(ctx)
 	if err != nil {
 		c.log.Warn("could not list the open cloud-interruption incidents", "err", err)
+		passMissed(ctx)
 		return
 	}
 	for _, inc := range incidents {

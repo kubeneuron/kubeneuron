@@ -143,7 +143,7 @@ func (c *Controller) advanceOne(ctx context.Context, inc *types.Incident) {
 	// The state this pass read: a refused transition has already moved
 	// inc.State in memory. The step this starts owns inc.
 	id, state := inc.ID, inc.State
-	err := c.advance(context.WithValue(ctx, passWalkKey{}, true), inc)
+	err := c.advance(withPassTurns(context.WithValue(ctx, passWalkKey{}, true), &c.turns), inc)
 	if err == nil {
 		c.turns.settle(id)
 		return
