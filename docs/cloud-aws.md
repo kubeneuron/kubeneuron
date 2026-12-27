@@ -291,17 +291,19 @@ IAM action.
 | --- | --- | --- |
 | `native-repair-on` | Node auto repair is enabled for the group. | Leave repairs of this group to EKS, or turn node auto repair off for the group. The message gives the command. |
 | `pool-changed-recently` | An update other than a size change was created less than 30 minutes ago. | Nothing; the message gives the time the check passes. |
-| `pool-update-running` | An EKS update of the group is unfinished. | Nothing; checked again every minute. |
-| `pool-activity-running` | The group's Auto Scaling group has an unfinished activity. | Nothing; checked again every minute. |
-| `pool-changed-during-check` | The repair setting, backing group, launch template, version or update history changed while the controller checked. | Nothing; checked again every minute. |
-| `read-failed` | An AWS read was denied or failed, or the `ec2:TerminateInstances` dry run failed; the message names the IAM action. | If denied, allow that action in the controller's IAM role. |
+| `pool-update-running` | An EKS update of the group is unfinished. | Nothing; KubeNeuron checks again. |
+| `pool-activity-running` | The group's Auto Scaling group has an unfinished activity. | Nothing; KubeNeuron checks again. |
+| `pool-changed-during-check` | The repair setting, backing group, launch template, version or update history changed while the controller checked. | Nothing; KubeNeuron checks again. |
+| `read-failed` | An AWS read was denied or failed, or the `ec2:TerminateInstances` dry run failed; the message names the IAM action. Or the check did not finish within 30 seconds; the message then names no action. | If denied, allow that action in the controller's IAM role. If the check did not finish in time: nothing at first, KubeNeuron checks again; if it lasts, check the controller's access to the provider's API. |
 | `permission-missing` | The `ec2:TerminateInstances` dry run was denied. | Allow that action in the controller's IAM role. |
 | `repair-unconfirmed` | The answers did not establish that EKS is not repairing the node, for example the instance is not a healthy member of the group. | Inspect the node group and the instance. |
 
-The incident is checked again every minute. A pool's row in
+The incident is checked again in about a minute, or later when checks for
+other incidents come first. A pool's row in
 `kubeneuronctl pools` is read again after ten minutes, sooner when a
 replacement left its tag on the pool, so the row can show a hold, with the
-incident's "every minute" text, for up to ten minutes after it cleared.
+incident's "checks again in about a minute" text, for up to ten minutes
+after it cleared.
 
 ## When cleanup needs an operator
 

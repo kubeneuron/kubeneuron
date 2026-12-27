@@ -545,8 +545,9 @@ again automatically. A provider without the contract keeps today's
 behaviour: `AddFirst` holds, `RemoveFirst` is unchanged. Its mirror,
 `cloud.RemoveFirstChecker`, is optional too: a provider whose pools may
 refuse remove-first (GKE, for Autopilot or a fixed-size pool of unequal
-zones) answers `CheckRemoveFirst` before the cordon, and the controller
-holds the step with the reason; nothing is cordoned or drained. A provider
+zones) answers `CheckRemoveFirst` before each step that cordons, drains,
+evicts GPU workloads or replaces, and the controller holds that step with
+the reason; KubeNeuron does not start it. A provider
 whose pool must have its size set back after the delete implements
 `cloud.PlannedRemoveFirstProvider`: the controller records the plan on the
 incident (`remove_first`) before the first call, again before the delete,

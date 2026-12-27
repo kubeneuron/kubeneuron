@@ -10,7 +10,7 @@ Run `kubeneuronctl incidents show <id>` and read the reason for
 `spec.cloud.provider` as described in the [installation guide](install.md).
 If the incident has no matching instance, check the Kubernetes node's provider ID
 and the controller's access to the Kubernetes Node. Before authorization, the controller checks
-again every minute if it recorded the node UID when the incident opened.
+again in about a minute, or later when checks for other incidents come first, if it recorded the node UID when the incident opened.
 A successful match to that same UID appears in the audit as
 `cloud-instance-matched`; the boot ID is recorded at match time. The incident
 continues under its original policy. If the node was re-created under the same

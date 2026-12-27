@@ -774,7 +774,8 @@ approval does not lift them:
   in the same rung moves on to the next step. The audit trail records
   `recycle skipped: …`. A recycle the cloud provider does not allow for the
   node is skipped the same way. When the escalation path ends or returns to a
-  rung already passed, the incident is held as unavailable before the cordon.
+  rung already passed, the incident is held as unavailable before that
+  playbook's cordon.
   A recycle the provider stops allowing after its rung has started, with no
   replace after it in the rung, fails the rung: that is an ordinary
   escalation, and it spends an attempt. A skip is not a recovery and never leads to verification.
@@ -785,8 +786,9 @@ provider's eligibility. When no recovery step on the incident's path (its
 playbook and the playbooks it escalates to) can run under the policy — for
 a replace under `AddFirst`, even after an enabled recycle the replace would
 back up, or a recycle-only path without `recycle.enabled` — the incident is
-held before the cordon: the node is not cordoned or drained for a recovery
-that cannot follow, and no approval is asked. Once the policy changes, the
+held at the step it has reached, normally the cordon: KubeNeuron does not
+start that step for a recovery that cannot follow, and no approval is asked
+while it is held. Once the policy changes, the
 hold lifts and the audit trail records `recovery-available-again`.
 
 An automatic policy authorises only cloud recovery ladders: playbooks with a

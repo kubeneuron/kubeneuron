@@ -34,8 +34,8 @@ AKS:
 - With the default `replacement.strategy: AddFirst`, on a **fixed-size
   pool**, the new node comes up before the old one is cordoned; see
   [Add-first on AKS](#add-first-on-aks). On a pool under the cluster
-  autoscaler, add-first is unavailable and the incident is held before the
-  cordon, with the reason.
+  autoscaler, add-first is unavailable and the incident is held, with the
+  reason, before the step it has reached, normally the cordon.
 - With `RemoveFirst`, `ReplaceNode` changes the pool only through the AKS
   agent pool API; it also reads the cluster and the controller's permissions
   on the pool. AKS
@@ -158,15 +158,19 @@ listed in the pool, and a later scale-up can start the same machine
 again. This was seen in one run without KubeNeuron, on one AKS cluster in
 one region, on a CPU node pool with the autoscaler off, AKS API version
 2026-09-01; nothing was observed about the machine's disks or billing.
-The replacement is refused before the node is cordoned, and the
+The replacement is refused at the step the incident has reached, which is
+normally before the node is cordoned, and the
 incident's audit trail has a `recovery-unavailable` entry with the reason
 `This AKS pool has scale-down mode Deallocate. A removal can leave the old machine in the pool, and a later scale-up can start it again.`
 One `needs_human` notification is queued as well, for add-first and for
 remove-first; a controller restart does not queue it again, and delivery
 can be retried, so it can arrive more than once. It says
-`recovery unavailable: This AKS pool has scale-down mode Deallocate. A removal can leave the old machine in the pool, and a later scale-up can start it again. The node is not cordoned or drained. Check the pool configuration.`
-While the pool has this mode, the incident waits in evaluation and the
-node is not cordoned or drained. KubeNeuron
+`recovery unavailable: This AKS pool has scale-down mode Deallocate. A removal can leave the old machine in the pool, and a later scale-up can start it again. KubeNeuron does not start this step. Check the pool configuration.`
+At a replace step the text has `Nothing is removed.` in place of
+`KubeNeuron does not start this step.`
+While the pool has this mode, the incident waits and KubeNeuron does not
+start the step the incident has reached. When the mode is found before the
+first step, the node is not cordoned or drained by this incident. KubeNeuron
 can use a recent read of the pool for this, and the mode can change
 after the read. When KubeNeuron finds the mode only when it is about to
 grow the pool, the replacement step fails and the pool is not grown.
@@ -226,7 +230,7 @@ remove-first replacement is refused with a `recovery-unavailable` entry
 and the reason
 `KubeNeuron could not match the original machine to a single machine in the AKS pool.`
 The `needs_human` notification says
-`recovery unavailable: KubeNeuron could not match the original machine to a single machine in the AKS pool. The node is not cordoned or drained. Check the pool configuration.`
+`recovery unavailable: KubeNeuron could not match the original machine to a single machine in the AKS pool. KubeNeuron does not start this step. Check the pool configuration.`
 
 The three texts that follow belong to remove-first replacements. When
 the check before a removal request shows machines or tags that do not
@@ -556,8 +560,8 @@ status` lists the pool until then.
 While either tag is there and no open replacement owns it, `kubeneuronctl pools`
 shows the pool as unavailable and names the operation and incident that left it,
 or says that no matching replacement is on record for this pool. A replacement of another node in
-that pool waits before the node is cordoned, sends one notification and
-continues once the tag is removed. When the pool also has a replacement left for
+that pool waits before the step it has reached, normally the cordon, sends one
+notification and continues once the tag is removed. When the pool also has a replacement left for
 an operator whose outcome is not recorded, a remove-first replacement continues
 only once that outcome is recorded too; when the tag is removed first, it sends
 a second notification, which names the incident whose outcome is to be recorded.

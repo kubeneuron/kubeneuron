@@ -31,7 +31,7 @@ which nodes, is listed in the
 [live cloud evidence table](reference-capabilities.md#live-cloud-evidence).
 With `replacement.successorZone: AnyPoolZone`, add-first also supports fixed-size multi-zone EKS and AKS pools. This placement was tested with simulated providers only; on AKS, until the successor is created.
 Start in DryRun. Elsewhere,
-an incident whose ladder includes replacement stays in `EVALUATING` before cordon. Its
+an incident whose ladder includes replacement stays in `EVALUATING` before the step it has reached, normally the cordon. Its
 audit records `recovery-unavailable` and explains that the provider lacks
 add-first and the policy has not selected remove-first. See
 [Add-first replacement](playbook-authoring.md#add-first-replacement). Check the installation's
@@ -1042,7 +1042,7 @@ raises the group's size first. Declare the group size fixed. The default
 `SameZone` placement requires a single-zone group. For a multi-zone group,
 set `replacement.successorZone: AnyPoolZone` if workloads can run in any
 zone of the group. This placement was tested with simulated providers only
-(see [cloud-aws.md](cloud-aws.md)). On an ineligible group the incident waits before cordon and says why.
+(see [cloud-aws.md](cloud-aws.md)). On an ineligible group the incident waits before the step it has reached, normally the cordon, and says why.
 
 For an AWS installation, set `spec.cloud.aws.clusterName` on the KubeNeuron
 resource to the name of the EKS cluster. The operator passes it to the

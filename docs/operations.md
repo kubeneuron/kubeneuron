@@ -3622,7 +3622,8 @@ incident whose ladder, from its current playbook on, has one, and, on a node
 matched to its cloud instance, before a `Cordon`, `Drain` or
 `EvictGPUWorkload` step of any ladder. While the provider
 does not confirm it, the incident waits before the step, no approval is
-requested for the step, and KubeNeuron checks again every minute. The audit
+requested for the step, and KubeNeuron checks again in about a minute, or
+later when checks for other incidents come first. The audit
 trail records the reason with the action `provider-recovery-unavailable` when
 the incident starts to wait and when the reason changes, and
 `provider-recovery-available` when the step can run.
@@ -3674,9 +3675,12 @@ waited for approval of such a step.
 each reason code with how many incidents wait for it, why, up to five of the
 incidents, and what to do; the pool's codes share one line, and so do the
 waits without a code. `GET /api/v1/provider-holds` returns the same lines. The
-leader counts the incidents it checked in the last two minutes, without
-reading the store: after a restart of the controller or a change of leader, an
-incident is counted from its first check, within a minute.
+leader counts an incident while its last check was at most two minutes ago or
+it is waiting for its turn for the next check, without reading the store. A
+line can therefore show a wait whose cause has already gone, until that
+incident's next check. After a restart of the controller or a change of
+leader, an incident is counted from its first check, which comes later when
+checks for other incidents come first.
 
 The waits, the notifications, the withdrawal of a round and the status
 lines are checked in unit tests. An approval of a withdrawn round is tested

@@ -47,8 +47,8 @@ GKE documents no restart of a single node, so on GKE:
   pool in one zone**, the new node comes up before the old one is cordoned;
   see [Add-first on GKE](#add-first-on-gke). On a pool under the cluster
   autoscaler, or one that spans several zones, add-first is unavailable and
-  the incident is held before the cordon, with the reason: GKE sets a size in
-  every zone of a pool at once.
+  the incident is held, with the reason, before the step it has reached, normally the cordon: GKE sets
+  a size in every zone of a pool at once.
   Multi-zone GKE Standard pools require `RemoveFirst`. Set it in the remediation
   policy that applies to these nodes. With an AddFirst policy, the pools API and the ADD-FIRST
   column of `kubeneuronctl pools` show the restriction before an incident.
@@ -63,8 +63,8 @@ GKE documents no restart of a single node, so on GKE:
   instance and then sets the pool back to its size through a recorded plan;
   see [Remove-first on a fixed-size pool](#remove-first-on-a-fixed-size-pool).
   A fixed-size pool across several zones is replaced this way only while
-  every zone has the same size; otherwise recovery is unavailable before the
-  node is cordoned, with the reason. It is also unavailable, with the reason,
+  every zone has the same size; otherwise recovery is unavailable, with the reason, before the step the
+  incident has reached, normally the cordon. It is also unavailable, with the reason,
   while the pool has fewer nodes per zone than GKE has on record for it, or
   while GKE has no node count on record for it; see
   [The node count GKE has on record](#the-node-count-gke-has-on-record).
@@ -435,9 +435,18 @@ confirmed failure prints its own reason.
 
 If the step is interrupted after the node is removed (for example by a
 controller restart), the replace step is not started again and no approval
-can be requested for it. Under a policy in Approval mode, the incident needs
-an operator at once: set the size of the
+can be requested for it. Under a policy in Approval mode, KubeNeuron reads
+the pool's size first. If the pool is short of its planned size, the incident
+goes to an operator: set the size of the
 pool back, then run `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what you verified>"`.
+In the first hour after the replacement was planned, a pause, or the check of
+the configuration that KubeNeuron makes before that hand-over, can hold the
+hand-over. After that hour a pause does not hold it; a change of the published
+configuration during the check can still delay the hand-over.
+If the pool's size cannot be read in the first hour after the replacement was
+planned, the replacement waits and KubeNeuron reads the size again on a later
+pass. If it cannot be read after that hour, the incident goes to an operator,
+even if remediation is paused.
 `kubeneuronctl status` and `kubeneuronctl pools` show, for example:
 
 ```text
@@ -489,13 +498,15 @@ its planned size, and prints two `gcloud container clusters resize` commands,
 one that keeps the size the pool has now and one that goes back to the count on
 record, which adds nodes that the cloud provider can bill. When GKE has no
 count on record, the replacement is refused with one command that records the
-size the pool has now. A refusal before the node is cordoned is in the
-`recovery-unavailable` entry of the incident's audit trail, which
+size the pool has now. A refusal that KubeNeuron finds at its check before
+a step is in the `recovery-unavailable` entry of the incident's audit trail, which
 `kubeneuronctl incidents show` and the panel display with the commands, and in
-the controller log; no notification is sent for it. Run the command you choose,
-and the next attempt can go on. When the pool changed after the cordon and the
-refusal comes at the replacement step, the step fails with `the node's pool
-cannot replace the node by removing it first`. That is the result of the step,
+the controller log; no notification is sent for it, and the incident waits.
+That check is normally the one before the cordon; when the pool changed after
+the cordon, it is the one before the drain, before the eviction of GPU workloads
+or before the replacement step. Run the command you choose, and the next attempt
+can go on. When the refusal comes only inside the replacement step, the step
+fails with `the node's pool cannot replace the node by removing it first`. That is the result of the step,
 and the escalation message and the hand-over at the end of the ladder carry the
 same text. The step's detail in the incident's audit trail is `remove-first
 replacement is not available for this node:` followed by KubeNeuron's reason
@@ -541,8 +552,9 @@ for up to an hour. A pause of automation does not hold this write: it completes
 an operation that already ran and adds or removes no machine. While it is open,
 other replacements in the same pool wait, with
 `node pool <pool> waits for the check of the size GKE has on record after the replacement of incident <id>`:
-remove-first before the cordon and again at the replacement step, add-first
-before it asks for a node.
+remove-first before the cordon, before the drain, before the eviction of GPU
+workloads and again at the replacement step, add-first before it asks for a
+node.
 
 GKE takes no size precondition with this call. A change that someone else makes
 to the pool after KubeNeuron's last read and before its write is overwritten,
