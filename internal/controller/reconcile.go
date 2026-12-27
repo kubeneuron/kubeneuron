@@ -293,8 +293,8 @@ func (c *Controller) operatorHold(ctx context.Context, inc *types.Incident) (rea
 	if held, unreadable := c.pauseHold(ctx, inc); held {
 		return metrics.DeferNodePaused, holdCause{pauseUnreadable: unreadable}
 	}
-	if window, active := c.activeMaintenanceWindow(ctx, inc.Target.Node); active {
-		return metrics.DeferMaintenanceWindow, holdCause{window: window}
+	if window, active, unread := c.maintenanceWindow(ctx, inc.Target.Node); active {
+		return metrics.DeferMaintenanceWindow, holdCause{window: window, windowUnread: unread != nil}
 	}
 	return "", holdCause{}
 }
@@ -1195,9 +1195,9 @@ func (c *Controller) resumeApprovalRound(ctx context.Context, inc *types.Inciden
 			if reason := requestMismatch(request, inc.Playbook, step); reason != "" {
 				return c.parkForApproval(ctx, inc, step, "not executing approved step: "+reason)
 			}
-			if window, active := c.activeMaintenanceWindow(ctx, inc.Target.Node); active {
-				c.deferStep(inc, step, metrics.DeferMaintenanceWindow)
-				c.log.Debug("maintenance window active, holding approved step",
+			if window, active, unread := c.maintenanceWindow(ctx, inc.Target.Node); active {
+				c.deferStepFor(inc, step, metrics.DeferMaintenanceWindow, holdCause{window: window, windowUnread: unread != nil})
+				c.log.Debug("holding approved step for a maintenance window",
 					"incident", inc.ID, "node", inc.Target.Node, "window", window)
 				return nil // execute once the window closes; approval stays recorded
 			}

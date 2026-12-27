@@ -192,7 +192,7 @@ func TestSelectorWindowLabelResolution(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.SetMaintenanceWindows([]config.MaintenanceWindow{{Name: "service", StartsAt: time.Now().Add(-time.Hour), EndsAt: time.Now().Add(time.Hour), MatchLabels: map[string]string{"rack": "new"}}})
-			_, hold := c.activeMaintenanceWindow(ctx, "n1")
+			_, hold, _ := c.maintenanceWindow(ctx, "n1")
 			permit, err := c.autonomyMaintenanceWindowActive(ctx, "n1", []string{"service"})
 			if hold != tc.active || permit != (tc.active && !tc.unresolved) || (err != nil) != tc.unresolved {
 				t.Fatalf("hold=%v permit=%v err=%v", hold, permit, err)

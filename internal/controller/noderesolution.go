@@ -20,19 +20,13 @@ import (
 // (for evidence gates), pause state, and maintenance windows. Kubernetes label
 // reads use the live platform.
 
-// activeMaintenanceWindow reports whether any currently active window
-// covers the node, returning the window name. When a selector window's node
-// labels cannot be resolved, the check fails toward holding automation —
-// during declared maintenance, not acting is the safe direction.
-func (c *Controller) activeMaintenanceWindow(ctx context.Context, node string) (string, bool) {
-	window, active, _ := c.maintenanceWindow(ctx, node)
-	return window, active
-}
-
-// maintenanceWindow is activeMaintenanceWindow, and the error for which a
-// selector window is only taken as active: that holds automation, but does not
-// show that the node is in the window. An active window without a selector
-// covers the node whatever its labels, so it is returned without the error.
+// maintenanceWindow reports whether any currently active window covers the
+// node, returning the window name. When a selector window's node labels cannot
+// be resolved, the check fails toward holding automation: during declared
+// maintenance, not acting is the safe direction. The error then says that the
+// window is only taken as active; it does not show that the node is in the
+// window. An active window without a selector covers the node whatever its
+// labels, so it is returned without the error.
 func (c *Controller) maintenanceWindow(ctx context.Context, node string) (string, bool, error) {
 	windows := c.runtimeConfig(ctx).Windows
 	now := time.Now()
