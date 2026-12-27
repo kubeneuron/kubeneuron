@@ -1443,16 +1443,11 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 		_, err := c.overdueInterruption(ctx, inc)
 		return err
 	}
-	// A new fault under the same name must not escalate the old incident.
-	// Check the live object before either recurrence or successful recovery.
-	if !c.simulating(ctx, inc) {
-		if ended, wait, err := c.checkNodeRecreated(ctx, inc, verificationNodeRecreatedMessage); ended {
-			return err
-		} else if wait != "" {
-			return c.waitForVerification(ctx, inc, wait)
-		}
-	}
 	if inc.LastSignalAt.After(inc.StateChangedAt) {
+		// A new fault under the same name must not escalate the old incident.
+		if settled, err := c.verifyingNodeSettles(ctx, inc); settled {
+			return err
+		}
 		entries, err := c.decisionTrail(ctx, inc.ID)
 		if err != nil {
 			return err
@@ -1484,7 +1479,14 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 	if !c.simulating(ctx, inc) {
 		ok, reason, proof := c.verifyRecovery(ctx, inc)
 		if !ok {
+			if ended, err := c.verifyingNodeEnds(ctx, inc); ended {
+				return err
+			}
 			return c.waitForVerification(ctx, inc, reason)
+		}
+		// Nor does the health of another object resolve it.
+		if settled, err := c.verifyingNodeSettles(ctx, inc); settled {
+			return err
 		}
 		depth, evidence = reason, proof
 	}
@@ -1515,6 +1517,46 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 		c.flap.RecordResolved(inc.Target, inc.Class)
 	}
 	return c.sendNotice(ctx, notice)
+}
+
+// verifyingNodeSettles asks which object the Node of inc is now, before inc
+// leaves VERIFYING, and reports whether that settles the pass: another object
+// ended inc, or inc stays because the read did not tell, or has to wait.
+func (c *Controller) verifyingNodeSettles(ctx context.Context, inc *types.Incident) (bool, error) {
+	if c.simulating(ctx, inc) {
+		return false, nil
+	}
+	try, done := retryIn(ctx, retryKey{inc.ID, retryNodeRecreated})
+	if !try {
+		return true, nil
+	}
+	ended, unread, err := c.checkNodeRecreated(ctx, inc, verificationNodeRecreatedMessage)
+	if err == nil && unread != "" {
+		done(errNoEvidence)
+		return true, c.waitForVerification(ctx, inc, unread)
+	}
+	done(err)
+	return ended, err
+}
+
+// verifyingNodeEnds is verifyingNodeSettles while evidence is missing, which
+// can be because the Node is another object now. Before the deadline it is
+// asked once in checkTurnAge; what is missing stays the reason to wait.
+func (c *Controller) verifyingNodeEnds(ctx context.Context, inc *types.Incident) (bool, error) {
+	if time.Since(inc.StateChangedAt) >= c.verifyEvidenceDeadline(ctx) {
+		return c.verifyingNodeSettles(ctx, inc)
+	}
+	try, done := retryIn(ctx, retryKey{inc.ID, retryVerifyEvidence})
+	if !try {
+		return false, nil
+	}
+	ended, _, err := c.checkNodeRecreated(ctx, inc, verificationNodeRecreatedMessage)
+	if err == nil && !ended {
+		done(errNoEvidence)
+		return false, nil
+	}
+	done(err)
+	return ended, err
 }
 
 func (c *Controller) waitForVerification(ctx context.Context, inc *types.Incident, reason string) error {

@@ -89,16 +89,25 @@ func (c *Controller) resolveAgentDownOffAgentNodes(ctx context.Context) {
 		if c.logOnce.first("agent-not-scheduled-list/" + err.Error()) {
 			c.log.Warn("could not list agent-down incidents to close those on nodes the agent selector no longer selects", "err", err)
 		}
+		passMissed(ctx)
 		return
 	}
 	for _, inc := range incidents {
 		if inc.Class != types.ClassAgentDown || c.isInFlight(inc.ID) || !c.outsideAgentSelector(ctx, selector, inc.Target.Node) {
 			continue
 		}
+		// A close that was not saved is made again a minute later, with its
+		// read of the node for the audit entry.
+		try, done := retryIn(ctx, retryKey{inc.ID, retryAgentDownEnd})
+		if !try {
+			continue
+		}
 		c.log.Info("closing an agent-down incident: spec.agent.nodeSelector no longer selects its node",
 			"incident", inc.ID, "node", inc.Target.Node, "selector", labels.Set(selector).String())
 		nctx, notice := withNotice(ctx, inc, types.StateResolved, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: agentNotScheduledMessage})
-		if err := c.transition(nctx, inc, types.StateResolved, "system", "agent-not-scheduled", agentNotScheduledMessage, nil); err != nil {
+		err := c.transition(nctx, inc, types.StateResolved, "system", "agent-not-scheduled", agentNotScheduledMessage, nil)
+		done(err)
+		if err != nil {
 			if !errors.Is(err, store.ErrConflict) {
 				c.log.Warn("closing an agent-down incident on a node the agent selector no longer selects failed", "incident", inc.ID, "err", err)
 			}

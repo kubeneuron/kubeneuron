@@ -78,6 +78,7 @@ func (c *Controller) resolveAgentDownOnReportingNodes(ctx context.Context) {
 		if c.logOnce.first("agent-reports-again-list/" + err.Error()) {
 			c.log.Warn("could not list agent-down incidents to close those whose agent reports again", "err", err)
 		}
+		passMissed(ctx)
 		return
 	}
 	for _, inc := range incidents {
@@ -89,12 +90,23 @@ func (c *Controller) resolveAgentDownOnReportingNodes(ctx context.Context) {
 			continue
 		}
 		if ran, err := c.ranAStep(ctx, inc.ID); err != nil || ran {
+			if err != nil {
+				passMissed(ctx)
+			}
+			continue
+		}
+		// A close that was not saved is made again a minute later, with its
+		// read of the node for the audit entry.
+		try, done := retryIn(ctx, retryKey{inc.ID, retryAgentDownEnd})
+		if !try {
 			continue
 		}
 		c.log.Info("closing an agent-down incident: the node's agent reports again",
 			"incident", inc.ID, "node", inc.Target.Node, "agent_last_seen", seen.UTC().Format(time.RFC3339))
 		nctx, notice := withNotice(ctx, inc, types.StateResolved, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: agentReportsAgainMessage})
-		if err := c.transition(nctx, inc, types.StateResolved, "system", "agent-reports-again", agentReportsAgainMessage, nil); err != nil {
+		err := c.transition(nctx, inc, types.StateResolved, "system", "agent-reports-again", agentReportsAgainMessage, nil)
+		done(err)
+		if err != nil {
 			if !errors.Is(err, store.ErrConflict) {
 				c.log.Warn("closing an agent-down incident whose agent reports again failed", "incident", inc.ID, "err", err)
 			}

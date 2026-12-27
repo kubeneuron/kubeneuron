@@ -41,6 +41,27 @@ const (
 	retryCordonedNodes    retryPlace = "cordoned-nodes"
 	retryWorkers          retryPlace = "training-workers"
 	retryConditions       retryPlace = "node-conditions"
+	retryNodeRecreated    retryPlace = "node-recreated"
+	retryVerifyEvidence   retryPlace = "verify-evidence"
+	retryInterruptionEnd  retryPlace = "interruption-end"
+	retryWarningOutcome   retryPlace = "warning-outcome"
+	retryHoldRelease      retryPlace = "hold-release"
+	retryHoldUnknown      retryPlace = "hold-unknown"
+	retryHoldMark         retryPlace = "hold-mark"
+	retryHoldsDropped     retryPlace = "holds-dropped"
+	retryUnknownCleared   retryPlace = "unknown-holds-cleared"
+	retryTaintRecords     retryPlace = "taint-records-cleared"
+	retryTaintRemoval     retryPlace = "taint-removal"
+	retryTaintPlacing     retryPlace = "taint-placing"
+	retryTaintUnknown     retryPlace = "taint-unknown"
+	retryTaintOwners      retryPlace = "taint-owners"
+	retryAgentDataMark    retryPlace = "agent-data-mark"
+	retryJournalLabel     retryPlace = "journal-label"
+	retryStampClear       retryPlace = "stamp-clear"
+	retryGoneNode         retryPlace = "gone-node"
+	retryAgentDownEnd     retryPlace = "agent-down-end"
+	retryRecreatedAgent   retryPlace = "recreated-agent-node"
+	retryRepairIdentity   retryPlace = "repair-identity"
 )
 
 // retryKey is one incident's call; an empty incident is for a call that is the
@@ -48,6 +69,11 @@ const (
 type retryKey struct {
 	incident string
 	place    retryPlace
+}
+
+// holdRetry is the key of a call for one owner's hold on a node.
+func holdRetry(node, owner string, place retryPlace) retryKey {
+	return retryKey{node + "/" + owner, place}
 }
 
 func (k retryKey) before(other retryKey) bool {

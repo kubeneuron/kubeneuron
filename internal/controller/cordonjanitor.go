@@ -178,6 +178,7 @@ func (c *Controller) reconcileCordonOwner(ctx context.Context, janitor platform.
 		// A store outage is not proof that the remediation has gone away.
 		// Releasing this cordon would put an unverified node back into service.
 		c.log.Warn("reading a cordon incident failed, keeping the node cordoned", "node", node.Name, "incident", incidentID, "err", err)
+		passMissed(ctx)
 		return
 	}
 	if errors.Is(err, store.ErrNotFound) || inc == nil {
@@ -258,6 +259,7 @@ func (c *Controller) reconcileSuccessorRelease(ctx context.Context, janitor plat
 	inc, err := c.store.GetIncident(ctx, incidentID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		c.log.Warn("reading the incident of a replacement's removal failed, keeping the node cordoned", "node", node.Name, "incident", incidentID, "err", err)
+		passMissed(ctx)
 		return
 	}
 	if errors.Is(err, store.ErrNotFound) || inc == nil {
@@ -354,7 +356,13 @@ func (c *Controller) keepUnknownCordon(ctx context.Context, janitor platform.Cor
 		c.markCordonHeld(ctx, janitor, node, owner)
 		return
 	}
+	try, done := retryIn(ctx, holdRetry(node.Name, owner, retryHoldUnknown))
+	if !try {
+		return
+	}
 	marked, err := keeper.MarkCordonUnknownIfOwner(ctx, node.Name, owner)
+	// A notice that was not sent is a failed try too.
+	defer func() { done(err) }()
 	if err != nil {
 		c.janitorRecordFailed("recording a cordon kept for an unknown incident failed, will retry",
 			node.Name, owner, err, "incident", incidentID)
@@ -372,12 +380,12 @@ func (c *Controller) keepUnknownCordon(ctx context.Context, janitor platform.Cor
 	if c.notifier == nil {
 		return
 	}
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+	if err = c.notifier.Notify(ctx, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: node.Name, IncidentID: incidentID,
 		Message: unknownCordonMessage(node.Name, incidentID, withTaint),
 	}); err != nil {
 		// The record is what stops a second notice, so a notice that was not
-		// sent must not leave it: forget it, and the next pass tries again.
+		// sent must not leave it: forget it, and a later pass tries again.
 		// The cordon stays either way.
 		if ferr := keeper.ForgetUnknownCordon(ctx, node.Name, owner); ferr != nil {
 			c.log.Warn("reporting a cordon kept for an unknown incident failed; its record could not be "+
@@ -441,9 +449,9 @@ func unrecordedUnknownCordonMessage(node, incidentID string) string {
 }
 
 // janitorRecordFailed logs a write of the janitor's own records on a node that
-// did not go through; the next pass tries again.
+// did not go through; a later pass tries again.
 //
-// A refusal (platform.ErrNodeChangeRefused) comes back on every pass until
+// A refusal (platform.ErrNodeChangeRefused) comes back with every try until
 // its cause is removed, and the API server's answer can be an admission
 // policy's own message, so it is logged once per node and hold and goes
 // nowhere else. Any other error is logged each time.
@@ -461,7 +469,12 @@ func (c *Controller) clearUnknownCordonsReleasedByHand(ctx context.Context) {
 	if !ok {
 		return
 	}
+	try, done := retryIn(ctx, retryKey{place: retryUnknownCleared})
+	if !try {
+		return
+	}
 	cleared, err := keeper.ClearUnknownCordonsReleasedByHand(ctx)
+	done(err)
 	for _, node := range cleared {
 		c.log.Info("removed the cordon bookkeeping from a node a human uncordoned", "node", node)
 	}
@@ -523,7 +536,12 @@ func (c *Controller) releaseHoldsUncordonedByHand(ctx context.Context) {
 		if len(ended) == 0 {
 			continue
 		}
+		try, done := retryIn(ctx, retryKey{node.Name, retryHoldsDropped})
+		if !try {
+			continue
+		}
 		dropped, err := releaser.DropHoldsUncordonedByHand(ctx, node.Name, ended)
+		done(err)
 		if err != nil {
 			c.droppingHoldsFailed(ctx, node.Name, ended, err)
 			continue
@@ -557,7 +575,7 @@ const (
 
 // droppingHoldsFailed handles a pass that could not remove ended holds from a
 // node a human uncordoned: the node is in service, but KubeNeuron's records and
-// its Karpenter pin stay, and the next pass tries again.
+// its Karpenter pin stay, and a later pass tries again.
 //
 // Only refusals count here. After abandonedReleaseNoticeAfter refusals
 // the operator is notified once per controller start or change of leader.
@@ -606,6 +624,7 @@ func (c *Controller) holdEnded(ctx context.Context, node, owner string) bool {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		c.log.Warn("reading the incident of a hold on an uncordoned node failed, keeping the hold",
 			"node", node, "incident", o.incident, "err", err)
+		passMissed(ctx)
 		return false
 	}
 	if errors.Is(err, store.ErrNotFound) || inc == nil {
@@ -632,12 +651,17 @@ func (c *Controller) holdEnded(ctx context.Context, node, owner string) bool {
 // has gone — the write lands and nothing about the reason says it should not.
 // The hold itself is the only thing that can be tested here.
 func (c *Controller) markCordonHeld(ctx context.Context, janitor platform.CordonJanitor, node platform.CordonedNode, owner string) {
+	try, done := retryIn(ctx, holdRetry(node.Name, owner, retryHoldMark))
+	if !try {
+		return
+	}
 	var err error
 	if node.Tracked() {
 		_, err = janitor.MarkCordonHeldIfOwner(ctx, node.Name, owner)
 	} else {
 		_, err = janitor.MarkCordonHeldIfReason(ctx, node.Name, node.Reason)
 	}
+	done(err)
 	if err != nil {
 		c.janitorRecordFailed("recording a held cordon failed, will retry", node.Name, owner, err)
 	}
@@ -692,13 +716,13 @@ func (r *nodePresenceReads) read(ctx context.Context, node string) (bool, error)
 // What the write needs from the API or the trail is read before this, the
 // node observation of its audit entry too (withDecisionNodeContext): the node
 // can be registered again during those reads.
-func (c *Controller) stillGone(ctx context.Context, nodes *nodePresenceReads, inc *types.Incident) bool {
+func (c *Controller) stillGone(ctx context.Context, nodes *nodePresenceReads, inc *types.Incident) (bool, error) {
 	exists, err := nodes.read(ctx, inc.Target.Node)
 	if err != nil {
 		c.nodePresenceUnknown(inc, err)
-		return false
+		return false, err
 	}
-	return !exists
+	return !exists, nil
 }
 
 func (c *Controller) nodePresenceUnknown(inc *types.Incident, err error) {
@@ -748,6 +772,7 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 		exists, err := nodes.exists(ctx, inc.Target.Node)
 		if err != nil {
 			c.nodePresenceUnknown(inc, err)
+			passMissed(ctx)
 			continue
 		}
 		if exists {
@@ -756,104 +781,136 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 			// one whose Node was registered again as another object ends
 			// here.
 			if inc.State == types.StateNeedsHuman && c.playbookHasCloudStep(ctx, inc) {
-				if _, err := c.endIfNodeRecreated(ctx, inc); err != nil {
-					c.log.Warn("closing an incident whose node was registered again failed", "incident", inc.ID, "err", err)
-				}
+				c.endParkedIfNodeRecreated(ctx, inc)
 			}
 			continue
 		}
-		if pending, err := c.cloudRecoveryNeedsConfirmation(ctx, inc); err != nil || pending {
-			// Deletion is not proof of a ready replacement. Leave the incident
-			// to recovery verification, including when history cannot be read,
-			// unless no cloud work of its own started.
-			if err != nil {
-				c.log.Info("node disappeared; awaiting cloud recovery confirmation", "incident", inc.ID, "err", stepLogError(err))
-				continue
-			}
-			c.endIfNodeRemovedOutside(ctx, inc, nodes)
+		try, done := retryIn(ctx, retryKey{inc.ID, retryGoneNode})
+		if !try {
 			continue
 		}
-		// Another incident replaced the machine this one opened on: this one
-		// ends with that one, whatever its own ladder (endWithRemovedMachine),
-		// and holds while that one still verifies its replacement.
-		if owner, _, err := c.machineReplacer(ctx, inc); err != nil || owner != nil {
-			if err == nil {
-				if _, err = c.endWithRemovedMachineIf(ctx, inc, func() bool { return c.stillGone(ctx, nodes, inc) }); err != nil {
-					c.log.Warn("ending an incident whose machine another incident replaced failed", "incident", inc.ID, "err", err)
-				}
-			}
-			continue
-		}
-		// It waited on another incident's repair of this node, and retention
-		// has since deleted that incident: nothing says how its repair ended.
-		if ownerID, err := c.deletedRepairOwner(ctx, inc); err != nil || ownerID != "" {
-			if err == nil {
-				h := handover{
-					What:        fmt.Sprintf("Incident %s was repairing this node and is no longer in the store, so KubeNeuron cannot tell how its repair ended; the Node no longer exists.", ownerID),
-					Check:       "Check that the pool has the node you expect, then run",
-					Command:     resolveCommand(inc.ID),
-					auditParams: map[string]string{"owner_id": ownerID},
-				}.withSignalNote(c.removingSignalNote(ctx, inc))
-				endCtx := c.withDecisionNodeContext(ctx, inc.Target.Node)
-				if !c.stillGone(ctx, nodes, inc) {
-					continue
-				}
-				err = c.quarantine(endCtx, inc, h)
-			}
-			if err != nil {
-				c.log.Warn("ending an incident whose repair owner was deleted failed", "incident", inc.ID, "err", err)
-			}
-			continue
-		}
-		message := fmt.Sprintf("node %s no longer exists; the incident cannot be remediated and is closed as replaced", inc.Target.Node)
-		action := "node-replaced"
-		if inc.RepairNodeUID == "" {
-			// No inventory row named the node when the incident opened (a
-			// mistyped or made-up name, or a node nothing had reported), so
-			// nothing says it existed and was replaced.
-			message = fmt.Sprintf("node %s is not in the cluster, and KubeNeuron had no record of it when the incident opened; the incident cannot be remediated and is closed", inc.Target.Node)
-			action = "node-unknown"
-		}
-		endCtx := c.withDecisionNodeContext(ctx, inc.Target.Node)
-		if !c.stillGone(ctx, nodes, inc) {
-			continue
-		}
-		c.log.Info("closing an incident whose node is not in the cluster", "incident", inc.ID, "node", inc.Target.Node)
-		// The walk advances the same incidents on the same tick. When it wrote
-		// first, this snapshot is stale and the write is refused; the next
-		// pass closes the incident from where the walk left it.
-		closeFailed := func(err error) {
-			if errors.Is(err, store.ErrConflict) {
-				c.log.Info("closing an incident whose node is not in the cluster: the incident changed after this pass read it, and the next pass closes it",
-					"incident", inc.ID, "node", inc.Target.Node)
-				return
-			}
-			c.log.Warn("closing a replaced-node incident failed", "incident", inc.ID, "err", err)
-		}
-		// EXECUTING has no direct edge to RESOLVED in the state machine, and an
-		// orphaned EXECUTING incident (no running step goroutine, skipped above)
-		// on a deleted node would otherwise fail this transition and re-log the
-		// rejection on every reconcile tick. Route it back through EVALUATING —
-		// a valid edge — first, so the closure completes on a legal path.
-		if inc.State == types.StateExecuting {
-			if err := c.transition(endCtx, inc, types.StateEvaluating, "system", action,
-				"node deleted while a step was orphaned mid-flight; abandoning it to close the incident", nil); err != nil {
-				closeFailed(err)
-				continue
-			}
-		}
-		nctx, notice := withNotice(endCtx, inc, types.StateResolved, notify.NotifyEvent{
-			Kind: notify.EventResolved, Incident: inc, Message: message,
-		})
-		if err := c.transition(nctx, inc, types.StateResolved, "system", action, message, nil); err != nil {
-			closeFailed(err)
-			continue
-		}
-		if c.flap != nil {
-			c.flap.RecordResolved(inc.Target, inc.Class)
-		}
-		_ = c.sendNotice(ctx, notice)
+		done(c.endOnGoneNode(ctx, inc, nodes))
 	}
+}
+
+// endOnGoneNode decides what becomes of inc, whose node this sweep did not
+// find. It returns the read or write that failed, which leaves inc open; a
+// node found again, and an incident that has to wait, are no failure.
+func (c *Controller) endOnGoneNode(ctx context.Context, inc *types.Incident, nodes *nodePresenceReads) error {
+	if pending, err := c.cloudRecoveryNeedsConfirmation(ctx, inc); err != nil || pending {
+		// Deletion is not proof of a ready replacement. Leave the incident
+		// to recovery verification, including when history cannot be read,
+		// unless no cloud work of its own started.
+		if err != nil {
+			c.log.Info("node disappeared; awaiting cloud recovery confirmation", "incident", inc.ID, "err", stepLogError(err))
+			return err
+		}
+		return c.endIfNodeRemovedOutside(ctx, inc, nodes)
+	}
+	// Another incident replaced the machine this one opened on: this one
+	// ends with that one, whatever its own ladder (endWithRemovedMachine),
+	// and holds while that one still verifies its replacement.
+	if owner, _, err := c.machineReplacer(ctx, inc); err != nil || owner != nil {
+		if err == nil {
+			var readErr error
+			if _, err = c.endWithRemovedMachineIf(ctx, inc, func() (gone bool) {
+				gone, readErr = c.stillGone(ctx, nodes, inc)
+				return gone
+			}); err != nil {
+				c.log.Warn("ending an incident whose machine another incident replaced failed", "incident", inc.ID, "err", err)
+			} else {
+				err = readErr
+			}
+		}
+		return err
+	}
+	// It waited on another incident's repair of this node, and retention
+	// has since deleted that incident: nothing says how its repair ended.
+	if ownerID, err := c.deletedRepairOwner(ctx, inc); err != nil || ownerID != "" {
+		if err == nil {
+			h := handover{
+				What:        fmt.Sprintf("Incident %s was repairing this node and is no longer in the store, so KubeNeuron cannot tell how its repair ended; the Node no longer exists.", ownerID),
+				Check:       "Check that the pool has the node you expect, then run",
+				Command:     resolveCommand(inc.ID),
+				auditParams: map[string]string{"owner_id": ownerID},
+			}.withSignalNote(c.removingSignalNote(ctx, inc))
+			endCtx := c.withDecisionNodeContext(ctx, inc.Target.Node)
+			if gone, err := c.stillGone(ctx, nodes, inc); !gone {
+				return err
+			}
+			err = c.quarantine(endCtx, inc, h)
+		}
+		if err != nil {
+			c.log.Warn("ending an incident whose repair owner was deleted failed", "incident", inc.ID, "err", err)
+		}
+		return err
+	}
+	message := fmt.Sprintf("node %s no longer exists; the incident cannot be remediated and is closed as replaced", inc.Target.Node)
+	action := "node-replaced"
+	if inc.RepairNodeUID == "" {
+		// No inventory row named the node when the incident opened (a
+		// mistyped or made-up name, or a node nothing had reported), so
+		// nothing says it existed and was replaced.
+		message = fmt.Sprintf("node %s is not in the cluster, and KubeNeuron had no record of it when the incident opened; the incident cannot be remediated and is closed", inc.Target.Node)
+		action = "node-unknown"
+	}
+	endCtx := c.withDecisionNodeContext(ctx, inc.Target.Node)
+	if gone, err := c.stillGone(ctx, nodes, inc); !gone {
+		return err
+	}
+	c.log.Info("closing an incident whose node is not in the cluster", "incident", inc.ID, "node", inc.Target.Node)
+	// The walk advances the same incidents on the same tick. When it wrote
+	// first, this snapshot is stale and the write is refused; the next
+	// pass closes the incident from where the walk left it.
+	closeFailed := func(err error) {
+		if errors.Is(err, store.ErrConflict) {
+			c.log.Info("closing an incident whose node is not in the cluster: the incident changed after this pass read it, and the next pass closes it",
+				"incident", inc.ID, "node", inc.Target.Node)
+			return
+		}
+		c.log.Warn("closing a replaced-node incident failed", "incident", inc.ID, "err", err)
+	}
+	// EXECUTING has no direct edge to RESOLVED in the state machine, and an
+	// orphaned EXECUTING incident (no running step goroutine, skipped above)
+	// on a deleted node would otherwise fail this transition and re-log the
+	// rejection on every reconcile tick. Route it back through EVALUATING —
+	// a valid edge — first, so the closure completes on a legal path.
+	if inc.State == types.StateExecuting {
+		if err := c.transition(endCtx, inc, types.StateEvaluating, "system", action,
+			"node deleted while a step was orphaned mid-flight; abandoning it to close the incident", nil); err != nil {
+			closeFailed(err)
+			return err
+		}
+	}
+	nctx, notice := withNotice(endCtx, inc, types.StateResolved, notify.NotifyEvent{
+		Kind: notify.EventResolved, Incident: inc, Message: message,
+	})
+	if err := c.transition(nctx, inc, types.StateResolved, "system", action, message, nil); err != nil {
+		closeFailed(err)
+		return err
+	}
+	if c.flap != nil {
+		c.flap.RecordResolved(inc.Target, inc.Class)
+	}
+	_ = c.sendNotice(ctx, notice)
+	return nil
+}
+
+// endParkedIfNodeRecreated is endIfNodeRecreated for an incident waiting for a
+// person. A read that finds the same Node, or does not tell which object the
+// Node is, leaves it there and is made again a minute later.
+func (c *Controller) endParkedIfNodeRecreated(ctx context.Context, inc *types.Incident) {
+	try, done := retryIn(ctx, retryKey{inc.ID, retryNodeRecreated})
+	if !try {
+		return
+	}
+	ended, _, err := c.checkNodeRecreated(ctx, inc, nodeRecreatedMessage)
+	if err != nil {
+		c.log.Warn("closing an incident whose node was registered again failed", "incident", inc.ID, "err", err)
+	} else if !ended {
+		err = errNoEvidence
+	}
+	done(err)
 }
 
 // uncordonAbandoned drops one finished remediation's hold on a node, and returns
@@ -892,7 +949,12 @@ func (c *Controller) uncordonAbandoned(ctx context.Context, node platform.Cordon
 			// removed a guard nobody had written down.
 			return
 		}
+		try, done := retryIn(ctx, holdRetry(node.Name, owner, retryHoldRelease))
+		if !try {
+			return
+		}
 		released, remaining, err := c.platform.ReleaseCordonOwners(ctx, node.Name, []string{owner})
+		done(err)
 		if err != nil {
 			c.abandonedReleaseFailed(ctx, node.Name, owner, inc, err)
 			return

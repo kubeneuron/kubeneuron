@@ -90,6 +90,7 @@ func (c *Controller) releaseClosedTaint(ctx context.Context, tainter platform.No
 	if err != nil {
 		c.log.Warn("cannot tell whether the store knows the incidents behind a degraded taint; leaving it",
 			"node", node, "err", err)
+		passMissed(ctx)
 		return
 	}
 	switch verdict {
@@ -103,7 +104,13 @@ func (c *Controller) releaseClosedTaint(ctx context.Context, tainter platform.No
 // keepUnknownTaint marks the taint kept and notifies once. Once is enforced on
 // the node, as for the cordon.
 func (c *Controller) keepUnknownTaint(ctx context.Context, node, incidentID string) {
+	try, done := retryIn(ctx, retryKey{node, retryTaintUnknown})
+	if !try {
+		return
+	}
 	marked, err := c.taintOwnership().MarkDegradedTaintUnknown(ctx, node)
+	// A notice that was not sent is a failed try too.
+	defer func() { done(err) }()
 	if err != nil {
 		c.degradedTaintChangeFailed("recording a degraded taint kept for an unknown incident failed, will retry", node, err)
 		if errors.Is(err, platform.ErrNodeChangeRefused) {
@@ -118,7 +125,7 @@ func (c *Controller) keepUnknownTaint(ctx context.Context, node, incidentID stri
 	if c.notifier == nil {
 		return
 	}
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+	if err = c.notifier.Notify(ctx, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: node, IncidentID: incidentID, Message: unknownTaintMessage(node),
 	}); err != nil {
 		// As for the cordon: a notice not sent must not leave the record that
@@ -230,11 +237,13 @@ func (c *Controller) syncTaintOwners(ctx context.Context, node string) {
 	owners, _, _, err := ownership.DegradedTaintOwners(ctx, node)
 	if err != nil {
 		c.log.Warn("reading the incidents behind a degraded taint failed, will retry", "node", node, "err", err)
+		passMissed(ctx)
 		return
 	}
 	open, err := c.store.ListIncidents(ctx, store.IncidentFilter{Node: node, States: activeIncidentStates()})
 	if err != nil {
 		c.log.Warn("reading open incidents failed, will retry", "node", node, "err", err)
+		passMissed(ctx)
 		return
 	}
 	var add, drop []string
@@ -253,6 +262,7 @@ func (c *Controller) syncTaintOwners(ctx context.Context, node string) {
 		}
 		if err != nil {
 			c.log.Warn("reading an incident behind a degraded taint failed, will retry", "node", node, "incident", id, "err", err)
+			passMissed(ctx)
 			return
 		}
 		if !isActiveIncidentState(inc.State) {
@@ -264,7 +274,13 @@ func (c *Controller) syncTaintOwners(ctx context.Context, node string) {
 	if !slices.ContainsFunc(add, func(id string) bool { return !slices.Contains(owners, id) }) && len(drop) == 0 {
 		return
 	}
-	if err := ownership.UpdateDegradedTaintOwners(ctx, node, add, drop); err != nil {
+	try, done := retryIn(ctx, retryKey{node, retryTaintOwners})
+	if !try {
+		return
+	}
+	err = ownership.UpdateDegradedTaintOwners(ctx, node, add, drop)
+	done(err)
+	if err != nil {
 		c.degradedTaintChangeFailed("recording the incidents behind a degraded taint failed, will retry", node, err)
 	}
 }
@@ -276,8 +292,13 @@ func (c *Controller) clearDegradedTaintRecords(ctx context.Context) {
 	if ownership == nil {
 		return
 	}
+	try, done := retryIn(ctx, retryKey{place: retryTaintRecords})
+	if !try {
+		return
+	}
 	pending := c.failedReleases.pendingRefusals(degradedRecordsKey)
 	cleared, err := ownership.ClearDegradedTaintRecords(ctx)
+	done(err)
 	for _, node := range cleared {
 		c.log.Info("cleared the record of a degraded taint removed by hand", "node", node)
 		c.failedReleases.reset(node, degradedRecordsKey)
@@ -330,10 +351,10 @@ const (
 // clearingDegradedRecordsRefused handles a pass in which the Kubernetes API
 // refused the removal of the records of a degraded taint a human removed: the
 // records stay, and while they do, a later degraded taint on the node can be
-// kept and not removed. The next pass tries again.
+// kept and not removed. A later pass tries again.
 //
 // As for the holds on a node a human uncordoned: after
-// abandonedReleaseNoticeAfter refused passes in a row an operator is told,
+// abandonedReleaseNoticeAfter refused tries in a row an operator is told,
 // once per controller start or change of leader, and again after a removal
 // that went through is followed by as many refused passes.
 func (c *Controller) clearingDegradedRecordsRefused(ctx context.Context, node string, err error) {

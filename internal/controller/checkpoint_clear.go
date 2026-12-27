@@ -458,13 +458,15 @@ func (c *Controller) checkpointStampOver(ctx context.Context, s platform.Stamped
 
 // clearCheckpointStamp clears one stamp, if over still says so of its
 // incident as it is stored now, and reports whether that changed the workload.
-// A stamp that has to stay is no error. An error leaves it known, for the next
-// pass.
+// A stamp that has to stay is no error. An error leaves it known, for a later
+// pass; after a failed write that is a minute later at the earliest, and
+// errRetryLater until then.
 func (c *Controller) clearCheckpointStamp(ctx context.Context, checkpointer platform.WorkloadCheckpointer, s platform.StampedWorkload, over func(context.Context, platform.StampedWorkload, *types.Incident) (bool, error)) (cleared bool, err error) {
 	r := &c.checkpointStamps
 	// Never Lock: it would hold back every new stamp behind a write that
 	// hangs.
 	if !r.stamping.TryLock() {
+		passMissed(ctx)
 		return false, errCheckpointClearBusy
 	}
 	defer r.stamping.Unlock()
@@ -476,15 +478,21 @@ func (c *Controller) clearCheckpointStamp(ctx context.Context, checkpointer plat
 		// The caller knows the stamp as our own, also without its incident.
 		inc = nil
 	case err != nil:
+		passMissed(ctx)
 		return false, checkpointUnread{err}
 	default:
 		// It may have closed since the pass read its incidents.
 		r.settled(inc)
 	}
 	if ok, err := over(ctx, s, inc); err != nil {
+		passMissed(ctx)
 		return false, checkpointUnread{err}
 	} else if !ok {
 		return false, nil
+	}
+	try, done := retryIn(ctx, retryKey{stampKey(s), retryStampClear})
+	if !try {
+		return false, errRetryLater
 	}
 	did := "checkpoint: removed a request that nobody follows up any more"
 	if s.Round > 0 {
@@ -493,6 +501,7 @@ func (c *Controller) clearCheckpointStamp(ctx context.Context, checkpointer plat
 	} else {
 		cleared, err = checkpointer.ClearCheckpointRequest(ctx, s)
 	}
+	done(err)
 	if err != nil {
 		return false, err
 	}
@@ -678,10 +687,15 @@ func (c *Controller) checkpointRequestStands(ctx context.Context, s platform.Sta
 	return !over, err
 }
 
-// logCheckpointClear logs the first failure to clear a stamp. The next pass
-// tries again, and a busy lock is no failure.
+// stampKey names s in a log key and among the tries that wait.
+func stampKey(s platform.StampedWorkload) string {
+	return fmt.Sprintf("%s/%d/%s", s.IncidentID, s.Round, s.UID)
+}
+
+// logCheckpointClear logs the first failure to clear a stamp. A later pass
+// tries again; a busy lock and a try that waits are no failures.
 func (c *Controller) logCheckpointClear(s platform.StampedWorkload, err error) {
-	if errors.Is(err, errCheckpointClearBusy) || !c.logOnce.first(fmt.Sprintf("checkpoint-clear/%s/%d/%s", s.IncidentID, s.Round, s.UID)) {
+	if errors.Is(err, errCheckpointClearBusy) || errors.Is(err, errRetryLater) || !c.logOnce.first("checkpoint-clear/"+stampKey(s)) {
 		return
 	}
 	failed := "checkpoint: could not remove a request that nobody follows up any more, will retry"

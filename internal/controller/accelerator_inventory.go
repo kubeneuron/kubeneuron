@@ -57,6 +57,7 @@ func (c *Controller) syncAcceleratorInventory(ctx context.Context) {
 		if c.logOnce.first("inventory-read/" + err.Error()) {
 			c.log.Warn("could not read the node inventory", "err", err)
 		}
+		passMissed(ctx)
 		return
 	}
 	present := make(map[string]string, len(nodes))
@@ -176,6 +177,7 @@ func (c *Controller) removeVanishedInventory(ctx context.Context, present map[st
 		if c.logOnce.first("inventory-list/" + err.Error()) {
 			c.log.Warn("could not list the node inventory", "err", err)
 		}
+		passMissed(ctx)
 		return false
 	}
 	complete := true
@@ -398,21 +400,35 @@ type liveNodeUIDReader interface {
 
 // A Node can be recreated between two lists. The cache can also be older
 // than the agent's registration, so confirm the new UID directly first.
-// The store checks the old UID again when marking the row.
+// The store checks the old UID again when marking the row. An answer that does
+// not confirm it is asked for again a minute later at the earliest.
 func (c *Controller) markRecreatedAgentNode(ctx context.Context, old *types.Node, currentUID string) {
 	live, ok := c.platform.(liveNodeUIDReader)
 	if !ok {
 		return
 	}
-	uid, found, err := live.LiveNodeUID(ctx, old.Name)
-	if err != nil || !found || uid != currentUID {
+	try, done := retryIn(ctx, retryKey{old.Name, retryRecreatedAgent})
+	if !try {
 		return
 	}
-	if err := c.store.MarkAgentNodeDeleted(ctx, old.Name, old.UID, time.Now().UTC()); err != nil {
+	uid, found, err := live.LiveNodeUID(ctx, old.Name)
+	if err == nil && (!found || uid != currentUID) {
+		err = errNoEvidence
+	}
+	if err != nil {
+		done(err)
+		return
+	}
+	err = c.store.MarkAgentNodeDeleted(ctx, old.Name, old.UID, time.Now().UTC())
+	done(err)
+	if err != nil {
 		c.log.Warn("could not mark a vanished agent node", "node", old.Name, "err", err)
 	}
 }
 
+// retireVanishedRepairNodes releases the claims of repairs on nodes that a
+// live read no longer finds under the claimed UID. While that read fails, or
+// still finds a node the list lacks, it is made once a minute for each claim.
 func (c *Controller) retireVanishedRepairNodes(ctx context.Context, nodes []types.Node) {
 	live, ok := c.platform.(liveNodeUIDReader)
 	if !ok {
@@ -421,6 +437,7 @@ func (c *Controller) retireVanishedRepairNodes(ctx context.Context, nodes []type
 	claims, err := c.store.ListRepairNodeIdentities(ctx)
 	if err != nil {
 		c.log.Warn("could not list repair node identities", "err", err)
+		passMissed(ctx)
 		return
 	}
 	current := make(map[string]string, len(nodes))
@@ -431,11 +448,21 @@ func (c *Controller) retireVanishedRepairNodes(ctx context.Context, nodes []type
 		if claim.UID == "" || current[claim.Name] == claim.UID {
 			continue
 		}
-		uid, found, err := live.LiveNodeUID(ctx, claim.Name)
-		if err != nil || (found && (uid == "" || uid == claim.UID)) {
+		try, done := retryIn(ctx, holdRetry(claim.Name, claim.UID, retryRepairIdentity))
+		if !try {
 			continue
 		}
-		if err := c.store.WithTx(ctx, func(tx store.Tx) error { return tx.ReleaseVanishedRepairNode(ctx, claim.Name, claim.UID) }); err != nil {
+		uid, found, err := live.LiveNodeUID(ctx, claim.Name)
+		if err == nil && found && (uid == "" || uid == claim.UID) {
+			err = errNoEvidence
+		}
+		if err != nil {
+			done(err)
+			continue
+		}
+		err = c.store.WithTx(ctx, func(tx store.Tx) error { return tx.ReleaseVanishedRepairNode(ctx, claim.Name, claim.UID) })
+		done(err)
+		if err != nil {
 			c.log.Warn("could not release vanished node repair", "node", claim.Name, "err", err)
 		}
 	}
