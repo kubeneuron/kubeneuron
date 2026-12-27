@@ -75,6 +75,9 @@ const PauseSetNotWrittenFilesLoadedMessage = "The KubeNeuron controller has fail
 
 // NotifyEvent is a notification about an incident.
 type NotifyEvent struct {
+	// QueueKey identifies a durable notice within one channel. Leave it empty
+	// for events that do not have a stored identity.
+	QueueKey string `json:"-"`
 	Kind     EventKind
 	Incident *types.Incident
 	// Node and IncidentID identify an EventNodeKept notice, which has no

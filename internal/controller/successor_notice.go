@@ -268,7 +268,8 @@ func (c *Controller) sendOperationNotice(ctx context.Context, inc *types.Inciden
 	id, pool := inc.ID, inc.Successor.Pool
 	var once sync.Once
 	return notify.NotifyReported(ctx, c.notifier, notify.NotifyEvent{
-		Kind: kind, Incident: inc, Message: message,
+		QueueKey: fmt.Sprintf("operation/%q/%q", id, operation),
+		Kind:     kind, Incident: inc, Message: message,
 		Dropped: func(ctx context.Context) (bool, error) { return c.noticeDropped(ctx, kind, id, operation, pool) },
 		Delivered: func(channel string) {
 			once.Do(func() {

@@ -72,3 +72,65 @@ func TestEventDeliveryIsReportedOnlyOnceAChannelAccepts(t *testing.T) {
 		})
 	}
 }
+
+// A stale copy can be discarded, all attempts can fail, and an accepted
+// copy can lose its acknowledgement in the store. All three must permit
+// another submission of the same identity.
+func TestDurableEventReleased(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := &flakyNotifier{failures: asyncMaxAttempts}
+		a, _, _ := asyncWithRecordedSleep(inner)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var d deliveries
+		ev := d.event()
+		ev.QueueKey = "row/1"
+		ev.Dropped = func(context.Context) (bool, error) { return true, nil }
+		_ = a.Notify(ctx, ev)
+		a.Start(ctx)
+		synctest.Wait()
+		if inner.count() != 0 {
+			t.Fatal("discarded event reached the channel")
+		}
+		ev.Dropped = nil
+		for attempt := range 3 {
+			_ = a.Notify(ctx, ev)
+			synctest.Wait()
+			if inner.count() != asyncMaxAttempts+attempt || len(d.got()) != attempt {
+				t.Fatalf("round %d: %d sends, %d acceptances", attempt, inner.count(), len(d.got()))
+			}
+		}
+	})
+}
+
+type cancelledChannel struct{ blockingNotifier }
+
+func (n *cancelledChannel) Notify(ctx context.Context, _ NotifyEvent) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestDurableEventsCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _, _ := asyncWithRecordedSleep(&cancelledChannel{})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		a.Start(ctx)
+		var d deliveries
+		ev := d.event()
+		for _, key := range []string{"row/1", "row/2", "row/1", "row/2"} {
+			ev.QueueKey = key
+			_ = a.Notify(ctx, ev)
+		}
+		synctest.Wait()
+		if len(a.queue) != 1 || len(a.pending) != 2 {
+			t.Fatalf("want one active and one queued, got %d queued and %d claims", len(a.queue), len(a.pending))
+		}
+		cancel()
+		synctest.Wait()
+		_ = a.Notify(t.Context(), ev)
+		if len(a.queue) != 0 || len(a.pending) != 0 || len(d.got()) != 0 {
+			t.Fatal("worker retained or acknowledged a cancelled event")
+		}
+	})
+}

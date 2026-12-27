@@ -41,17 +41,18 @@ type Async struct {
 	inner Notifier
 	log   *slog.Logger
 	queue chan asyncItem
-	// pending holds the approval rounds queued or being retried here, so a
-	// request sent again while the first is still in the queue is not
-	// queued twice.
+	// pending holds approval rounds and durable notices from enqueue through
+	// the last attempt and its callback, independently for each channel.
 	mu      sync.Mutex
 	pending map[string]bool
+	stopped bool
 	// sleep is time.Sleep in production; tests inject a recorder. It must
 	// remain interruptible by ctx in the worker loop.
 	sleep func(ctx context.Context, d time.Duration)
 }
 
 type asyncItem struct {
+	key      string
 	event    *NotifyEvent
 	incident *incidentApproval
 }
@@ -80,7 +81,8 @@ func NewAsync(inner Notifier, log *slog.Logger) *Async {
 // Start runs the delivery worker until ctx is done.
 func (a *Async) Start(ctx context.Context) {
 	go func() {
-		for {
+		defer a.stop()
+		for ctx.Err() == nil {
 			select {
 			case <-ctx.Done():
 				return
@@ -96,15 +98,24 @@ func (a *Async) Start(ctx context.Context) {
 // new items are dropped with a metric, and this worker keeps the channel's
 // ordering guarantees instead of reordering around failures.
 func (a *Async) deliver(ctx context.Context, item asyncItem) {
-	if item.incident != nil {
-		defer a.release(item.incident.incident)
+	if item.key != "" {
+		defer a.release(item.key)
+	}
+	parent := context.Background()
+	if item.event != nil && item.key != "" {
+		// The next worker can recover a durable notice from the store.
+		parent = ctx
 	}
 	backoff := asyncFirstBackoff
 	var err error
 	for attempt := 1; attempt <= asyncMaxAttempts; attempt++ {
-		sendCtx, cancel := context.WithTimeout(context.Background(), asyncSendTimeout)
+		if parent.Err() != nil {
+			return
+		}
+		sendCtx, cancel := context.WithTimeout(parent, asyncSendTimeout)
 		if item.event != nil {
 			ev := *item.event
+			ev.QueueKey = ""
 			ev.Delivered = nil // reported below, once, after the attempt that succeeded
 			ev.Dropped = nil
 			dropped := false
@@ -166,9 +177,7 @@ func (a *Async) deliver(ctx context.Context, item asyncItem) {
 // mutating its own copy (StepIndex, State) after this call returns.
 func (a *Async) Notify(_ context.Context, ev NotifyEvent) error {
 	ev.Incident = ev.Incident.Clone()
-	select {
-	case a.queue <- asyncItem{event: &ev}:
-	default:
+	if _, full := a.enqueue(asyncItem{key: ev.QueueKey, event: &ev}); full {
 		metrics.NotificationsDropped.WithLabelValues("event").Inc()
 		a.Drops.queueFullOn(a.ChannelName(), false)
 		a.log.Warn("notification queue full, dropping", "channel", a.ChannelName(), "kind", ev.Kind, "incident", incidentID(ev.Incident))
@@ -188,27 +197,44 @@ func roundKey(inc *types.Incident) string {
 	if inc == nil {
 		return ""
 	}
-	return inc.ID + "#" + strconv.Itoa(inc.ApprovalEpoch)
+	return "approval/" + inc.ID + "#" + strconv.Itoa(inc.ApprovalEpoch)
 }
 
-func (a *Async) claim(inc *types.Incident) bool {
+// enqueue reserves the key only for items actually put on this worker's
+// queue. A duplicate is neither a fresh submission nor a queue overflow.
+func (a *Async) enqueue(item asyncItem) (queued, full bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	key := roundKey(inc)
-	if key == "" {
-		return true
+	if a.stopped || a.pending[item.key] {
+		return false, false
 	}
-	if a.pending[key] {
-		return false
+	select {
+	case a.queue <- item:
+		if item.key != "" {
+			a.pending[item.key] = true
+		}
+		return true, false
+	default:
+		return false, true
 	}
-	a.pending[key] = true
-	return true
 }
 
-func (a *Async) release(inc *types.Incident) {
+func (a *Async) release(key string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	delete(a.pending, roundKey(inc))
+	delete(a.pending, key)
+}
+
+// stop drops the remaining copies without acknowledging them. No submitter
+// can leave a new claim behind after the worker exits.
+func (a *Async) stop() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.stopped = true
+	clear(a.pending)
+	for len(a.queue) > 0 {
+		<-a.queue
+	}
 }
 
 // ChannelName implements NamedChannel.
@@ -226,16 +252,11 @@ func (a *Async) reportsDelivery() {}
 // RequestApprovalWithContext implements ContextualNotifier: the context rides
 // along in the queue item.
 func (a *Async) RequestApprovalWithContext(_ context.Context, inc *types.Incident, stepName string, ac ApprovalContext) error {
-	if !a.claim(inc) {
-		return nil // this round is still queued or being retried here
+	queued, full := a.enqueue(asyncItem{key: roundKey(inc), incident: &incidentApproval{incident: inc.Clone(), stepName: stepName, context: ac}})
+	if queued && ac.Sent != nil {
+		ac.Sent(a.ChannelName())
 	}
-	select {
-	case a.queue <- asyncItem{incident: &incidentApproval{incident: inc.Clone(), stepName: stepName, context: ac}}:
-		if ac.Sent != nil {
-			ac.Sent(a.ChannelName())
-		}
-	default:
-		a.release(inc)
+	if full {
 		metrics.NotificationsDropped.WithLabelValues("approval_request").Inc()
 		a.Drops.queueFullOn(a.ChannelName(), true)
 		a.log.Warn("notification queue full, dropping approval request", "channel", a.ChannelName(), "incident", incidentID(inc))

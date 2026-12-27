@@ -11,11 +11,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	storesqlite "github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -204,26 +206,80 @@ func TestStoredNoticeIsSentAgainAfterTheQueueGivesUp(t *testing.T) {
 	}
 }
 
-// A channel that accepts a notice after the controller sent it again gets it
-// twice: the notice can be sent more than once, and the row goes with the
-// first acceptance.
-func TestStoredNoticeAcceptedLateIsSentTwice(t *testing.T) {
-	ctx := context.Background()
-	st := noticeStore(t)
-	slow := &noticeChannel{hold: make(chan struct{})}
-	notifier, _ := shippedNoticeNotifier(t, slow)
-	c := noticeController(st, notifier, nil)
-
-	openedWaiting(t, st, "inc-2")
-	c.sweepPendingNotices(ctx)
-	waitNotice(t, "the first send", func() bool { return slow.count() == 1 })
-	makeDue(c)
-	c.sweepPendingNotices(ctx)
-	close(slow.hold)
-	waitNotice(t, "both sends accepted", func() bool { return len(slow.got()) == 2 })
-	waitNotice(t, "the row deleted", func() bool { return len(waitingNotices(t, st)) == 0 })
-	if got := slow.got(); got[0] != "opened inc-2 OPEN" || got[1] != "opened inc-2 OPEN" {
-		t.Fatalf("channel got %q, want the opened notice twice", got)
+// A retry can fall due while the first copy is queued or in flight. A busy
+// channel keeps just that copy, without preventing another channel's retry.
+func TestNoticeStillAtWorker(t *testing.T) {
+	for _, name := range []string{"active", "queued", "second channel", "successor"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				st := noticeStore(t)
+				log := slog.New(slog.NewTextHandler(io.Discard, nil))
+				slow := &noticeChannel{hold: make(chan struct{})}
+				a := notify.NewAsync(slow, log)
+				a.Channel = "slack"
+				a.Start(ctx)
+				channels := notify.Multi{a}
+				blocker := notify.NotifyEvent{Incident: &types.Incident{ID: "other"}}
+				want := 1
+				if name != "active" {
+					_ = a.Notify(ctx, blocker)
+					want++
+				}
+				fast := &noticeChannel{}
+				b := notify.NewAsync(fast, log)
+				if name == "second channel" {
+					b.Channel = "webhook"
+					// Full on the first sweep, ready for the retry.
+					for range 256 {
+						_ = b.Notify(ctx, blocker)
+					}
+					channels = append(channels, b)
+				}
+				c := noticeController(st, channels, log)
+				sweep := c.sweepPendingNotices
+				if name == "successor" {
+					inc := keptIncident(types.StateResolved, cloud.SuccessorRequested, "", "")
+					now := time.Now()
+					inc.Successor.Outcome, inc.Successor.EndedAt = types.SuccessorHandedOver, &now
+					inc.Successor.Notice, inc.Successor.NoticeState = "the notice", types.SuccessorNoticePending
+					if err := st.CreateIncident(ctx, inc); err != nil {
+						t.Fatal(err)
+					}
+					sweep = c.sweepSuccessorNotices
+				} else {
+					openedWaiting(t, st, "inc-2")
+				}
+				sweep(ctx)
+				synctest.Wait()
+				if slow.count() != 1 {
+					t.Fatalf("before retry: %d calls", slow.count())
+				}
+				if name == "second channel" {
+					b.Start(ctx)
+					synctest.Wait()
+				}
+				time.Sleep(3 * time.Minute) // beyond the jittered first pause
+				sweep(ctx)
+				synctest.Wait()
+				if name == "second channel" && fast.count() != 257 {
+					t.Errorf("second channel got %d calls, want 256 fillers and one notice", fast.count())
+				}
+				close(slow.hold)
+				synctest.Wait()
+				if slow.count() != want || len(slow.got()) != want {
+					t.Errorf("slow channel got %v, want %d total calls", slow.got(), want)
+				}
+				if name == "successor" {
+					if got := mustIncident(t, st, "inc-7").Successor.NoticeState; got != types.SuccessorNoticeSent {
+						t.Fatalf("successor notice %s", got)
+					}
+				} else if len(waitingNotices(t, st)) != 0 {
+					t.Fatal("accepted notice still waits")
+				}
+			})
+		})
 	}
 }
 
@@ -354,4 +410,43 @@ func TestStoredNoticesOfAnIncidentGoOldestFirst(t *testing.T) {
 	if got := waitingNotices(t, st); len(got) != 0 {
 		t.Fatalf("waiting = %+v, want none", got)
 	}
+}
+
+func TestWaitingNoticeAfterWorkerStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		st := noticeStore(t)
+		openedWaiting(t, st, "inc-2")
+		log := slog.New(slog.NewTextHandler(io.Discard, nil))
+		ch := &noticeChannel{refusing: true}
+		a := notify.NewAsync(ch, log)
+		a.Channel = "slack"
+		a.Start(ctx)
+		c := noticeController(st, a, log)
+		c.sweepPendingNotices(ctx)
+		synctest.Wait()
+		cancel() // During backoff after the first failed attempt.
+		synctest.Wait()
+		if ch.count() != 1 || len(waitingNotices(t, st)) != 1 {
+			t.Fatalf("after cancellation: %d attempts, %d pending", ch.count(), len(waitingNotices(t, st)))
+		}
+		next := notify.NewAsync(ch, log)
+		next.Channel = "slack"
+		next.Start(t.Context())
+		restarted := noticeController(st, next, log)
+		restarted.sweepPendingNotices(t.Context())
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if ch.count() != 5 || len(waitingNotices(t, st)) != 1 {
+			t.Fatalf("after refusal: %d attempts, %d pending", ch.count(), len(waitingNotices(t, st)))
+		}
+		ch.refusing = false
+		time.Sleep(2 * time.Minute)
+		restarted.sweepPendingNotices(t.Context())
+		synctest.Wait()
+		if ch.count() != 6 || len(waitingNotices(t, st)) != 0 {
+			t.Fatal("no delivery after recovery")
+		}
+	})
 }

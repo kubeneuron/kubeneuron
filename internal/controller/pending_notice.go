@@ -222,6 +222,7 @@ func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeSt
 		next     bool
 	)
 	ev = c.checkedInQueue(ev, incident, key)
+	ev.QueueKey = fmt.Sprintf("row/%d", id)
 	ev.Delivered = func(channel string) {
 		once.Do(func() {
 			c.dropNotice(ps, id, key, incident, ev.Kind, channel)
