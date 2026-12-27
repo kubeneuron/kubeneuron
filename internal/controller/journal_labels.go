@@ -91,6 +91,7 @@ func (c *Controller) reconcileJournalLabels(ctx context.Context) {
 		if c.logOnce.first("journal-nodes/" + err.Error()) {
 			c.log.Warn("could not read nodes for the journal label", "err", err)
 		}
+		passMissed(ctx)
 		return
 	}
 	rows, err := c.store.ListNodes(ctx)
@@ -98,6 +99,7 @@ func (c *Controller) reconcileJournalLabels(ctx context.Context) {
 		if c.logOnce.first("journal-inventory/" + err.Error()) {
 			c.log.Warn("could not read the inventory for the journal label", "err", err)
 		}
+		passMissed(ctx)
 		return
 	}
 	// The GPUs an agent reported count for the node it reported them on: a
@@ -134,7 +136,13 @@ func (c *Controller) reconcileJournalLabels(ctx context.Context) {
 		if dir == n.Dir {
 			continue
 		}
-		if err := labeler.SetJournalDir(ctx, n.Name, dir); err != nil {
+		try, done := retryIn(ctx, retryKey{n.Name, retryJournalLabel})
+		if !try {
+			continue
+		}
+		err := labeler.SetJournalDir(ctx, n.Name, dir)
+		done(err)
+		if err != nil {
 			if c.logOnce.first("journal-label/" + n.Name + "/" + err.Error()) {
 				c.log.Warn("could not set the journal label", "node", n.Name, "err", err)
 			}

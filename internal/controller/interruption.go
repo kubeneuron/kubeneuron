@@ -1100,7 +1100,11 @@ func (c *Controller) observeInterruptionWarnings(ctx context.Context, incidents 
 			continue
 		}
 		warning, found, done, err := c.pendingWarning(ctx, inc)
-		if err != nil || !found {
+		if err != nil {
+			passMissed(ctx)
+			continue
+		}
+		if !found {
 			continue
 		}
 		if done || warning.Asked == 0 {
@@ -1108,21 +1112,24 @@ func (c *Controller) observeInterruptionWarnings(ctx context.Context, incidents 
 			continue
 		}
 		now := c.checkpointNowFunc()()
-		provider := interruptionNotice{Source: warning.Source}.provider()
+		// Up to the deadline an answer can come at any time. After it only a
+		// record that could not be written is left to repeat.
+		tried := func(error) {}
+		if !now.Before(warning.DeadlineAt) {
+			var try bool
+			if try, tried = retryIn(ctx, retryKey{inc.ID, retryWarningOutcome}); !try {
+				continue
+			}
+		}
 		workloads, err := c.platform.NodeWorkloads(ctx, inc.Target.Node)
 		if err != nil {
 			if now.Before(warning.DeadlineAt) {
 				continue
 			}
 			// Nothing is said of workloads that were not read.
-			metrics.CloudInterruptions.WithLabelValues(provider, string(warning.Kind), "unknown").Inc()
 			text := fmt.Sprintf("the workloads on %s could not be read at the deadline %s; how the %d asked workload(s) answered is unknown",
 				inc.Target.Node, warning.DeadlineAt.UTC().Format(time.RFC3339), warning.Asked)
-			if err := c.appendAudit(ctx, inc, "system", interruptionOutcomeAction, text); err != nil {
-				c.log.Warn("could not record the checkpoint warning outcome", "incident", inc.ID, "err", err)
-				continue
-			}
-			c.interruptions.settle(inc.ID, incidents)
+			tried(c.recordWarningOutcome(ctx, inc, warning, "unknown", text, incidents))
 			continue
 		}
 		inForce := checkpoint.Request{IncidentID: inc.ID, DeadlineAt: warning.DeadlineAt}
@@ -1148,14 +1155,22 @@ func (c *Controller) observeInterruptionWarnings(ctx context.Context, incidents 
 		if answered < warning.Asked {
 			label = "missed"
 		}
-		metrics.CloudInterruptions.WithLabelValues(provider, string(warning.Kind), label).Inc()
 		text := fmt.Sprintf("%d of %d asked workload(s) reported a checkpoint or finished before %s", answered, warning.Asked, warning.DeadlineAt.UTC().Format(time.RFC3339))
-		if err := c.appendAudit(ctx, inc, "system", interruptionOutcomeAction, text); err != nil {
-			c.log.Warn("could not record the checkpoint warning outcome", "incident", inc.ID, "err", err)
-			continue
-		}
-		c.interruptions.settle(inc.ID, incidents)
+		tried(c.recordWarningOutcome(ctx, inc, warning, label, text, incidents))
 	}
+}
+
+// recordWarningOutcome writes the outcome of a warning and then counts it, so
+// one that has to be written again is counted once.
+func (c *Controller) recordWarningOutcome(ctx context.Context, inc *types.Incident, warning interruptionWarning, outcome, text string, open []*types.Incident) error {
+	if err := c.appendAudit(ctx, inc, "system", interruptionOutcomeAction, text); err != nil {
+		c.log.Warn("could not record the checkpoint warning outcome", "incident", inc.ID, "err", err)
+		return err
+	}
+	provider := interruptionNotice{Source: warning.Source}.provider()
+	metrics.CloudInterruptions.WithLabelValues(provider, string(warning.Kind), outcome).Inc()
+	c.interruptions.settle(inc.ID, open)
+	return nil
 }
 
 // pendingWarning is the incident's last warning, whether one was sent, and
@@ -1204,17 +1219,7 @@ func (c *Controller) endInterruptions(ctx context.Context, incidents []*types.In
 		}
 		notices, closed, err := c.interruptionRecord(ctx, inc)
 		if err != nil {
-			continue
-		}
-		owner := interruptionOwner(notices)
-		ended := displaced[inc.ID]
-		if owner != "" {
-			ended, err = c.interruptionResponseEnded(ctx, inc, owner)
-			if err != nil {
-				continue
-			}
-		}
-		if !ended && current[node] {
+			passMissed(ctx)
 			continue
 		}
 		queued, open := false, false
@@ -1228,60 +1233,100 @@ func (c *Controller) endInterruptions(ctx context.Context, incidents []*types.In
 				open = true
 			}
 		}
-		if open && !ended {
+		end := interruptionEnd{notices: notices, owner: interruptionOwner(notices),
+			stands: current[node] || open, displaced: displaced[inc.ID], queued: queued, reported: len(closed) > 0}
+		if end.owner == "" && !end.displaced && end.stands {
 			continue
 		}
-		if owner == "" && !ended {
-			if presence, ok := c.platform.(platform.NodePresence); ok {
-				// A node that is gone was taken, not spared: that is the
-				// vanished-node janitor's to close. One that cannot be read waits.
-				if exists, err := presence.NodeExists(ctx, node); err != nil || !exists {
-					continue
-				}
-			}
-			if _, _, err := c.platform.ReleaseCordonOwners(ctx, node, []string{inc.ID}); err != nil {
-				c.endedInterruptionReleaseFailed(ctx, node, inc, err)
-				continue
-			}
-			c.failedReleases.reset(node, endedInterruptionRefusals+inc.ID)
-		}
-		endCtx := ctx
-		if ended && owner != "" {
-			// The response can have ended because no Node of the name exists,
-			// and the node can be registered again since that read. The
-			// lookup for the audit entry comes first, then the check again.
-			endCtx = c.withDecisionNodeContext(ctx, node)
-			if still, err := c.interruptionResponseEnded(endCtx, inc, owner); err != nil || !still {
-				continue
-			}
-		}
-		if inc.State == types.StateExecuting {
-			if err := c.transition(endCtx, inc, types.StateEvaluating, "system", interruptionEndedAction,
-				"the announced interruption ended while a step was orphaned", nil); err != nil {
-				continue
-			}
-		}
-		message := "the notice is no longer present on " + node + ": cancelled or completed; the incident is closed as ended"
-		switch {
-		case displaced[inc.ID]:
-			message = "A different machine now has the Node name. The interruption of the previous machine is closed."
-		case ended:
-			message = "The interruption response ended. It opened alongside replacement incident " + owner + " and ran no repair."
-		case queued && len(closed) > 0:
-			message = "the cloud reported each announced interruption of " + node + " over; the incident is closed as ended"
-		case queued:
-			message = "no notice that takes " + node + " followed the rebalance hint within " + interruptionOverdue.String() + "; the incident is closed as ended"
-		}
-		if err := c.transition(endCtx, inc, types.StateResolved, "system", interruptionEndedAction, message, nil); err != nil {
-			if !errors.Is(err, store.ErrConflict) {
-				c.log.Warn("closing an ended interruption failed", "incident", inc.ID, "err", err)
-			}
+		try, done := retryIn(ctx, retryKey{inc.ID, retryInterruptionEnd})
+		if !try {
 			continue
 		}
-		for _, n := range notices {
-			metrics.CloudInterruptions.WithLabelValues(n.provider(), string(n.Kind), "ended").Inc()
+		done(c.endInterruption(ctx, inc, end))
+	}
+}
+
+// interruptionEnd is what a poll knows about an interruption before it reads
+// the node.
+type interruptionEnd struct {
+	notices []interruptionNotice
+	owner   string // the replacement incident of a linked response
+	// stands is whether a notice is still in force.
+	stands    bool
+	displaced bool // another machine has the Node name
+	queued    bool // a notice came from the queue
+	reported  bool // the cloud reported one of them over
+}
+
+// errInterruptionStands is the outcome of a try that left the incident open
+// without a failure, for the time of the next one.
+var errInterruptionStands = errors.New("the interruption did not end")
+
+// endInterruption closes one incident of endInterruptions, or reports why it
+// stays open.
+func (c *Controller) endInterruption(ctx context.Context, inc *types.Incident, end interruptionEnd) error {
+	node := inc.Target.Node
+	ended := end.displaced
+	if end.owner != "" {
+		var err error
+		if ended, err = c.interruptionResponseEnded(ctx, inc, end.owner); err != nil {
+			return err
+		}
+		if !ended && end.stands {
+			return errInterruptionStands
 		}
 	}
+	if end.owner == "" && !ended {
+		if presence, ok := c.platform.(platform.NodePresence); ok {
+			// A node that is gone was taken, not spared: that is the
+			// vanished-node janitor's to close. One that cannot be read waits.
+			if exists, err := presence.NodeExists(ctx, node); err != nil || !exists {
+				return errors.Join(errInterruptionStands, err)
+			}
+		}
+		if _, _, err := c.platform.ReleaseCordonOwners(ctx, node, []string{inc.ID}); err != nil {
+			c.endedInterruptionReleaseFailed(ctx, node, inc, err)
+			return err
+		}
+		c.failedReleases.reset(node, endedInterruptionRefusals+inc.ID)
+	}
+	endCtx := ctx
+	if ended && end.owner != "" {
+		// The response can have ended because no Node of the name exists,
+		// and the node can be registered again since that read. The
+		// lookup for the audit entry comes first, then the check again.
+		endCtx = c.withDecisionNodeContext(ctx, node)
+		if still, err := c.interruptionResponseEnded(endCtx, inc, end.owner); err != nil || !still {
+			return errors.Join(errInterruptionStands, err)
+		}
+	}
+	if inc.State == types.StateExecuting {
+		if err := c.transition(endCtx, inc, types.StateEvaluating, "system", interruptionEndedAction,
+			"the announced interruption ended while a step was orphaned", nil); err != nil {
+			return err
+		}
+	}
+	message := "the notice is no longer present on " + node + ": cancelled or completed; the incident is closed as ended"
+	switch {
+	case end.displaced:
+		message = "A different machine now has the Node name. The interruption of the previous machine is closed."
+	case ended:
+		message = "The interruption response ended. It opened alongside replacement incident " + end.owner + " and ran no repair."
+	case end.queued && end.reported:
+		message = "the cloud reported each announced interruption of " + node + " over; the incident is closed as ended"
+	case end.queued:
+		message = "no notice that takes " + node + " followed the rebalance hint within " + interruptionOverdue.String() + "; the incident is closed as ended"
+	}
+	if err := c.transition(endCtx, inc, types.StateResolved, "system", interruptionEndedAction, message, nil); err != nil {
+		if !errors.Is(err, store.ErrConflict) {
+			c.log.Warn("closing an ended interruption failed", "incident", inc.ID, "err", err)
+		}
+		return err
+	}
+	for _, n := range end.notices {
+		metrics.CloudInterruptions.WithLabelValues(n.provider(), string(n.Kind), "ended").Inc()
+	}
+	return nil
 }
 
 // endedInterruptionRefusals prefixes the incident ID under which failedReleases
@@ -1293,13 +1338,13 @@ const endedInterruptionRefusals = "interruption-ended/"
 const interruptionKeptAction = "interruption-kept"
 
 // endedInterruptionReleaseFailed handles a pass that could not release the
-// cordon of an interruption that ended: the incident stays open and the next
+// cordon of an interruption that ended: the incident stays open and a later
 // pass tries again.
 //
 // The API server's answer is logged once
-// per node and incident when the API refused the release, and on every pass
+// per node and incident when the API refused the release, and with every try
 // otherwise. Only a refusal counts: after abandonedReleaseNoticeAfter refused
-// passes in a row an operator is told, once per controller start or change of
+// tries in a row an operator is told, once per controller start or change of
 // leader, that the node stays cordoned.
 func (c *Controller) endedInterruptionReleaseFailed(ctx context.Context, node string, inc *types.Incident, err error) {
 	refused := errors.Is(err, platform.ErrNodeChangeRefused)

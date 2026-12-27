@@ -278,6 +278,7 @@ func (c *Controller) reconcileTaintSnapshot(ctx context.Context, recorded map[st
 		if err != nil {
 			c.log.Warn("cannot confirm whether a marked node is still under an incident; leaving its degraded taint",
 				"node", node, "err", err)
+			passMissed(ctx)
 			continue
 		}
 		if stillOpen {
@@ -314,7 +315,13 @@ func (c *Controller) reconcileTaintSnapshot(ctx context.Context, recorded map[st
 		if c.effectiveDryRun(ctx, inc) {
 			continue
 		}
-		if err := tainter.ApplyDegradedTaint(ctx, node, degradedTaintValue(inc), policy.Effect); err != nil {
+		try, done := retryIn(ctx, retryKey{node, retryTaintPlacing})
+		if !try {
+			continue
+		}
+		err := tainter.ApplyDegradedTaint(ctx, node, degradedTaintValue(inc), policy.Effect)
+		done(err)
+		if err != nil {
 			c.degradedTaintChangeFailed("marking a node degraded failed, will retry", node, err, "incident", inc.ID)
 			continue
 		}
@@ -442,7 +449,13 @@ func (c *Controller) logDryRunTaintOnce(inc *types.Incident) {
 }
 
 func (c *Controller) removeDegradedTaint(ctx context.Context, tainter platform.NodeTainter, node, why string) {
-	if err := tainter.RemoveDegradedTaint(ctx, node); err != nil {
+	try, done := retryIn(ctx, retryKey{node, retryTaintRemoval})
+	if !try {
+		return
+	}
+	err := tainter.RemoveDegradedTaint(ctx, node)
+	done(err)
+	if err != nil {
 		c.degradedTaintChangeFailed("removing a degraded taint failed, will retry", node, err)
 		if errors.Is(err, platform.ErrNodeChangeRefused) {
 			c.degradedTaintRemovalRefused(ctx, node, err)
@@ -468,10 +481,10 @@ const (
 
 // degradedTaintRemovalRefused handles a pass in which the Kubernetes API
 // refused the removal of a degraded taint whose incidents have all closed: the
-// taint stays and the next pass tries again.
+// taint stays and a later pass tries again.
 //
 // As for the records of a taint removed by hand: after
-// abandonedReleaseNoticeAfter refused passes in a row an operator is told,
+// abandonedReleaseNoticeAfter refused tries in a row an operator is told,
 // once per controller start or change of leader, and again after a removal
 // that went through is followed by as many refused passes.
 func (c *Controller) degradedTaintRemovalRefused(ctx context.Context, node string, err error) {

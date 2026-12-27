@@ -10,6 +10,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -115,19 +116,20 @@ func (c *Controller) nodeFoundAgain(ctx context.Context, inc *types.Incident) {
 // that one. One that waits with a kept successor (keptSuccessor) has only its
 // first read recorded here: the reconcile pass ends it from what the pool
 // shows (followKeptSuccessor).
-func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Incident, nodes *nodePresenceReads) {
+// It returns the read or write that failed.
+func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Incident, nodes *nodePresenceReads) error {
 	trail, err := c.store.AuditMatches(ctx, inc.ID, cloudStepEvidence())
 	if err != nil {
 		c.log.Warn("reading the history of an incident whose node is gone failed", "incident", inc.ID, "err", stepLogError(err))
-		return
+		return err
 	}
 	kept := keptSuccessor(inc) && !cloudStepStarted(trail)
 	if !kept && ownCloudOperation(inc, trail) {
 		c.log.Info("node disappeared; awaiting cloud recovery confirmation", "incident", inc.ID)
-		return
+		return nil
 	}
 	if owner, _, err := c.machineReplacer(ctx, inc); err != nil || owner != nil {
-		return
+		return err
 	}
 	mark := lastNodeMark(trail)
 	if mark.notFound.IsZero() {
@@ -136,8 +138,8 @@ func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Inc
 		if kept {
 			pool, result = inc.Successor.Pool, keptNodeNotFoundMessage(inc)
 		}
-		if !c.stillGone(ctx, nodes, inc) {
-			return
+		if gone, err := c.stillGone(ctx, nodes, inc); !gone {
+			return err
 		}
 		entry := &types.AuditEntry{
 			IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
@@ -148,14 +150,14 @@ func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Inc
 		}
 		if err := c.store.AppendAudit(ctx, entry); err != nil {
 			c.log.Warn("recording that an incident's node is gone failed", "incident", inc.ID, "err", stepLogError(err))
-			return
+			return err
 		}
 		c.nodeMarks.Store(inc.ID, nodeMark{notFound: entry.Time, pool: pool})
-		return
+		return nil
 	}
 	c.nodeMarks.Store(inc.ID, mark)
 	if kept || time.Since(mark.notFound) < nodeGoneConfirmation {
-		return
+		return nil
 	}
 	pool := mark.pool
 	if pool == "" {
@@ -170,21 +172,22 @@ func (c *Controller) endIfNodeRemovedOutside(ctx context.Context, inc *types.Inc
 	// Like any read that finds the Node, this one starts the count over.
 	if exists, err := nodes.read(ctx, inc.Target.Node); err != nil {
 		c.nodePresenceUnknown(inc, err)
-		return
+		return err
 	} else if exists {
 		c.nodeFoundAgain(ctx, inc)
-		return
+		return nil
 	}
 	c.log.Info("closing an incident whose node was removed outside KubeNeuron", "incident", inc.ID, "node", inc.Target.Node)
 	nctx, notice := withNotice(endCtx, inc, types.StateSuperseded, notify.NotifyEvent{Kind: notify.EventResolved, Incident: inc, Message: message})
 	if err := c.transition(nctx, inc, types.StateSuperseded, "system", nodeRemovedOutsideAction, message, params); err != nil {
 		c.log.Warn("closing an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", stepLogError(err))
-		return
+		return err
 	}
 	c.nodeMarks.Delete(inc.ID)
 	if err := c.sendNotice(ctx, notice); err != nil {
 		c.log.Warn("notifying the end of an incident whose node was removed outside KubeNeuron failed", "incident", inc.ID, "err", stepLogError(err))
 	}
+	return nil
 }
 
 // nodeRemovedOutsideMessage says that inc ends because someone else deleted
@@ -227,6 +230,10 @@ func (c *Controller) endIfNodeRecreated(ctx context.Context, inc *types.Incident
 }
 
 const verifyNodeUnconfirmed = "the node identity could not be confirmed"
+
+// errNoEvidence is the outcome of a read that answered, but not what the
+// incident waits for: the next one is spaced as after a failure.
+var errNoEvidence = owntext.Errorf("the read did not settle what the incident waits for")
 
 // checkNodeRecreated also tells verification when the current Node could not
 // be matched to the original. A cached heartbeat is not evidence in that case.

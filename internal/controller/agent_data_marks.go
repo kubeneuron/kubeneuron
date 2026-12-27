@@ -81,7 +81,7 @@ func (c *Controller) ConfigureAgentDataMarks(kube kubernetes.Interface, namespac
 
 // markAgentDataNodes sets the agent data mark on the node of each agent Pod
 // not marked yet. A failed read changes nothing; a failed patch is tried
-// again on the next pass.
+// again a minute later at the earliest.
 func (c *Controller) markAgentDataNodes(ctx context.Context) {
 	m := &c.agentData
 	if m.pods == nil {
@@ -92,6 +92,7 @@ func (c *Controller) markAgentDataNodes(ctx context.Context) {
 		if c.logOnce.first("agent-data-pods/" + err.Error()) {
 			c.log.Warn("could not read the agent Pods to mark their nodes", "err", err)
 		}
+		passMissed(ctx)
 		return
 	}
 	m.mu.Lock()
@@ -106,7 +107,12 @@ func (c *Controller) markAgentDataNodes(ctx context.Context) {
 		}
 		ok, tried := patched[node]
 		if !tried {
+			try, done := retryIn(ctx, retryKey{node, retryAgentDataMark})
+			if !try {
+				continue
+			}
 			err := m.mark(ctx, node)
+			done(err)
 			if err != nil && c.logOnce.first("agent-data-mark/"+node+"/"+err.Error()) {
 				c.log.Warn("could not mark the node where the agent ran", "node", node, "err", err)
 			}
