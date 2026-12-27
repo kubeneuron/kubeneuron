@@ -664,7 +664,8 @@ func (m *Manager) ReconcileAutonomy(ctx context.Context) error {
 	// Resource creation order is stable even as a plan changes state. Walk the
 	// complete cursor stream so plan 501 cannot miss an expiry, failed bake, or
 	// emergency evidence hold merely because the first page was full.
-	options := OperationalListOptions{Limit: 500, IncludeExpired: true}
+	options := OperationalListOptions{Limit: 500, IncludeExpired: true, reconcileWork: true}
+	var cursor workCursor
 	for {
 		plans, err := m.ListAutonomyPlansWithOptions(ctx, options)
 		if err != nil {
@@ -748,7 +749,7 @@ func (m *Manager) ReconcileAutonomy(ctx context.Context) error {
 			return nil
 		}
 		last := plans[len(plans)-1]
-		if !options.AfterCreatedAt.IsZero() && (last.CreatedAt.Before(options.AfterCreatedAt) || (last.CreatedAt.Equal(options.AfterCreatedAt) && last.ID <= options.AfterID)) {
+		if !cursor.advance(last.CreatedAt, last.ID) {
 			return fmt.Errorf("%w: autonomy reconciliation cursor did not advance", ErrIncompleteInventory)
 		}
 		options.AfterCreatedAt, options.AfterID = last.CreatedAt, last.ID

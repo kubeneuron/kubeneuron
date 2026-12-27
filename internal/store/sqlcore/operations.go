@@ -133,6 +133,21 @@ func (q *Queries) ListOperationalResources(ctx context.Context, filter types.Ope
 	}
 	clauses := []string{"kind=?"}
 	args := []any{string(filter.Kind)}
+	// Use the literal predicates of the partial indexes even when the
+	// driver prepares a generic plan. Check a timed-out action afresh
+	// before cancellation. The run ID may still have the old prefix
+	// on the action, and either spelling should return the run only once.
+	switch {
+	case filter.ReconcileWork && filter.Kind == types.ResourceAutonomyPlan:
+		clauses = []string{"kind='gpu-autonomy-plan'", "state NOT IN ('RolledBack','Expired')"}
+		args = nil
+	case filter.ReconcileWork && filter.Kind == types.ResourceHealthCheckRun && filter.State == "queued":
+		clauses = []string{"kind='health-check-run'", "state='queued'"}
+		args = nil
+		filter.State = ""
+	case filter.ReconcileWork && filter.Kind == types.ResourceHealthCheckRun && filter.State == "timed_out":
+		clauses = append(clauses, "id IN (SELECT "+healthCheckRunOfCandidate+" FROM actions candidate WHERE candidate.state IN ('pending','leased'))")
+	}
 	if filter.State != "" {
 		clauses = append(clauses, "state=?")
 		args = append(args, filter.State)
@@ -166,6 +181,12 @@ func (q *Queries) ListOperationalResources(ctx context.Context, filter types.Ope
 		// Mixed encodings may be out of chronological order within one second.
 		stamp := ts(filter.AfterCreatedAt)
 		legacy := filter.AfterCreatedAt.UTC().Format(time.RFC3339Nano)
+		if q.Postgres && filter.ReconcileWork {
+			// Either spelling can be the stored cursor. Only the complete
+			// tuple comparison below decides where to resume.
+			clauses = append(clauses, "substr(created_at,1,128)>=substr(?,1,128)")
+			args = append(args, min(stamp, legacy))
+		}
 		clauses = append(clauses, "(created_at,id) > (COALESCE((SELECT created_at FROM operational_resources WHERE kind=? AND id=? AND created_at IN (?,?)),?),?)")
 		args = append(args, string(filter.Kind), filter.AfterID, stamp, legacy, stamp, filter.AfterID)
 	}

@@ -276,6 +276,7 @@ type ReadinessFilter struct {
 // a pair internally; HTTP turns it into an opaque value, so callers cannot
 // accidentally depend on a database timestamp format.
 type OperationalListOptions struct {
+	reconcileWork  bool
 	State          string
 	Tenant         string
 	Cluster        string
@@ -295,7 +296,7 @@ func (m *Manager) listOperationalResources(ctx context.Context, kind types.Opera
 		options.Limit = 100
 	}
 	return m.resources.ListOperationalResources(ctx, types.OperationalResourceFilter{
-		Kind: kind, State: options.State, Tenant: options.Tenant, Cluster: options.Cluster,
+		ReconcileWork: options.reconcileWork, Kind: kind, State: options.State, Tenant: options.Tenant, Cluster: options.Cluster,
 		Limit: options.Limit, CreatedSince: options.CreatedSince, CreatedUntil: options.CreatedUntil,
 		AfterCreatedAt: options.AfterCreatedAt, AfterID: options.AfterID, IncludeExpired: options.IncludeExpired,
 		Now: m.now(),
@@ -2465,7 +2466,8 @@ func (m *Manager) StopQueuedHealthChecks(ctx context.Context, reason decision.Re
 }
 
 func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason decision.ReasonCode) error {
-	filter := types.OperationalResourceFilter{Kind: types.ResourceHealthCheckRun, State: "queued", Limit: 500, IncludeExpired: true}
+	filter := types.OperationalResourceFilter{ReconcileWork: true, Kind: types.ResourceHealthCheckRun, State: "queued", Limit: 500, IncludeExpired: true}
+	var cursor workCursor
 	for {
 		resources, err := m.resources.ListOperationalResources(ctx, filter)
 		if err != nil {
@@ -2586,7 +2588,7 @@ func (m *Manager) reconcileQueuedHealthChecks(ctx context.Context, stopReason de
 			return nil
 		}
 		last := resources[len(resources)-1]
-		if !filter.AfterCreatedAt.IsZero() && (last.CreatedAt.Before(filter.AfterCreatedAt) || (last.CreatedAt.Equal(filter.AfterCreatedAt) && last.ID <= filter.AfterID)) {
+		if !cursor.advance(last.CreatedAt, last.ID) {
 			return owntext.Errorf("%w: health-check reconciliation cursor did not advance", ErrIncompleteInventory)
 		}
 		filter.AfterCreatedAt, filter.AfterID = last.CreatedAt, last.ID
@@ -2678,7 +2680,8 @@ func (m *Manager) settleTimedOutHealthChecks(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	filter := types.OperationalResourceFilter{Kind: types.ResourceHealthCheckRun, State: "timed_out", Limit: 500, IncludeExpired: true}
+	filter := types.OperationalResourceFilter{ReconcileWork: true, Kind: types.ResourceHealthCheckRun, State: "timed_out", Limit: 500, IncludeExpired: true}
+	var cursor workCursor
 	for {
 		resources, err := m.resources.ListOperationalResources(ctx, filter)
 		if err != nil {
@@ -2723,7 +2726,7 @@ func (m *Manager) settleTimedOutHealthChecks(ctx context.Context) error {
 			return nil
 		}
 		last := resources[len(resources)-1]
-		if !filter.AfterCreatedAt.IsZero() && (last.CreatedAt.Before(filter.AfterCreatedAt) || (last.CreatedAt.Equal(filter.AfterCreatedAt) && last.ID <= filter.AfterID)) {
+		if !cursor.advance(last.CreatedAt, last.ID) {
 			return owntext.Errorf("%w: health-check settlement cursor did not advance", ErrIncompleteInventory)
 		}
 		filter.AfterCreatedAt, filter.AfterID = last.CreatedAt, last.ID
@@ -3371,4 +3374,28 @@ func withoutNodeAddresses(build SnapshotBuilder) SnapshotBuilder {
 		snapshot.Node.BMCAddr = ""
 		return snapshot, err
 	}
+}
+
+// A legacy whole-second timestamp sorts after every fraction of the same
+// second. Track page ends within that second instead of comparing decoded
+// times there. The database resumes on the complete stored key.
+type workCursor struct {
+	second time.Time
+	seen   map[string]bool
+}
+
+func (c *workCursor) advance(at time.Time, id string) bool {
+	second := at.Truncate(time.Second)
+	if second.Before(c.second) || at.IsZero() || id == "" {
+		return false
+	}
+	if !second.Equal(c.second) {
+		c.second = second
+		c.seen = make(map[string]bool)
+	}
+	if c.seen[id] {
+		return false
+	}
+	c.seen[id] = true
+	return true
 }

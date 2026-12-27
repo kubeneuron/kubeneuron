@@ -87,11 +87,14 @@ func (r *OperationalResource) Clone() *OperationalResource {
 // API layer handles authorization before passing tenant/cluster filters down;
 // the store provides stable resource-version order and bounded pagination.
 type OperationalResourceFilter struct {
-	Kind    OperationalResourceKind
-	State   string
-	Tenant  string
-	Cluster string
-	Limit   int
+	// ReconcileWork excludes terminal plans and timed-out health checks
+	// without outstanding actions. Ordinary listings keep all history.
+	ReconcileWork bool
+	Kind          OperationalResourceKind
+	State         string
+	Tenant        string
+	Cluster       string
+	Limit         int
 	// CreatedSince/CreatedUntil are inclusive time-window bounds for API
 	// explorers and retention-safe exports. They apply before the opaque
 	// (created_at,id) cursor, preserving a stable page order.
