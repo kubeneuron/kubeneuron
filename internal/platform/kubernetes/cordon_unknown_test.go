@@ -5,6 +5,7 @@ package kubernetes
 import (
 	"context"
 	"maps"
+	"os"
 	"strings"
 	"testing"
 
@@ -378,6 +379,22 @@ func TestUnreadableCordonNoticeOmitsOwnerText(t *testing.T) {
 		})
 		if ours || err == nil || strings.Contains(err.Error(), "private") || reports != 1 {
 			t.Fatalf("%s: ours=%t err=%v reports=%d", key, ours, err, reports)
+		}
+	}
+}
+
+// The installer prints removal commands for each hold. Check both
+// cleanup lists so a new mark cannot be silently left out of the instructions.
+func TestUninstallListsHoldAnnotations(t *testing.T) {
+	script, err := os.ReadFile("../../../deploy/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, keys := range [][]string{cordonAnnotations, degradedAnnotations} {
+		for _, key := range keys {
+			if strings.Count(string(script), `clear("`+key+`")`) != 1 {
+				t.Errorf("want one uninstall instruction for %s", key)
+			}
 		}
 	}
 }

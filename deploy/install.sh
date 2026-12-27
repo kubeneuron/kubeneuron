@@ -1294,11 +1294,18 @@ if ((UNINSTALL)); then
 	nodes=$(jq -sc '{items:.}' <<<"$checked_nodes")
 	replaced_machines=$(jq -c '.replaced' <<<"$incident_check")
 	node_commands=$(jq -r --argjson machines "$replaced_machines" "$node_marks"'
+		def clear($key): .metadata as $m | select($m.annotations[$key] != null) |
+			"kubectl annotate node " + $m.name + " " + $key + "-";
 		.items[] | select(replaced_by($machines) == null) | .metadata.name as $n |
-		(if cordoned then "kubectl uncordon " + $n else empty end),
-		(if tainted then "kubectl taint nodes " + $n + " kubeneuron.io/degraded-" else empty end)' <<<"$nodes")
+		(if cordoned then "kubectl uncordon " + $n,
+			clear("kubeneuron.io/cordon-owners"), clear("kubeneuron.io/cordon-reason"), clear("kubeneuron.io/cordon-restore"),
+			clear("kubeneuron.io/cordon-held"), clear("kubeneuron.io/cordon-held-owners"),
+			clear("kubeneuron.io/cordon-unknown-owners"), clear("kubeneuron.io/cordon-unknown-pending") else empty end),
+		(if tainted then "kubectl taint nodes " + $n + " kubeneuron.io/degraded-",
+			clear("kubeneuron.io/degraded-owners"),
+			clear("kubeneuron.io/degraded-unknown"), clear("kubeneuron.io/degraded-unknown-pending") else empty end)' <<<"$nodes")
 	if [[ -n $node_commands ]]; then
-		say "These nodes still have a KubeNeuron cordon or taint. Check each node before returning it to service:"
+		say "These nodes still have a KubeNeuron cordon or taint. Wait until the last KubeNeuron installation is gone, and check each node before returning it to service. Run only the commands for a cordon or taint you decide to remove, together with the annotation commands directly below it."
 		printf '%s\n' "$node_commands"
 	fi
 	replaced_nodes=$(jq -r --argjson machines "$replaced_machines" "$node_marks"'
