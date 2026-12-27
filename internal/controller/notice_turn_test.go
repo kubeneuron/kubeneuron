@@ -255,3 +255,52 @@ func TestNoticeWaitingRowCannotStarveItsList(t *testing.T) {
 		t.Fatalf("lists %d, sends %d", st.lists, ch.count())
 	}
 }
+
+// A channel accepted the notice, but its row still heads the queue.
+// Do not even look for a successor until that row is gone.
+func TestNoticeFailedDeleteStopsContinuation(t *testing.T) {
+	ch := &noticeChannel{}
+	c, ov, _ := overlapFixture(t, ch)
+	st := &noticeReads{overlapStore: ov}
+	c.store = st
+	first := storeNotice(t, ov, "first")
+	second := storeNotice(t, ov, "second")
+	st.failDelete = true
+	c.sweepPendingNotices(t.Context())
+	rows := waitingNotices(t, st.Store)
+	if ch.count() != 1 || len(st.lookups) != 0 || len(rows) != 2 || rows[0].ID != first.id || rows[1].ID != second.id {
+		t.Fatalf("after failed delete: calls %d, lookups %v, waiting %v", ch.count(), st.lookups, rows)
+	}
+
+	st.failDelete = false
+	c.pendingNotices.again(first.id)
+	c.sweepPendingNotices(t.Context())
+	if ch.count() != 3 || len(st.lookups) != 2 || len(waitingNotices(t, st.Store)) != 0 {
+		t.Fatalf("after retry: calls %d, lookups %v", ch.count(), st.lookups)
+	}
+}
+
+func TestSettledOperationNoticeWaitsForItsTurn(t *testing.T) {
+	ctx := t.Context()
+	c, st, ch, id := waitingSuccessorNotice(t, "a machine was left running", nil)
+	if _, _, err := c.ResolveSettledCloudOperation(ctx, id, "bob", "removed the extra machine", 0, "settle"); err != nil {
+		t.Fatal(err)
+	}
+	k := &passClock{t: time.Now()}
+	c.turns.now = k.now
+	sweep := func() { c.sweepSuccessorNotices(ctx) }
+	c.store = successorLogWriteFailure{st}
+	noticeWalk(c, sweep)
+	c.store = st
+	k.add(50 * time.Second)
+	noticeWalk(c, sweep)
+	if !mustIncident(t, st, id).Successor.NoticePending() {
+		t.Fatal("retried the failed drop before its turn")
+	}
+	k.add(10 * time.Second)
+	noticeWalk(c, sweep)
+	got := mustIncident(t, st, id).Successor.NoticeState
+	if n, _ := ch.counts(); n != 0 || got != types.SuccessorNoticeDropped {
+		t.Fatalf("after the retry: %d notices, state %q", n, got)
+	}
+}
