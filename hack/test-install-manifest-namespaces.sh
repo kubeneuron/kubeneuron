@@ -189,7 +189,7 @@ case " $* " in
 	if [[ -n ${HANDOFF_TEST:-} ]]; then
 		[[ $(tail -1 "$T/limits") == "30s get node $3 -o json" ]] || echo stale >>"$UNINSTALL_MUTATIONS"
 	fi
-	[[ $3 != changed && $3 != unread-retry ]] || exit 1 ;;
+	[[ $3 != changed && $3 != unread-retry && $3 != last-claimed ]] || exit 1 ;;
 *" get node "*" -o json "*)
 	retry=""
 	if grep -q "^patch node $3 " "$UNINSTALL_MUTATIONS"; then retry=1; fi
@@ -204,7 +204,13 @@ case " $* " in
 			case "$3" in
 			taken) jq '.metadata.annotations["kubeneuron.io/cordon-handoff"] = ""' <<<"$reply"; exit ;;
 			broken) echo '{'; exit ;;
+			moved) jq '.metadata.resourceVersion = "2"' <<<"$reply"; exit ;;
 			esac
+		fi
+		# This handoff arrives with the second conflict.
+		if [[ $3 == last-claimed && $(grep -c "^patch node $3 " "$UNINSTALL_MUTATIONS") == 2 ]]; then
+			jq '.metadata.annotations["kubeneuron.io/cordon-handoff"] = "private-handoff"' <<<"$reply"
+			exit
 		fi
 		case "$3:$retry" in
 		late:*|changed:1) jq '.metadata.annotations["kubeneuron.io/cordon-handoff"] = "private-handoff"' <<<"$reply"; exit ;;
@@ -386,13 +392,16 @@ echo '[]' >"$INCIDENT_LIST"
 
 # Use the list only to find candidates. A handoff may be empty, appear
 # before the first patch or arrive after a conflict. Never echo its value.
-jq -n '{items: (["claimed","empty","late","taken","broken","changed","unread-retry","failed","twice","malformed","reused","deleting","gone","clear","ordinary","unarmed"] |
+jq -n '{items: (["claimed","empty","late","taken","broken","changed","unread-retry","failed","twice","malformed","reused","deleting","gone","clear","ordinary","unarmed","last-claimed","moved","only-handoff","only-cordon","only-taint"] |
 	map(. as $name | {metadata:{name:$name, annotations:{
 		"karpenter.sh/do-not-disrupt":"true", "kubeneuron.io/cordon-owners":"incident", "kubeneuron.io/cordon-restore":""
 	}},spec:{unschedulable:true, taints:[{key:"kubeneuron.io/degraded", effect:"NoSchedule"}]}} |
 	if $name == "claimed" or $name == "unarmed" then .metadata.annotations["kubeneuron.io/cordon-handoff"] = "private-handoff"
 	elif $name == "empty" then .metadata.annotations["kubeneuron.io/cordon-handoff"] = "" else . end |
-	if $name == "unarmed" then del(.metadata.annotations["karpenter.sh/do-not-disrupt"]) else . end))}' >"$tmp/handoff-nodes"
+	if $name == "unarmed" then del(.metadata.annotations["karpenter.sh/do-not-disrupt"]) else . end |
+	if $name == "only-handoff" then .metadata.annotations = {"kubeneuron.io/cordon-handoff":""} | .spec = {}
+	elif $name == "only-cordon" then .metadata.annotations = {"kubeneuron.io/cordon-owners":"incident"} | del(.spec.taints)
+	elif $name == "only-taint" then .metadata.annotations = {} | del(.spec.unschedulable) else . end))}' >"$tmp/handoff-nodes"
 handoff() {
 	local node
 	: >"$T/limits"
@@ -400,26 +409,32 @@ handoff() {
 	ROOT_GONE=1 REMAINING_ROOTS=$1 CHANGED_RESTORE="" HANDOFF_TEST=1 NODE_LIST="$tmp/handoff-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall >"$tmp/handoff" 2>&1
 	if grep -Fq 'private-handoff' "$tmp/handoff"; then exit 1; fi
 	sed -n 's/^.*==>[^ ]* Node /Node /p' "$tmp/handoff" >"$tmp/warnings"
-	for node in claimed empty late unarmed; do
+	for node in claimed empty late unarmed only-handoff "${@:2}"; do
 		[[ $(grep -Fxc "Node $node has a kubeneuron.io/cordon-handoff annotation. This uninstall prints no commands to remove karpenter.sh/do-not-disrupt, a cordon or a taint from it. Check with whoever set the hand-off annotation before you change the node." "$tmp/warnings") == 1 ]]
 	done
 	for node in failed twice malformed reused deleting gone; do
 		[[ $(grep -Fxc "Node $node could not be verified (for example the read failed, or the node was replaced or is being deleted). This uninstall makes no further attempt to remove karpenter.sh/do-not-disrupt from it and prints no commands to remove that annotation, a cordon or a taint from it. If the node has a kubeneuron.io/cordon-handoff annotation, check with whoever set it before you change the node." "$tmp/warnings") == 1 ]]
 	done
 }
-handoff ""
+handoff "" last-claimed
 heading="These nodes still have a KubeNeuron cordon or taint"
 grep -Fq "$heading" "$tmp/handoff"
 if grep -Fxq stale "$UNINSTALL_MUTATIONS"; then exit 1; fi
 grep -Fq 'Node taken has a kubeneuron.io/cordon-handoff annotation' "$tmp/handoff"
 grep -Fq 'Node broken could not be verified' "$tmp/handoff"
-[[ $(grep '^patch node ' "$UNINSTALL_MUTATIONS" | cut -d' ' -f3) == $'changed\nunread-retry\nordinary' ]]
+[[ $(grep '^patch node ' "$UNINSTALL_MUTATIONS" | cut -d' ' -f3) == $'changed\nunread-retry\nordinary\nlast-claimed\nlast-claimed\nmoved' ]]
+# A Node that changed after the first read is inspected again before the patch.
+[[ $(grep -Fc 'get node moved -o json' "$T/limits") == 4 ]]
 grep -Fq 'patch node ordinary --type=merge -p {"metadata":{"resourceVersion":"2","annotations":{"karpenter.sh/do-not-disrupt":null}}}' "$UNINSTALL_MUTATIONS"
 grep -Fq 'Removed the KubeNeuron Karpenter annotation on ordinary.' "$tmp/handoff"
 grep -Fq 'Node unread-retry could not be verified' "$tmp/handoff"
 grep -Fq 'Node changed has a kubeneuron.io/cordon-handoff annotation' "$tmp/handoff"
 [[ $(grep -E 'kubectl (annotate node|uncordon|taint nodes) ' "$tmp/handoff") == "kubectl uncordon ordinary
-kubectl taint nodes ordinary kubeneuron.io/degraded-" ]]
+kubectl taint nodes ordinary kubeneuron.io/degraded-
+kubectl uncordon moved
+kubectl taint nodes moved kubeneuron.io/degraded-
+kubectl uncordon only-cordon
+kubectl taint nodes only-taint kubeneuron.io/degraded-" ]]
 handoff "other"
 if grep -q '^patch node ' "$UNINSTALL_MUTATIONS" || grep -Eq 'kubectl (annotate node|uncordon|taint nodes) (claimed|empty|late|unarmed)' "$tmp/handoff"; then exit 1; fi
 grep -Fxq 'kubectl uncordon ordinary' "$tmp/handoff"
