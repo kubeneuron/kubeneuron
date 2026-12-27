@@ -186,13 +186,39 @@ case " $* " in
 *" annotate node "*) printf '%s\n' "$*" >>"$UNINSTALL_MUTATIONS" ;;
 *" patch node "*)
 	printf '%s\n' "$*" >>"$UNINSTALL_MUTATIONS"
-	[[ $2 != node || $3 != changed ]] || exit 1 ;;
+	if [[ -n ${HANDOFF_TEST:-} ]]; then
+		[[ $(tail -1 "$T/limits") == "30s get node $3 -o json" ]] || echo stale >>"$UNINSTALL_MUTATIONS"
+	fi
+	[[ $3 != changed && $3 != unread-retry ]] || exit 1 ;;
 *" get node "*" -o json "*)
-	nodes | jq -e --arg node "$3" --arg restore "${CHANGED_RESTORE-do-not-disrupt}" '
+	retry=""
+	if grep -q "^patch node $3 " "$UNINSTALL_MUTATIONS"; then retry=1; fi
+	reply=$(nodes | jq -e --arg node "$3" --arg retry "$retry" --arg restore "${CHANGED_RESTORE-do-not-disrupt}" '
 		.items[] | select(.metadata.name == $node) |
-		if $node == "changed" then .metadata.resourceVersion = "2" |
+		if $node == "changed" and $retry == "1" then .metadata.resourceVersion = "2" |
 			.metadata.annotations["kubeneuron.io/cordon-restore"] = $restore
-		else . end' ;;
+		else . end') || exit 1
+	if [[ -n ${HANDOFF_TEST:-} ]]; then
+		# The installation check can race the last read before a patch.
+		if [[ $(grep -Fc "get node $3 -o json" "$T/limits") == 2 ]]; then
+			case "$3" in
+			taken) jq '.metadata.annotations["kubeneuron.io/cordon-handoff"] = ""' <<<"$reply"; exit ;;
+			broken) echo '{'; exit ;;
+			esac
+		fi
+		case "$3:$retry" in
+		late:*|changed:1) jq '.metadata.annotations["kubeneuron.io/cordon-handoff"] = "private-handoff"' <<<"$reply"; exit ;;
+		failed:*|unread-retry:1) echo "$reply"; exit 1 ;;
+		twice:*) echo "$reply" ;;
+		malformed:*) jq '.spec.taints = {}' <<<"$reply"; exit ;;
+		reused:*) jq '.metadata.uid = "different"' <<<"$reply"; exit ;;
+		deleting:*) jq '.metadata.deletionTimestamp = "2026-01-01T00:00:00Z"' <<<"$reply"; exit ;;
+		gone:*) echo 'Error from server (NotFound): nodes "gone" not found' >&2; exit 1 ;;
+		clear:*) jq '.metadata.annotations = {} | .spec = {}' <<<"$reply"; exit ;;
+		ordinary:*) jq '.metadata.resourceVersion = "2"' <<<"$reply"; exit ;;
+		esac
+	fi
+	echo "$reply" ;;
 # JOINS_AT is the read, by its number, from which on another installation is
 # there; with JOINS_UNREAD that read fails.
 *" get kubeneurons -o json "*|*" get kubeneuron -"*)
@@ -357,6 +383,52 @@ grep -Fxq 'kubectl uncordon detached' "$tmp/detached"
 
 # The runs below find no open incident.
 echo '[]' >"$INCIDENT_LIST"
+
+# Use the list only to find candidates. A handoff may be empty, appear
+# before the first patch or arrive after a conflict. Never echo its value.
+jq -n '{items: (["claimed","empty","late","taken","broken","changed","unread-retry","failed","twice","malformed","reused","deleting","gone","clear","ordinary","unarmed"] |
+	map(. as $name | {metadata:{name:$name, annotations:{
+		"karpenter.sh/do-not-disrupt":"true", "kubeneuron.io/cordon-owners":"incident", "kubeneuron.io/cordon-restore":""
+	}},spec:{unschedulable:true, taints:[{key:"kubeneuron.io/degraded", effect:"NoSchedule"}]}} |
+	if $name == "claimed" or $name == "unarmed" then .metadata.annotations["kubeneuron.io/cordon-handoff"] = "private-handoff"
+	elif $name == "empty" then .metadata.annotations["kubeneuron.io/cordon-handoff"] = "" else . end |
+	if $name == "unarmed" then del(.metadata.annotations["karpenter.sh/do-not-disrupt"]) else . end))}' >"$tmp/handoff-nodes"
+handoff() {
+	local node
+	: >"$T/limits"
+	: >"$UNINSTALL_MUTATIONS"
+	ROOT_GONE=1 REMAINING_ROOTS=$1 CHANGED_RESTORE="" HANDOFF_TEST=1 NODE_LIST="$tmp/handoff-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall >"$tmp/handoff" 2>&1
+	if grep -Fq 'private-handoff' "$tmp/handoff"; then exit 1; fi
+	sed -n 's/^.*==>[^ ]* Node /Node /p' "$tmp/handoff" >"$tmp/warnings"
+	for node in claimed empty late unarmed; do
+		[[ $(grep -Fxc "Node $node has a kubeneuron.io/cordon-handoff annotation. This uninstall prints no commands to remove karpenter.sh/do-not-disrupt, a cordon or a taint from it. Check with whoever set the hand-off annotation before you change the node." "$tmp/warnings") == 1 ]]
+	done
+	for node in failed twice malformed reused deleting gone; do
+		[[ $(grep -Fxc "Node $node could not be verified (for example the read failed, or the node was replaced or is being deleted). This uninstall makes no further attempt to remove karpenter.sh/do-not-disrupt from it and prints no commands to remove that annotation, a cordon or a taint from it. If the node has a kubeneuron.io/cordon-handoff annotation, check with whoever set it before you change the node." "$tmp/warnings") == 1 ]]
+	done
+}
+handoff ""
+heading="These nodes still have a KubeNeuron cordon or taint"
+grep -Fq "$heading" "$tmp/handoff"
+if grep -Fxq stale "$UNINSTALL_MUTATIONS"; then exit 1; fi
+grep -Fq 'Node taken has a kubeneuron.io/cordon-handoff annotation' "$tmp/handoff"
+grep -Fq 'Node broken could not be verified' "$tmp/handoff"
+[[ $(grep '^patch node ' "$UNINSTALL_MUTATIONS" | cut -d' ' -f3) == $'changed\nunread-retry\nordinary' ]]
+grep -Fq 'patch node ordinary --type=merge -p {"metadata":{"resourceVersion":"2","annotations":{"karpenter.sh/do-not-disrupt":null}}}' "$UNINSTALL_MUTATIONS"
+grep -Fq 'Removed the KubeNeuron Karpenter annotation on ordinary.' "$tmp/handoff"
+grep -Fq 'Node unread-retry could not be verified' "$tmp/handoff"
+grep -Fq 'Node changed has a kubeneuron.io/cordon-handoff annotation' "$tmp/handoff"
+[[ $(grep -E 'kubectl (annotate node|uncordon|taint nodes) ' "$tmp/handoff") == "kubectl uncordon ordinary
+kubectl taint nodes ordinary kubeneuron.io/degraded-" ]]
+handoff "other"
+if grep -q '^patch node ' "$UNINSTALL_MUTATIONS" || grep -Eq 'kubectl (annotate node|uncordon|taint nodes) (claimed|empty|late|unarmed)' "$tmp/handoff"; then exit 1; fi
+grep -Fxq 'kubectl uncordon ordinary' "$tmp/handoff"
+# No release heading when every node is under review.
+jq '.items |= map(select(.metadata.name == "empty" or .metadata.name == "failed"))' "$tmp/handoff-nodes" >"$tmp/review-nodes"
+ROOT_GONE=1 HANDOFF_TEST=1 NODE_LIST="$tmp/review-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall >"$tmp/review"
+grep -Fq 'Node empty has a kubeneuron.io/cordon-handoff annotation' "$tmp/review"
+grep -Fq 'Node failed could not be verified' "$tmp/review"
+if grep -Fq "$heading" "$tmp/review" || grep -Eq 'kubectl (annotate node|uncordon|taint nodes) ' "$tmp/review"; then exit 1; fi
 
 export NODE_LIST="$tmp/nodes"
 jq -n '{items: (["ours", "prior", "unknown", "changed"] | map(. as $name |
