@@ -16,6 +16,10 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
+func recoveryHoldKey(incident string, auditID int64) string {
+	return fmt.Sprintf("%s/%s/recovery-hold/%d", incident, notify.EventNeedsHuman, auditID)
+}
+
 // notifyAddFirstHold records the hold reason in the audit and sends msg, the
 // text the channels get, once while the node is held. It records the intent before
 // dispatch. A crash after Notify but before its acknowledgement can repeat
@@ -37,8 +41,8 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 			return err
 		}
 
-		appendRow := func(action, message string) error {
-			return tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), Actor: "system", Action: action, Result: message, FromState: inc.State, ToState: inc.State, DryRun: inc.DryRun, Params: markRecoveryHeld(action, nil)})
+		rowFor := func(action, message string) *types.AuditEntry {
+			return &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), Actor: "system", Action: action, Result: message, FromState: inc.State, ToState: inc.State, DryRun: inc.DryRun, Params: markRecoveryHeld(action, nil)}
 		}
 		start := len(trail)
 		for start > 0 {
@@ -50,7 +54,7 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 		}
 		newHold = start == 0 || trail[start-1].Action != "recovery-unavailable" || trail[start-1].Result != result
 		if newHold {
-			if err := appendRow("recovery-unavailable", result); err != nil {
+			if err := tx.AppendAudit(ctx, rowFor("recovery-unavailable", result)); err != nil {
 				return err
 			}
 		}
@@ -77,12 +81,13 @@ func (c *Controller) notifyAddFirstHold(ctx context.Context, inc *types.Incident
 			return nil
 		}
 		send = true
-		if err := appendRow("notify-pending", msg); err != nil {
+		auditID, err := tx.AppendAuditWithID(ctx, rowFor("notify-pending", msg))
+		if err != nil {
 			return err
 		}
 		noticeID, err = c.addNotice(ctx, tx, &store.PendingNotice{
 			Kind: string(notify.EventNeedsHuman), IncidentID: inc.ID, Node: inc.Target.Node, State: inc.State,
-			DedupKey: fmt.Sprintf("%s/%s/recovery-hold/%d", inc.ID, notify.EventNeedsHuman, time.Now().UnixNano()),
+			DedupKey: recoveryHoldKey(inc.ID, auditID),
 			Message:  msg,
 		})
 		return err

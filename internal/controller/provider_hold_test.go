@@ -248,12 +248,12 @@ func TestProviderHoldTellsEachCodeOnce(t *testing.T) {
 
 	rows := providerRows(t, st, inc.ID)
 	want := []string{
-		providerRecoveryUnavailable + " " + cloud.HoldUnconfirmed, providerRecoveryNotified + " " + cloud.HoldUnconfirmed,
-		providerRecoveryUnavailable + " " + cloud.HoldReadFailed, providerRecoveryNotified + " " + cloud.HoldReadFailed,
+		providerRecoveryUnavailable + " " + cloud.HoldUnconfirmed, providerNoticeRecorded + " " + cloud.HoldUnconfirmed,
+		providerRecoveryUnavailable + " " + cloud.HoldReadFailed, providerNoticeRecorded + " " + cloud.HoldReadFailed,
 		providerRecoveryAvailable + " ",
 		providerRecoveryUnavailable + " " + cloud.HoldUnconfirmed,
 		providerRecoveryUnavailable + " " + cloud.HoldUpdateRunning,
-		providerRecoveryUnavailable + " " + cloud.HoldNativeRepair, providerRecoveryNotified + " " + cloud.HoldNativeRepair,
+		providerRecoveryUnavailable + " " + cloud.HoldNativeRepair, providerNoticeRecorded + " " + cloud.HoldNativeRepair,
 	}
 	var got []string
 	for _, row := range rows {
@@ -323,7 +323,7 @@ func TestProviderHoldIsNotToldAgainAfterARestart(t *testing.T) {
 	if events, _ := notifier.counts(); events != 1 || counted.reads != 1 {
 		t.Fatalf("notifications=%d audit reads=%d", events, counted.reads)
 	}
-	if got := rowActions(providerRows(t, st, inc.ID)); got != providerRecoveryUnavailable+","+providerRecoveryNotified {
+	if got := rowActions(providerRows(t, st, inc.ID)); got != providerRecoveryUnavailable+","+providerNoticeRecorded {
 		t.Fatalf("audit=%s", got)
 	}
 	// A code the channels were not told about is told, from what the
@@ -350,7 +350,7 @@ func TestProviderHoldNotificationSentAgainUntilTaken(t *testing.T) {
 	}
 	step := &playbook.Step{Action: "platform.replace_node"}
 	holdingEligibility(p, unconfirmedHold)
-	want := providerRecoveryUnavailable + "," + providerRecoveryNotified
+	want := providerRecoveryUnavailable + "," + providerNoticeRecorded
 	for i := range 3 {
 		if !recheck(t, c, inc, step) {
 			t.Fatalf("check %d: not held", i)
@@ -471,7 +471,7 @@ func TestApprovalIsNotRequestedForACordonTheProviderHolds(t *testing.T) {
 				t.Fatalf("notifications=%d approval requests=%d", events, approvals)
 			}
 			rows := providerRows(t, c.store, inc.ID)
-			if rowActions(rows) != providerRecoveryUnavailable+","+providerRecoveryNotified ||
+			if rowActions(rows) != providerRecoveryUnavailable+","+providerNoticeRecorded ||
 				rows[0].Result != unconfirmedHold.Message() || rows[0].Params["code"] != cloud.HoldUnconfirmed {
 				t.Fatalf("audit=%s first=%+v", rowActions(rows), rows[0])
 			}
@@ -495,7 +495,7 @@ func TestApprovalIsNotRequestedForACordonTheProviderHolds(t *testing.T) {
 			} else {
 				p.cordoned(t)
 			}
-			if got := rowActions(providerRows(t, c.store, inc.ID)); got != providerRecoveryUnavailable+","+providerRecoveryNotified+","+providerRecoveryAvailable {
+			if got := rowActions(providerRows(t, c.store, inc.ID)); got != providerRecoveryUnavailable+","+providerNoticeRecorded+","+providerRecoveryAvailable {
 				t.Fatalf("audit=%s", got)
 			}
 		})
@@ -678,7 +678,7 @@ func TestAdmissionRecordsAHoldTheAssessmentDidNotSee(t *testing.T) {
 	if got := current(); got.State != types.StateEvaluating {
 		t.Fatalf("state=%s", got.State)
 	}
-	if got := rowActions(providerRows(t, c.store, inc.ID)); got != providerRecoveryUnavailable+","+providerRecoveryNotified {
+	if got := rowActions(providerRows(t, c.store, inc.ID)); got != providerRecoveryUnavailable+","+providerNoticeRecorded {
 		t.Fatalf("audit=%s", got)
 	}
 	if events, _ := notifier.counts(); events != 1 {
@@ -689,7 +689,7 @@ func TestAdmissionRecordsAHoldTheAssessmentDidNotSee(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.cordoned(t)
-	if got := rowActions(providerRows(t, c.store, inc.ID)); got != providerRecoveryUnavailable+","+providerRecoveryNotified+","+providerRecoveryAvailable {
+	if got := rowActions(providerRows(t, c.store, inc.ID)); got != providerRecoveryUnavailable+","+providerNoticeRecorded+","+providerRecoveryAvailable {
 		t.Fatalf("audit=%s", got)
 	}
 }

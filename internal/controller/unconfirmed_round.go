@@ -14,6 +14,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/internal/evidence"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -71,7 +72,13 @@ func (c *Controller) withdrawUnconfirmedRound(ctx context.Context, inc *types.In
 	}
 	entry, notice := withdrawalAnnouncement(trail, inc, request.StepName)
 	var decided approval.AlreadyDecided
-	switch err := approval.Record(ctx, c.store, withdrawal, entry); {
+	err = c.store.WithTx(ctx, func(tx store.Tx) error {
+		if err := approval.Record(ctx, tx, withdrawal, entry); err != nil {
+			return err
+		}
+		return c.saveWithdrawalNotice(ctx, tx, notice)
+	})
+	switch {
 	case errors.As(err, &decided):
 		return decided.Prior, nil
 	case err != nil:
@@ -109,29 +116,41 @@ func (c *Controller) resumeWithdrawnRound(ctx context.Context, inc *types.Incide
 // notice where the round has no entry yet: a round withdrawn by a release
 // that wrote the entry after the withdrawal, and stopped between the two. A
 // round withdrawn now has its entry from the withdrawal's transaction, and
-// its notice was sent when it was withdrawn.
+// its notice was stored with it.
 func (c *Controller) announceWithdrawal(ctx context.Context, inc *types.Incident, stepName string) error {
-	round := strconv.Itoa(inc.ApprovalEpoch)
-	trail, err := c.decisionTrail(ctx, inc.ID)
-	if err != nil {
-		return err
-	}
-	for _, entry := range trail {
-		if entry.Action == withdrawnAction && entry.Params[approvalRoundParam] == round {
-			return nil
+	var notice *storedNotice
+	if err := c.store.WithTx(ctx, func(tx store.Tx) error {
+		if err := tx.LockApprovalRound(ctx, inc.ID, inc.ApprovalEpoch); err != nil {
+			return err
 		}
-	}
-	entry, notice := withdrawalAnnouncement(trail, inc, stepName)
-	if err := c.store.AppendAudit(ctx, entry); err != nil {
+		trail, err := tx.AuditEntries(ctx, inc.ID, withdrawnAction, evidence.ConfirmAction)
+		if err != nil {
+			return err
+		}
+		round := strconv.Itoa(inc.ApprovalEpoch)
+		for _, entry := range trail {
+			if entry.Action == withdrawnAction && entry.Params[approvalRoundParam] == round {
+				return nil
+			}
+		}
+		var entry *types.AuditEntry
+		entry, notice = withdrawalAnnouncement(trail, inc, stepName)
+		if err := tx.AppendAudit(ctx, entry); err != nil {
+			return err
+		}
+		return c.saveWithdrawalNotice(ctx, tx, notice)
+	}); err != nil {
 		return err
 	}
-	c.sendWithdrawalNotice(ctx, inc, notice)
+	if notice != nil {
+		c.sendWithdrawalNotice(ctx, inc, notice)
+	}
 	return nil
 }
 
 // withdrawalAnnouncement is the audit entry and the notice of the withdrawal
 // of inc's current round.
-func withdrawalAnnouncement(trail []*types.AuditEntry, inc *types.Incident, stepName string) (*types.AuditEntry, string) {
+func withdrawalAnnouncement(trail []*types.AuditEntry, inc *types.Incident, stepName string) (*types.AuditEntry, *storedNotice) {
 	source, who := evidence.Confirmer(trail)
 	msg := fmt.Sprintf("The approval request for step %s of incident %s is withdrawn: %s confirmed the fault on node %s, so the Automatic policy decides the step again.",
 		stepName, inc.ID, who, inc.Target.Node)
@@ -140,14 +159,25 @@ func withdrawalAnnouncement(trail []*types.AuditEntry, inc *types.Incident, step
 		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
 		Actor: "system", Action: withdrawnAction, DryRun: inc.DryRun, Result: msg,
 		Params: map[string]string{approvalRoundParam: strconv.Itoa(inc.ApprovalEpoch), "source": source},
-	}, notice
+	}, withdrawalNotice(inc, notify.EventActionTaken, notice)
 }
 
-// sendWithdrawalNotice stores the notice right after the withdrawal's audit
-// entry and sends it; a stored notice is sent again until a channel accepts
-// it.
-func (c *Controller) sendWithdrawalNotice(ctx context.Context, inc *types.Incident, notice string) {
-	n := c.addNoticeAlone(ctx, inc, "withdrawal", notify.NotifyEvent{Kind: notify.EventActionTaken, Incident: inc, Message: notice})
+func withdrawalNotice(inc *types.Incident, kind notify.EventKind, msg string) *storedNotice {
+	return &storedNotice{ev: notify.NotifyEvent{Kind: kind, Incident: inc, Message: msg}, incidentID: inc.ID, to: inc.State}
+}
+
+// The first decision wins, so a round has at most one withdrawal,
+// whether the node confirmed the fault or the provider held the step.
+func (c *Controller) saveWithdrawalNotice(ctx context.Context, tx store.Tx, n *storedNotice) error {
+	inc := n.ev.Incident
+	row := n.row(inc)
+	row.DedupKey = fmt.Sprintf("%s/%s/withdrawal/%d", inc.ID, n.ev.Kind, inc.ApprovalEpoch)
+	id, err := c.addNotice(ctx, tx, row)
+	n.id = id
+	return err
+}
+
+func (c *Controller) sendWithdrawalNotice(ctx context.Context, inc *types.Incident, n *storedNotice) {
 	if err := c.sendNotice(ctx, n); err != nil {
 		c.log.Warn("withdrawal notice failed", "incident", inc.ID, "round", inc.ApprovalEpoch, "err", err)
 	}

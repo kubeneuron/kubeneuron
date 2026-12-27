@@ -177,7 +177,7 @@ func TestStepNameIsNoApprovalExpiry(t *testing.T) {
 
 func TestStepNameIsNoProviderDecision(t *testing.T) {
 	held := controlNote(providerRecoveryUnavailable, "held")
-	for _, name := range []string{providerRecoveryUnavailable, providerRecoveryAvailable, providerRecoveryNotified, withdrawnAction} {
+	for _, name := range []string{providerRecoveryUnavailable, providerRecoveryAvailable, providerRecoveryNotified, providerNoticeRecorded, withdrawnAction} {
 		e := namedStart(name)
 		e.Params = map[string]string{"code": "held", "channel": types.ApprovalChannelProviderUnavailable, approvalRoundParam: "1"}
 		got := providerHoldFromAudit([]*types.AuditEntry{held, e}, 1)

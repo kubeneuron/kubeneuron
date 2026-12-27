@@ -351,7 +351,7 @@ func (c *Core) pruneIncidents(ctx context.Context, cutoff string, stats *PruneSt
 		var batch PruneStats
 		var picked int
 		err := c.WithTx(ctx, func(tx store.Tx) error {
-			q := tx.(*Queries)
+			q := tx.(*transaction)
 			ids, err := q.pickIDs(ctx, pruneIncidentBatch+c.SkipLocked, cutoff, limit)
 			if err != nil || len(ids) == 0 {
 				return err
@@ -404,7 +404,7 @@ func (c *Core) pruneChains(ctx context.Context, boundary string, stats *PruneSta
 		var events, heads int64
 		var seen int
 		err := c.WithTx(ctx, func(tx store.Tx) error {
-			q := tx.(*Queries)
+			q := tx.(*transaction)
 			rows, err := q.db.QueryContext(ctx, pruneChainWindow+c.SkipLocked,
 				boundary, string(types.ResourceRecoveryPolicy), string(types.ResourceAutomationPause), after[0], after[1], limit)
 			if err != nil {

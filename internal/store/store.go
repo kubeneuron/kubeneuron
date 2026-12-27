@@ -123,6 +123,12 @@ type IncidentVersion struct {
 // contract (internal/playbook/statemachine.go) requires an incident change
 // and its audit entry to persist in the same transaction.
 type Tx interface {
+	// LockApprovalRound takes the same lock as DecideApprovalRound before
+	// checking for a missing withdrawal entry. Take it before other locks.
+	LockApprovalRound(ctx context.Context, incident string, round int) error
+	// DecideApprovalRound follows Store.DecideApprovalRound, leaving the
+	// transaction open for the notice of a withdrawal.
+	DecideApprovalRound(ctx context.Context, a *types.Approval, audit *types.AuditEntry) (first *types.Approval, recorded bool, err error)
 	NodeRemediationOwner(context.Context, string, string) (string, error)
 	ReleaseVanishedRepairNode(ctx context.Context, node, uid string) error
 	ClaimRepairStep(ctx context.Context, node, uid, incident, actionID string, device bool, now time.Time) (bool, error)
@@ -196,8 +202,13 @@ type Tx interface {
 	CancelUnclaimedActionsForIncident(ctx context.Context, incidentID string) ([]CancelledAction, error)
 	// AddPendingNotice stores n as a notice that waits for a notification
 	// channel and sets n.ID. A notice with the dedup key of one still
-	// waiting is not stored again: it reports false and leaves n.ID zero.
+	// waiting returns false with that row's ID (zero if already removed).
+	// Errors are separate from a duplicate.
 	AddPendingNotice(ctx context.Context, n *PendingNotice) (bool, error)
+	// PendingNoticeID returns zero if the notice no longer waits.
+	PendingNoticeID(ctx context.Context, key string) (int64, error)
+	// AppendAuditWithID returns the appended row's identity.
+	AppendAuditWithID(ctx context.Context, e *types.AuditEntry) (int64, error)
 }
 
 // PendingNotice is an incident notice that no notification channel has

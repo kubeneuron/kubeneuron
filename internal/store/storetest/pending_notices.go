@@ -98,7 +98,7 @@ func PendingNotices(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
 		}
 		again := notice("inc-3", "resolved", "inc-3/resolved/4")
 		added, err := s.AddPendingNotice(ctx, again)
-		if err != nil || added || again.ID != 0 {
+		if err != nil || added || again.ID != first.ID || first.ID == 0 {
 			t.Fatalf("repeated add = %v, %v, ID %d; want not added", added, err, again.ID)
 		}
 		// Once the first is sent, the key is free again.

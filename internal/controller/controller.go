@@ -1480,7 +1480,7 @@ func (c *Controller) afterSignalCommitted(ctx context.Context, sig types.Signal,
 		ev:         notify.NotifyEvent{Kind: notify.EventOpened, Incident: opened, Message: openingNotice(opened, sig, refusal, outcome.replacement)},
 		incidentID: opened.ID, to: opened.State, id: outcome.notice,
 	}
-	if ps, ok := c.store.(store.PendingNoticeStore); ok && notice.id != 0 && notice.ev.Message != openingNotice(opened, sig, "", outcome.replacement) {
+	if ps, ok := c.store.(store.PendingNoticeStore); ok && notice.id > 0 && notice.ev.Message != openingNotice(opened, sig, "", outcome.replacement) {
 		if err := ps.SetPendingNoticeMessage(ctx, notice.id, notice.ev.Message); err != nil {
 			// Sent now with it; sent again, if it must be, without it.
 			c.log.Warn("could not add to the stored notice of an opened incident", "incident", opened.ID, "err", err)

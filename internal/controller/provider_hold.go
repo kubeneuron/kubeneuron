@@ -23,9 +23,10 @@ import (
 const (
 	providerRecoveryUnavailable = "provider-recovery-unavailable"
 	providerRecoveryAvailable   = "provider-recovery-available"
-	// providerRecoveryNotified records that the channels were told about a
-	// hold. Its code param is the hold's reason code.
+	// Both names record the notice for a reason code. Neither proves
+	// delivery. Read the older name too when rebuilding the hold.
 	providerRecoveryNotified = "provider-recovery-notified"
+	providerNoticeRecorded   = "provider-recovery-notice-recorded"
 )
 
 // Reason codes the controller gives a provider hold itself, beside the
@@ -201,7 +202,7 @@ type providerHoldState struct {
 	// last is the incident's last provider-recovery-unavailable or
 	// -available audit row, nil when it has none.
 	last *types.AuditEntry
-	// notified holds the reason codes the channels were told about.
+	// notified holds the reason codes with a recorded notice.
 	notified map[string]bool
 	// round is the approval round withdrawn while the incident waits, and
 	// withdrawn the sentence that says so until the channels are told.
@@ -216,9 +217,9 @@ func (s *providerHoldState) held() bool {
 }
 
 // providerHoldFromAudit reads an incident's provider hold from its audit:
-// the last provider-recovery row, the codes the channels were told about,
+// the last provider-recovery row, the codes with a recorded notice,
 // and whether round, its current approval round, was withdrawn for the hold
-// before the channels were told.
+// before the notice was recorded.
 func providerHoldFromAudit(trail []*types.AuditEntry, round int) *providerHoldState {
 	s := &providerHoldState{notified: map[string]bool{}}
 	for _, e := range trail {
@@ -226,7 +227,7 @@ func providerHoldFromAudit(trail []*types.AuditEntry, round int) *providerHoldSt
 		switch {
 		case row.Control(providerRecoveryUnavailable, providerRecoveryAvailable):
 			s.last = e
-		case row.Control(providerRecoveryNotified):
+		case row.Control(providerRecoveryNotified, providerNoticeRecorded):
 			s.notified[e.Params["code"]] = true
 			s.withdrawn = ""
 		case row.Control(withdrawnAction):
@@ -271,8 +272,8 @@ func (c *Controller) providerHoldLocked(ctx context.Context, inc *types.Incident
 // provider's error, in the log. For a reason a person has to act on, the
 // channels are told once for each reason code over the incident's life, and
 // an approval round open for the step is withdrawn: the step cannot run
-// until then. The notification is sent before it is recorded: a controller
-// that stops in between sends it again.
+// until then. A withdrawal stores its notice with the decision. Otherwise
+// stopping before the audit marker can cause a repeat.
 func (c *Controller) holdForProvider(ctx context.Context, inc *types.Incident, reason, code string, cause error) error {
 	c.providerHoldMu.Lock()
 	defer c.providerHoldMu.Unlock()
@@ -302,7 +303,7 @@ func (c *Controller) holdForProvider(ctx context.Context, inc *types.Incident, r
 	s.at = now
 	text := providerHoldTexts[providerHoldKind(code)]
 	if text.withdraw && inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 && s.round != inc.ApprovalEpoch {
-		if err := c.withdrawHeldRound(ctx, inc, s); err != nil {
+		if err := c.withdrawHeldRound(ctx, inc, s, code); err != nil {
 			return err
 		}
 	}
@@ -324,9 +325,12 @@ func (c *Controller) holdForProvider(ctx context.Context, inc *types.Incident, r
 	// Notify only queues the event, or drops it when the queue is full, and
 	// the log channel writes one line. A slow channel holds up neither the
 	// status lines nor the checks of other incidents.
-	// A stored notice is sent again until a channel accepts it, so it
-	// counts as told once stored.
-	notice := c.addNoticeAlone(ctx, inc, "provider-hold", notify.NotifyEvent{Incident: inc, Kind: kind, Message: msg})
+	// Once stored, retries belong to the sweep.
+	label := "provider-hold/" + code
+	if s.withdrawn != "" {
+		label += "/withdrawal/" + strconv.Itoa(s.round)
+	}
+	notice := c.addNoticeAlone(ctx, inc, label, notify.NotifyEvent{Incident: inc, Kind: kind, Message: msg})
 	if err := c.sendNotice(ctx, notice); err != nil && notice.id == 0 {
 		// Not recorded as told: the next check sends it again.
 		if c.log != nil {
@@ -334,15 +338,19 @@ func (c *Controller) holdForProvider(ctx context.Context, inc *types.Incident, r
 		}
 		return nil
 	}
-	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
-		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
-		Actor: "system", Action: providerRecoveryNotified, Result: msg, DryRun: inc.DryRun,
-		Params: map[string]string{"code": code},
-	}); err != nil {
+	if err := c.store.AppendAudit(ctx, providerNoticeEntry(inc, code, msg)); err != nil {
 		return err
 	}
 	s.notified[code], s.withdrawn = true, ""
 	return nil
+}
+
+func providerNoticeEntry(inc *types.Incident, code, msg string) *types.AuditEntry {
+	return &types.AuditEntry{
+		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+		Actor: "system", Action: providerNoticeRecorded, Result: msg, DryRun: inc.DryRun,
+		Params: map[string]string{"code": code},
+	}
 }
 
 // withdrawHeldRound withdraws inc's open approval round while inc waits for
@@ -351,7 +359,7 @@ func (c *Controller) holdForProvider(ctx context.Context, inc *types.Incident, r
 // person's decision, the one written first is final, so a round a person
 // decided first keeps that decision. When the provider lets the step run,
 // it is decided again, and a new round is asked if it still needs one.
-func (c *Controller) withdrawHeldRound(ctx context.Context, inc *types.Incident, s *providerHoldState) error {
+func (c *Controller) withdrawHeldRound(ctx context.Context, inc *types.Incident, s *providerHoldState, code string) error {
 	request, err := c.store.GetApprovalRequest(ctx, inc.ID, inc.ApprovalEpoch)
 	if errors.Is(err, store.ErrNotFound) {
 		// A round without a request is asked again when the step can run.
@@ -374,8 +382,28 @@ func (c *Controller) withdrawHeldRound(ctx context.Context, inc *types.Incident,
 		Actor: "system", Action: withdrawnAction, DryRun: inc.DryRun, Result: msg,
 		Params: map[string]string{approvalRoundParam: strconv.Itoa(inc.ApprovalEpoch), "channel": types.ApprovalChannelProviderUnavailable},
 	}
+	// A withdrawal and the provider reason share one message. Store it
+	// and its audit marker with the decision so neither can be lost or
+	// generated a second time on restart.
+	var notice *storedNotice
+	if _, durable := c.store.(store.PendingNoticeStore); durable && c.notifier != nil && !c.simulating(ctx, inc) {
+		kind := providerHoldTexts[providerHoldKind(code)].kind
+		if kind == "" || s.notified[code] {
+			kind = notify.EventActionTaken
+		}
+		notice = withdrawalNotice(inc, kind, c.providerHoldMessage(inc, code, msg))
+	}
+	err = c.store.WithTx(ctx, func(tx store.Tx) error {
+		if err := approval.Record(ctx, tx, withdrawal, entry); err != nil || notice == nil {
+			return err
+		}
+		if err := c.saveWithdrawalNotice(ctx, tx, notice); err != nil {
+			return err
+		}
+		return tx.AppendAudit(ctx, providerNoticeEntry(inc, code, notice.ev.Message))
+	})
 	var decided approval.AlreadyDecided
-	switch err := approval.Record(ctx, c.store, withdrawal, entry); {
+	switch {
 	case errors.As(err, &decided):
 		s.round = inc.ApprovalEpoch
 		return nil
@@ -387,6 +415,10 @@ func (c *Controller) withdrawHeldRound(ctx context.Context, inc *types.Incident,
 			"incident", inc.ID, "round", inc.ApprovalEpoch, "step", request.StepName)
 	}
 	s.round, s.withdrawn = inc.ApprovalEpoch, msg
+	if notice != nil {
+		s.notified[code], s.withdrawn = true, ""
+		c.sendWithdrawalNotice(ctx, inc, notice)
+	}
 	return nil
 }
 

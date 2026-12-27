@@ -145,9 +145,14 @@ func NewCore(db *sql.DB, rebind func(string) string, checkpoint func(ctx context
 	}
 }
 
-// txQueries scopes the shared Queries to one transaction.
-func (c *Core) txQueries(tx *sql.Tx) *Queries {
-	return &Queries{db: rebindDB{inner: tx, rebind: c.rebind}}
+// transaction adds operations that require a single transaction to Queries.
+type transaction struct {
+	Queries
+	nodeLock, rowLock string
+}
+
+func (c *Core) txQueries(tx *sql.Tx) *transaction {
+	return &transaction{Queries: Queries{db: c.wrap(tx)}, nodeLock: c.NodeLock, rowLock: c.RowLock}
 }
 
 // wrap applies the dialect rebind to direct transaction statements.
@@ -887,13 +892,23 @@ func scanIncident(r rowScanner) (*types.Incident, error) {
 // --- audit ---
 
 func (q *Queries) AppendAudit(ctx context.Context, e *types.AuditEntry) error {
-	params, _ := json.Marshal(e.Params)
-	_, err := q.db.ExecContext(ctx, `
-		INSERT INTO audit_log (incident_id, time, from_state, to_state, actor, action, params, result, dry_run)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.IncidentID, e.Time.UTC().Format(time.RFC3339Nano), string(e.FromState), string(e.ToState),
-		e.Actor, e.Action, string(params), e.Result, b2i(e.DryRun))
+	_, err := q.db.ExecContext(ctx, insertAudit, auditArgs(e)...)
 	return err
+}
+
+const insertAudit = `INSERT INTO audit_log (incident_id, time, from_state, to_state, actor, action, params, result, dry_run)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+func auditArgs(e *types.AuditEntry) []any {
+	params, _ := json.Marshal(e.Params)
+	return []any{e.IncidentID, e.Time.UTC().Format(time.RFC3339Nano), string(e.FromState), string(e.ToState),
+		e.Actor, e.Action, string(params), e.Result, b2i(e.DryRun)}
+}
+
+func (q *Queries) AppendAuditWithID(ctx context.Context, e *types.AuditEntry) (int64, error) {
+	var id int64
+	err := q.db.QueryRowContext(ctx, insertAudit+" RETURNING id", auditArgs(e)...).Scan(&id)
+	return id, err
 }
 
 func (q *Queries) AuditTrail(ctx context.Context, incidentID string) ([]*types.AuditEntry, error) {
@@ -1127,21 +1142,38 @@ func (q *Queries) FirstApprovalDecision(ctx context.Context, incidentID string, 
 // for the transaction, so a second decision waits and then reads the first;
 // SQLite's single writer connection serializes the transaction already.
 func (c *Core) DecideApprovalRound(ctx context.Context, a *types.Approval, audit *types.AuditEntry) (*types.Approval, bool, error) {
-	if a.Decision == types.ApprovalRequested {
-		return nil, false, fmt.Errorf("decide approval round: %q is not a decision", a.Decision)
-	}
 	tx, err := c.SQL.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, false, fmt.Errorf("decide approval round: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	w := c.wrap(tx)
-	if c.NodeLock != "" {
-		if _, err := w.ExecContext(ctx, c.NodeLock, fmt.Sprintf("approval-round/%s/%d", a.IncidentID, a.ParkEpoch)); err != nil {
-			return nil, false, fmt.Errorf("decide approval round: lock: %w", err)
-		}
+	first, recorded, err := c.txQueries(tx).DecideApprovalRound(ctx, a, audit)
+	if err != nil || !recorded {
+		return first, recorded, err
 	}
-	q := Queries{db: w}
+	if err := tx.Commit(); err != nil {
+		return nil, false, fmt.Errorf("decide approval round: commit: %w", err)
+	}
+	return a, true, nil
+}
+
+func (q *transaction) LockApprovalRound(ctx context.Context, incident string, round int) error {
+	if q.nodeLock == "" {
+		return nil
+	}
+	_, err := q.db.ExecContext(ctx, q.nodeLock, fmt.Sprintf("approval-round/%s/%d", incident, round))
+	return err
+}
+
+// DecideApprovalRound implements store.Tx. Call it before taking
+// other locks in the transaction, as in Core.DecideApprovalRound.
+func (q *transaction) DecideApprovalRound(ctx context.Context, a *types.Approval, audit *types.AuditEntry) (*types.Approval, bool, error) {
+	if a.Decision == types.ApprovalRequested {
+		return nil, false, fmt.Errorf("decide approval round: %q is not a decision", a.Decision)
+	}
+	if err := q.LockApprovalRound(ctx, a.IncidentID, a.ParkEpoch); err != nil {
+		return nil, false, fmt.Errorf("decide approval round: lock: %w", err)
+	}
 	first, err := q.FirstApprovalDecision(ctx, a.IncidentID, a.ParkEpoch)
 	switch {
 	case err == nil:
@@ -1151,7 +1183,7 @@ func (c *Core) DecideApprovalRound(ctx context.Context, a *types.Approval, audit
 	}
 	var state string
 	var epoch int
-	if err := w.QueryRowContext(ctx, `SELECT state, approval_epoch FROM incidents WHERE id=?`+c.RowLock, a.IncidentID).Scan(&state, &epoch); err != nil {
+	if err := q.db.QueryRowContext(ctx, `SELECT state, approval_epoch FROM incidents WHERE id=?`+q.rowLock, a.IncidentID).Scan(&state, &epoch); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, false, store.ErrNotFound
 		}
@@ -1167,9 +1199,6 @@ func (c *Core) DecideApprovalRound(ctx context.Context, a *types.Approval, audit
 		if err := q.AppendAudit(ctx, audit); err != nil {
 			return nil, false, fmt.Errorf("decide approval round: audit: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, false, fmt.Errorf("decide approval round: commit: %w", err)
 	}
 	return a, true, nil
 }

@@ -368,7 +368,7 @@ func TestUnconfirmedCloudRecoveryHoldsWithoutApprovalAndNotifiesOnce(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(trail) != 2 || trail[0].Action != "provider-recovery-unavailable" || trail[0].Result != hold.Message() || trail[1].Action != "provider-recovery-notified" {
+	if len(trail) != 2 || trail[0].Action != "provider-recovery-unavailable" || trail[0].Result != hold.Message() || trail[1].Action != "provider-recovery-notice-recorded" {
 		t.Fatalf("audit=%+v", trail)
 	}
 	notifier.mu.Lock()

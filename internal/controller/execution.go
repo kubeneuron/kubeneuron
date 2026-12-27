@@ -949,7 +949,7 @@ func (c *Controller) executeStep(ctx context.Context, inc *types.Incident, step 
 			return okResult(inc, ""), nil
 		}
 		// A stored note is sent again until a channel accepts it.
-		notice := c.addNoticeAlone(ctx, inc, "step-note", notify.NotifyEvent{
+		notice := c.addNoticeAlone(ctx, inc, "step-note/"+actionID(inc), notify.NotifyEvent{
 			Kind: notify.EventActionTaken, Incident: inc,
 			Message: note,
 		})

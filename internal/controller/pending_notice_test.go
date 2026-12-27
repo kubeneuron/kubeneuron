@@ -450,3 +450,107 @@ func TestWaitingNoticeAfterWorkerStops(t *testing.T) {
 		}
 	})
 }
+
+func TestDifferentNoticesAtSameTime(t *testing.T) {
+	for _, name := range []string{"recovery", "standalone"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				st := noticeStore(t)
+				openedWaiting(t, st, "inc-2")
+				n := &noticeChannel{}
+				c := noticeController(st, n, nil)
+				inc := mustIncident(t, st, "inc-2")
+				for index, reason := range []string{"first", "second"} {
+					if name == "standalone" {
+						inc.StepIndex = index
+						for range 2 {
+							notice := c.addNoticeAlone(ctx, inc, "step-note/"+actionID(inc), notify.NotifyEvent{Incident: inc, Kind: notify.EventActionTaken, Message: reason})
+							if err := c.sendNotice(ctx, notice); err != nil {
+								t.Fatal(err)
+							}
+						}
+					} else if err := c.notifyAddFirstHold(ctx, inc, "replace", reason, reason); err != nil {
+						t.Fatal(err)
+					}
+				}
+				rows := waitingNotices(t, st)
+				if len(rows) != 3 || rows[1].Message != "first" || rows[2].Message != "second" || n.count() != 0 {
+					t.Fatalf("waiting rows %d, overtook opening notice %v", len(rows), n.got())
+				}
+			})
+		})
+	}
+}
+
+func TestRepeatedNoticeKeyWaitsForSweep(t *testing.T) {
+	ctx := t.Context()
+	st := noticeStore(t)
+	openedWaiting(t, st, "inc-2")
+	n := &noticeChannel{}
+	c := noticeController(st, n, nil)
+	inc := mustIncident(t, st, "inc-2")
+	for range 2 {
+		notice := &storedNotice{incidentID: inc.ID, to: inc.State, ev: notify.NotifyEvent{Kind: notify.EventNeedsHuman, Incident: inc, Message: "help"}}
+		if err := st.WithTx(ctx, func(tx store.Tx) error {
+			var err error
+			notice.id, err = c.addNotice(ctx, tx, notice.row(inc))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.sendNotice(ctx, notice); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n.count() != 0 || len(waitingNotices(t, st)) != 2 {
+		t.Fatalf("before sweep: %v", n.got())
+	}
+	c.sweepPendingNotices(ctx)
+	if got := n.got(); len(got) != 2 || got[0] != "opened inc-2 OPEN" || got[1] != "needs_human inc-2 NEEDS_HUMAN" || len(waitingNotices(t, st)) != 0 {
+		t.Fatalf("after sweep: %v", got)
+	}
+}
+
+type noticeInsertResult struct {
+	*storesqlite.Store
+	err error
+}
+
+func (s noticeInsertResult) AddPendingNotice(context.Context, *store.PendingNotice) (bool, error) {
+	return false, s.err
+}
+
+func TestStandaloneNoticeInsertResult(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		older bool
+		want  int
+	}{{"conflict", nil, true, 0}, {"failure", errors.New("cannot save"), false, 1}, {"failure behind opening", errors.New("cannot save"), true, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := noticeStore(t)
+			openedWaiting(t, st, "inc-2")
+			inc := mustIncident(t, st, "inc-2")
+			n := &noticeChannel{}
+			if !tc.older {
+				if err := st.DeletePendingNotice(t.Context(), waitingNotices(t, st)[0].ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := noticeController(noticeInsertResult{st, tc.err}, n, nil)
+			notice := c.addNoticeAlone(t.Context(), inc, "step-note", notify.NotifyEvent{Incident: inc, Kind: notify.EventActionTaken})
+			err := c.sendNotice(t.Context(), notice)
+			if tc.older && tc.err != nil {
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("insert error = %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got := n.count(); got != tc.want {
+				t.Fatalf("sends %d, want %d", got, tc.want)
+			}
+		})
+	}
+}

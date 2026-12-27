@@ -27,17 +27,27 @@ func (q *Queries) AddPendingNotice(ctx context.Context, n *store.PendingNotice) 
 	err := q.db.QueryRowContext(ctx, `
 		INSERT INTO pending_notices (kind, incident_id, node, state, dedup_key, message, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT DO NOTHING
+		ON CONFLICT (dedup_key) DO NOTHING
 		RETURNING id`,
 		n.Kind, n.IncidentID, n.Node, string(n.State), n.DedupKey, n.Message, ts(n.CreatedAt)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		n.ID, err = q.PendingNoticeID(ctx, n.DedupKey)
+		return false, err
 	}
 	if err != nil {
 		return false, fmt.Errorf("store pending notice: %w", err)
 	}
 	n.ID = id
 	return true, nil
+}
+
+func (q *Queries) PendingNoticeID(ctx context.Context, key string) (int64, error) {
+	var id int64
+	err := q.db.QueryRowContext(ctx, "SELECT id FROM pending_notices WHERE dedup_key=?", key).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
 }
 
 func (q *Queries) ListPendingNotices(ctx context.Context) ([]*store.PendingNotice, error) {

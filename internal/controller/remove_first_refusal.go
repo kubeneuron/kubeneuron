@@ -136,7 +136,7 @@ func (c *Controller) queueGrowthNotice(ctx context.Context, tx store.Tx, inc *ty
 	row := n.row(inc)
 	row.DedupKey = inc.RemoveFirst.Operation + "/growth-held"
 	n.id, err = c.addNotice(ctx, tx, row)
-	if _, durable := c.store.(store.PendingNoticeStore); durable && n.id == 0 {
+	if _, durable := c.store.(store.PendingNoticeStore); durable && n.id <= 0 {
 		return nil, err
 	}
 	return n, err

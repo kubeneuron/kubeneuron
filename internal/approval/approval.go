@@ -212,7 +212,9 @@ func roundEnded(incidentID string, round int, ended store.RoundEnded) error {
 // decisions racing past the check in Decide, or a decision and the
 // controller's withdrawal of the round, the one written first is final and
 // the other gets AlreadyDecided and appends no entry.
-func Record(ctx context.Context, s store.Store, a *types.Approval, audit *types.AuditEntry) error {
+func Record(ctx context.Context, s interface {
+	DecideApprovalRound(context.Context, *types.Approval, *types.AuditEntry) (*types.Approval, bool, error)
+}, a *types.Approval, audit *types.AuditEntry) error {
 	first, recorded, err := s.DecideApprovalRound(ctx, a, audit)
 	if err != nil {
 		return err

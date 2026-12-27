@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -16,16 +17,12 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// An incident notice is stored with the change it reports, in the same
-// transaction, and stays stored until a notification channel accepts it: a
-// full delivery queue, a channel that refuses past its retries, or a
-// controller that stops before it hands the notice over does not lose it.
-// The leader sends a waiting notice again with the pauses of the
-// configuration notice. Only when to send next lives in memory, so after a
-// restart a waiting notice is sent on the first pass. A notice is sent only
-// when no older notice of its incident waits, so a channel gets an
-// incident's notices in the order they were written; a channel that accepted
-// a notice without the controller learning of it gets that notice again.
+// A stored notice waits for one channel to accept it, unless it expires
+// or becomes ineligible. Only the retry schedule lives in memory, so
+// after a restart a waiting notice is due on the first pass. A notice
+// waits behind earlier rows of the incident. Once one channel accepts a
+// notice, other channels can still be working on it. A lost reply can
+// cause another delivery.
 var pendingNoticePauses = []time.Duration{2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 // pendingNoticeKey carries, from the caller that will send a notice to the
@@ -39,7 +36,8 @@ type storedNotice struct {
 	to         types.IncidentState
 	// id is the stored row, set once the transition commits; 0 when the
 	// store keeps no notices.
-	id int64
+	id       int64
+	storeErr error
 	// key is the stored row's key, for a notice of a remove-first
 	// hand-over, whose record says where the notice stands.
 	key string
@@ -73,14 +71,22 @@ func (n *storedNotice) row(inc *types.Incident) *store.PendingNotice {
 	}
 }
 
+// A conflicting insert leaves delivery to the existing row. Zero is
+// reserved for notices without a stored copy, which need a direct send.
+const noticeAlreadyWaiting int64 = -1
+
 // addNotice stores n, if the store keeps notices, in tx. It returns the
-// row's ID, or 0 when a row with its key is already waiting.
+// row's ID, noticeAlreadyWaiting on conflict or zero without storage.
 func (c *Controller) addNotice(ctx context.Context, tx store.Tx, p *store.PendingNotice) (int64, error) {
 	if _, ok := c.store.(store.PendingNoticeStore); !ok {
 		return 0, nil
 	}
-	if _, err := tx.AddPendingNotice(ctx, p); err != nil {
+	added, err := tx.AddPendingNotice(ctx, p)
+	if err != nil {
 		return 0, err
+	}
+	if !added {
+		return noticeAlreadyWaiting, nil
 	}
 	return p.ID, nil
 }
@@ -95,15 +101,25 @@ func (c *Controller) addNoticeAlone(ctx context.Context, inc *types.Incident, la
 	}
 	p := &store.PendingNotice{
 		Kind: string(ev.Kind), IncidentID: inc.ID, Node: inc.Target.Node, State: inc.State,
-		DedupKey: fmt.Sprintf("%s/%s/%s/%d", inc.ID, ev.Kind, label, time.Now().UnixNano()),
+		DedupKey: fmt.Sprintf("%s/%s/%s", inc.ID, ev.Kind, label),
 		Message:  ev.Message,
 	}
-	if _, err := ps.AddPendingNotice(ctx, p); err != nil {
-		// Sent once, as before notices were stored.
+	added, err := ps.AddPendingNotice(ctx, p)
+	if err != nil {
+		// A best-effort send is safe only if no earlier row waits.
+		older, readErr := ps.OlderPendingNotice(ctx, inc.ID, math.MaxInt64)
+		if readErr != nil || older {
+			n.storeErr = errors.Join(err, readErr)
+			return n
+		}
 		c.log.Warn("could not store an incident notice; sending it once", "incident", inc.ID, "kind", ev.Kind, "err", err)
 		return n
 	}
-	n.id = p.ID
+	if !added {
+		n.id = noticeAlreadyWaiting
+	} else {
+		n.id = p.ID
+	}
 	return n
 }
 
@@ -111,6 +127,12 @@ func (c *Controller) addNoticeAlone(ctx context.Context, inc *types.Incident, la
 // while an older notice of its incident waits.
 func (c *Controller) sendNotice(ctx context.Context, n *storedNotice) error {
 	ps, ok := c.store.(store.PendingNoticeStore)
+	if n.storeErr != nil {
+		return n.storeErr
+	}
+	if n.id == noticeAlreadyWaiting {
+		return nil
+	}
 	if n.id == 0 || !ok {
 		return c.notify(ctx, c.checkedInQueue(n.ev, n.incidentID, n.key))
 	}
@@ -211,10 +233,9 @@ func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeSt
 		c.log.Warn("incident notice not accepted by a notification channel yet; sending it again until one does",
 			"incident", incident, "kind", ev.Kind)
 	}
-	// The incident's next notice waited for this one. A channel that
-	// accepts it while the send is still running gets the next one after
-	// the send returns, so a channel later in the list does not get the
-	// next notice before this one.
+	// Start this callback's continuation only after offering the current
+	// notice to every channel. A concurrent sender can already see the
+	// row gone after the first acceptance.
 	var (
 		once     sync.Once
 		mu       sync.Mutex
