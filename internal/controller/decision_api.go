@@ -123,9 +123,13 @@ func (c *Controller) buildDecisionSnapshot(ctx context.Context, nodeName string,
 			Digest:     evidenceReferenceDigest("agent", node.Name, node.UID, node.AgentLastSeen.UTC().Format(time.RFC3339Nano), string(node.AgentArming)),
 		})
 	}
-	if _, active := c.activeMaintenanceWindow(ctx, nodeName); active {
-		snapshot.MaintenanceActive = true
+	_, active, unresolved := c.maintenanceWindow(ctx, nodeName)
+	if unresolved != nil && request.MaintenanceRequired {
+		// A window that is only taken as active holds a request, but does not
+		// satisfy one that may run in a window alone.
+		return decision.Snapshot{}, fmt.Errorf("decision snapshot: %w: load labels for node %q: %w", operations.ErrUnavailable, nodeName, unresolved)
 	}
+	snapshot.MaintenanceActive = active
 	if request.Class == decision.ActionRemediate || request.Class == decision.ActionAutonomous {
 		selector := rc.DestructiveSelector
 		if len(selector) > 0 && !labelsMatchSelector(selector, node.Labels) {

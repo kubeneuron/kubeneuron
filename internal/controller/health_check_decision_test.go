@@ -256,3 +256,84 @@ func TestQuickHealthCheckDecisionsFromTheControllerSnapshot(t *testing.T) {
 		})
 	}
 }
+
+// secondLookupFails answers the first label lookup of a snapshot and fails the
+// one for the maintenance windows.
+type secondLookupFails struct {
+	*labelledNodes
+	lookups int
+}
+
+func (p *secondLookupFails) NodeLabels(ctx context.Context, node string) (map[string]string, bool, error) {
+	if p.lookups++; p.lookups%2 == 0 {
+		return nil, false, errors.New("node cache unavailable")
+	}
+	return p.labelledNodes.NodeLabels(ctx, node)
+}
+
+// A window that is taken as active only because the node's labels could not be
+// read holds a request, but does not satisfy one that may run in a window
+// alone.
+func TestGuessedMaintenanceWindowAdmitsNothing(t *testing.T) {
+	now := time.Now().UTC()
+	n := newHealthCheckNode(t, now, true)
+	n.c.SetMaintenanceWindows([]config.MaintenanceWindow{{Name: "service", StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour),
+		MatchLabels: map[string]string{"pool": "a100"}}})
+	needs := decision.Request{Class: decision.ActionDiagnostic, MaintenanceRequired: true, AllowDuringMaintenance: true}
+	if s, err := n.c.BuildDecisionSnapshot(t.Context(), "gpu-a", needs); err != nil || !s.MaintenanceActive {
+		t.Fatalf("read labels: active %v, err %v; want active", s.MaintenanceActive, err)
+	}
+	n.c.platform = &secondLookupFails{labelledNodes: n.platform}
+	if _, err := n.c.BuildDecisionSnapshot(t.Context(), "gpu-a", needs); !errors.Is(err, operations.ErrUnavailable) {
+		t.Fatalf("a request that needs the window: err %v, want unavailable", err)
+	}
+	s, err := n.c.BuildDecisionSnapshot(t.Context(), "gpu-a", decision.Request{Class: decision.ActionDiagnostic})
+	if err != nil || !s.MaintenanceActive {
+		t.Fatalf("a request a window holds: active %v, err %v; want held", s.MaintenanceActive, err)
+	}
+}
+
+// An active window without a selector covers the node whatever its labels are,
+// in either order beside a window whose labels could not be read. The labels
+// are read once at most.
+func TestWindowWithoutASelectorNeedsNoLabels(t *testing.T) {
+	now := time.Now().UTC()
+	window := func(name string, open bool, labels map[string]string) config.MaintenanceWindow {
+		w := config.MaintenanceWindow{Name: name, StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), MatchLabels: labels}
+		if !open {
+			w.EndsAt = now.Add(-time.Minute)
+		}
+		return w
+	}
+	a100, h100 := map[string]string{"pool": "a100"}, map[string]string{"pool": "h100"}
+	pool, other, fleet, over := window("pool", true, a100), window("other", true, h100), window("fleet", true, nil), window("over", false, nil)
+	for _, tc := range []struct {
+		name    string
+		windows []config.MaintenanceWindow
+		want    string
+		unread  bool
+		lookups int
+	}{
+		{"first", []config.MaintenanceWindow{fleet, pool}, "fleet", false, 0},
+		{"last", []config.MaintenanceWindow{pool, other, fleet}, "fleet", false, 1},
+		{"none open", []config.MaintenanceWindow{pool, other, over}, "pool", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newHealthCheckNode(t, now, true)
+			n.c.SetMaintenanceWindows(tc.windows)
+			p := &secondLookupFails{labelledNodes: n.platform, lookups: 1}
+			n.c.platform = p
+			got, active, err := n.c.maintenanceWindow(t.Context(), "gpu-a")
+			if got != tc.want || !active || (err != nil) != tc.unread || p.lookups != 1+tc.lookups {
+				t.Fatalf("window %q, active %v, err %v after %d lookups; want %q, unread %v, %d",
+					got, active, err, p.lookups-1, tc.want, tc.unread, tc.lookups)
+			}
+			needs := decision.Request{Class: decision.ActionDiagnostic, MaintenanceRequired: true, AllowDuringMaintenance: true}
+			p.lookups = 0 // the snapshot asks first
+			s, err := n.c.BuildDecisionSnapshot(t.Context(), "gpu-a", needs)
+			if errors.Is(err, operations.ErrUnavailable) != tc.unread || (err == nil) != s.MaintenanceActive {
+				t.Fatalf("a request that needs the window: active %v, err %v; want unavailable %v", s.MaintenanceActive, err, tc.unread)
+			}
+		})
+	}
+}
