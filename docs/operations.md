@@ -325,6 +325,17 @@ requests and kept-successor notices have their own resend, described below.
 interruption), the `needs_human` notices about a stalled GPU stack, a node left
 cordoned and a replacement's Node still present after its machine was removed,
 `config_not_loaded`, `store_older` and `store_other` are not stored.
+A `node_kept` notice, or a `needs_human` notice about a stalled GPU stack, a
+node left cordoned or a replacement's Node still present after its machine was
+removed, that no notification channel accepted is sent again on a later pass,
+at least a minute after the failed result, if its condition still holds; it
+can be sooner after a controller start or change of leader. With no channel
+other than the controller log, a successful log entry counts as accepted;
+beside another channel it does not. Such a notice can be sent more than once,
+and KubeNeuron does not promise that it arrives. For a kept cordon and a kept
+degraded taint, the Node carries a record that the notice has not been
+accepted yet (see [Data and privacy](data-and-privacy.md)); the text of the
+notice is not stored.
 
 `kubeneuronctl status` and the Overview of the control panel list the
 notifications the controller lost since the controller started, when it lost
@@ -373,8 +384,15 @@ the cordon and the degraded taint only. It is also sent when a node stays
 cordoned because KubeNeuron could not uncordon it after its incident was
 resolved. It is also sent, with no incident and `dedup_key`
 `node-kept/<node>/`, when a node was uncordoned by hand and KubeNeuron could
-not remove from it the annotations of incidents that have ended. The notice
-for a kept cordon or degraded taint is sent once. For a node KubeNeuron
+not remove from it the annotations of incidents that have ended. Where the
+rest of this paragraph says that a notice is sent once, that means until a
+channel has accepted one send, as described above for the notices that are
+not stored: a send that no channel accepted is repeated, so the notice can
+arrive more than once. The notice
+for a kept cordon or degraded taint is sent once; a node that an earlier
+version marked as kept, and that has no `kubeneuron.io/cordon-unknown-pending`
+or `kubeneuron.io/degraded-unknown-pending` annotation, gets no notice for
+that mark. For a node KubeNeuron
 could not uncordon, and for a kept cordon whose mark the API server refused
 on the node, it is sent once per controller start or change of leader; when
 the mark is written later, the notice for the kept cordon is sent as well,
