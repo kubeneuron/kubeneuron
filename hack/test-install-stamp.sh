@@ -6,6 +6,8 @@
 # --agent-image override them.
 # shellcheck disable=SC2016 # Single-quoted snippets run in the inner shell.
 set -euo pipefail
+# shellcheck source=hack/install-test-bash.sh
+source "$(dirname "${BASH_SOURCE[0]}")/install-test-bash.sh"
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

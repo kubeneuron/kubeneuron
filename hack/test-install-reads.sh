@@ -10,6 +10,8 @@
 # command line, also under bash -x. Runs the installer against a kubectl
 # stand-in that keeps Secrets, without a cluster.
 set -euo pipefail
+# shellcheck source=hack/install-test-bash.sh
+source "$(dirname "${BASH_SOURCE[0]}")/install-test-bash.sh"
 cd "$(dirname "$0")/.."
 jq --version
 tmp=$(mktemp -d)

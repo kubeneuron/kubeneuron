@@ -3,6 +3,8 @@
 # Real-API installer lifecycle regression. Uses an already provisioned kind
 # cluster/operator; called by kind-integration.sh with local candidate images.
 set -euo pipefail
+# shellcheck source=hack/install-test-bash.sh
+source "$(dirname "${BASH_SOURCE[0]}")/install-test-bash.sh"
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 : "${KUBECONFIG:?isolated test kubeconfig required}"
 : "${CONTROLLER_IMAGE:?candidate controller image required}"
