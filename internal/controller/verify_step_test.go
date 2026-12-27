@@ -282,6 +282,7 @@ func TestVerifyStepEvidence(t *testing.T) {
 		"old boot after a reboot":                     {actions: reboot, step: nodeStep, boot: "boot-1", seen: time.Second, want: "still reports the boot from before"},
 		"no boot ID after a reboot":                   {actions: reboot, step: nodeStep, boot: "", seen: time.Second, want: "reports no boot ID"},
 		"a GPU step without a GPU needs no report":    {step: gpuStep, seen: time.Second},
+		"a node step does not read the GPU report":    {step: nodeStep, gpu: "GPU-a", seen: time.Second, profile: 1},
 		"GPU in a report after the step before":       {step: gpuStep, gpu: "GPU-a", seen: time.Second, report: ptr.To(verifyDriverClockMargin + time.Second), devices: []string{"GPU-a"}},
 		"GPU in a report within the clock margin":     {step: gpuStep, gpu: "GPU-a", seen: time.Second, report: ptr.To(verifyDriverClockMargin - time.Second), devices: []string{"GPU-a"}, want: "no nvidia accelerator report from n1"},
 		"GPU missing from the report":                 {step: gpuStep, gpu: "GPU-a", seen: time.Second, report: ptr.To(verifyDriverClockMargin + time.Second), devices: []string{"GPU-b"}, want: "the affected GPU is missing"},
