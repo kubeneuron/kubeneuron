@@ -19,10 +19,12 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/action"
 	"github.com/kubeneuron/kubeneuron/internal/actuator/agentrpc"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
@@ -445,11 +447,13 @@ func TestRigEscalationCancelsPendingActionBeforeClaim(t *testing.T) {
 func TestRigObserveStepMessages(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
+		dryRun bool
 		params map[string]string
 		want   []string
 	}{
-		{"without a note", nil, []string{"step observe done"}},
-		{"with a note", map[string]string{"note": "watching the GPU"}, []string{"watching the GPU", "step observe done. Details: kubeneuronctl incidents show inc-rig --details"}},
+		{"without a note", false, nil, []string{"step observe done"}},
+		{"simulated", true, map[string]string{"note": "watching the GPU"}, []string{"step observe: dry run"}},
+		{"with a note", false, map[string]string{"note": "watching the GPU"}, []string{"watching the GPU", "step observe done. Details: kubeneuronctl incidents show inc-rig --details"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, st, notifier := executionRig(t, []playbook.Step{
@@ -457,6 +461,7 @@ func TestRigObserveStepMessages(t *testing.T) {
 			})
 			ctx := context.Background()
 			inc := rigIncident()
+			inc.DryRun = tc.dryRun
 			if err := st.CreateIncident(ctx, inc); err != nil {
 				t.Fatal(err)
 			}
@@ -465,19 +470,8 @@ func TestRigObserveStepMessages(t *testing.T) {
 				return i.State == types.StateVerifying
 			})
 			// The step's end is sent after VERIFYING is written: wait for it.
-			actionTaken := func() []string {
-				notifier.mu.Lock()
-				defer notifier.mu.Unlock()
-				var got []string
-				for _, ev := range notifier.events {
-					if ev.Kind == notify.EventActionTaken {
-						got = append(got, ev.Message)
-					}
-				}
-				return got
-			}
-			waitFor(t, func() bool { return len(actionTaken()) >= len(tc.want) })
-			if got := actionTaken(); !slices.Equal(got, tc.want) {
+			waitFor(t, func() bool { return len(stepMessages(notifier)) >= len(tc.want) })
+			if got := stepMessages(notifier); !slices.Equal(got, tc.want) {
 				t.Fatalf("action_taken messages = %q, want %q", got, tc.want)
 			}
 		})
@@ -646,4 +640,129 @@ func TestRigLeaseExpiryRebindsToTheNewBoot(t *testing.T) {
 	waitForIncident(t, st, inc.ID, func(i *types.Incident) bool {
 		return i.State == types.StateVerifying
 	})
+}
+
+func TestNotifyStepDetail(t *testing.T) {
+	for _, tc := range []struct {
+		name, action, want string
+		stored, refuse     bool
+	}{
+		{"stored and refused", "notify.observe", "notice recorded", true, true},
+		{"stored and accepted", "notify.ticket", "notice recorded", true, false},
+		{"store failed", "notify.observe", "send requested", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := playbook.Step{Name: "record", Action: tc.action, Params: map[string]string{"note": "check this node"}}
+			c, st, _ := executionRig(t, []playbook.Step{step})
+			n := &noticeChannel{refusing: tc.refuse}
+			c.notifier = n
+			if !tc.stored {
+				c.store = noticeInsertResult{st, errors.New("cannot save")}
+			}
+			inc := rigIncident()
+			inc.State = types.StateExecuting
+			if err := st.CreateIncident(t.Context(), inc); err != nil {
+				t.Fatal(err)
+			}
+			c.runStep(t.Context(), c.runtimeConfig(t.Context()).Engine, inc, &step)
+			waiting := waitingNotices(t, st)
+			if tc.refuse && (len(n.got()) != 0 || len(waiting) == 0 || waiting[0].Message != step.Params["note"]) {
+				t.Fatalf("want note waiting without acceptance, got %v, waiting %v", n.got(), waiting)
+			}
+			if !tc.refuse && len(n.got()) != 2 {
+				t.Fatalf("want note and step notice, got %v", n.got())
+			}
+			rows := trail(t, st, inc.ID)
+			for _, row := range rows {
+				if row.Action == step.Name && row.ToState == types.StateVerifying {
+					if got, want := row.Params[types.AuditDetailParam], tc.action+" "+tc.want; got != want {
+						t.Fatalf("detail = %q, want %q", got, want)
+					}
+					return
+				}
+			}
+			t.Fatalf("missing step transition%s", dump(rows))
+		})
+	}
+}
+
+func TestStepNoteLostBeforeTheQueue(t *testing.T) {
+	for _, tc := range []struct {
+		name, escalation, book string
+		state                  types.IncidentState
+	}{
+		{"hand over", "", "rig", types.StateNeedsHuman},
+		{"escalate", "next", "next", types.StateEvaluating},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := playbook.Step{Name: "observe", Action: "notify.observe", Params: map[string]string{"note": "check this node"}}
+			c, st, _ := executionRigBooks(t,
+				&playbook.Playbook{Name: "rig", Target: "node", Steps: []playbook.Step{step}, OnFailure: playbook.OnFailure{EscalateTo: tc.escalation}},
+				&playbook.Playbook{Name: "next", Target: "node", Steps: []playbook.Step{{Name: "cordon", Action: "platform.cordon"}}},
+			)
+			c.store = noticeInsertResult{st, errors.New("cannot save")}
+			a := queueTo(&noticeChannel{}, "slack", notify.NewDrops())
+			for range 192 {
+				_ = a.Notify(t.Context(), notify.NotifyEvent{Kind: notify.EventActionTaken})
+			}
+			c.notifier = notify.Multi{a}
+			inc := rigIncident()
+			inc.State = types.StateExecuting
+			if err := st.CreateIncident(t.Context(), inc); err != nil {
+				t.Fatal(err)
+			}
+			c.runStep(t.Context(), c.runtimeConfig(t.Context()).Engine, inc, &step)
+			got := mustIncident(t, st, inc.ID)
+			if got.State != tc.state || got.Playbook != tc.book {
+				t.Errorf("incident in %s in %s, want %s in %s", got.State, got.Playbook, tc.state, tc.book)
+			}
+			rows := trail(t, st, inc.ID)
+			for _, row := range rows {
+				if row.Action == step.Name && strings.HasPrefix(row.Result, types.FailedStepPrefix) {
+					if detail := row.Params[types.AuditDetailParam]; detail != "the note was not stored, and no notification channel took it" {
+						t.Errorf("failure detail = %q", detail)
+					}
+					return
+				}
+			}
+			t.Fatalf("missing failed step%s", dump(rows))
+		})
+	}
+}
+
+func stepMessages(notifier *recordingNotifier) []string {
+	notifier.mu.Lock()
+	defer notifier.mu.Unlock()
+	var got []string
+	for _, ev := range notifier.events {
+		if ev.Kind == notify.EventActionTaken {
+			got = append(got, ev.Message)
+		}
+	}
+	return got
+}
+
+func TestDryRunStepNoticeForEveryAction(t *testing.T) {
+	for _, def := range action.Definitions() {
+		t.Run(def.Wire, func(t *testing.T) {
+			step := playbook.Step{Name: "preview", Action: def.Wire}
+			if def.Kind == action.KindNotify {
+				step.Params = map[string]string{"note": "check this node"}
+			}
+			c, st, notifier := executionRig(t, []playbook.Step{step})
+			inc := rigIncident()
+			inc.State, inc.DryRun = types.StateExecuting, true
+			if err := st.CreateIncident(t.Context(), inc); err != nil {
+				t.Fatal(err)
+			}
+			c.runStep(t.Context(), c.runtimeConfig(t.Context()).Engine, inc, &step)
+			rows := trail(t, st, inc.ID)
+			if !auditHas(rows, step.Name, auditStepOutcomeResult(step.Action, true, true)) || !auditHas(rows, step.Name, types.DryRunPrefix) {
+				t.Fatalf("missing dry-run outcome or result%s", dump(rows))
+			}
+			if got := stepMessages(notifier); !slices.Equal(got, []string{"step preview: dry run"}) {
+				t.Errorf("action_taken messages = %q, want only the dry-run notice", got)
+			}
+		})
+	}
 }

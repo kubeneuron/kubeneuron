@@ -240,7 +240,7 @@ func TestSuccessorLogFilterHandover(t *testing.T) {
 
 	logs = &jsonLog{}
 	c.log = logs.logger()
-	if c.incidentHold(ctx, inc) != holdUnknown || !c.incidentRepairRan(ctx, inc) {
+	if c.incidentHold(ctx, inc) != holdUnknown || c.resetHistory(ctx, inc) != resetHistoryUnread {
 		t.Fatal("read error changed handover fallback")
 	}
 	inc.RemoveFirst = &types.RemoveFirstRecord{RemoveFirstPlan: cloud.RemoveFirstPlan{Phase: cloud.RemoveFirstDeleting}}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/notify"
+	"github.com/kubeneuron/kubeneuron/internal/owntext"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -147,6 +148,21 @@ func (c *Controller) sendNotice(ctx context.Context, n *storedNotice) error {
 	}
 	sendErr, _ := c.deliverNotice(ctx, ps, n.id, n.key, n.incidentID, func() notify.NotifyEvent { return n.ev })
 	return sendErr
+}
+
+var errNoteNotTaken = owntext.New("the note was not stored, and no notification channel took it")
+
+// sendOnlyOnce sends n, which has no stored copy. When no channel takes it,
+// nothing sends it again, so that is an error.
+func (c *Controller) sendOnlyOnce(ctx context.Context, n *storedNotice) error {
+	if n.storeErr != nil {
+		return n.storeErr
+	}
+	taken, err := notify.OfferEvent(ctx, c.notifier, n.ev)
+	if err == nil && !taken {
+		return errNoteNotTaken
+	}
+	return err
 }
 
 // pendingNoticeSchedule is when each waiting notice is to be sent next, by

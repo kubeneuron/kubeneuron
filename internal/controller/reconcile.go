@@ -1296,7 +1296,7 @@ func (c *Controller) expireApproval(ctx context.Context, inc *types.Incident) er
 	}
 	what := fmt.Sprintf("%s on node %s expired without a decision", subject, inc.Target.Node)
 	if changed || started != "" {
-		h := handover{What: what + ", so the step was not run.", Check: "Earlier steps of this incident changed the node; it may be cordoned or drained. Check the node and decide whether it still needs repair. Then run", Command: resolveCommand(inc.ID)}
+		h := handover{What: what + ", so the step was not run.", Check: "Earlier steps of this incident may have changed the node. Check whether it is cordoned or drained and decide whether it still needs repair. Then run", Command: resolveCommand(inc.ID)}
 		if started != "" {
 			h.What = what + ". KubeNeuron did not run the step again, but " + started + "."
 			h.Check = "Check what the step did on the node before the restart and decide whether the node still needs repair. Then run"

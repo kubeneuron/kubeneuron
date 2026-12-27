@@ -135,7 +135,7 @@ func (c *Controller) escalateUnavailableReset(ctx context.Context, inc *types.In
 			fmt.Sprintf("playbook %s resets a GPU, which cannot succeed on node %s", inc.Playbook, inc.Target.Node),
 			resetRefusalReason{refusal}, ""))
 	}
-	return c.quarantine(ctx, inc, unavailableResetHandover(inc, refusal, step, c.incidentRepairRan(ctx, inc), resetNotParked))
+	return c.quarantine(ctx, inc, unavailableResetHandover(inc, refusal, step, c.resetHistory(ctx, inc), resetNotParked))
 }
 
 // refuseApprovedUnavailableReset hands over the incident whose approved reset
@@ -143,7 +143,7 @@ func (c *Controller) escalateUnavailableReset(ctx context.Context, inc *types.In
 // approval in AWAITING_APPROVAL, which has no edge back to EVALUATING, so
 // the ladder cannot move on from it as it does from a step not yet parked.
 func (c *Controller) refuseApprovedUnavailableReset(ctx context.Context, inc *types.Incident, refusal resetUnavailableError, step *playbook.Step) error {
-	return c.quarantine(ctx, inc, unavailableResetHandover(inc, refusal, step, c.incidentRepairRan(ctx, inc), resetApproved))
+	return c.quarantine(ctx, inc, unavailableResetHandover(inc, refusal, step, c.resetHistory(ctx, inc), resetApproved))
 }
 
 // withdrawUnavailableReset withdraws the undecided round of a reset step the
@@ -195,7 +195,7 @@ func (c *Controller) withdrawUnavailableReset(ctx context.Context, inc *types.In
 func (c *Controller) handOverWithdrawnReset(ctx context.Context, inc *types.Incident, step *playbook.Step) error {
 	reason, _ := c.resetUnavailable(ctx, inc)
 	refusal := resetUnavailableError{playbook: inc.Playbook, node: inc.Target.Node, reason: reason}
-	return c.quarantine(ctx, inc, unavailableResetHandover(inc, refusal, step, c.incidentRepairRan(ctx, inc), resetWithdrawn))
+	return c.quarantine(ctx, inc, unavailableResetHandover(inc, refusal, step, c.resetHistory(ctx, inc), resetWithdrawn))
 }
 
 // resetParked is what became of a reset step's approval round when the
@@ -213,7 +213,7 @@ const (
 // incident did to the node, and what to do. A node no step changed is not
 // cordoned by the incident, so the handover gives the cordon command.
 // parked says whether the step waited for approval and how that ended.
-func unavailableResetHandover(inc *types.Incident, refusal resetUnavailableError, step *playbook.Step, ran bool, parked resetParked) handover {
+func unavailableResetHandover(inc *types.Incident, refusal resetUnavailableError, step *playbook.Step, history resetRepairHistory, parked resetParked) handover {
 	what := fmt.Sprintf("KubeNeuron did not start playbook %s on node %s: a GPU reset is not possible on this node.", inc.Playbook, inc.Target.Node)
 	switch {
 	case parked == resetWithdrawn:
@@ -235,9 +235,12 @@ func unavailableResetHandover(inc *types.Incident, refusal resetUnavailableError
 	default:
 		what += fmt.Sprintf(" No next playbook is configured after %s.", inc.Playbook)
 	}
-	if ran {
-		what += " Earlier steps of this incident ran: check whether they left the node cordoned or drained."
-	} else {
+	switch history {
+	case resetHistoryUnread:
+		what += " KubeNeuron could not read the incident history. Check whether the node is cordoned or drained."
+	case resetRepairPossible:
+		what += " Check whether earlier steps of this incident left the node cordoned or drained."
+	case resetUntouched:
 		what += " No step of this incident changed the node, and it did not cordon the node: new pods may still start on it."
 		check += fmt.Sprintf(" To keep new pods off the node meanwhile, run kubectl cordon %s.", inc.Target.Node)
 	}
@@ -249,14 +252,24 @@ func unavailableResetHandover(inc *types.Incident, refusal resetUnavailableError
 	}
 }
 
-// incidentRepairRan reports whether a step of the incident that acts on the
-// node ran. A trail that cannot be read counts as one that did, so the
-// handover does not say the node is untouched without knowing it.
-func (c *Controller) incidentRepairRan(ctx context.Context, inc *types.Incident) bool {
+type resetRepairHistory int
+
+const (
+	resetHistoryUnread resetRepairHistory = iota
+	resetRepairPossible
+	resetUntouched
+)
+
+// resetHistory keeps a failed read distinct from evidence of a possible
+// repair. An unmatched start alone cannot tell us the step ran.
+func (c *Controller) resetHistory(ctx context.Context, inc *types.Incident) resetRepairHistory {
 	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		c.log.Warn("reading the audit trail for the handover failed", "incident", inc.ID, "err", stepLogError(err))
-		return true
+		return resetHistoryUnread
 	}
-	return repairRan(trail)
+	if repairRan(trail) {
+		return resetRepairPossible
+	}
+	return resetUntouched
 }

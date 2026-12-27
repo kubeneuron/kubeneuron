@@ -262,3 +262,40 @@ func TestUncommittedStepAuditFiltersStoreError(t *testing.T) {
 	c.flushPendingStepAudit(t.Context(), inc, &playbook.Step{Name: "release"}, pending)
 	logs.requireStepCause(t, inc.ID, "release", "store unavailable [redacted]")
 }
+
+func TestSimulatedRecycleWithoutItsOutcome(t *testing.T) {
+	step := playbook.Step{Name: "recycle", Action: "platform.recycle_node"}
+	c, st, notifier := executionRig(t, []playbook.Step{step})
+	c.store = outcomeRefusingStore{st}
+	inc := rigIncident()
+	inc.State = types.StateExecuting
+	if err := st.CreateIncident(t.Context(), inc); err != nil {
+		t.Fatal(err)
+	}
+	// The step is simulated after the incident opened live.
+	ctx := context.WithValue(t.Context(), pinnedSimulateKey{}, true)
+	c.runStep(ctx, nil, inc, &step)
+	rows := trail(t, st, inc.ID)
+	want := "KubeNeuron handled step recycle (platform.recycle_node) on node n1 as a dry run but could not write its outcome to the incident history. KubeNeuron does not go on to the next step. Read the incident history and check the node before you return it to service. After you handle it, run " + resolveCommand(inc.ID)
+	if mustIncident(t, st, inc.ID).State != types.StateNeedsHuman || !auditHas(rows, "quarantine", want) || !notifier.hasMessage(want) {
+		t.Fatalf("want simulated hand-over in both history and notice: %+v%s", notifier.events, dump(rows))
+	}
+}
+
+func TestUnconfirmedRecycleWithoutItsOutcome(t *testing.T) {
+	step := playbook.Step{Name: "recycle", Action: "platform.recycle_node"}
+	c, st, notifier := executionRig(t, []playbook.Step{step})
+	c.store = outcomeRefusingStore{st}
+	inc := rigIncident()
+	inc.State = types.StateExecuting
+	if err := st.CreateIncident(t.Context(), inc); err != nil {
+		t.Fatal(err)
+	}
+	// No provider can confirm eligibility. The step cannot be dispatched.
+	c.runStep(t.Context(), nil, inc, &step)
+	rows := trail(t, st, inc.ID)
+	want := "KubeNeuron could not write the outcome of step recycle (platform.recycle_node) on node n1 to the incident history. KubeNeuron does not go on to the next step. Check in the cloud provider whether the node's machine was replaced or recreated, and whether the node is Ready. After you handle it, run " + resolveCommand(inc.ID)
+	if mustIncident(t, st, inc.ID).State != types.StateNeedsHuman || !auditHas(rows, "quarantine", want) || !notifier.hasMessage(want) {
+		t.Fatalf("want unconfirmed hand-over in both history and notice: %+v%s", notifier.events, dump(rows))
+	}
+}

@@ -480,6 +480,9 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		IncidentID: inc.ID, FromState: inc.State, ToState: inc.State,
 		Actor: "system", Action: step.Name, Result: c.stepOutcome(ctx, inc, step, result, err), DryRun: inc.DryRun,
 	}
+	// Use the same outcome for the audit, the notice and a hand-over if
+	// the write fails. A live incident can have a simulated step.
+	simulated := outcome.Result == auditStepOutcomeResult(step.Action, true, true)
 	var pending *pendingStepAudit
 	if outcomeWrittenAlone(step.Action) {
 		// A cloud step must not run again, and its outcome is the
@@ -490,7 +493,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 		outcome.Params = map[string]string{"action_id": actionID(inc)}
 		if auditErr := c.store.AppendAudit(ctx, outcome); auditErr != nil {
 			c.log.Error("step outcome audit append failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(auditErr))
-			if qErr := c.quarantine(ctx, inc, outcomeNotRecordedHandover(inc, step, auditErr)); qErr != nil {
+			if qErr := c.quarantine(ctx, inc, outcomeNotRecordedHandover(inc, step, outcome.Result, auditErr)); qErr != nil {
 				c.log.Error("handing over a step without its outcome failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(qErr))
 			}
 			return
@@ -665,7 +668,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 	// was admitted, not the gate as it stands now. Re-reading here reported a
 	// step that really ran as simulated whenever the operator flipped the mode
 	// while the agent held the action.
-	if c.stepWasSimulated(ctx, inc, step, result) {
+	if simulated {
 		metrics.StepsExecuted.WithLabelValues("dry_run").Inc()
 	} else {
 		metrics.StepsExecuted.WithLabelValues("ok").Inc()
@@ -687,7 +690,7 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 	// stays in the audit's detail with the transition below.
 	nctx, notice := withNotice(ctx, inc, next, notify.NotifyEvent{
 		Kind: notify.EventActionTaken, Incident: inc,
-		Message: stepDoneMessage(step.Name, output != "", inc.ID),
+		Message: stepDoneMessage(step.Name, simulated, detail != "", inc.ID),
 	})
 	if err := c.transitionWithRepairStep(nctx, inc, next, "system", step.Name, note, withDetail(step.Params, detail), "", true); err != nil {
 		c.log.Error("post-step transition failed", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
@@ -954,10 +957,14 @@ func (c *Controller) executeStep(ctx context.Context, inc *types.Incident, step 
 			Kind: notify.EventActionTaken, Incident: inc,
 			Message: note,
 		})
-		if err := c.sendNotice(ctx, notice); err != nil && notice.id == 0 {
+		if notice.id != 0 {
+			_ = c.sendNotice(ctx, notice) // a later pass sends it if this fails
+			return okResult(inc, step.Action+" notice recorded"), nil
+		}
+		if err := c.sendOnlyOnce(ctx, notice); err != nil {
 			return nil, err
 		}
-		return okResult(inc, step.Action+" delivered"), nil
+		return okResult(inc, step.Action+" send requested"), nil
 	default:
 		return nil, fmt.Errorf("unknown step action %q", step.Action)
 	}

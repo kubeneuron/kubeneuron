@@ -339,7 +339,7 @@ func TestResetlessReportAfterTheDrainMovesTheLadderOnFromTheResetStep(t *testing
 				}
 				want := "KubeNeuron did not run step reset of playbook drain-and-reset on node node-a: a GPU reset is not possible on this node. " +
 					"The agent reports: " + noPCIResetReason + ". No next playbook is configured after drain-and-reset. " +
-					"Earlier steps of this incident ran: check whether they left the node cordoned or drained. " +
+					"Check whether earlier steps of this incident left the node cordoned or drained. " +
 					"Bind a playbook with a reboot or a replacement as the next playbook after drain-and-reset, or repair the node by hand. " +
 					"After you handle the node, run kubeneuronctl resolve inc-late"
 				if last := entries[len(entries)-1]; last.Action != "quarantine" || last.Result != want {
@@ -391,7 +391,7 @@ func TestResetlessReportWhileTheResetStepWaitsForApprovalGoesToAPerson(t *testin
 	}
 	want := "KubeNeuron did not run step reset of playbook drain-and-reset on node node-a: a GPU reset is not possible on this node. " +
 		"The agent reports: " + noPCIResetReason + ". The step waited for approval, and KubeNeuron does not go on to the next playbook from such a step. " +
-		"Earlier steps of this incident ran: check whether they left the node cordoned or drained. " +
+		"Check whether earlier steps of this incident left the node cordoned or drained. " +
 		"Repair the node by hand, for example with a reboot or a replacement. " +
 		"After you handle the node, run kubeneuronctl resolve inc-late"
 	if last := entries[len(entries)-1]; last.Action != "quarantine" || last.Result != want {
@@ -495,7 +495,7 @@ func TestUnavailableResetHandover(t *testing.T) {
 		reports   = " The agent reports: " + noPCIResetReason + "."
 		next      = " No next playbook is configured after drain-and-reset."
 		waited    = " The step waited for approval, and KubeNeuron does not go on to the next playbook from such a step."
-		ran       = " Earlier steps of this incident ran: check whether they left the node cordoned or drained."
+		ran       = " Check whether earlier steps of this incident left the node cordoned or drained."
 		untouched = " No step of this incident changed the node, and it did not cordon the node: new pods may still start on it."
 		bind      = " Bind a playbook with a reboot or a replacement as the next playbook after drain-and-reset, or repair the node by hand."
 		byHand    = " Repair the node by hand, for example with a reboot or a replacement."
@@ -503,23 +503,24 @@ func TestUnavailableResetHandover(t *testing.T) {
 		resolve   = " After you handle the node, run kubeneuronctl resolve inc-1"
 	)
 	for _, tc := range []struct {
-		step          *playbook.Step
-		ran, approved bool
-		want          string
+		step     *playbook.Step
+		history  resetRepairHistory
+		approved bool
+		want     string
 	}{
-		{nil, false, false, "KubeNeuron did not start playbook drain-and-reset on node node-a: a GPU reset is not possible on this node." + reports + next +
+		{nil, resetUntouched, false, "KubeNeuron did not start playbook drain-and-reset on node node-a: a GPU reset is not possible on this node." + reports + next +
 			untouched + bind + cordon + resolve},
-		{nil, true, false, "KubeNeuron did not start playbook drain-and-reset on node node-a: a GPU reset is not possible on this node." + reports + next + ran + bind + resolve},
-		{reset, true, false, "KubeNeuron did not run step reset of playbook drain-and-reset on node node-a: a GPU reset is not possible on this node." + reports + next + ran + bind + resolve},
-		{reset, true, true, "KubeNeuron did not run step reset of playbook drain-and-reset on node node-a: a GPU reset is not possible on this node." + reports + waited + ran + byHand + resolve},
-		{reset, false, true, "KubeNeuron did not run step reset of playbook drain-and-reset on node node-a: a GPU reset is not possible on this node." + reports + waited +
+		{nil, resetRepairPossible, false, "KubeNeuron did not start playbook drain-and-reset on node node-a: a GPU reset is not possible on this node." + reports + next + ran + bind + resolve},
+		{reset, resetRepairPossible, false, "KubeNeuron did not run step reset of playbook drain-and-reset on node node-a: a GPU reset is not possible on this node." + reports + next + ran + bind + resolve},
+		{reset, resetRepairPossible, true, "KubeNeuron did not run step reset of playbook drain-and-reset on node node-a: a GPU reset is not possible on this node." + reports + waited + ran + byHand + resolve},
+		{reset, resetUntouched, true, "KubeNeuron did not run step reset of playbook drain-and-reset on node node-a: a GPU reset is not possible on this node." + reports + waited +
 			untouched + byHand + cordon + resolve},
 	} {
 		parked := resetNotParked
 		if tc.approved {
 			parked = resetApproved
 		}
-		h := unavailableResetHandover(inc, refusal, tc.step, tc.ran, parked)
+		h := unavailableResetHandover(inc, refusal, tc.step, tc.history, parked)
 		if err := h.validate(inc.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -533,16 +534,16 @@ func TestUnavailableResetHandover(t *testing.T) {
 	const withdrew = "KubeNeuron withdrew the approval request for step reset of playbook drain-and-reset on node node-a: the step cannot succeed, because a GPU reset is not possible on this node."
 	const fromWaited = " KubeNeuron does not go on to the next playbook from a step that waited for approval."
 	for _, tc := range []struct {
-		reason string
-		ran    bool
-		want   string
+		reason  string
+		history resetRepairHistory
+		want    string
 	}{
-		{refusal.reason, true, withdrew + reports + fromWaited + ran + byHand + resolve},
-		{refusal.reason, false, withdrew + reports + fromWaited + untouched + byHand + cordon + resolve},
+		{refusal.reason, resetRepairPossible, withdrew + reports + fromWaited + ran + byHand + resolve},
+		{refusal.reason, resetUntouched, withdrew + reports + fromWaited + untouched + byHand + cordon + resolve},
 		// A report no longer fresh is not quoted.
-		{"", true, withdrew + fromWaited + ran + byHand + resolve},
+		{"", resetRepairPossible, withdrew + fromWaited + ran + byHand + resolve},
 	} {
-		h := unavailableResetHandover(inc, resetUnavailableError{playbook: "drain-and-reset", node: "node-a", reason: tc.reason}, reset, tc.ran, resetWithdrawn)
+		h := unavailableResetHandover(inc, resetUnavailableError{playbook: "drain-and-reset", node: "node-a", reason: tc.reason}, reset, tc.history, resetWithdrawn)
 		if err := h.validate(inc.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -571,7 +572,7 @@ func TestResetlessReportWithdrawsTheResetStepsApprovalRequest(t *testing.T) {
 	}
 	want := "KubeNeuron withdrew the approval request for step reset of playbook drain-and-reset on node node-a: the step cannot succeed, because a GPU reset is not possible on this node. " +
 		"The agent reports: " + noPCIResetReason + ". KubeNeuron does not go on to the next playbook from a step that waited for approval. " +
-		"Earlier steps of this incident ran: check whether they left the node cordoned or drained. " +
+		"Check whether earlier steps of this incident left the node cordoned or drained. " +
 		"Repair the node by hand, for example with a reboot or a replacement. " +
 		"After you handle the node, run kubeneuronctl resolve inc-late"
 	if last := entries[len(entries)-1]; last.Action != "quarantine" || last.Result != want {
@@ -841,5 +842,45 @@ func TestResetWithdrawalReachesTheChannelsOfTheRequest(t *testing.T) {
 		if last.Kind != notify.EventNeedsHuman || !strings.HasPrefix(last.Message, "KubeNeuron withdrew the approval request for step reset") {
 			t.Fatalf("channel %d: last notification %s %q, want the withdrawal's handover", i, last.Kind, last.Message)
 		}
+	}
+}
+
+func TestUnavailableResetWithIncompleteHistory(t *testing.T) {
+	const (
+		check  = "Check whether earlier steps of this incident left the node cordoned or drained."
+		unread = "KubeNeuron could not read the incident history. Check whether the node is cordoned or drained."
+	)
+	for _, tc := range []struct {
+		name, outcome, want string
+	}{
+		{"start alone", "", check},
+		{"unknown outcome", auditStepOutcomeResult("platform.drain", false, false), check},
+		{"unreadable", "", unread},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			step := playbook.Step{Name: "reset", Action: "agent.gpu_reset"}
+			c, st, _ := executionRig(t, []playbook.Step{step})
+			inc := rigIncident()
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			for _, result := range []string{auditStepStartResult("platform.drain"), tc.outcome} {
+				if result == "" {
+					continue
+				}
+				row := stepRow(&types.AuditEntry{IncidentID: inc.ID, Actor: "system", Action: "drain", Result: result, Time: time.Now()})
+				if err := st.AppendAudit(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.want == unread {
+				c.store = successorLogAuditFailure{st}
+			}
+			h := unavailableResetHandover(inc, resetUnavailableError{}, &step, c.resetHistory(ctx, inc), resetApproved)
+			if msg := h.message(); !strings.Contains(msg, tc.want) || strings.Contains(msg, "incident ran") || strings.Contains(msg, "kubectl cordon") {
+				t.Fatalf("unsafe hand-over: %s", msg)
+			}
+		})
 	}
 }

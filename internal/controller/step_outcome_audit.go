@@ -73,10 +73,19 @@ func (c *Controller) flushPendingStepAudit(ctx context.Context, inc *types.Incid
 
 // outcomeNotRecordedHandover hands over a cloud step whose outcome could not
 // be written, instead of going on to the next step.
-func outcomeNotRecordedHandover(inc *types.Incident, step *playbook.Step, err error) handover {
+func outcomeNotRecordedHandover(inc *types.Incident, step *playbook.Step, outcome string, err error) handover {
+	what := "KubeNeuron could not write the outcome of step %s (%s) on node %s to the incident history."
+	check := "Check in the cloud provider whether the node's machine was replaced or recreated, and whether the node is Ready. After you handle it, run"
+	switch outcome {
+	case auditStepOutcomeResult(step.Action, false, true):
+		what = "KubeNeuron ran step %s (%s) on node %s but could not write its outcome to the incident history."
+	case auditStepOutcomeResult(step.Action, true, true):
+		what = "KubeNeuron handled step %s (%s) on node %s as a dry run but could not write its outcome to the incident history."
+		check = "Read the incident history and check the node before you return it to service. After you handle it, run"
+	}
 	return handover{
-		What:        fmt.Sprintf("KubeNeuron ran step %s (%s) on node %s but could not write its outcome to the incident history. KubeNeuron does not go on to the next step.", step.Name, step.Action, inc.Target.Node),
-		Check:       "Check in the cloud provider whether the node's machine was replaced or recreated, and whether the node is Ready. After you handle it, run",
+		What:        fmt.Sprintf(what, step.Name, step.Action, inc.Target.Node) + " KubeNeuron does not go on to the next step.",
+		Check:       check,
 		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"cause": "step outcome not recorded: " + failedStepResult(err)},
 	}
