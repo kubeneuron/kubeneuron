@@ -589,7 +589,7 @@ const cordonHeldOwnersAnnotation = "kubeneuron.io/cordon-held-owners"
 // kept because the controller's store had no record of their incident, as a
 // JSON array of owner names. Those holds are also held, so the janitor never
 // releases them; this record is what lets it tidy up after a human uncordons
-// the node, and what keeps it from notifying about the same hold twice.
+// the node. The pending token tracks delivery separately.
 const cordonUnknownOwnersAnnotation = "kubeneuron.io/cordon-unknown-owners"
 
 // cordonAnnotations is everything this product writes to hold a node cordoned,
@@ -625,6 +625,7 @@ var cordonAnnotations = []string{
 	cordonHeldAnnotation,
 	cordonHeldOwnersAnnotation,
 	cordonUnknownOwnersAnnotation,
+	cordonPendingAnnotation,
 }
 
 // Cordon marks the node unschedulable, records the reason, and protects it from
@@ -1022,6 +1023,17 @@ func (p *Platform) dropHeldOwnersOps(node string, current *corev1.Node, leaving 
 			ops = append(ops, setAnnotationOp(ann, encodeCordonOwners(kept)))
 		}
 	}
+	pending, err := pendingCordons(current)
+	if err != nil {
+		return nil, err
+	}
+	before := len(pending)
+	for _, owner := range leaving {
+		delete(pending, owner)
+	}
+	if len(pending) != before {
+		ops = append(ops, pendingCordonOps(current, pending)...)
+	}
 	return ops, nil
 }
 
@@ -1199,22 +1211,22 @@ var _ platform.UnknownCordonKeeper = (*Platform)(nil)
 // janitor's listing makes the write fail and the node is read again
 // (changeNode). A write the API does not take is returned as
 // platform.ErrNodeChangeRefused.
-func (p *Platform) MarkCordonUnknownIfOwner(ctx context.Context, node, owner string) (bool, error) {
+func (p *Platform) MarkCordonUnknownIfOwner(ctx context.Context, node, owner, token string) (bool, error) {
 	return p.changeNode(ctx, node, "keeping its cordon", func(current *corev1.Node) (bool, error) {
-		return p.markCordonUnknownIfOwner(ctx, node, current, owner)
+		return p.markCordonUnknownIfOwner(ctx, node, current, owner, token)
 	})
 }
 
 // markCordonUnknownIfOwner is one attempt of MarkCordonUnknownIfOwner against
 // current.
-func (p *Platform) markCordonUnknownIfOwner(ctx context.Context, node string, current *corev1.Node, owner string) (bool, error) {
+func (p *Platform) markCordonUnknownIfOwner(ctx context.Context, node string, current *corev1.Node, owner, token string) (bool, error) {
 	rawUnknown, hasUnknown := current.Annotations[cordonUnknownOwnersAnnotation]
 	unknown, err := decodeCordonOwners(rawUnknown)
 	if err != nil {
 		return false, fmt.Errorf("reading the unknown cordon owners of %s: %w", node, err)
 	}
 	if slices.Contains(unknown, owner) {
-		return false, nil // already kept and reported
+		return false, nil // already kept
 	}
 	ops := []map[string]any{annotationTestOp(cordonUnknownOwnersAnnotation, rawUnknown, hasUnknown)}
 	if raw, counted := current.Annotations[cordonOwnersAnnotation]; counted {
@@ -1246,6 +1258,15 @@ func (p *Platform) markCordonUnknownIfOwner(ctx context.Context, node string, cu
 	ops = append(ops,
 		setAnnotationOp(cordonHeldAnnotation, "true"),
 		setAnnotationOp(cordonUnknownOwnersAnnotation, encodeCordonOwners(append(unknown, owner))))
+	pending, err := pendingCordons(current)
+	if err != nil {
+		return false, err
+	}
+	if pending == nil {
+		pending = make(map[string]string)
+	}
+	pending[owner] = token
+	ops = append(ops, pendingCordonOps(current, pending)...)
 	if err := p.jsonPatchNode(ctx, node, ops); err != nil {
 		return false, err
 	}
@@ -1254,8 +1275,8 @@ func (p *Platform) markCordonUnknownIfOwner(ctx context.Context, node string, cu
 
 // ClearUnknownCordonsReleasedByHand implements platform.UnknownCordonKeeper.
 //
-// Only nodes that carry the unknown-incident record and are schedulable again
-// qualify: the record says the janitor handed this cordon to a human, and the
+// Only schedulable nodes with an unknown-incident record count as released.
+// The record says the janitor handed this cordon to a human, and the
 // missing unschedulable flag says the human has decided. The handoff annotation
 // is a human's and stays; everything KubeNeuron wrote goes, and so does
 // karpenter.sh/do-not-disrupt unless the node carries a takeover or the pin
@@ -1267,7 +1288,7 @@ func (p *Platform) ClearUnknownCordonsReleasedByHand(ctx context.Context) ([]str
 	}
 	var candidates []string
 	for _, node := range nodes {
-		if releasedUnknownCordon(node) {
+		if releasedUnknownCordon(node) || orphanedCordonNotice(node) {
 			candidates = append(candidates, node.Name)
 		}
 	}
@@ -1282,6 +1303,12 @@ func (p *Platform) ClearUnknownCordonsReleasedByHand(ctx context.Context) ([]str
 			continue
 		}
 		done, err := p.changeNode(ctx, name, "clearing its released cordon", func(current *corev1.Node) (bool, error) {
+			if orphanedCordonNotice(current) {
+				// An older controller removed the mark but left the notice.
+				// Drop only the notice and report no new release.
+				ops := []map[string]any{annotationTestOp(cordonUnknownOwnersAnnotation, "", false)}
+				return false, p.jsonPatchNode(ctx, name, append(ops, pendingCordonOps(current, nil)...))
+			}
 			if !releasedUnknownCordon(current) {
 				return false, nil
 			}
@@ -1343,6 +1370,9 @@ func releasedUnknownCordonOps(current *corev1.Node) ([]map[string]any, error) {
 			setAnnotationOp(cordonHeldOwnersAnnotation, encodeCordonOwners(held)),
 			map[string]any{"op": "remove", "path": "/metadata/annotations/" + escapeJSONPointer(cordonUnknownOwnersAnnotation)},
 		)
+		if _, ok := current.Annotations[cordonPendingAnnotation]; ok {
+			ops = append(ops, pendingCordonOps(current, nil)...)
+		}
 		return ops, nil
 	}
 	// A takeover is a person's: it stays, and so does the pin on the node it
@@ -1461,49 +1491,6 @@ func (p *Platform) uncordonedByHandOps(node string, current *corev1.Node, leavin
 	return ops, nil
 }
 
-// ForgetUnknownCordon implements platform.UnknownCordonKeeper.
-//
-// A 422 or a 409 from the write is decided again on a fresh read
-// (changeNode); a write the API does not take is returned as
-// platform.ErrNodeChangeRefused.
-func (p *Platform) ForgetUnknownCordon(ctx context.Context, node, owner string) error {
-	_, err := p.changeNode(ctx, node, "forgetting its kept cordon", func(current *corev1.Node) (bool, error) {
-		return true, p.forgetUnknownCordon(ctx, node, current, owner)
-	})
-	return err
-}
-
-// forgetUnknownCordon is one attempt of ForgetUnknownCordon against current.
-func (p *Platform) forgetUnknownCordon(ctx context.Context, node string, current *corev1.Node, owner string) error {
-	rawUnknown := current.Annotations[cordonUnknownOwnersAnnotation]
-	unknown, err := decodeCordonOwners(rawUnknown)
-	if err != nil {
-		return fmt.Errorf("reading the unknown cordon owners of %s: %w", node, err)
-	}
-	if !slices.Contains(unknown, owner) {
-		return nil
-	}
-	ops := []map[string]any{annotationTestOp(cordonUnknownOwnersAnnotation, rawUnknown, true)}
-	if rest := slices.DeleteFunc(slices.Clone(unknown), func(o string) bool { return o == owner }); len(rest) > 0 {
-		ops = append(ops, setAnnotationOp(cordonUnknownOwnersAnnotation, encodeCordonOwners(rest)))
-	} else {
-		ops = append(ops, map[string]any{"op": "remove", "path": "/metadata/annotations/" + escapeJSONPointer(cordonUnknownOwnersAnnotation)})
-	}
-	if _, counted := current.Annotations[cordonOwnersAnnotation]; counted {
-		rawHeld := current.Annotations[cordonHeldOwnersAnnotation]
-		held, err := decodeCordonOwners(rawHeld)
-		if err != nil {
-			return fmt.Errorf("reading the held cordon owners of %s: %w", node, err)
-		}
-		ops = append(ops, heldOwnerSetGuard(rawHeld, current.Annotations),
-			setAnnotationOp(cordonHeldOwnersAnnotation, encodeCordonOwners(
-				slices.DeleteFunc(held, func(o string) bool { return o == owner }))))
-	} else if _, held := current.Annotations[cordonHeldAnnotation]; held {
-		ops = append(ops, map[string]any{"op": "remove", "path": "/metadata/annotations/" + escapeJSONPointer(cordonHeldAnnotation)})
-	}
-	return p.jsonPatchNode(ctx, node, ops)
-}
-
 type janitorSnapshotKey struct{}
 
 // WithJanitorNodeSnapshot pins one read-only listing for the two node janitors.
@@ -1543,6 +1530,12 @@ func (p *Platform) listNodesForJanitor(ctx context.Context) ([]*corev1.Node, err
 func releasedUnknownCordon(node *corev1.Node) bool {
 	_, kept := node.Annotations[cordonUnknownOwnersAnnotation]
 	return kept && !node.Spec.Unschedulable
+}
+
+func orphanedCordonNotice(node *corev1.Node) bool {
+	_, marked := node.Annotations[cordonUnknownOwnersAnnotation]
+	_, pending := node.Annotations[cordonPendingAnnotation]
+	return !node.Spec.Unschedulable && !marked && pending
 }
 
 // ownerSetGuard returns the compare-and-swap prefix for a write to the owner
@@ -1782,7 +1775,30 @@ func cordonRecordFrom(node *corev1.Node, report func(node, annotation, value str
 		return platform.CordonedNode{}, false, err
 	}
 	_, held := node.Annotations[cordonHeldAnnotation]
-	return platform.CordonedNode{
+	pending, err := pendingCordons(node)
+	if err != nil {
+		if report != nil {
+			report(node.Name, cordonPendingAnnotation, "[redacted]", err)
+		}
+		return platform.CordonedNode{}, false, err
+	}
+	// An earlier controller can release a mark without removing its
+	// token. Only the current unknown owners can have queued notices.
+	if len(pending) != 0 {
+		unknown, err := cordonNoticeOwners(node)
+		if err != nil {
+			if report != nil {
+				report(node.Name, cordonUnknownOwnersAnnotation, "[redacted]", err)
+			}
+			return platform.CordonedNode{}, false, err
+		}
+		for owner := range pending {
+			if !slices.Contains(unknown, owner) {
+				delete(pending, owner)
+			}
+		}
+	}
+	return platform.CordonedNode{PendingUnknown: pending,
 		Name: node.Name, Reason: reason, Owners: owners, Held: held, HeldOwners: heldOwners,
 	}, true, nil
 }

@@ -23,12 +23,13 @@ var _ platform.UnknownCordonKeeper = (*unknownPlatform)(nil)
 type unknownPlatform struct {
 	ownedPlatform
 	unknown map[string][]string
+	pending map[string]map[string]string
 	// unschedulable is false for a node a human has uncordoned by hand.
 	unschedulable map[string]bool
 	cleared       []string
 }
 
-func (p *unknownPlatform) MarkCordonUnknownIfOwner(ctx context.Context, node, owner string) (bool, error) {
+func (p *unknownPlatform) MarkCordonUnknownIfOwner(ctx context.Context, node, owner, token string) (bool, error) {
 	if !slices.Contains(p.owners[node], owner) || slices.Contains(p.unknown[node], owner) {
 		return false, nil
 	}
@@ -39,14 +40,32 @@ func (p *unknownPlatform) MarkCordonUnknownIfOwner(ctx context.Context, node, ow
 		p.unknown = map[string][]string{}
 	}
 	p.unknown[node] = append(p.unknown[node], owner)
+	if p.pending == nil {
+		p.pending = map[string]map[string]string{}
+	}
+	if p.pending[node] == nil {
+		p.pending[node] = map[string]string{}
+	}
+	p.pending[node][owner] = token
 	return true, nil
 }
 
-func (p *unknownPlatform) ForgetUnknownCordon(_ context.Context, node, owner string) error {
-	notOwner := func(o string) bool { return o == owner }
-	p.unknown[node] = slices.DeleteFunc(p.unknown[node], notOwner)
-	p.heldOwners[node] = slices.DeleteFunc(p.heldOwners[node], notOwner)
-	return nil
+func (p *unknownPlatform) CordonedNodes(ctx context.Context) ([]platform.CordonedNode, error) {
+	nodes, err := p.ownedPlatform.CordonedNodes(ctx)
+	for i := range nodes {
+		nodes[i].PendingUnknown = p.pending[nodes[i].Name]
+	}
+	return nodes, err
+}
+func (p *unknownPlatform) CordonNotice(_ context.Context, node, owner, token string, accepted bool) (bool, error) {
+	if !p.unschedulable[node] || p.pending[node][owner] != token {
+		return false, nil
+	}
+	if accepted {
+		delete(p.pending[node], owner)
+	}
+	return true, nil
+
 }
 
 func (p *unknownPlatform) ClearUnknownCordonsReleasedByHand(context.Context) ([]string, error) {
@@ -61,10 +80,12 @@ func (p *unknownPlatform) ClearUnknownCordonsReleasedByHand(context.Context) ([]
 			// Other holds stay with their bookkeeping.
 			p.heldOwners[node] = slices.DeleteFunc(p.heldOwners[node], func(o string) bool { return slices.Contains(p.unknown[node], o) })
 			p.owners[node] = others
+			delete(p.pending, node)
 			delete(p.unknown, node)
 			cleared = append(cleared, node)
 			continue
 		}
+		delete(p.pending, node)
 		delete(p.unknown, node)
 		delete(p.owners, node)
 		delete(p.reason, node)
@@ -282,13 +303,12 @@ func TestKeptCordonIsReportedAgainAfterAFailedNotice(t *testing.T) {
 	ctx := context.Background()
 	p.cordon(ctx, t, sharedCordonIncident("inc-old", types.ClassECCDBE))
 
-	c.reconcileCordonedNodes(ctx)
-	if len(p.unknown["node-a"]) != 0 || !p.cordoned("node-a") {
-		t.Fatalf("unknown = %v, cordoned = %v after a failed notice; want the record gone and the cordon kept",
-			p.unknown["node-a"], p.cordoned("node-a"))
-	}
-	c.reconcileCordonedNodes(ctx)
-	c.reconcileCordonedNodes(ctx)
+	checkAlertRetry(t, c, notifier, 1, func() {
+		c.reconcileCordonedNodes(ctx)
+		if !p.cordoned("node-a") || len(p.unknown["node-a"]) != 1 || (len(notifier.events) == 0) != (len(p.pending["node-a"]) == 1) {
+			t.Fatal("lost hold or wrong pending state")
+		}
+	})
 	if len(notifier.events) != 1 || !slices.Contains(p.unknown["node-a"], "inc-old") {
 		t.Fatalf("notices = %d, unknown = %v; want one notice on the retry and the record back",
 			len(notifier.events), p.unknown["node-a"])

@@ -319,11 +319,18 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 	// exactly what a fail-closed gate should not accept. Recovering the node
 	// and re-running the quiesce re-attests from scratch, which is both safer
 	// and simpler.
+	missing := c.outstandingAlerts("stack-restore")
 	nodes, err := controller.QuiescedNodes(ctx)
 	if err != nil {
 		c.log.Warn("listing quiesced nodes failed, will retry", "err", err)
 		passMissed(ctx)
 		return
+	}
+	if len(missing) > 0 {
+		for _, node := range nodes {
+			delete(missing, alertKey("stack-restore/"+node, ""))
+		}
+		c.retireMissingAlerts(missing)
 	}
 	// ONE bounded wait for the whole pass, not one after another per node: the
 	// janitor runs on its own goroutine (round 8), but K quiesced nodes with
@@ -332,6 +339,8 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 	// by side, so one whose agent does not answer takes nothing from the
 	// others. A node whose wait ran out retries next pass, where its
 	// already-enqueued action re-attaches.
+	// The end of the host wait can itself be the reason for the alert.
+	alertCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, acceleratorHostRestoreWait)
 	defer cancel()
 	type hostRestore struct {
@@ -405,7 +414,7 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 			metrics.StackRestoreFailures.Inc()
 			c.log.Warn("restoring node accelerator state failed, will retry",
 				"node", node, "incident", incidentID, "err", err)
-			c.reportStuckRestore(ctx, node)
+			c.reportStuckRestore(alertCtx, node)
 			continue
 		}
 		try, done := retryIn(ctx, retryKey{node, retryStackRestore})
@@ -418,7 +427,7 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 			metrics.StackRestoreFailures.Inc()
 			c.log.Warn("restoring accelerator stack failed, will retry",
 				"node", node, "incident", incidentID, "err", err)
-			c.reportStuckRestore(ctx, node)
+			c.reportStuckRestore(alertCtx, node)
 			continue
 		}
 		c.forgetStuckRestore(node)
@@ -439,10 +448,11 @@ func (c *Controller) restoreAbandonedAcceleratorStacks(ctx context.Context) {
 // way round. forgetStuckRestore clears the mark once a restore succeeds so a
 // later relapse is reported again.
 func (c *Controller) reportStuckRestore(ctx context.Context, node string) {
-	if c.notifier == nil || !c.markCordonReported("stack-restore/"+node, "") {
+	report := c.claimAlert("stack-restore/"+node, "")
+	if report == nil {
 		return
 	}
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+	report(ctx, notify.NotifyEvent{
 		Kind: notify.EventNeedsHuman,
 		// A synthetic incident carrier: notifiers render Incident fields, and
 		// this condition is node-scoped rather than owned by any live incident.
@@ -455,15 +465,11 @@ func (c *Controller) reportStuckRestore(ctx context.Context, node string) {
 			"node %s has its GPU monitoring stack quiesced and the automatic restore keeps failing. "+
 				"Monitoring stays DOWN on this node until the restore succeeds. Check the node's agent and the controller log.",
 			node),
-	}); err != nil {
-		c.log.Warn("stuck-restore notification failed", "node", node, "err", err)
-	}
+	})
 }
 
 func (c *Controller) forgetStuckRestore(node string) {
-	c.cordonReported.mu.Lock()
-	defer c.cordonReported.mu.Unlock()
-	delete(c.cordonReported.seen, "stack-restore/"+node+"/")
+	c.forgetCordonReported("stack-restore/"+node, "")
 }
 
 // newRestoreActionID returns the ID of a new restore attempt. It is random: an

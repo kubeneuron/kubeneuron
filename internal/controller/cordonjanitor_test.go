@@ -209,14 +209,13 @@ func (s failingIncidentStore) GetIncident(context.Context, string) (*types.Incid
 // Repeating the warning every reconcile tick would train people to ignore it.
 func TestStuckCordonIsReportedOnce(t *testing.T) {
 	c, _ := stackTestController(t, &janitorPlatform{})
-	if !c.markCordonReported("node-a", "inc-1") {
-		t.Fatal("first report must be allowed")
+	n := &recordingNotifier{}
+	c.notifier = n
+	for _, id := range []string{"inc-1", "inc-1", "inc-2"} {
+		c.reportStuckCordon(t.Context(), "node-a", sharedCordonIncident(id, types.ClassECCDBE))
 	}
-	if c.markCordonReported("node-a", "inc-1") {
-		t.Fatal("second report must be suppressed")
-	}
-	if !c.markCordonReported("node-a", "inc-2") {
-		t.Fatal("a different incident is a different thing to say")
+	if len(n.events) != 2 || n.events[0].Incident.ID != "inc-1" || n.events[1].Incident.ID != "inc-2" {
+		t.Fatalf("reported %v", n.events)
 	}
 }
 

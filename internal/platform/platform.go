@@ -72,7 +72,7 @@ func (e *CordonReadError) Unwrap() error { return e.Err }
 // janitor's marks and clean-ups), or to its degraded taint or that taint's
 // bookkeeping (ApplyDegradedTaint, RemoveDegradedTaint,
 // UpdateDegradedTaintOwners, MarkDegradedTaintUnknown,
-// ForgetDegradedTaintUnknown, ClearDegradedTaintRecords), when the Kubernetes
+// TaintNotice, ClearDegradedTaintRecords), when the Kubernetes
 // API answered the write itself and did not take it: it refused it (an
 // admission policy, a webhook, missing rights), or the Node changed under every
 // attempt. A failed read, a timeout or a server error is not one: they say
@@ -390,6 +390,8 @@ type CordonedNode struct {
 	// why and no stuck-cordon notification, because the incident behind the
 	// surviving hold was gone.
 	HeldOwners []string
+	// PendingUnknown identifies unaccepted notices by owner.
+	PendingUnknown map[string]string
 }
 
 // Tracked reports whether this cordon is reference-counted — whether the
@@ -544,10 +546,10 @@ type CordonOwnership interface {
 type UnknownCordonKeeper interface {
 	// MarkCordonUnknownIfOwner records on the node that owner holds the cordon
 	// for an incident the store does not know, and marks that hold held. It
-	// reports true only when it wrote the record now, so the caller notifies
-	// once even across restarts. owner is an owner-set entry, or the legacy
+	// writes the pending notice token in the same patch. It returns true
+	// only for a new record. owner is an owner-set entry, or the legacy
 	// owner of an untracked cordon.
-	MarkCordonUnknownIfOwner(ctx context.Context, node, owner string) (marked bool, err error)
+	MarkCordonUnknownIfOwner(ctx context.Context, node, owner, token string) (marked bool, err error)
 	// ClearUnknownCordonsReleasedByHand removes the cordon bookkeeping from
 	// nodes a human has uncordoned after MarkCordonUnknownIfOwner kept them, so
 	// one `kubectl uncordon` returns the node to service. It removes
@@ -556,10 +558,9 @@ type UnknownCordonKeeper interface {
 	// change the Kubernetes API refused does not stop the others; its refusal
 	// is in the returned error as a NodeChangeRefused.
 	ClearUnknownCordonsReleasedByHand(ctx context.Context) ([]string, error)
-	// ForgetUnknownCordon undoes MarkCordonUnknownIfOwner for one hold when
-	// the notice could not be sent, so the next pass marks and notifies
-	// again. The cordon stays.
-	ForgetUnknownCordon(ctx context.Context, node, owner string) error
+	// CordonNotice checks that the hold and token are still current. On
+	// acceptance it removes only this token, never the hold.
+	CordonNotice(ctx context.Context, node, owner, token string, accepted bool) (bool, error)
 }
 
 // HandUncordonReleaser is implemented by platforms that can tidy a node a
@@ -601,14 +602,14 @@ type DegradedTaintOwnership interface {
 	// cache when there is one. recorded is false
 	// for a taint placed by a build that did not record them. unknown is true
 	// once MarkDegradedTaintUnknown has kept the taint.
-	DegradedTaintOwners(ctx context.Context, node string) (owners []string, recorded, unknown bool, err error)
+	DegradedTaintOwners(ctx context.Context, node string) (owners []string, recorded, unknown bool, pending string, err error)
 	// MarkDegradedTaintUnknown records that the taint is kept for an incident
 	// the store has no record of. It reports true only when it wrote the
-	// record now, so the caller notifies once.
-	MarkDegradedTaintUnknown(ctx context.Context, node string) (marked bool, err error)
-	// ForgetDegradedTaintUnknown undoes MarkDegradedTaintUnknown when the
-	// notice could not be sent, so the next pass marks and notifies again.
-	ForgetDegradedTaintUnknown(ctx context.Context, node string) error
+	// record and the pending notice token now.
+	MarkDegradedTaintUnknown(ctx context.Context, node, token string) (marked bool, err error)
+	// TaintNotice checks the live taint and token, removing only the
+	// token on acceptance.
+	TaintNotice(ctx context.Context, node, token string, accepted bool) (bool, error)
 	// ClearDegradedTaintRecords removes the owner and unknown records from
 	// nodes that no longer carry the taint, such as after a human removed a
 	// kept one. It reports the nodes it cleaned. A completed pass returns

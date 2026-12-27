@@ -4,10 +4,14 @@ package kubernetes
 
 import (
 	"context"
+	"maps"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestMarkCordonUnknownIfOwnerHoldsAndRecordsOnce(t *testing.T) {
@@ -19,15 +23,15 @@ func TestMarkCordonUnknownIfOwnerHoldsAndRecordsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	marked, err := p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "inc-1")
+	marked, err := p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "inc-1", "generation")
 	if err != nil || !marked {
 		t.Fatalf("MarkCordonUnknownIfOwner = %v, %v; want the first record written", marked, err)
 	}
-	marked, err = p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "inc-1")
+	marked, err = p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "inc-1", "generation")
 	if err != nil || marked {
 		t.Fatalf("second MarkCordonUnknownIfOwner = %v, %v; want no second record, so no second notice", marked, err)
 	}
-	if marked, _ := p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "inc-gone"); marked {
+	if marked, _ := p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "inc-gone", "generation"); marked {
 		t.Fatal("recorded a hold that is not in the owner set")
 	}
 
@@ -53,7 +57,7 @@ func TestMarkCordonUnknownIfOwnerOnAnUntrackedCordon(t *testing.T) {
 	p := &Platform{client: client}
 	ctx := context.Background()
 
-	marked, err := p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "legacy-reason:kubeneuron: ecc-dbe (inc-1)")
+	marked, err := p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "legacy-reason:kubeneuron: ecc-dbe (inc-1)", "generation")
 	if err != nil || !marked {
 		t.Fatalf("MarkCordonUnknownIfOwner = %v, %v", marked, err)
 	}
@@ -86,7 +90,7 @@ func TestClearUnknownCordonsReleasedByHand(t *testing.T) {
 				if err := p.CordonForOwner(ctx, n, "inc-1", "kubeneuron: ecc-dbe (inc-1)"); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := p.MarkCordonUnknownIfOwner(ctx, n, "inc-1"); err != nil {
+				if _, err := p.MarkCordonUnknownIfOwner(ctx, n, "inc-1", "generation"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -154,7 +158,7 @@ func TestClearUnknownCordonsReleasedByHandLeavesKnownHolds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "inc-old"); err != nil {
+	if _, err := p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "inc-old", "generation"); err != nil {
 		t.Fatal(err)
 	}
 	uncordonByHand(t, client, "gpu-1")
@@ -170,6 +174,9 @@ func TestClearUnknownCordonsReleasedByHandLeavesKnownHolds(t *testing.T) {
 	if held := got.Annotations[cordonHeldOwnersAnnotation]; held != `[]` && held != "" {
 		t.Fatalf("held owners = %q, want the unknown hold gone", held)
 	}
+	if _, left := got.Annotations[cordonPendingAnnotation]; left {
+		t.Fatal("pending token stayed after the unknown hold left")
+	}
 	if _, left := got.Annotations[cordonUnknownOwnersAnnotation]; left {
 		t.Fatal("the unknown record stayed")
 	}
@@ -181,9 +188,7 @@ func TestClearUnknownCordonsReleasedByHandLeavesKnownHolds(t *testing.T) {
 	}
 }
 
-// ForgetUnknownCordon undoes the mark so the next pass marks and reports
-// again; the cordon stays.
-func TestForgetUnknownCordon(t *testing.T) {
+func TestAcceptUnknownCordon(t *testing.T) {
 	client := fake.NewSimpleClientset(gpuNode("gpu-1", "8"))
 	applyAPIServerPatchSemantics(client)
 	p := &Platform{client: client}
@@ -191,19 +196,20 @@ func TestForgetUnknownCordon(t *testing.T) {
 	if err := p.CordonForOwner(ctx, "gpu-1", "inc-1", "kubeneuron: ecc-dbe (inc-1)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "inc-1"); err != nil {
+	if _, err := p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "inc-1", "generation"); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.ForgetUnknownCordon(ctx, "gpu-1", "inc-1"); err != nil {
-		t.Fatal(err)
+	if ok, err := p.CordonNotice(ctx, "gpu-1", "inc-1", "old", true); ok || err != nil {
+		t.Fatalf("old acceptance: %v %v", ok, err)
+	}
+	if ok, err := p.CordonNotice(ctx, "gpu-1", "inc-1", "generation", true); !ok || err != nil {
+		t.Fatalf("acceptance: %v %v", ok, err)
 	}
 	nodes, _ := p.CordonedNodes(ctx)
-	if len(nodes) != 1 || nodes[0].HeldBy("inc-1") {
-		t.Fatalf("CordonedNodes = %+v, want the cordon kept and the hold no longer held", nodes)
+	if len(nodes) != 1 || !nodes[0].HeldBy("inc-1") || len(nodes[0].PendingUnknown) != 0 {
+		t.Fatalf("after acceptance: %+v", nodes)
 	}
-	if marked, _ := p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "inc-1"); !marked {
-		t.Fatal("the mark was not forgotten, so the next pass cannot report again")
-	}
+
 }
 
 func TestSnapshotCleanupRechecksLiveCordon(t *testing.T) {
@@ -229,5 +235,158 @@ func TestSnapshotCleanupRechecksLiveCordon(t *testing.T) {
 	actions := client.Actions()
 	if len(actions) != 1 || actions[0].GetVerb() != "get" {
 		t.Fatalf("expected a live GET before cleanup, got %v", actions)
+	}
+}
+
+func TestCordonNoticeLeavesOtherOwnersPending(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewSimpleClientset(gpuNode("gpu-1", "8"))
+	applyAPIServerPatchSemantics(client)
+	p := &Platform{client: client}
+	for _, owner := range []string{"inc-a", "inc-b"} {
+		if err := p.CordonForOwner(ctx, "gpu-1", owner, "kubeneuron: ecc-dbe ("+owner+")"); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := p.MarkCordonUnknownIfOwner(ctx, "gpu-1", owner, "gen-"+owner); !ok || err != nil {
+			t.Fatalf("mark %s: %v %v", owner, ok, err)
+		}
+	}
+	if _, _, err := p.ReleaseCordonOwners(ctx, "gpu-1", []string{"inc-a"}); err != nil {
+		t.Fatal(err)
+	}
+	// CordonedNodes filters out orphaned tokens. Check the stored map too.
+	live, err := client.CoreV1().Nodes().Get(ctx, "gpu-1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := pendingCordons(live)
+	if err != nil || !maps.Equal(pending, map[string]string{"inc-b": "gen-inc-b"}) {
+		t.Fatalf("stored notices after partial release %v %v", pending, err)
+	}
+	nodes, err := p.CordonedNodes(ctx)
+	if err != nil || len(nodes) != 1 || len(nodes[0].PendingUnknown) != 1 || nodes[0].PendingUnknown["inc-b"] != "gen-inc-b" {
+		t.Fatalf("after partial release %v %v", nodes, err)
+	}
+	uncordonByHand(t, client, "gpu-1")
+	if ok, err := p.CordonNotice(ctx, "gpu-1", "inc-b", "gen-inc-b", false); err != nil || ok {
+		t.Fatalf("released notice: %v %v", ok, err)
+	}
+	if _, err := p.ClearUnknownCordonsReleasedByHand(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.CoreV1().Nodes().Get(ctx, "gpu-1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, left := got.Annotations[cordonPendingAnnotation]; left {
+		t.Fatal("pending after release")
+	}
+}
+
+// A previous controller can remove the hold without knowing the pending
+// annotation. A later cordon of the same owner needs a fresh generation.
+func TestOrphanCordonNotice(t *testing.T) {
+	ctx := t.Context()
+	n := gpuNode("gpu-1", "8")
+	n.Spec.Unschedulable = true
+	n.Annotations = map[string]string{
+		cordonOwnersAnnotation:        `["old","live"]`,
+		cordonHeldOwnersAnnotation:    `["live"]`,
+		cordonUnknownOwnersAnnotation: `["live"]`,
+		cordonPendingAnnotation:       `{"old":"stale","live":"other"}`,
+	}
+	client := fake.NewSimpleClientset(n)
+	applyAPIServerPatchSemantics(client)
+	p := &Platform{client: client}
+	nodes, err := p.CordonedNodes(ctx)
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("listed %v, %v", nodes, err)
+	}
+	if ok, err := p.CordonNotice(ctx, n.Name, "old", "stale", false); ok || err != nil {
+		t.Fatalf("orphan is current: %v %v", ok, err)
+	}
+	if nodes[0].PendingUnknown["old"] != "" {
+		t.Fatalf("unmarked owner inherits token %q, blocking its new mark", nodes[0].PendingUnknown["old"])
+	}
+	if ok, err := p.MarkCordonUnknownIfOwner(ctx, n.Name, "old", "new"); !ok || err != nil {
+		t.Fatalf("fresh mark: %v %v", ok, err)
+	}
+	if ok, err := p.CordonNotice(ctx, n.Name, "old", "stale", true); ok || err != nil {
+		t.Fatalf("stale acknowledgement: %v %v", ok, err)
+	}
+	for owner, gen := range map[string]string{"old": "new", "live": "other"} {
+		if ok, err := p.CordonNotice(ctx, n.Name, owner, gen, false); !ok || err != nil {
+			t.Fatalf("current %s: %v %v", owner, ok, err)
+		}
+	}
+}
+
+func TestClearOrphanCordonNotice(t *testing.T) {
+	for _, changed := range []string{"none", "unknown owners", "pending notices"} {
+		t.Run(changed, func(t *testing.T) {
+			n := gpuNode("gpu-1", "8")
+			n.Annotations = map[string]string{
+				cordonOwnersAnnotation:     `["live"]`,
+				cordonHeldOwnersAnnotation: `["live"]`,
+				doNotDisruptAnnotation:     "true",
+				cordonPendingAnnotation:    `{"live":"old"}`,
+			}
+			client := fake.NewSimpleClientset(n)
+			applyAPIServerPatchSemantics(client)
+			want := n.DeepCopy()
+			delete(want.Annotations, cordonPendingAnnotation)
+			patches := 0
+			client.PrependReactor("patch", "nodes", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				patches++
+				if changed != "none" && patches == 1 {
+					// Re-cordon between the read and the patch. Changing either
+					// record alone must defeat the stale removal.
+					want = n.DeepCopy()
+					want.Spec.Unschedulable = true
+					if changed == "unknown owners" {
+						want.Annotations[cordonUnknownOwnersAnnotation] = `["live"]`
+					} else {
+						want.Annotations[cordonPendingAnnotation] = `{"live":"new"}`
+					}
+					if err := client.Tracker().Update(action.GetResource(), want, ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return false, nil, nil
+			})
+			p := &Platform{client: client}
+			for range 2 {
+				cleared, err := p.ClearUnknownCordonsReleasedByHand(t.Context())
+				if err != nil || len(cleared) != 0 {
+					t.Fatalf("unexpected release %v, %v", cleared, err)
+				}
+				got := nodeState(t, client, n.Name)
+				if patches != 1 || !maps.Equal(got.Annotations, want.Annotations) || got.Spec.Unschedulable != want.Spec.Unschedulable {
+					t.Fatalf("%d patches, unschedulable=%t annotations=%v", patches, got.Spec.Unschedulable, got.Annotations)
+				}
+			}
+		})
+	}
+}
+
+// Both records can contain a reason written by a person on an older install.
+func TestUnreadableCordonNoticeOmitsOwnerText(t *testing.T) {
+	for _, key := range []string{cordonPendingAnnotation, cordonUnknownOwnersAnnotation} {
+		n := gpuNode("gpu-1", "8")
+		n.Annotations = map[string]string{
+			cordonOwnersAnnotation:  `["old"]`,
+			cordonPendingAnnotation: `{"old":"token"}`,
+		}
+		n.Annotations[key] = `["legacy-reason:private"`
+		reports := 0
+		_, ours, err := cordonRecordFrom(n, func(node, annotation, value string, err error) {
+			reports++
+			if node != n.Name || annotation != key || strings.Contains(value+err.Error(), "private") {
+				t.Fatalf("unexpected report for %s: %s %s %s %v", key, node, annotation, value, err)
+			}
+		})
+		if ours || err == nil || strings.Contains(err.Error(), "private") || reports != 1 {
+			t.Fatalf("%s: ours=%t err=%v reports=%d", key, ours, err, reports)
+		}
 	}
 }

@@ -215,14 +215,30 @@ func (c *Controller) reconcileTaintSnapshot(ctx context.Context, recorded map[st
 	}
 	c.clearDegradedTaintRecords(ctx)
 	pending := c.failedReleases.pendingRefusals(degradedTaintRemovalKey)
+	missing := c.outstandingAlerts(unrecordedUnknownTaintAction)
 	marked, err := tainter.DegradedTaintedNodes(ctx)
 	if err != nil {
 		c.log.Warn("listing degraded-tainted nodes failed, will retry", "err", err)
 		c.janitorGaps.missed("degraded-node taints", stepLogError(err))
 		return false
 	}
+	if len(missing) > 0 {
+		present := make(map[string]bool, len(marked))
+		for _, node := range marked {
+			present[unrecordedUnknownTaintAction+"/"+node] = true
+		}
+		for key := range missing {
+			if present[string(key.place)] {
+				delete(missing, key)
+			}
+		}
+		c.retireMissingAlerts(missing)
+	}
 	for _, node := range marked {
 		delete(pending, releaseHold{node, degradedTaintRemovalKey})
+	}
+	for k := range pending {
+		c.forgetCordonReported(degradedTaintKeptAction+"/"+k.node, "")
 	}
 	c.failedReleases.forgetMissingRefusals(degradedTaintRemovalKey, pending)
 	policy := c.degradedTaintPolicy(ctx)
@@ -254,6 +270,7 @@ func (c *Controller) reconcileTaintSnapshot(ctx context.Context, recorded map[st
 		if incidents, stillOpen := open[node]; stillOpen {
 			// Keeping the taint for an incident ends the removal attempt.
 			c.failedReleases.reset(node, degradedTaintRemovalKey)
+			c.forgetCordonReported(degradedTaintKeptAction+"/"+node, "")
 			if owners, ok := recorded[node]; ok {
 				ids := make([]string, 0, len(incidents))
 				for _, inc := range incidents {
@@ -283,6 +300,7 @@ func (c *Controller) reconcileTaintSnapshot(ctx context.Context, recorded map[st
 		}
 		if stillOpen {
 			c.failedReleases.reset(node, degradedTaintRemovalKey)
+			c.forgetCordonReported(degradedTaintKeptAction+"/"+node, "")
 			continue
 		}
 		c.releaseClosedTaint(ctx, tainter, node, "no open incident on it holds the mark any more")
@@ -492,16 +510,14 @@ func (c *Controller) degradedTaintRemovalRefused(ctx context.Context, node strin
 		return
 	}
 	key := degradedTaintKeptAction + "/" + node
-	if c.notifier == nil || !c.markCordonReported(key, "") {
+	report := c.claimAlert(key, "")
+	if report == nil {
 		return
 	}
 	c.log.Warn("a degraded taint stays on a node because its removal is refused", "node", node, "err", err)
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+	report(ctx, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: node, Message: degradedTaintKeptMessage(node),
-	}); err != nil {
-		c.log.Warn("reporting a degraded taint that stays on a node failed, will retry", "node", node, "err", err)
-		c.forgetCordonReported(key, "")
-	}
+	})
 }
 
 // degradedTaintKeptMessage is the notice for a node whose degraded taint

@@ -70,17 +70,22 @@ func taintSites() map[string]taintSite {
 		"kept mark": {
 			node: func() *corev1.Node { return taintedNode("gpu-1", degradedTaint) },
 			write: func(ctx context.Context, p *Platform) error {
-				_, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1")
+				_, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1", "generation")
 				return err
 			},
 			written: func(n *corev1.Node) bool { return n.Annotations[degradedUnknownAnnotation] == "true" },
 		},
-		"forget kept mark": {
+		"accept kept taint notice": {
 			node: func() *corev1.Node {
-				return withDegradedRecords(taintedNode("gpu-1", degradedTaint), nil, true)
+				n := withDegradedRecords(taintedNode("gpu-1", degradedTaint), nil, true)
+				n.Annotations[degradedPendingAnnotation] = "generation"
+				return n
 			},
-			write:   func(ctx context.Context, p *Platform) error { return p.ForgetDegradedTaintUnknown(ctx, "gpu-1") },
-			written: func(n *corev1.Node) bool { _, ok := n.Annotations[degradedUnknownAnnotation]; return !ok },
+			write: func(ctx context.Context, p *Platform) error {
+				_, err := p.TaintNotice(ctx, "gpu-1", "generation", true)
+				return err
+			},
+			written: func(n *corev1.Node) bool { _, ok := n.Annotations[degradedPendingAnnotation]; return !ok },
 		},
 		"clear records": {
 			node: func() *corev1.Node { return withDegradedRecords(taintedNode("gpu-1"), []string{"inc-1"}, true) },

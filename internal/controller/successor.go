@@ -1211,6 +1211,7 @@ func (c *Controller) releaseSuccessor(ctx context.Context, inc *types.Incident, 
 				}
 				return successorHoldFailed(node.Name, true, err)
 			}
+			c.forgetCordonReported(successorCordonKeptAction+"/"+node.Name, inc.ID)
 			cordoned = node.Name
 			workloads, err := c.platform.NodeWorkloads(ctx, node.Name)
 			if err != nil {
@@ -1339,6 +1340,7 @@ func (c *Controller) handOverAfterSuccessorHold(ctx context.Context, inc *types.
 	}
 	_, _, err := c.platform.ReleaseCordonOwners(ctx, node, []string{successorReleaseOwner(inc.ID)})
 	if err == nil {
+		c.forgetCordonReported(successorReleaseKeptAction+"/"+node, inc.ID)
 		return c.handOverSuccessorCleanup(ctx, inc, h)
 	}
 	var read *platform.CordonReadError
@@ -1621,19 +1623,17 @@ func (c *Controller) reportSuccessorKept(ctx context.Context, inc *types.Inciden
 	default:
 		line, message = unconfirmedReleaseLog, unconfirmedReleaseMessage(node, inc.ID)
 	}
-	if c.notifier == nil || !c.markCordonReported(key, inc.ID) {
+	step := c.stepForLog(ctx, inc, "platform.replace_node")
+	report := c.claimDirect(key, inc.ID, step, nil)
+	if report == nil {
 		return
 	}
 	c.log.Warn(line,
 		"node", node, "incident", inc.ID, "operation", inc.Successor.Operation,
-		"step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+		"step", step, "err", stepLogError(err))
+	report(ctx, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: node, IncidentID: inc.ID, Message: message,
-	}); err != nil {
-		c.log.Warn("reporting an abandoned successor that stays failed, will retry",
-			"node", node, "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", stepLogError(err))
-		c.forgetCordonReported(key, inc.ID)
-	}
+	})
 }
 
 // The keys of the notices of reportSuccessorKept.

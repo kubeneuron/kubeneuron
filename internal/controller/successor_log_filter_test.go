@@ -157,7 +157,7 @@ func TestSuccessorLogFilterCleanup(t *testing.T) {
 				}
 				requireSuccessorLog(t, logs, sweepFailedLine, "cordon")
 				requireSuccessorLog(t, logs, "an abandoned successor stays because its node could not be changed", "cordon")
-				requireSuccessorLog(t, logs, "reporting an abandoned successor that stays failed, will retry", "notifier")
+				requireSuccessorLog(t, logs, "direct alert remains pending, will retry if still needed", "notifier")
 				return
 			}
 			p := newSuccessorPlatform()

@@ -30,6 +30,7 @@ type ownedTaintPlatform struct {
 	owners   map[string][]string
 	recorded map[string]bool
 	unknown  map[string]bool
+	pending  map[string]string
 	cleared  []string
 	// conflicts is how many unknown marks lose to a concurrent write.
 	conflicts int
@@ -38,7 +39,7 @@ type ownedTaintPlatform struct {
 func newOwnedTaintPlatform() *ownedTaintPlatform {
 	return &ownedTaintPlatform{
 		taintPlatform: newTaintPlatform(),
-		owners:        map[string][]string{}, recorded: map[string]bool{}, unknown: map[string]bool{},
+		owners:        map[string][]string{}, recorded: map[string]bool{}, unknown: map[string]bool{}, pending: map[string]string{},
 	}
 }
 
@@ -64,11 +65,11 @@ func (p *ownedTaintPlatform) UpdateDegradedTaintOwners(_ context.Context, node s
 	return nil
 }
 
-func (p *ownedTaintPlatform) DegradedTaintOwners(_ context.Context, node string) ([]string, bool, bool, error) {
-	return p.owners[node], p.recorded[node], p.unknown[node], nil
+func (p *ownedTaintPlatform) DegradedTaintOwners(_ context.Context, node string) ([]string, bool, bool, string, error) {
+	return p.owners[node], p.recorded[node], p.unknown[node], p.pending[node], nil
 }
 
-func (p *ownedTaintPlatform) MarkDegradedTaintUnknown(_ context.Context, node string) (bool, error) {
+func (p *ownedTaintPlatform) MarkDegradedTaintUnknown(_ context.Context, node, token string) (bool, error) {
 	if _, ok := p.marked(node); !ok || p.unknown[node] {
 		return false, nil
 	}
@@ -77,12 +78,19 @@ func (p *ownedTaintPlatform) MarkDegradedTaintUnknown(_ context.Context, node st
 		return false, nil
 	}
 	p.unknown[node] = true
+	p.pending[node] = token
 	return true, nil
 }
 
-func (p *ownedTaintPlatform) ForgetDegradedTaintUnknown(_ context.Context, node string) error {
-	delete(p.unknown, node)
-	return nil
+func (p *ownedTaintPlatform) TaintNotice(_ context.Context, node, token string, accepted bool) (bool, error) {
+	if _, ok := p.marked(node); !ok || p.pending[node] != token {
+		return false, nil
+	}
+	if accepted {
+		delete(p.pending, node)
+	}
+	return true, nil
+
 }
 
 func (p *ownedTaintPlatform) ClearDegradedTaintRecords(context.Context) ([]string, error) {
@@ -105,6 +113,7 @@ func (p *ownedTaintPlatform) ClearDegradedTaintRecords(context.Context) ([]strin
 func (p *ownedTaintPlatform) forget(node string) {
 	delete(p.owners, node)
 	delete(p.recorded, node)
+	delete(p.pending, node)
 	delete(p.unknown, node)
 }
 
@@ -300,16 +309,17 @@ func (p *cordonTaintPlatform) UpdateDegradedTaintOwners(ctx context.Context, nod
 	return p.taints.UpdateDegradedTaintOwners(ctx, node, add, drop)
 }
 
-func (p *cordonTaintPlatform) DegradedTaintOwners(ctx context.Context, node string) ([]string, bool, bool, error) {
+func (p *cordonTaintPlatform) DegradedTaintOwners(ctx context.Context, node string) ([]string, bool, bool, string, error) {
 	return p.taints.DegradedTaintOwners(ctx, node)
 }
 
-func (p *cordonTaintPlatform) MarkDegradedTaintUnknown(ctx context.Context, node string) (bool, error) {
-	return p.taints.MarkDegradedTaintUnknown(ctx, node)
+func (p *cordonTaintPlatform) MarkDegradedTaintUnknown(ctx context.Context, node, token string) (bool, error) {
+	return p.taints.MarkDegradedTaintUnknown(ctx, node, token)
 }
 
-func (p *cordonTaintPlatform) ForgetDegradedTaintUnknown(ctx context.Context, node string) error {
-	return p.taints.ForgetDegradedTaintUnknown(ctx, node)
+func (p *cordonTaintPlatform) TaintNotice(ctx context.Context, node, token string, accepted bool) (bool, error) {
+	return p.taints.TaintNotice(ctx, node, token, accepted)
+
 }
 
 func (p *cordonTaintPlatform) ClearDegradedTaintRecords(ctx context.Context) ([]string, error) {
@@ -376,12 +386,12 @@ func TestKeptTaintIsReportedAgainAfterAFailedNotice(t *testing.T) {
 	ctx := context.Background()
 	p.mark("n1", "PreferNoSchedule")
 
-	c.reconcileDegradedTaints(ctx)
-	if p.unknown["n1"] {
-		t.Fatal("the mark stayed after a notice that was not sent")
-	}
-	c.reconcileDegradedTaints(ctx)
-	c.reconcileDegradedTaints(ctx)
+	checkAlertRetry(t, c, notifier, 1, func() {
+		c.reconcileDegradedTaints(ctx)
+		if !p.unknown["n1"] || (len(notifier.events) == 0) != (p.pending["n1"] != "") {
+			t.Fatal("lost taint mark or wrong pending state")
+		}
+	})
 	if _, ok := p.marked("n1"); !ok || len(notifier.events) != 1 {
 		t.Fatalf("notices = %d; want the taint kept and one notice on the retry", len(notifier.events))
 	}
@@ -393,14 +403,13 @@ func TestKeptTaintIsReportedAgainAfterAFailedNotice(t *testing.T) {
 	c2.SetDegradedTaintPolicy(enabledTaint())
 	both.cordon(ctx, t, sharedCordonIncident("inc-old", types.ClassECCDBE))
 	both.taints.mark("node-a", "PreferNoSchedule")
-	c2.reconcileCordonedNodes(ctx)
-	if both.taints.unknown["node-a"] || len(both.unknown["node-a"]) != 0 {
-		t.Fatal("a failed combined notice left a mark")
-	}
-	for range 2 {
+	checkAlertRetry(t, c2, notifier2, 1, func() {
 		c2.reconcileCordonedNodes(ctx)
 		c2.reconcileDegradedTaints(ctx)
-	}
+		if !both.taints.unknown["node-a"] || len(both.unknown["node-a"]) != 1 {
+			t.Fatal("lost a safety mark")
+		}
+	})
 	if len(notifier2.events) != 1 || !strings.HasSuffix(notifier2.events[0].Message, "kubeneuron.io/degraded-") {
 		t.Fatalf("notices = %+v; want one combined notice on the retry", notifier2.events)
 	}
