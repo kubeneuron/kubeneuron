@@ -506,6 +506,7 @@ func (c *Controller) releaseHoldsUncordonedByHand(ctx context.Context) {
 	nodes, err := releaser.UncordonedByHand(ctx)
 	if err != nil {
 		c.log.Warn("listing uncordoned nodes that keep KubeNeuron holds failed, will retry", "err", err)
+		passMissed(ctx)
 		return
 	}
 	for _, node := range nodes {
@@ -729,6 +730,7 @@ func (c *Controller) resolveIncidentsOnVanishedNodes(ctx context.Context) {
 		},
 	})
 	if err != nil {
+		passMissed(ctx)
 		return
 	}
 	c.forgetNodeMarks(incidents)

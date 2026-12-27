@@ -125,6 +125,9 @@ type Controller struct {
 	facts passFacts
 	// turns bounds the provider checks of waiting incidents in one pass.
 	turns checkTurns
+	// janitorTurns spaces the failed calls of the janitors, which run beside
+	// the reconcile walk: they have a time and waits of their own.
+	janitorTurns checkTurns
 	// firstReports is each node's last agent report when Run started.
 	firstReports firstReports
 	// inventory is what the Kubernetes inventory sync last wrote.
@@ -600,6 +603,7 @@ func (c *Controller) runWalk(ctx context.Context) {
 	c.holds.reset()
 	c.facts.reset()
 	c.turns.reset()
+	c.janitorTurns.reset()
 	c.firstReports.reset()
 	if _, err := c.firstReport(ctx, ""); err != nil {
 		c.log.Warn("cannot read the last reports of the agents; the first check that needs them reads them again", "err", stepLogError(err))
@@ -679,26 +683,7 @@ func (c *Controller) runJanitors(ctx context.Context) {
 		// One pinned configuration snapshot per janitor pass, exactly like
 		// the walk pins one per advance: a pass must never observe mixed
 		// generations across its loop.
-		passCtx := c.pinRuntimeConfig(ctx)
-		c.syncAcceleratorInventory(passCtx)
-		c.pollNodeHealth(passCtx)
-		c.restoreAbandonedAcceleratorStacks(passCtx)
-		cordonsSeen, taintsSeen := c.reconcileNodeHolds(passCtx)
-		c.reconcileJournalLabels(passCtx)
-		c.markAgentDataNodes(passCtx)
-		c.resolveIncidentsOnVanishedNodes(passCtx)
-		c.resolveAgentDownOffAgentNodes(passCtx)
-		c.resolveAgentDownOnReportingNodes(passCtx)
-		c.releaseRepairsOfClosedIncidents(passCtx)
-		c.pollInterruptions(passCtx)
-		stampsSeen := c.clearCheckpointStamps(passCtx)
-		stampsSeen = c.finishCheckpointCoordination(passCtx) && stampsSeen
-		// Retention waits for a pass that saw every cordon, taint and
-		// checkpoint stamp. A pass that could not list them does not count.
-		if cordonsSeen && taintsSeen && stampsSeen {
-			c.firstJanitorPassOnce.Do(func() { close(c.firstJanitorPass) })
-		}
-		c.janitorGaps.passEnded()
+		c.janitorPass(c.pinRuntimeConfig(ctx))
 	wait:
 		for {
 			select {
@@ -709,10 +694,47 @@ func (c *Controller) runJanitors(ctx context.Context) {
 			case <-c.interruptionWake:
 				// A notice from the cloud's queue: the deadline may be two
 				// minutes away, so it is not left for the next pass.
-				c.pollInterruptions(c.pinRuntimeConfig(ctx))
+				c.interruptionPass(c.pinRuntimeConfig(ctx))
 			}
 		}
 	}
+}
+
+// janitorPass runs every janitor once.
+func (c *Controller) janitorPass(ctx context.Context) {
+	c.janitorTurns.begin()
+	defer c.janitorTurns.end()
+	ctx = withPassTurns(ctx, &c.janitorTurns)
+	c.syncAcceleratorInventory(ctx)
+	c.pollNodeHealth(ctx)
+	c.restoreAbandonedAcceleratorStacks(ctx)
+	cordonsSeen, taintsSeen := c.reconcileNodeHolds(ctx)
+	c.reconcileJournalLabels(ctx)
+	c.markAgentDataNodes(ctx)
+	c.resolveIncidentsOnVanishedNodes(ctx)
+	c.resolveAgentDownOffAgentNodes(ctx)
+	c.resolveAgentDownOnReportingNodes(ctx)
+	c.releaseRepairsOfClosedIncidents(ctx)
+	c.pollInterruptions(ctx)
+	stampsSeen := c.clearCheckpointStamps(ctx)
+	stampsSeen = c.finishCheckpointCoordination(ctx) && stampsSeen
+	// Retention waits for a pass that saw every cordon, taint and
+	// checkpoint stamp. A pass that could not list them does not count.
+	if cordonsSeen && taintsSeen && stampsSeen {
+		c.firstJanitorPassOnce.Do(func() { close(c.firstJanitorPass) })
+	} else {
+		passMissed(ctx)
+	}
+	c.janitorGaps.passEnded()
+	c.janitorTurns.walkedAll()
+}
+
+// interruptionPass polls the announced interruptions between two janitor
+// passes. It comes to no other call, so no wait ends with it.
+func (c *Controller) interruptionPass(ctx context.Context) {
+	c.janitorTurns.begin()
+	defer c.janitorTurns.end()
+	c.pollInterruptions(withPassTurns(ctx, &c.janitorTurns))
 }
 
 // --- httpapi.Backend implementation ---
