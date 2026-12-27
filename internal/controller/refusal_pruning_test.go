@@ -84,6 +84,19 @@ func TestTaintRecordRefusalsNeedACompletePassToForgetAbsentNodes(t *testing.T) {
 	checkRefusals(t, c, key, nil)
 }
 
+// A refusal that names no node does not say that the call came to every node,
+// so the count of a node it left out stays.
+func TestARefusalWithoutItsNodeForgetsNoCount(t *testing.T) {
+	c, _, p, _, _ := refusingTaintFixture(t, 0)
+	const key = degradedRecordsKey
+	c.failedReleases.add("not-reached", key)
+	p.clear = func() ([]string, error) {
+		return nil, errors.Join(platform.NodeChangeRefused{Err: errRefusedRecord})
+	}
+	c.clearDegradedTaintRecords(t.Context())
+	checkRefusals(t, c, key, map[releaseHold]int{{"", key}: 1, {"not-reached", key}: 1})
+}
+
 func TestNewRefusalSurvivesAnOlderListing(t *testing.T) {
 	c, _, p, _, _ := refusingTaintFixture(t, 0)
 	const key = degradedRecordsKey

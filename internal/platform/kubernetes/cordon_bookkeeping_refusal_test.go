@@ -5,6 +5,7 @@ package kubernetes
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -282,5 +283,53 @@ func TestClearUnknownCordonsReleasedByHandGoesOnPastARefusedNode(t *testing.T) {
 	}
 	if _, left := nodeState(t, client, "gpu-2").Annotations[cordonUnknownOwnersAnnotation]; left {
 		t.Fatal("gpu-2 kept its record")
+	}
+}
+
+// A node whose turn it is not is left alone, and the outcome of each other
+// change is handed over.
+func TestClearUnknownCordonsReleasedByHandAsksForTheTurnOfEachNode(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewSimpleClientset(gpuNode("gpu-1", "8"), gpuNode("gpu-2", "8"), gpuNode("gpu-3", "8"))
+	applyAPIServerPatchSemantics(client)
+	p := &Platform{client: client}
+	for _, name := range []string{"gpu-1", "gpu-2", "gpu-3"} {
+		if err := p.CordonForOwner(ctx, name, "inc-1", "kubeneuron: ecc-dbe (inc-1)"); err != nil {
+			t.Fatal(err)
+		}
+		if marked, err := p.MarkCordonUnknownIfOwner(ctx, name, "inc-1"); err != nil || !marked {
+			t.Fatalf("MarkCordonUnknownIfOwner(%s) = %v, %v", name, marked, err)
+		}
+		uncordonByHand(t, client, name)
+	}
+	checkNodeTurns(t, client, p.ClearUnknownCordonsReleasedByHand)
+}
+
+// checkNodeTurns has call, which has something to change on gpu-1, gpu-2 and
+// gpu-3, leave gpu-1 out while the API server refuses the change of gpu-2.
+func checkNodeTurns(t *testing.T, client *fake.Clientset, call func(context.Context) ([]string, error)) {
+	t.Helper()
+	var touched []string
+	client.PrependReactor("patch", "nodes", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		name := action.(k8stesting.PatchAction).GetName()
+		touched = append(touched, name)
+		if name == "gpu-2" {
+			return true, nil, forbiddenAnswer
+		}
+		return false, nil, nil
+	})
+	outcomes := map[string]error{}
+	cleared, err := call(platform.WithNodeTurns(context.Background(), func(node string) (bool, func(error)) {
+		return node != "gpu-1", func(err error) { outcomes[node] = err }
+	}))
+	if !slices.Equal(cleared, []string{"gpu-3"}) || !errors.Is(err, platform.ErrNodeChangeRefused) {
+		t.Fatalf("cleared = %v, err = %v; want gpu-3 and the refusal of gpu-2", cleared, err)
+	}
+	if slices.Contains(touched, "gpu-1") {
+		t.Fatalf("changes sent to %v; want none to gpu-1", touched)
+	}
+	third, asked := outcomes["gpu-3"]
+	if len(outcomes) != 2 || !errors.Is(outcomes["gpu-2"], platform.ErrNodeChangeRefused) || !asked || third != nil {
+		t.Fatalf("outcomes = %v; want the refusal for gpu-2 and none for gpu-3", outcomes)
 	}
 }

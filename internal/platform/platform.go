@@ -89,6 +89,29 @@ type NodeChangeRefused struct {
 func (e NodeChangeRefused) Error() string { return "node " + e.Node + ": " + e.Err.Error() }
 func (e NodeChangeRefused) Unwrap() error { return e.Err }
 
+// NodeTurns says for a call that changes several nodes which of them it
+// changes now. When try is false the call leaves the node as it is and goes on
+// with the next one; otherwise done gets the outcome of the node's change.
+type NodeTurns func(node string) (try bool, done func(error))
+
+type nodeTurnsKey struct{}
+
+// WithNodeTurns has ClearUnknownCordonsReleasedByHand and
+// ClearDegradedTaintRecords ask turns before they change a node.
+func WithNodeTurns(ctx context.Context, turns NodeTurns) context.Context {
+	return context.WithValue(ctx, nodeTurnsKey{}, turns)
+}
+
+// NodeTurn asks the NodeTurns of ctx about node. Without one every node is
+// changed.
+func NodeTurn(ctx context.Context, node string) (try bool, done func(error)) {
+	turns, _ := ctx.Value(nodeTurnsKey{}).(NodeTurns)
+	if turns == nil {
+		return true, func(error) {}
+	}
+	return turns(node)
+}
+
 // CloudNotAsked marks err as a refusal before the provider was called. Its
 // message stays err's.
 func CloudNotAsked(err error) error { return cloudNotAsked{err} }

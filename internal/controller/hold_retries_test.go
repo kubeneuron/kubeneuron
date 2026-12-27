@@ -5,6 +5,8 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -349,4 +351,205 @@ func TestAnUnreadIncidentKeepsTheWaitOfItsHold(t *testing.T) {
 			})
 		}
 	}
+}
+
+// nodeRecords stands for the calls that clear the records of several nodes. It
+// asks for the turn of each node as the platform does, stops at an error that
+// is no refusal, and counts the tries of each node.
+type nodeRecords struct {
+	stale  map[string]error // what a node's change ends with; nil clears it
+	listed error
+	tries  map[string]int
+}
+
+func (r *nodeRecords) clear(ctx context.Context) ([]string, error) {
+	if r.listed != nil {
+		return nil, r.listed
+	}
+	var cleared []string
+	var refused []error
+	for _, node := range slices.Sorted(maps.Keys(r.stale)) {
+		try, done := platform.NodeTurn(ctx, node)
+		if !try {
+			continue
+		}
+		r.tries[node]++
+		err := r.stale[node]
+		done(err)
+		if errors.Is(err, platform.ErrNodeChangeRefused) {
+			refused = append(refused, platform.NodeChangeRefused{Node: node, Err: err})
+			continue
+		}
+		if err != nil {
+			return cleared, errors.Join(append(refused, err)...)
+		}
+		delete(r.stale, node)
+		cleared = append(cleared, node)
+	}
+	return cleared, errors.Join(refused...)
+}
+
+type nodeCordonRecords struct {
+	*countedRecords
+	records *nodeRecords
+}
+
+func (p nodeCordonRecords) ClearUnknownCordonsReleasedByHand(ctx context.Context) ([]string, error) {
+	return p.records.clear(ctx)
+}
+
+type nodeTaintRecords struct {
+	*refusingTaintPlatform
+	records *nodeRecords
+}
+
+func (p nodeTaintRecords) ClearDegradedTaintRecords(ctx context.Context) ([]string, error) {
+	return p.records.clear(ctx)
+}
+
+// eachNodeClearing runs test for both calls that clear the records of several
+// nodes.
+func eachNodeClearing(t *testing.T, test func(t *testing.T, c *Controller, r *nodeRecords, notices *failingNotifier)) {
+	t.Run("records of unknown cordons", func(t *testing.T) {
+		r := &nodeRecords{stale: map[string]error{}, tries: map[string]int{}}
+		c, notices, _ := recordRefusalController(t, nodeCordonRecords{&countedRecords{}, r}, 0)
+		test(t, c, r, notices)
+	})
+	t.Run("records of taints removed by hand", func(t *testing.T) {
+		r := &nodeRecords{stale: map[string]error{}, tries: map[string]int{}}
+		c, _, p, notices, _ := refusingTaintFixture(t, 0)
+		c.platform = nodeTaintRecords{p, r}
+		test(t, c, r, notices)
+	})
+}
+
+// A node whose change is refused waits by itself: the records of another node
+// go on the pass after a human returned that node.
+func TestARefusedNodeDoesNotHoldBackTheRecordsOfAnother(t *testing.T) {
+	eachNodeClearing(t, func(t *testing.T, c *Controller, r *nodeRecords, _ *failingNotifier) {
+		_, passAt := janitorPassesAt(t, c)
+		r.stale["n1"] = errRefusedRecord
+		passAt(0)
+		r.stale["n2"] = nil
+		passAt(10 * time.Second)
+		if _, left := r.stale["n2"]; left || r.tries["n1"] != 1 {
+			t.Fatalf("n2 left %t and %d tries of n1 after 10 s, want n2 cleared and one try", left, r.tries["n1"])
+		}
+		for at := 20 * time.Second; at <= 2*time.Minute; at += 10 * time.Second {
+			passAt(at)
+		}
+		if r.tries["n1"] != 3 {
+			t.Fatalf("%d tries of n1 in two minutes, want 3", r.tries["n1"])
+		}
+		c.janitorTurns.reset()
+		passAt(130 * time.Second)
+		if r.tries["n1"] != 4 {
+			t.Fatalf("%d tries of n1 after a restart, want the fourth at once", r.tries["n1"])
+		}
+	})
+}
+
+// An unanswered change ends the call. The next pass leaves that node out and
+// comes to the others, and a node the call did not come to keeps its wait.
+func TestAnUnansweredNodeWaitsByItself(t *testing.T) {
+	eachNodeClearing(t, func(t *testing.T, c *Controller, r *nodeRecords, _ *failingNotifier) {
+		_, passAt := janitorPassesAt(t, c)
+		r.stale["n2"] = errRefusedRecord
+		passAt(0)
+		r.stale["n1"], r.stale["n3"] = errUnansweredRecord, nil
+		passAt(10 * time.Second)
+		if _, left := r.stale["n3"]; !left {
+			t.Fatal("n3 was cleared by the call that ended at n1")
+		}
+		passAt(20 * time.Second)
+		if _, left := r.stale["n3"]; left {
+			t.Fatal("n3 waits for n1")
+		}
+		for at := 30 * time.Second; at < time.Minute; at += 10 * time.Second {
+			passAt(at)
+		}
+		if r.tries["n1"] != 1 || r.tries["n2"] != 1 {
+			t.Fatalf("tries = %v within the minute, want one of n1 and of n2", r.tries)
+		}
+		passAt(time.Minute)
+		passAt(70 * time.Second)
+		if r.tries["n1"] != 2 || r.tries["n2"] != 2 {
+			t.Fatalf("tries = %v after the minute, want two of n1 and of n2", r.tries)
+		}
+	})
+}
+
+// A list of the nodes that failed has a wait of its own.
+func TestAnUnreadNodeListWaitsAMinute(t *testing.T) {
+	eachNodeClearing(t, func(t *testing.T, c *Controller, r *nodeRecords, _ *failingNotifier) {
+		_, passAt := janitorPassesAt(t, c)
+		r.listed = errUnansweredRecord
+		passAt(0)
+		r.listed, r.stale["n1"] = nil, nil
+		passAt(50 * time.Second)
+		if len(r.tries) != 0 {
+			t.Fatalf("tries = %v before the minute is over, want none", r.tries)
+		}
+		passAt(time.Minute)
+		if r.tries["n1"] != 1 {
+			t.Fatalf("tries = %v after the minute, want one", r.tries)
+		}
+	})
+}
+
+// Each node's refusals are counted by themselves: the notice about a node goes
+// out with its own third refused try, and the passes between, in which the node
+// waits, do not end the count.
+func TestTheNoticeOfKeptTaintRecordsCountsItsOwnNode(t *testing.T) {
+	r := &nodeRecords{stale: map[string]error{"n1": errRefusedRecord}, tries: map[string]int{}}
+	c, _, p, notices, _ := refusingTaintFixture(t, 0)
+	c.platform = nodeTaintRecords{p, r}
+	_, passAt := janitorPassesAt(t, c)
+	told := map[string]time.Duration{}
+	for at := time.Duration(0); at <= 3*time.Minute; at += 10 * time.Second {
+		if at == 30*time.Second {
+			r.stale["n2"] = errRefusedRecord
+		}
+		passAt(at)
+		for _, e := range notices.events[len(told):] {
+			told[e.Node] = at
+		}
+	}
+	if len(notices.events) != 2 || told["n1"] != 2*time.Minute || told["n2"] != 150*time.Second {
+		t.Fatalf("notices = %v, want n1 at 2m0s and n2 at 2m30s", told)
+	}
+}
+
+// A pass that leaves the whole clean-up out, because the calls before it used
+// up its time, does not ask about the nodes. A node whose change was refused
+// still waits its minute.
+func TestARefusedNodeWaitsWhenItsCleanUpIsLeftOut(t *testing.T) {
+	eachNodeClearing(t, func(t *testing.T, c *Controller, r *nodeRecords, _ *failingNotifier) {
+		clock, passAt := janitorPassesAt(t, c)
+		r.stale["n1"] = errRefusedRecord
+		passAt(0)
+		clock.add(10 * time.Second)
+		c.janitorTurns.begin()
+		ctx := withPassTurns(t.Context(), &c.janitorTurns)
+		_, done := retryIn(ctx, retryKey{"other", retryStackRestore})
+		clock.add(3 * time.Second)
+		done(errUnansweredRecord)
+		if _, ok := c.platform.(nodeTaintRecords); ok {
+			c.clearDegradedTaintRecords(ctx)
+		} else {
+			c.clearUnknownCordonsReleasedByHand(ctx)
+		}
+		c.janitorTurns.walkedAll()
+		c.janitorTurns.end()
+		for _, at := range []time.Duration{20 * time.Second, 30 * time.Second, 50 * time.Second} {
+			passAt(at)
+			if r.tries["n1"] != 1 {
+				t.Fatalf("%d tries of n1 after %v, want 1", r.tries["n1"], at)
+			}
+		}
+		passAt(time.Minute)
+		if r.tries["n1"] != 2 {
+			t.Fatalf("%d tries of n1 after a minute, want 2", r.tries["n1"])
+		}
+	})
 }
