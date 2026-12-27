@@ -230,3 +230,31 @@ func TestClearDegradedTaintRecordsAsksForTheTurnOfEachNode(t *testing.T) {
 		withDegradedRecords(taintedNode("gpu-3"), []string{"inc-3"}, false))
 	checkNodeTurns(t, client, p.ClearDegradedTaintRecords)
 }
+
+func TestDirectTaintNoticeRejectsOldToken(t *testing.T) {
+	n := withDegradedRecords(taintedNode("gpu-1", degradedTaint), nil, true)
+	n.Annotations[degradedPendingAnnotation] = "current"
+	client, p := ownedTaintClient(t, n)
+	calls := answerPatches(client)
+	if ok, err := p.TaintNotice(t.Context(), n.Name, "old", true); err != nil || ok || *calls != 0 {
+		t.Fatalf("stale token: ok=%v err=%v patches=%d, want no patch", ok, err, *calls)
+	}
+
+	// The token can also change between reading the node and applying the patch.
+	client.PrependReactor("patch", "nodes", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if *calls == 0 {
+			next := n.DeepCopy()
+			next.Annotations[degradedPendingAnnotation] = "next"
+			if err := client.Tracker().Update(a.GetResource(), next, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return false, nil, nil
+	})
+	if ok, err := p.TaintNotice(t.Context(), n.Name, "current", true); err != nil || ok || *calls != 1 {
+		t.Fatalf("changed token: ok=%v err=%v patches=%d, want one rejected patch", ok, err, *calls)
+	}
+	if got := nodeState(t, client, n.Name).Annotations[degradedPendingAnnotation]; got != "next" {
+		t.Fatalf("pending token = %q, want next", got)
+	}
+}
