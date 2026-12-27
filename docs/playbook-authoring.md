@@ -931,8 +931,10 @@ Once the hand-over is saved in the replacement's record, the incident waits
 for a person (`NEEDS_HUMAN`) in the playbook that ran the replacement:
 KubeNeuron starts no next playbook for it, also when
 `on_failure.escalate_to` names one. While the workflow store refuses that
-save, the step stays held and KubeNeuron tries the save again on each
-pass. When the refusal meets the step's own run, the step is held with
+save, the step stays held and KubeNeuron tries the save again, once more on
+the same or the next pass and after that about a minute after each try that
+failed, or later when other calls that failed are waiting too. When the
+refusal meets the step's own run, the step is held with
 `the hand-over of the replacement to an operator is not saved yet`;
 otherwise it keeps the held text it had. The hand-over that waits for the
 save is kept in the controller's memory only: a controller that starts

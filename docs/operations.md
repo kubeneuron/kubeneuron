@@ -371,10 +371,12 @@ once. For annotations KubeNeuron could not remove after an uncordon by hand,
 it is sent once per controller start or change of leader, after the API
 server has refused the change on three passes in a row, and again in the
 same run after a removal went through and three more passes were refused. It
-is also sent, with the incident, after the API server has refused on three
-passes in a row the cordon of an abandoned add-first replacement, the
-release of that cordon while the replacement is still open, or the release
-of the cordon of a cloud interruption that has ended. After an add-first
+is also sent, with the incident, after the API server has refused three
+tries in a row to cordon an abandoned add-first replacement or to release
+that cordon while the replacement is still open (KubeNeuron makes a try that
+failed again about a minute later, or later when other calls that failed are
+waiting too), or has refused on three passes in a row the release of the
+cordon of a cloud interruption that has ended. After an add-first
 replacement was handed to an operator, or an operator recorded its outcome
 with `kubeneuronctl resolve --cloud-operation-settled`, every try to release
 KubeNeuron's cordon on the replacement's node that does not succeed counts:
