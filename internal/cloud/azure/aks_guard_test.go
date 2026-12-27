@@ -13,7 +13,7 @@ import (
 
 func TestAKSGuardSavedGrow(t *testing.T) {
 	inModes(t, func(t *testing.T, newFake func(int) *fakeAKS) {
-		for _, test := range []string{"retry-control", "retry-foreign-count", "retry-short-list", "retry-auto", "retry-foreign-name-control", "settle-control", "settle-foreign-count"} {
+		for _, test := range []string{"retry-control", "retry-held", "retry-foreign-count", "retry-short-list", "retry-auto", "retry-foreign-name-control", "settle-control", "settle-foreign-count"} {
 			t.Run(test, func(t *testing.T) {
 				f := newFake(3)
 				p := testProvider(f)
@@ -82,13 +82,24 @@ func TestAKSGuardSavedGrow(t *testing.T) {
 					t.Fatal(err)
 				}
 				oldCount, n := f.count, len(f.machines)
-				err = p.DeleteListedMachine(ctx, instance, testPool, name, g)
+				records := 0
+				err = p.DeleteListedMachine(ctx, instance, testPool, name, g, func() error {
+					records++
+					if test == "retry-held" {
+						return stop
+					}
+					return nil
+				})
 				t.Logf("saved=%s live=%s grow check=%q count=%d listed=%d err=%v calls=%v count after=%d", g.Marker, live, growth.State, oldCount, n, err, f.calls, f.count)
-				if test == "retry-control" {
-					if err != nil || len(f.calls) != 1 {
+				if test == "retry-held" {
+					if !errors.Is(err, stop) || records != 1 || len(f.calls) != 0 {
+						t.Error("held retry sent or skipped the record")
+					}
+				} else if test == "retry-control" {
+					if err != nil || records != 1 || len(f.calls) != 1 {
 						t.Error("matching retry did not delete")
 					}
-				} else if !errors.Is(err, removefirst.ErrTargetChanged) || len(f.calls) != 0 {
+				} else if !errors.Is(err, removefirst.ErrTargetChanged) || records != 0 || len(f.calls) != 0 {
 					t.Error("changed pool got delete")
 				}
 			})

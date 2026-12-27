@@ -74,7 +74,7 @@ func (p *Platform) ContinueRemoveFirst(ctx context.Context, pin cloud.NodeIdenti
 // fails.
 func (p *Platform) RetryListedMachineDelete(ctx context.Context, pin cloud.NodeIdentity, pool, machine string, proof removefirst.Grow, record func() error) error {
 	provider, ok := p.recycler.(interface {
-		DeleteListedMachine(context.Context, string, string, string, removefirst.Grow) error
+		DeleteListedMachine(context.Context, string, string, string, removefirst.Grow, func() error) error
 	})
 	if !ok {
 		return cloud.ErrRemoveFirstUnplanned
@@ -86,10 +86,7 @@ func (p *Platform) RetryListedMachineDelete(ctx context.Context, pin cloud.NodeI
 	if err := pin.Match(live); err != nil {
 		return err
 	}
-	if err := record(); err != nil {
-		return err
-	}
-	return provider.DeleteListedMachine(ctx, pin.InstanceID, pool, machine, proof)
+	return provider.DeleteListedMachine(ctx, pin.InstanceID, pool, machine, proof, record)
 }
 
 func (p *Platform) SupportsDeleteIntent() bool {

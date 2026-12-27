@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -108,6 +109,20 @@ func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident
 		return repeatHold{kind: holdOther, why: "the recovery preflight holds the step: " + hold + skip}, nil
 	}
 	return repeatHold{}, nil
+}
+
+// errRepeatHeld stops the platform before it sends a delete. A hold
+// leaves the record and the wait for a repeat as they were.
+var errRepeatHeld = errors.New("delete repeat held")
+
+// checkRepeatPublication runs inside the record callback of either
+// replacement order. Preflight and the target reads can outlast the
+// publication that allowed the repeat.
+func (c *Controller) checkRepeatPublication(ctx context.Context, inc *types.Incident) error {
+	if held, _, _ := c.unloadedConfig(ctx, inc.ID, c.stepForLog(ctx, inc, "platform.replace_node"), nil); held != "" {
+		return errRepeatHeld
+	}
+	return nil
 }
 
 // logHeld writes one controller log line for each new reason a repeat of

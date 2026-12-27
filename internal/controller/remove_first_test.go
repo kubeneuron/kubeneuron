@@ -1489,3 +1489,79 @@ func TestRemoveFirstUnavailableLogsRecheckCause(t *testing.T) {
 		}
 	}
 }
+
+// Warm the publication read of the pass. A repeat must ask again after
+// the platform has checked the target.
+func repeatPublication(t *testing.T, c *Controller, id string) *fake.Clientset {
+	t.Helper()
+	kube := fake.NewSimpleClientset()
+	c.ConfigurePublishedConfig(kube.CoreV1().ConfigMaps("kube-neuron"), "kn")
+	loadDigest(t, c, "automatic")
+	publishDigest(t, kube, "automatic")
+	c.facts.begin()
+	t.Cleanup(c.facts.end)
+	if held, _, _ := c.unloadedConfig(t.Context(), id, "replace", c.facts.current()); held != "" {
+		t.Fatal(held)
+	}
+	return kube
+}
+
+type repeatCheck struct {
+	*retryCountingPlatform
+	check func() error
+}
+
+func (p repeatCheck) RetryPinnedDelete(ctx context.Context, pin cloud.NodeIdentity, pool, machine string, g removefirst.Grow, state removefirst.Observation, record func() error) error {
+	if err := p.check(); err != nil {
+		return err
+	}
+	return p.retryCountingPlatform.RetryPinnedDelete(ctx, pin, pool, machine, g, state, record)
+}
+
+func TestRemoveFirstRepeatChecksBeforeRecording(t *testing.T) {
+	for _, name := range []string{"publication changed", "publication unread", "target unread"} {
+		t.Run(name, func(t *testing.T) {
+			c, st, p, id := listedAfterRestart(t)
+			kube := repeatPublication(t, c, id)
+			ctx := t.Context()
+			checked := false
+			c.platform = repeatCheck{p, func() error {
+				checked = true
+				switch name {
+				case "target unread":
+					return errors.New("cannot confirm the machine")
+				case "publication unread":
+					c.ConfigurePublishedConfig(fake.NewSimpleClientset().CoreV1().ConfigMaps("kube-neuron"), "kn")
+				default:
+					publishDigest(t, kube, "paused")
+				}
+				return nil
+			}}
+			repeatDue(t, c, st, id)
+			c.sweepRemoveFirst(ctx)
+			if !checked || p.deletes != 0 || auditHas(trail(t, st, id), deleteRepeatAction, "") {
+				t.Fatalf("checked=%t deletes=%d%s", checked, p.deletes, dump(trail(t, st, id)))
+			}
+			// A withheld repeat does not restart the wait.
+			c.platform = p
+			c.ConfigurePublishedConfig(kube.CoreV1().ConfigMaps("kube-neuron"), "kn")
+			publishDigest(t, kube, "automatic")
+			c.sweepRemoveFirst(ctx)
+			if p.deletes != 1 || !auditHas(trail(t, st, id), deleteRepeatAction, "") {
+				t.Fatalf("deletes=%d after release%s", p.deletes, dump(trail(t, st, id)))
+			}
+		})
+	}
+}
+
+func TestChangedTargetBeforeRepeatRecord(t *testing.T) {
+	c, st, p, id := listedAfterRestart(t)
+	c.platform = repeatCheck{p, func() error { return removefirst.ErrTargetChanged }}
+	repeatDue(t, c, st, id)
+	c.sweepRemoveFirst(t.Context())
+	got := mustIncident(t, st, id)
+	if got.State != types.StateNeedsHuman || got.RemoveFirst.Open() || !strings.Contains(got.RemoveFirst.Reason, aksTargetChanged) ||
+		p.deletes != 0 || auditHas(trail(t, st, id), deleteRepeatAction, "") {
+		t.Fatalf("deletes %d state %s record %+v", p.deletes, got.State, got.RemoveFirst)
+	}
+}

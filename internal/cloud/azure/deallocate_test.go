@@ -327,7 +327,7 @@ func TestAKSRefuseMissingTargetAndForeignMarker(t *testing.T) {
 			t.Fatalf("refusal=%+v err=%v", r, err)
 		}
 		f.tags = map[string]string{replacingTag: marker(f.machines[2].Name, 2)}
-		if err := p.DeleteListedMachine(t.Context(), testInstance(1), testPool, f.machines[1].Name, removefirst.Grow{Pool: testPool, Machine: f.machines[1].Name, Before: 2, Target: 3, Marker: marker(f.machines[1].Name, 2), Snapshot: membership{Original: f.machines[:2], New: f.machines[2]}.encode()}); !errors.Is(err, removefirst.ErrTargetChanged) || len(f.calls) != 0 {
+		if err := p.DeleteListedMachine(t.Context(), testInstance(1), testPool, f.machines[1].Name, removefirst.Grow{Pool: testPool, Machine: f.machines[1].Name, Before: 2, Target: 3, Marker: marker(f.machines[1].Name, 2), Snapshot: membership{Original: f.machines[:2], New: f.machines[2]}.encode()}, func() error { return nil }); !errors.Is(err, removefirst.ErrTargetChanged) || len(f.calls) != 0 {
 			t.Fatalf("err=%v calls=%v", err, f.calls)
 		}
 	})

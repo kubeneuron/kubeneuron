@@ -55,9 +55,9 @@ func machineObservation(members []machine, machineName, instanceID string) remov
 	return result
 }
 
-// DeleteListedMachine rechecks membership immediately before sending the
+// DeleteListedMachine rechecks membership before recording and sending the
 // name-based delete. Its caller must first check the live Node identity.
-func (p *Provider) DeleteListedMachine(ctx context.Context, instanceID, poolName, machineName string, g removefirst.Grow) error {
+func (p *Provider) DeleteListedMachine(ctx context.Context, instanceID, poolName, machineName string, g removefirst.Grow, record func() error) error {
 	t, members, err := p.resolve(ctx, instanceID)
 	if err != nil {
 		return err
@@ -74,6 +74,9 @@ func (p *Provider) DeleteListedMachine(ctx context.Context, instanceID, poolName
 	}
 	if err := removePlan(g, instanceID).checkWrite(deleteOriginal, pl, members); err != nil {
 		return targetError(err)
+	}
+	if err := record(); err != nil {
+		return err
 	}
 	if err := p.api.DeleteMachines(ctx, poolName, []string{machineName}); err != nil {
 		return err

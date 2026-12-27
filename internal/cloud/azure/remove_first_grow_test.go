@@ -100,7 +100,7 @@ func savedTwo() removefirst.Grow {
 func retrySaved(t *testing.T, p *Provider) {
 	t.Helper()
 	g := savedTwo()
-	if err := p.DeleteListedMachine(t.Context(), testInstance(0), testPool, g.Machine, g); err != nil {
+	if err := p.DeleteListedMachine(t.Context(), testInstance(0), testPool, g.Machine, g, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if res, err := p.SettleGrownPool(t.Context(), testPool, g.Machine, testInstance(0), g); err != nil || !res.Untagged {

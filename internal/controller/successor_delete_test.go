@@ -668,3 +668,44 @@ func printedSettlementReleasesTheNode(t *testing.T, c *Controller, st *sqlite.St
 		t.Fatalf("repair owner after the settlement = %q, want the node released", got)
 	}
 }
+
+type changedSuccessorPublication struct {
+	*crashingCloud
+	change func()
+}
+
+func (p changedSuccessorPublication) ReplacePinnedNodeWithSuccessorIntent(ctx context.Context, pin cloud.NodeIdentity, s cloud.Successor, record func() error) error {
+	return p.crashingCloud.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, s, func() error {
+		p.change()
+		return record()
+	})
+}
+
+func TestAddFirstRepeatChecksBeforeRecording(t *testing.T) {
+	cc := newCrashingCloud(nodeLingers, afterIntent)
+	c, st := crashingFixture(t, cc)
+	id := openOn(t, c, "n1")
+	crashWhen(t, c, st, id, func(*types.Incident) bool { return cc.stopped() })
+	c = restartWith(t, c, st, cc)
+	c.gate.Pause()
+	passes(c, 3)
+	c.gate.Resume()
+	kube := repeatPublication(t, c, id)
+	changed := false
+	c.platform = changedSuccessorPublication{cc, func() {
+		changed = true
+		publishDigest(t, kube, "paused")
+	}}
+	ctx := t.Context()
+	untouchedFor(c, mustIncident(t, st, id), 2*untouchedBeforeRepeat)
+	c.sweepSuccessors(ctx)
+	if !changed || cc.deleteMade() || intents(trail(t, st, id)) != 1 {
+		t.Fatalf("changed=%t deleted=%t%s", changed, cc.deleteMade(), dump(trail(t, st, id)))
+	}
+	c.platform = cc
+	publishDigest(t, kube, "automatic")
+	c.sweepSuccessors(ctx)
+	if !cc.deleteMade() || intents(trail(t, st, id)) != 2 {
+		t.Fatalf("delete withheld after release%s", dump(trail(t, st, id)))
+	}
+}

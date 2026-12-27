@@ -67,7 +67,10 @@ type listedMachineRecycler struct {
 	deletes int
 }
 
-func (r *listedMachineRecycler) DeleteListedMachine(context.Context, string, string, string, removefirst.Grow) error {
+func (r *listedMachineRecycler) DeleteListedMachine(_ context.Context, _, _, _ string, _ removefirst.Grow, record func() error) error {
+	if err := record(); err != nil {
+		return err
+	}
 	r.deletes++
 	return nil
 }
@@ -79,5 +82,36 @@ func TestRetryListedMachineDeleteChecksLiveProviderID(t *testing.T) {
 	pin := cloud.NodeIdentity{Node: "worker", NodeUID: "original", BootID: "boot", InstanceID: "i-old", ProviderID: "cloud:///zone/i-old"}
 	if err := p.RetryListedMachineDelete(t.Context(), pin, "gpu", "machine", removefirst.Grow{}, func() error { return nil }); !errors.Is(err, cloud.ErrIdentityChanged) || rec.deletes != 0 {
 		t.Fatalf("changed provider ID: err=%v, deletes=%d", err, rec.deletes)
+	}
+}
+
+// A changed pool can stop the retry after the Node was matched. Only
+// the provider knows when its last check has passed.
+type listedRetry struct {
+	repairRecycler
+	checked bool
+}
+
+func (r *listedRetry) DeleteListedMachine(_ context.Context, _, _, _ string, _ removefirst.Grow, record func() error) error {
+	r.checked = true
+	return record()
+}
+
+func TestListedRetryRecordsAfterProviderCheck(t *testing.T) {
+	rec := &listedRetry{}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "original"}, Spec: corev1.NodeSpec{ProviderID: "cloud:///zone/i-old"}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{BootID: "boot"}}}
+	p := &Platform{client: fake.NewSimpleClientset(node), recycler: rec}
+	pin := cloud.NodeIdentity{Node: "worker", NodeUID: "original", BootID: "boot", InstanceID: "i-old", ProviderID: "cloud:///zone/i-old"}
+	held := errors.New("held")
+	calls := 0
+	err := p.RetryListedMachineDelete(t.Context(), pin, "gpu", "machine", removefirst.Grow{}, func() error {
+		if !rec.checked {
+			t.Fatal("record before provider check")
+		}
+		calls++
+		return held
+	})
+	if !errors.Is(err, held) || calls != 1 {
+		t.Fatalf("records %d, err %v", calls, err)
 	}
 }

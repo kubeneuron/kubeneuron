@@ -836,8 +836,7 @@ func (c *Controller) sweepTargetedDelete(ctx context.Context, inc *types.Inciden
 
 // Re-evaluate a repeat as a new mutation. An earlier approval alone cannot
 // authorize another delete following a controller restart. The repeat is
-// recorded just before it is sent. It reports whether the platform was asked
-// and nothing failed to be recorded.
+// recorded just before it is sent. It reports whether the delete went out.
 func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Incident, state removefirst.Observation) (bool, error) {
 	rec := inc.RemoveFirst
 	c.runtimeMu.RLock()
@@ -860,7 +859,7 @@ func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Inciden
 	next := rec.Clone()
 	g, ready, err := c.retryGrowth(ctx, next, state)
 	if errors.Is(err, removefirst.ErrTargetChanged) {
-		return true, c.parkRemoveFirst(ctx, inc, aksTargetChanged)
+		return false, c.parkRemoveFirst(ctx, inc, aksTargetChanged)
 	}
 	if err != nil || !ready {
 		return false, err
@@ -870,16 +869,21 @@ func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Inciden
 	// Only a delete that goes out is recorded: a provider with no way to
 	// repeat it sends nothing. A repeat that could not be recorded is tried
 	// again on the next pass.
-	var recordErr error
 	sent := false
 	err = target.RetryPinnedDelete(callCtx, *rec.DeleteTarget, rec.Pool, rec.MachineName, g, state, func() error {
-		recordErr = c.saveRemoveFirst(ctx, inc, next, deleteRepeatAction,
+		if err := c.checkRepeatPublication(callCtx, inc); err != nil {
+			return err
+		}
+		recordErr := c.saveRemoveFirst(callCtx, inc, next, deleteRepeatAction,
 			fmt.Sprintf("the cloud still listed machine %s; sending its delete again", rec.MachineName))
 		sent = recordErr == nil
 		return recordErr
 	})
-	if sent && errors.Is(err, removefirst.ErrTargetChanged) {
-		return true, c.parkRemoveFirst(ctx, inc, aksTargetChanged)
+	if errors.Is(err, errRepeatHeld) {
+		return false, nil
+	}
+	if errors.Is(err, removefirst.ErrTargetChanged) {
+		return sent, c.parkRemoveFirst(ctx, inc, aksTargetChanged)
 	}
 	if sent && errors.Is(err, removefirst.ErrRefused) && g.Target > 1 {
 		var current int32
@@ -888,7 +892,7 @@ func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Inciden
 		}
 		return true, c.holdRefusedGrowth(ctx, inc, g.Target, current)
 	}
-	return recordErr == nil, err
+	return sent, err
 }
 
 func restoreHandover(err error, pool, planned, id string) handover {

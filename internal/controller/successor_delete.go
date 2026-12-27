@@ -522,7 +522,12 @@ func (c *Controller) repeatSuccessorDelete(ctx context.Context, inc *types.Incid
 		}
 		return false, nil
 	}
-	record := func() error { return c.claimSuccessorDelete(ctx, inc, pin) }
+	record := func() error {
+		if err := c.checkRepeatPublication(ctx, inc); err != nil {
+			return err
+		}
+		return c.claimSuccessorDelete(ctx, inc, pin)
+	}
 	sent, found := false, addfirst.Finding(0)
 	if withIntents, ok := plat.(platform.SuccessorDeleteIntents); ok {
 		err = withIntents.ReplacePinnedNodeWithSuccessorIntents(ctx, pin, rec.Successor, record,
@@ -530,6 +535,9 @@ func (c *Controller) repeatSuccessorDelete(ctx context.Context, inc *types.Incid
 	} else {
 		err = plat.ReplacePinnedNodeWithSuccessorIntent(ctx, pin, rec.Successor, record)
 		sent = err == nil
+	}
+	if errors.Is(err, errRepeatHeld) {
+		return false, nil
 	}
 	if sent {
 		c.recordDeleteSent(ctx, inc)
