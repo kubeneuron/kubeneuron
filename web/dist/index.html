@@ -2512,30 +2512,71 @@ function playbookCell(inc, words){
   return `${esc(inc.playbook)} <span class="dimmer">${progress}</span>`;
 }
 
-// playbookLadder is an incident's playbook progress from its audit: each
-// step of the playbook once, in the order it first started, with the step
-// that is executing now, or waits for approval now, marked; and, for a closed
-// incident, the audit entry that closed it, which is not a step:
-// "Closed: <result> (<action>)".
-function playbookLadder(inc, audit){
-  const steps = [];
-  let current = "";
-  for(const e of audit || []){
-    if(e.action && e.to_state === "EXECUTING" && e.from_state !== "EXECUTING"){
-      if(!steps.includes(e.action)) steps.push(e.action);
-      current = e.action;
-    }
+// A step-outcome can precede a failure. Only runStep's success transition
+// or a later confirmation of the interrupted operation finishes the step.
+// Step names are arbitrary, including the names of the controller's rows.
+function stepProgress(start, e){
+  if(e.actor !== "system" || (e.to_state !== "EVALUATING" && e.to_state !== "VERIFYING")) return "";
+  const result = e.result || "";
+  if(e.from_state === "EXECUTING"){
+    if(e.action !== start.action) return "";
+    // Mode describes the incident at opening. A later step can be simulated.
+    if(result.startsWith("DRY-RUN:")) return "dry";
+    if(result === (e.to_state === "EVALUATING" ? "step complete; evaluating next step" : "playbook complete; verifying quiet window")) return "done";
+    // Older output and an older hold can look alike. A withheld detail
+    // alone leaves the result visible and does not change the chip.
+    if(e.details_withheld && result.startsWith("details withheld:")) return "withheld";
+    return "";
   }
+  return e.from_state === "EVALUATING" && confirmedStep(start, e.action, result) ? "done" : "";
+}
+
+function confirmedStep(start, action, result){
+  // advanceEvaluating can confirm a cloud operation without a new start.
+  if(start.result === "step-start: platform.recycle_node"){
+    return action === "recover-confirmed-recycle" && result.startsWith("the recycle of step " + start.action + " already ran before the restart: ");
+  }
+  if(start.result !== "step-start: platform.replace_node") return false;
+  switch(action){
+    case "recover-confirmed-delete": return result === "original machine removal confirmed after restart";
+    case "recover-confirmed-replacement": return result.startsWith("removal of the original machine confirmed; successor ");
+    case "recover-restored-plan": return result.startsWith("instance deleted and node pool ");
+    case "recover-confirmed-replace": return result.startsWith("the replacement of step " + start.action + " already ran before the restart: ");
+    default: return false;
+  }
+}
+
+// List each name in first-start order, showing only its latest attempt.
+// A fresh start clears an earlier completion even if the name is reused.
+function playbookLadder(inc, audit){
+  const steps = new Map();
+  let start = null, current = "";
+  for(const e of audit || []){
+    if(e.to_state === "EXECUTING" && e.from_state !== "EXECUTING"){
+      start = e.action ? e : null;
+      if(start) steps.set(start.action, "");
+      current = start?.action;
+    }
+    // The trail can already show an exit when the incident read still says EXECUTING.
+    if(e.from_state === "EXECUTING" && e.to_state !== "EXECUTING") current = "";
+    if(!start) continue;
+    const progress = stepProgress(start, e);
+    if(progress) steps.set(start.action, progress);
+    if(progress === "done" || progress === "dry") start = null;
+  }
+  if(inc.state !== "EXECUTING") current = "";
   if(inc.state === "AWAITING_APPROVAL"){
-    // The step that waits for approval has not run; it is where the
-    // incident is now.
     const request = [...(audit || [])].reverse().find(e => e.to_state === "AWAITING_APPROVAL" && e.from_state !== "AWAITING_APPROVAL");
-    current = request && request.action || "";
-    if(current && !steps.includes(current)) steps.push(current);
-  } else if(inc.state !== "EXECUTING") current = "";
-  const html = steps.map(name => {
-    const now = name === current;
-    return `<span class="step ${now ? "now" : "done"}">${now ? "◌" : "✓"} ${esc(recoveryActionLabel(name))}</span>`;
+    current = request?.action;
+    if(current) steps.set(current, "");
+  }
+  const html = [...steps].map(([name, progress]) => {
+    const label = esc(recoveryActionLabel(name));
+    if(name === current) return `<span class="step now">◌ ${label}</span>`;
+    if(progress === "done") return `<span class="step done">✓ ${label}</span>`;
+    if(progress === "dry") return `<span class="step">${label} · dry run</span>`;
+    if(progress === "withheld") return `<span class="step">${label} · completion not shown</span>`;
+    return `<span class="step">${label} · no completion recorded</span>`;
   }).join("") || `<span class="fs-78 dimmer">${ACTIVE(inc.state) ? "no steps executed yet" : "no steps executed"}</span>`;
   const closing = ACTIVE(inc.state) ? null : [...(audit || [])].reverse().find(e => e.to_state === inc.state && e.from_state !== e.to_state);
   const closed = closing ? "Closed: " + (closing.result ? `${closing.result} (${closing.action})` : closing.action) : "";
