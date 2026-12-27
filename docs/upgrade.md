@@ -1038,8 +1038,11 @@ During and after the upgrade:
   use the `node_kept` notice or the `uncordon-failed` audit entry instead; the
   line is now written once. A `node_kept` notice is now also sent when the
   node of a closed incident cannot be uncordoned (see Fixed in the changelog).
-  The PagerDuty alert of that notice is closed by a person. Read from the
-  code.
+  The PagerDuty alert of that notice is closed by a person. A `node_kept`
+  notice that no notification channel accepted is now sent again and can
+  arrive more than once; a cordon or a `kubeneuron.io/degraded` taint that
+  v1.0.0-rc.2 marked as kept gets no notice for that mark after the upgrade
+  (see Fixed in the changelog). Read from the code.
 
 Under issuer Operator, start a return to v1.0.0-rc.2 by putting the signing
 key of each CA back into its CA Secret (described below for the v1.0.0-rc.2
