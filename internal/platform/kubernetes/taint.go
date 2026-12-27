@@ -173,7 +173,7 @@ const degradedOwnersAnnotation = "kubeneuron.io/degraded-owners"
 
 // degradedUnknownAnnotation records that the janitor kept the degraded taint
 // because the controller's store has no record of the incident behind it. It
-// stops every later pass from removing the taint or notifying again.
+// stops later passes from removing the taint. Delivery is tracked separately.
 const degradedUnknownAnnotation = "kubeneuron.io/degraded-unknown"
 
 var _ platform.DegradedTaintOwnership = (*Platform)(nil)
@@ -227,22 +227,22 @@ func (p *Platform) SnapshotDegradedOwners(ctx context.Context) map[string][]stri
 //
 // The cache is enough for every caller: a stale read can only miss a record
 // written a moment ago, and each write re-reads the node live.
-func (p *Platform) DegradedTaintOwners(ctx context.Context, node string) ([]string, bool, bool, error) {
+func (p *Platform) DegradedTaintOwners(ctx context.Context, node string) ([]string, bool, bool, string, error) {
 	current, err := p.cachedNode(ctx, node)
 	if err != nil {
-		return nil, false, false, err
+		return nil, false, false, "", err
 	}
 	raw, recorded := current.Annotations[degradedOwnersAnnotation]
 	owners, err := decodeCordonOwners(raw)
 	if err != nil {
-		return nil, false, false, fmt.Errorf("reading the degraded-taint owners of %s: %w", node, err)
+		return nil, false, false, "", fmt.Errorf("reading the degraded-taint owners of %s: %w", node, err)
 	}
 	_, unknown := current.Annotations[degradedUnknownAnnotation]
-	return owners, recorded, unknown, nil
+	return owners, recorded, unknown, current.Annotations[degradedPendingAnnotation], nil
 }
 
 // MarkDegradedTaintUnknown implements platform.DegradedTaintOwnership.
-func (p *Platform) MarkDegradedTaintUnknown(ctx context.Context, node string) (bool, error) {
+func (p *Platform) MarkDegradedTaintUnknown(ctx context.Context, node, token string) (bool, error) {
 	return p.changeNode(ctx, node, "keeping its degraded taint", func(current *corev1.Node) (bool, error) {
 		if !hasDegradedTaint(current.Spec.Taints) {
 			return false, nil
@@ -251,24 +251,9 @@ func (p *Platform) MarkDegradedTaintUnknown(ctx context.Context, node string) (b
 			return false, nil
 		}
 		ops := ownerSetGuardFor(current, degradedUnknownAnnotation, "", false)
-		ops = append(ops, setAnnotationOp(degradedUnknownAnnotation, "true"))
+		ops = append(ops, setAnnotationOp(degradedUnknownAnnotation, "true"), setAnnotationOp(degradedPendingAnnotation, token))
 		return true, p.jsonPatchNode(ctx, node, ops)
 	})
-}
-
-// ForgetDegradedTaintUnknown implements platform.DegradedTaintOwnership.
-func (p *Platform) ForgetDegradedTaintUnknown(ctx context.Context, node string) error {
-	_, err := p.changeNode(ctx, node, "forgetting its kept degraded taint", func(current *corev1.Node) (bool, error) {
-		value, present := current.Annotations[degradedUnknownAnnotation]
-		if !present {
-			return false, nil
-		}
-		return true, p.jsonPatchNode(ctx, node, []map[string]any{
-			annotationTestOp(degradedUnknownAnnotation, value, true),
-			{"op": "remove", "path": "/metadata/annotations/" + escapeJSONPointer(degradedUnknownAnnotation)},
-		})
-	})
-	return err
 }
 
 // SnapshotStaleDegradedRecords lists the nodes eligible for record cleanup
@@ -344,14 +329,15 @@ func staleDegradedRecords(node *corev1.Node) bool {
 	}
 	_, owners := node.Annotations[degradedOwnersAnnotation]
 	_, unknown := node.Annotations[degradedUnknownAnnotation]
-	return owners || unknown
+	_, pending := node.Annotations[degradedPendingAnnotation]
+	return owners || unknown || pending
 }
 
 // degradedRecordRemoveOps removes the owner and unknown records the node
 // carries, each pinned to the value read.
 func degradedRecordRemoveOps(node *corev1.Node) []map[string]any {
 	var ops []map[string]any
-	for _, ann := range []string{degradedOwnersAnnotation, degradedUnknownAnnotation} {
+	for _, ann := range degradedAnnotations {
 		if value, present := node.Annotations[ann]; present {
 			ops = append(ops, annotationTestOp(ann, value, true), map[string]any{
 				"op": "remove", "path": "/metadata/annotations/" + escapeJSONPointer(ann),

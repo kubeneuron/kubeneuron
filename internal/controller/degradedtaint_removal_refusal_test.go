@@ -163,14 +163,12 @@ func TestDegradedTaintKeptIsReportedAgainAfterALeaderChange(t *testing.T) {
 	}
 }
 
-// A notice that could not be sent is logged and tried again on the next
+// A notice that could not be sent is logged and tried again on a later
 // refused pass.
 func TestDegradedTaintKeptNoticeIsSentAgainAfterAFailure(t *testing.T) {
 	c, p, notifier, _ := removableTaintFixture(t, 1)
 	p.removeErr = errRefusedRecord
-	for range 4 {
-		c.reconcileDegradedTaints(context.Background())
-	}
+	checkAlertRetry(t, c, notifier, abandonedReleaseNoticeAfter, func() { c.reconcileDegradedTaints(context.Background()) })
 	if len(notifier.events) != 1 || notifier.events[0].Node != "n1" {
 		t.Fatalf("notices = %+v, want one after the failed one", notifier.events)
 	}

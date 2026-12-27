@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -110,6 +111,7 @@ func (c *Controller) reconcileListedCordons(ctx context.Context, pending failure
 	if !ok {
 		return true
 	}
+	missing := c.outstandingAlerts("", unrecordedUnknownCordonAction, uncordonFailedAction)
 	nodes, err := janitor.CordonedNodes(ctx)
 	if err != nil {
 		c.log.Warn("listing cordoned nodes failed, will retry", "err", err)
@@ -120,11 +122,20 @@ func (c *Controller) reconcileListedCordons(ctx context.Context, pending failure
 	for _, node := range nodes {
 		for _, owner := range node.Holds() {
 			delete(pending, releaseHold{node.Name, owner})
+			if len(missing) > 0 {
+				delete(missing, alertKey(node.Name, owner))
+				if o, ok := cordonOwnerOf(owner); ok {
+					delete(missing, alertKey(node.Name, o.incident))
+					delete(missing, alertKey(unrecordedUnknownCordonAction+"/"+node.Name, o.incident))
+					delete(missing, alertKey(uncordonFailedAction+"/"+node.Name, o.incident))
+				}
+			}
 			if o, ok := cordonOwnerOf(owner); ok && (o.kind == ownerIncident || o.kind == ownerLegacy) {
 				ids = append(ids, o.incident)
 			}
 		}
 	}
+	c.retireMissingAlerts(missing)
 	c.failedReleases.forgetMissingHolds(pending)
 	slices.Sort(ids)
 	active := make(map[string]bool)
@@ -201,7 +212,7 @@ func (c *Controller) reconcileCordonOwner(ctx context.Context, janitor platform.
 		// the owner set could never empty, and the mark blocking it is only
 		// cleared when it does. The node deadlocks out of the fleet with no
 		// incident row left to explain it.
-		if node.HeldBy(owner) {
+		if node.HeldBy(owner) && node.PendingUnknown[owner] == "" {
 			c.log.Info("keeping a held cordon whose incident row is gone",
 				"node", node.Name, "incident", incidentID)
 			return
@@ -221,6 +232,7 @@ func (c *Controller) reconcileCordonOwner(ctx context.Context, janitor platform.
 		return
 	}
 	if inc.State == types.StateResolved {
+		c.forgetCordonReported(node.Name, inc.ID)
 		c.uncordonAbandoned(ctx, node, owner, inc, "its incident resolved without reaching the uncordon step")
 		return
 	}
@@ -265,7 +277,7 @@ func (c *Controller) reconcileSuccessorRelease(ctx context.Context, janitor plat
 	if errors.Is(err, store.ErrNotFound) || inc == nil {
 		// As for an incident's own hold: the store never held the incident,
 		// or retention pruned it before this hold was decided.
-		if !node.HeldBy(owner) {
+		if !node.HeldBy(owner) || node.PendingUnknown[owner] != "" {
 			c.keepUnknownCordon(ctx, janitor, node, owner, incidentID)
 		}
 		return
@@ -316,16 +328,14 @@ func successorStays(outcome string) (stays, known bool) {
 // machine. Once is kept in memory, as for reportStuckCordon.
 func (c *Controller) reportRemovedSuccessorNode(ctx context.Context, node string, inc *types.Incident) {
 	key := successorReleaseOwner(inc.ID)
-	if c.notifier == nil || !c.markCordonReported(node, key) {
+	report := c.claimAlert(node, key)
+	if report == nil {
 		return
 	}
 	c.log.Warn("the node of a replacement is still registered after the cloud accepted the removal of its machine", "node", node, "incident", inc.ID)
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+	report(ctx, notify.NotifyEvent{
 		Kind: notify.EventNeedsHuman, Incident: inc, Message: removedSuccessorNodeMessage(node, inc),
-	}); err != nil {
-		c.log.Warn("reporting the still registered node of a replacement failed", "node", node, "err", err)
-		c.forgetCordonReported(node, key)
-	}
+	})
 }
 
 // removedSuccessorNodeMessage is the notice of reportRemovedSuccessorNode.
@@ -343,11 +353,8 @@ func removedSuccessorNodeMessage(node string, inc *types.Incident) string {
 }
 
 // keepUnknownCordon keeps a cordon whose incident this store has no record of,
-// marks the hold held, and notifies once.
-//
-// Once is enforced on the node, not in memory: the platform reports a write
-// only the first time it records this hold as unknown, so a restart does not
-// repeat the notice.
+// marks the hold held, and reports it until accepted. An older held
+// record without a pending token needs no notice.
 func (c *Controller) keepUnknownCordon(ctx context.Context, janitor platform.CordonJanitor, node platform.CordonedNode, owner, incidentID string) {
 	keeper, ok := c.platform.(platform.UnknownCordonKeeper)
 	if !ok {
@@ -356,49 +363,51 @@ func (c *Controller) keepUnknownCordon(ctx context.Context, janitor platform.Cor
 		c.markCordonHeld(ctx, janitor, node, owner)
 		return
 	}
-	try, done := retryIn(ctx, holdRetry(node.Name, owner, retryHoldUnknown))
-	if !try {
-		return
+	token := node.PendingUnknown[owner]
+	if token == "" {
+		try, done := retryIn(ctx, holdRetry(node.Name, owner, retryHoldUnknown))
+		if !try {
+			return
+		}
+		token = uuid.NewString()
+		marked, err := keeper.MarkCordonUnknownIfOwner(ctx, node.Name, owner, token)
+		done(err)
+		if err != nil {
+			c.janitorRecordFailed("recording a cordon kept for an unknown incident failed, will retry",
+				node.Name, owner, err, "incident", incidentID)
+			if errors.Is(err, platform.ErrNodeChangeRefused) {
+				c.reportUnrecordedUnknownCordon(ctx, node.Name, incidentID)
+			}
+			return
+		}
+		c.forgetCordonReported(unrecordedUnknownCordonAction+"/"+node.Name, incidentID)
+		if !marked {
+			return
+		}
+		c.log.Warn("keeping a cordon whose incident this store has no record of", "node", node.Name, "incident", incidentID)
 	}
-	marked, err := keeper.MarkCordonUnknownIfOwner(ctx, node.Name, owner)
-	// A notice that was not sent is a failed try too.
-	defer func() { done(err) }()
-	if err != nil {
-		c.janitorRecordFailed("recording a cordon kept for an unknown incident failed, will retry",
-			node.Name, owner, err, "incident", incidentID)
-		if errors.Is(err, platform.ErrNodeChangeRefused) {
-			c.reportUnrecordedUnknownCordon(ctx, node.Name, incidentID)
+	if c.notifier == nil {
+		if node.PendingUnknown[owner] == "" {
+			c.keepTaintWithCordon(ctx, node.Name, incidentID, token)
 		}
 		return
 	}
-	if !marked {
+	var withTaint bool
+	report := c.claimDirect("kept/"+node.Name, token, func(ctx context.Context, accepted bool) (bool, error) {
+		current, err := keeper.CordonNotice(ctx, node.Name, owner, token, accepted)
+		if err != nil || !current || !withTaint {
+			return current, err
+		}
+		return c.taintOwnership().TaintNotice(ctx, node.Name, token, accepted)
+	})
+	if report == nil {
 		return
 	}
-	withTaint := c.keepTaintWithCordon(ctx, node.Name, incidentID)
-	c.log.Warn("keeping a cordon whose incident this store has no record of",
-		"node", node.Name, "incident", incidentID)
-	if c.notifier == nil {
-		return
-	}
-	if err = c.notifier.Notify(ctx, notify.NotifyEvent{
+	withTaint = c.keepTaintWithCordon(ctx, node.Name, incidentID, token)
+	report(ctx, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: node.Name, IncidentID: incidentID,
 		Message: unknownCordonMessage(node.Name, incidentID, withTaint),
-	}); err != nil {
-		// The record is what stops a second notice, so a notice that was not
-		// sent must not leave it: forget it, and a later pass tries again.
-		// The cordon stays either way.
-		if ferr := keeper.ForgetUnknownCordon(ctx, node.Name, owner); ferr != nil {
-			c.log.Warn("reporting a cordon kept for an unknown incident failed; its record could not be "+
-				"cleared, so the notice is not sent again",
-				"node", node.Name, "incident", incidentID, "err", err, "clear_err", ferr)
-		} else {
-			c.log.Warn("reporting a cordon kept for an unknown incident failed, will retry",
-				"node", node.Name, "incident", incidentID, "err", err)
-		}
-		if withTaint {
-			c.forgetUnknownTaint(ctx, node.Name)
-		}
-	}
+	})
 }
 
 // unknownCordonMessage is the notice for a kept cordon. withTaint covers a
@@ -427,17 +436,14 @@ const unrecordedUnknownCordonAction = "unknown-cordon-unrecorded"
 // the notice names only the cordon.
 func (c *Controller) reportUnrecordedUnknownCordon(ctx context.Context, node, incidentID string) {
 	key := unrecordedUnknownCordonAction + "/" + node
-	if c.notifier == nil || !c.markCordonReported(key, incidentID) {
+	report := c.claimAlert(key, incidentID)
+	if report == nil {
 		return
 	}
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+	report(ctx, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: node, IncidentID: incidentID,
 		Message: unrecordedUnknownCordonMessage(node, incidentID),
-	}); err != nil {
-		c.log.Warn("reporting a cordon kept for an unknown incident failed, will retry",
-			"node", node, "incident", incidentID, "err", err)
-		c.forgetCordonReported(key, incidentID)
-	}
+	})
 }
 
 // unrecordedUnknownCordonMessage is the notice for a kept cordon whose record
@@ -520,6 +526,9 @@ func (c *Controller) releaseHoldsUncordonedByHand(ctx context.Context) {
 	for _, node := range nodes {
 		delete(pending, releaseHold{node.Name, droppedHoldsKey})
 	}
+	for k := range pending {
+		c.forgetCordonReported(handUncordonKeptAction+"/"+k.node, "")
+	}
 	c.failedReleases.forgetMissingRefusals(droppedHoldsKey, pending)
 	for _, node := range nodes {
 		var ended []string
@@ -582,17 +591,14 @@ func (c *Controller) droppingHoldsFailed(ctx context.Context, node string, ended
 		return
 	}
 	key := handUncordonKeptAction + "/" + node
-	if c.notifier == nil || !c.markCordonReported(key, "") {
+	report := c.claimAlert(key, "")
+	if report == nil {
 		return
 	}
 	c.log.Warn("KubeNeuron's records stay on a node a human uncordoned", "node", node, "holds", ended, "err", err)
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+	report(ctx, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: node, Message: handUncordonKeptMessage(node),
-	}); err != nil {
-		c.log.Warn("reporting KubeNeuron's records left on a node a human uncordoned failed, will retry",
-			"node", node, "err", err)
-		c.forgetCordonReported(key, "")
-	}
+	})
 }
 
 // handUncordonKeptMessage is the notice for a node a human uncordoned whose
@@ -955,6 +961,10 @@ func (c *Controller) uncordonAbandoned(ctx context.Context, node platform.Cordon
 			return
 		}
 		c.failedReleases.released(node.Name, owner)
+		c.forgetCordonReported(uncordonFailedAction+"/"+node.Name, inc.ID)
+		if owner == successorReleaseOwner(inc.ID) {
+			c.forgetCordonReported(successorReleaseKeptAction+"/"+node.Name, inc.ID)
+		}
 		if !released {
 			// Either the hold was already gone (a replaced cordon, or a release
 			// that has since landed) or other remediations still hold this node.
@@ -1005,20 +1015,18 @@ func (c *Controller) abandonedReleaseFailed(ctx context.Context, node, owner str
 		return
 	}
 	key := uncordonFailedAction + "/" + node
-	if !c.markCordonReported(key, inc.ID) {
-		return
-	}
 	refused := errors.Is(err, platform.ErrNodeChangeRefused)
-	if err := c.recordUncordonFailed(ctx, node, inc, refused); err != nil {
-		c.log.Warn("recording a node that could not be uncordoned failed, will retry",
-			"node", node, "incident", inc.ID, "err", err)
-		c.forgetCordonReported(key, inc.ID)
+	// The audit is independent of delivery. A retry of the alert must
+	// not write it again, even across settlement of a successor.
+	if !c.ensureUncordonRecorded(ctx, node, inc, refused) {
 		return
 	}
-	// An operator can settle the incident while this same replacement
-	// hold is still failing. Record the failure on the resolved incident,
-	// but share the notice with the release attempts before settlement.
-	if successor && !c.markCordonReported(successorReleaseKeptAction+"/"+node, inc.ID) {
+
+	if successor {
+		key = successorReleaseKeptAction + "/" + node
+	}
+	report := c.claimAlert(key, inc.ID)
+	if report == nil {
 		return
 	}
 	line, message := unconfirmedReleaseLog, unconfirmedReleaseMessage(node, inc.ID)
@@ -1026,19 +1034,38 @@ func (c *Controller) abandonedReleaseFailed(ctx context.Context, node, owner str
 		line, message = "node left cordoned by a resolved incident", uncordonFailedMessage(node, inc.ID)
 	}
 	c.log.Warn(line, "node", node, "incident", inc.ID, "err", err)
-	if c.notifier == nil {
-		return
-	}
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+	report(ctx, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: node, IncidentID: inc.ID,
 		Message: message,
-	}); err != nil {
-		c.log.Warn("reporting a node that could not be uncordoned failed", "node", node, "incident", inc.ID, "err", err)
-		if successor {
-			c.forgetCordonReported(successorReleaseKeptAction+"/"+node, inc.ID)
-		}
-		c.forgetCordonReported(key, inc.ID)
+	})
+}
+
+// A concurrent caller must wait for the audit write before it reports.
+// A present false entry means that the write is still in progress.
+func (c *Controller) ensureUncordonRecorded(ctx context.Context, node string, inc *types.Incident, refused bool) bool {
+	r := &c.cordonReported
+	key := alertKey(node, inc.ID)
+	r.mu.Lock()
+	if recorded, exists := r.records[key]; exists {
+		r.mu.Unlock()
+		return recorded
 	}
+	if r.records == nil {
+		r.records = map[retryKey]bool{}
+	}
+	r.records[key] = false
+	r.mu.Unlock()
+	err := c.recordUncordonFailed(ctx, node, inc, refused)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err != nil {
+		delete(r.records, key)
+		c.log.Warn("recording a node that could not be uncordoned failed, will retry",
+			"node", node, "incident", inc.ID, "err", err)
+		return false
+	}
+	r.records[key] = true
+	return true
 }
 
 const unconfirmedReleaseLog = "could not confirm the release of a hold on a node"
@@ -1206,7 +1233,8 @@ func (f *failedReleases) forgetMissingRefusals(group string, missing failureCoun
 // notice is remembered in memory. A controller restart repeats it, which is the
 // right way round: better a duplicate than a node nobody knows about.
 func (c *Controller) reportStuckCordon(ctx context.Context, node string, inc *types.Incident) {
-	if c.notifier == nil || !c.markCordonReported(node, inc.ID) {
+	report := c.claimAlert(node, inc.ID)
+	if report == nil {
 		return
 	}
 	message := fmt.Sprintf(
@@ -1214,38 +1242,9 @@ func (c *Controller) reportStuckCordon(ctx context.Context, node string, inc *ty
 			"Uncordon it once the node is fit, or resolve the incident.",
 		node, inc.ID, inc.State)
 	c.log.Warn("node left cordoned by an unresolved incident", "node", node, "incident", inc.ID, "state", inc.State)
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+	report(ctx, notify.NotifyEvent{
 		Kind: notify.EventNeedsHuman, Incident: inc, Message: message,
-	}); err != nil {
-		c.log.Warn("reporting a stuck cordon failed", "node", node, "err", err)
-		c.forgetCordonReported(node, inc.ID)
-	}
-}
-
-// cordonReportedKeys remembers which stuck cordons have already been reported.
-type cordonReportedKeys struct {
-	mu   sync.Mutex
-	seen map[string]bool
-}
-
-func (c *Controller) markCordonReported(node, incidentID string) bool {
-	c.cordonReported.mu.Lock()
-	defer c.cordonReported.mu.Unlock()
-	if c.cordonReported.seen == nil {
-		c.cordonReported.seen = map[string]bool{}
-	}
-	key := node + "/" + incidentID
-	if c.cordonReported.seen[key] {
-		return false
-	}
-	c.cordonReported.seen[key] = true
-	return true
-}
-
-func (c *Controller) forgetCordonReported(node, incidentID string) {
-	c.cordonReported.mu.Lock()
-	defer c.cordonReported.mu.Unlock()
-	delete(c.cordonReported.seen, node+"/"+incidentID)
+	})
 }
 
 // cloudRecoveryNeedsConfirmation prevents janitor cleanup from standing in for

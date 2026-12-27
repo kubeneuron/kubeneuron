@@ -75,6 +75,7 @@ const PauseSetNotWrittenFilesLoadedMessage = "The KubeNeuron controller has fail
 
 // NotifyEvent is a notification about an incident.
 type NotifyEvent struct {
+	directDone func(context.Context, bool)
 	// QueueKey identifies a durable notice within one channel. Leave it empty
 	// for events that do not have a stored identity.
 	QueueKey string `json:"-"`
@@ -323,12 +324,26 @@ func NotifyReported(ctx context.Context, n Notifier, ev NotifyEvent) error {
 	_, later := n.(deliveryReporter)
 	_, isLog := n.(*Log)
 	report := ev.Delivered
+	done := ev.directDone
 	if !later {
+		if done != nil && !isLog && ev.Dropped != nil {
+			if gone, err := ev.Dropped(ctx); gone || err != nil {
+				done(ctx, false)
+				return err
+			}
+			ev.Dropped = nil
+		}
+		ev.directDone = nil
 		ev.Delivered = nil
 	}
 	err := n.Notify(ctx, ev)
-	if err == nil && !later && !isLog && report != nil {
-		report(channelName(n))
+	if !later && !isLog {
+		if err == nil && report != nil {
+			report(channelName(n))
+		}
+		if done != nil {
+			done(ctx, err == nil && ctx.Err() == nil)
+		}
 	}
 	return err
 }

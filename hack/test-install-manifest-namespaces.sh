@@ -363,9 +363,12 @@ jq -n '[{id:"inc-50", remove_first:{version:1, outcome:"delete-confirmed", delet
 	{id:"inc-54", cloud_identity:{node:"resized", node_uid:"u-resized", provider_id:"p-resized", instance_id:"i-resized", boot_id:"b-resized"}, remove_first:{instance:"i-resized", outcome:"restored"}},
 	{id:"inc-55", remove_first:{version:1, outcome:"restored", delete_target:{node:"restored", node_uid:"u-restored", provider_id:"p-restored", instance_id:"i-restored", boot_id:"b-restored"}}}]' >"$INCIDENT_LIST"
 jq -n '{items: ([["gone","u-gone","b-gone"], ["rejoined","u-new","b-rejoined"], ["rebooted","u-rebooted","b-new"], ["drained","u-drained","b-drained"],
-	["resized","u-resized","b-resized"], ["restored","u-restored","b-restored"]] | map({metadata:{name:.[0], uid:.[1], annotations:{"kubeneuron.io/cordon-owners":"incident"}},
+	["resized","u-resized","b-resized"], ["restored","u-restored","b-restored"]] | map({metadata:{name:.[0], uid:.[1], annotations:{"kubeneuron.io/cordon-owners":"incident",
+	"kubeneuron.io/cordon-unknown-owners":"incident","kubeneuron.io/cordon-unknown-pending":({incident:"generation"}|tojson),
+	"kubeneuron.io/degraded-unknown":"true","kubeneuron.io/degraded-unknown-pending":"generation"}},
 	spec:{unschedulable:true, providerID:("p-" + .[0]), taints:[{key:"kubeneuron.io/degraded", effect:"NoSchedule"}]}, status:{nodeInfo:{bootID:.[2]}}}))}' >"$tmp/replaced-nodes"
 NODE_LIST="$tmp/replaced-nodes" PATH="$tmp/bin:$PATH" bash deploy/install.sh --uninstall >"$tmp/replaced"
+if grep -Eq 'kubeneuron.io/(cordon-unknown|degraded-unknown)' "$UNINSTALL_MUTATIONS"; then exit 1; fi
 grep -Fq 'replacement deleted their machines, so their Nodes should disappear on their own: gone (incident inc-50), drained (incident inc-53), resized (incident inc-54). If one of them stays, check its machine with your cloud provider before returning it to service.' "$tmp/replaced"
 [[ $(grep '^kubectl uncordon \|^kubectl taint nodes ' "$tmp/replaced") == "kubectl uncordon rejoined
 kubectl taint nodes rejoined kubeneuron.io/degraded-

@@ -101,9 +101,14 @@ func (a *Async) deliver(ctx context.Context, item asyncItem) {
 	if item.key != "" {
 		defer a.release(item.key)
 	}
+	accepted := false
+	if item.event != nil && item.event.directDone != nil {
+		defer func() { item.event.directDone(ctx, accepted && ctx.Err() == nil) }()
+	}
 	parent := context.Background()
-	if item.event != nil && item.key != "" {
-		// The next worker can recover a durable notice from the store.
+	if item.event != nil && (item.key != "" || item.event.directDone != nil) {
+		// The next worker can recover a durable notice. A direct alert
+		// is offered again if its condition still holds.
 		parent = ctx
 	}
 	backoff := asyncFirstBackoff
@@ -116,6 +121,7 @@ func (a *Async) deliver(ctx context.Context, item asyncItem) {
 		if item.event != nil {
 			ev := *item.event
 			ev.QueueKey = ""
+			ev.directDone = nil
 			ev.Delivered = nil // reported below, once, after the attempt that succeeded
 			ev.Dropped = nil
 			dropped := false
@@ -138,6 +144,7 @@ func (a *Async) deliver(ctx context.Context, item asyncItem) {
 		}
 		cancel()
 		if err == nil {
+			accepted = true
 			if item.event != nil && item.event.Delivered != nil {
 				item.event.Delivered(a.ChannelName())
 			}
@@ -175,12 +182,16 @@ func (a *Async) deliver(ctx context.Context, item asyncItem) {
 // Notify implements Notifier: enqueue and return. The incident is deep-copied
 // before it crosses into the delivery goroutine — the reconcile loop keeps
 // mutating its own copy (StepIndex, State) after this call returns.
-func (a *Async) Notify(_ context.Context, ev NotifyEvent) error {
+func (a *Async) Notify(ctx context.Context, ev NotifyEvent) error {
 	ev.Incident = ev.Incident.Clone()
-	if _, full := a.enqueue(asyncItem{key: ev.QueueKey, event: &ev}); full {
+	queued, full := a.enqueue(asyncItem{key: ev.QueueKey, event: &ev})
+	if full {
 		metrics.NotificationsDropped.WithLabelValues("event").Inc()
 		a.Drops.queueFullOn(a.ChannelName(), false)
 		a.log.Warn("notification queue full, dropping", "channel", a.ChannelName(), "kind", ev.Kind, "incident", incidentID(ev.Incident))
+	}
+	if !queued && ev.directDone != nil {
+		ev.directDone(ctx, false)
 	}
 	return nil
 }
@@ -229,11 +240,14 @@ func (a *Async) release(key string) {
 // can leave a new claim behind after the worker exits.
 func (a *Async) stop() {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.stopped = true
 	clear(a.pending)
+	a.mu.Unlock()
+	// No new item can enter. Report failures outside the lock.
 	for len(a.queue) > 0 {
-		<-a.queue
+		if item := <-a.queue; item.event != nil && item.event.directDone != nil {
+			item.event.directDone(context.Background(), false)
+		}
 	}
 }
 

@@ -47,7 +47,7 @@ func cordonForInc1(t *testing.T, p *Platform) {
 
 func markInc1Unknown(t *testing.T, p *Platform) {
 	t.Helper()
-	if marked, err := p.MarkCordonUnknownIfOwner(context.Background(), "gpu-1", "inc-1"); err != nil || !marked {
+	if marked, err := p.MarkCordonUnknownIfOwner(context.Background(), "gpu-1", "inc-1", "generation"); err != nil || !marked {
 		t.Fatalf("MarkCordonUnknownIfOwner = %v, %v", marked, err)
 	}
 }
@@ -77,7 +77,7 @@ func bookkeepingSites() map[string]bookkeepingSite {
 		"kept cordon of an unknown incident": {
 			setup: func(t *testing.T, _ *fake.Clientset, p *Platform) { cordonForInc1(t, p) },
 			write: func(ctx context.Context, p *Platform) (bool, error) {
-				return p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "inc-1")
+				return p.MarkCordonUnknownIfOwner(ctx, "gpu-1", "inc-1", "generation")
 			},
 			written: func(n *corev1.Node) bool { return n.Annotations[cordonUnknownOwnersAnnotation] == `["inc-1"]` },
 			replace: func(n *corev1.Node) { n.Annotations[cordonOwnersAnnotation] = `["inc-2"]` },
@@ -120,16 +120,17 @@ func bookkeepingSites() map[string]bookkeepingSite {
 			},
 			replace: func(n *corev1.Node) { n.Spec.Unschedulable = true },
 		},
-		"forgetting a kept cordon": {
+		"accepting a kept cordon notice": {
 			setup: func(t *testing.T, _ *fake.Clientset, p *Platform) {
 				cordonForInc1(t, p)
 				markInc1Unknown(t, p)
 			},
 			write: func(ctx context.Context, p *Platform) (bool, error) {
-				return false, p.ForgetUnknownCordon(ctx, "gpu-1", "inc-1")
+				_, err := p.CordonNotice(ctx, "gpu-1", "inc-1", "generation", true)
+				return false, err
 			},
 			written: func(n *corev1.Node) bool {
-				_, left := n.Annotations[cordonUnknownOwnersAnnotation]
+				_, left := n.Annotations[cordonPendingAnnotation]
 				return !left
 			},
 			replace:         func(n *corev1.Node) { n.Annotations[cordonUnknownOwnersAnnotation] = `["inc-2"]` },
@@ -258,7 +259,7 @@ func TestClearUnknownCordonsReleasedByHandGoesOnPastARefusedNode(t *testing.T) {
 		if err := p.CordonForOwner(ctx, name, "inc-1", "kubeneuron: ecc-dbe (inc-1)"); err != nil {
 			t.Fatal(err)
 		}
-		if marked, err := p.MarkCordonUnknownIfOwner(ctx, name, "inc-1"); err != nil || !marked {
+		if marked, err := p.MarkCordonUnknownIfOwner(ctx, name, "inc-1", "generation"); err != nil || !marked {
 			t.Fatalf("MarkCordonUnknownIfOwner(%s) = %v, %v", name, marked, err)
 		}
 		uncordonByHand(t, client, name)
@@ -297,7 +298,7 @@ func TestClearUnknownCordonsReleasedByHandAsksForTheTurnOfEachNode(t *testing.T)
 		if err := p.CordonForOwner(ctx, name, "inc-1", "kubeneuron: ecc-dbe (inc-1)"); err != nil {
 			t.Fatal(err)
 		}
-		if marked, err := p.MarkCordonUnknownIfOwner(ctx, name, "inc-1"); err != nil || !marked {
+		if marked, err := p.MarkCordonUnknownIfOwner(ctx, name, "inc-1", "generation"); err != nil || !marked {
 			t.Fatalf("MarkCordonUnknownIfOwner(%s) = %v, %v", name, marked, err)
 		}
 		uncordonByHand(t, client, name)
