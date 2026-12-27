@@ -1176,8 +1176,13 @@ func TestWaitsEndWithTheirIncident(t *testing.T) {
 	if err := st.UpdateIncident(t.Context(), inc); err != nil {
 		t.Fatal(err)
 	}
-	if passAt(30 * time.Second); len(c.turns.retries.entries) != 0 {
-		t.Fatalf("waits %v left after the incident ended", c.turns.retries.entries)
+	// The failed global list of successor notices has its own wait.
+	passAt(30 * time.Second)
+	if waits := c.turns.retries.entries; len(waits) != 1 || waits[retryKey{place: retryOperationList}] == nil {
+		t.Fatalf("want only the list wait after the incident ended, got %v", waits)
+	}
+	if passAt(70 * time.Second); len(c.turns.retries.entries) != 0 {
+		t.Fatalf("waits %v left after the list recovered", c.turns.retries.entries)
 	}
 
 	c, updates, _, id := openWatched(t)

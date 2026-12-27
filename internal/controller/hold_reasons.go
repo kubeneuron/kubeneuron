@@ -22,7 +22,7 @@ import (
 // alternate (a full cap and a cooldown, a pause read that fails and recovers)
 // cannot write a row per tick. The hold in force when the interval has passed
 // is the one written. A repeat can replace its reason once sooner (see
-// repeatChangeDue).
+// repeatChangeDue). A wait before an impact preview is shown at once.
 const holdRowInterval = time.Minute
 
 const unreadablePauseReason = "the node's pause setting could not be read, so the step is held as if the node were paused."
@@ -319,7 +319,10 @@ func (c *Controller) writeHold(ctx context.Context, inc *types.Incident, n heldN
 	if n.ifNone && (ok && row.key == key && row.text != "" || c.showsRecoveryHeld(ctx, inc, key)) {
 		return
 	}
-	if ok && row.key == key && (row.text == text && row.since == since || !early && now.Sub(row.at) < holdRowInterval) {
+	// Make a deferred round visible even after a recent hold. The same
+	// wait is still written only once, and another ordinary hold waits its turn.
+	preview := kind == types.HeldForImpactPreview
+	if ok && row.key == key && (row.text == text && row.since == since || !preview && !early && now.Sub(row.at) < holdRowInterval) {
 		return
 	}
 	if err := c.store.AppendAudit(ctx, &types.AuditEntry{

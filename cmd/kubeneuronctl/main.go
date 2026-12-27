@@ -1594,7 +1594,7 @@ func decidedRound(inc *types.Incident, decision, channel string, audit []*types.
 func statusHold(c *client, inc *types.Incident) (*types.AuditEntry, error) {
 	repeat := inc.State == types.StateExecuting && (inc.Successor.Open() || inc.RemoveFirst.Open())
 	if inc.ID == "" || (!repeat && inc.State != types.StateOpen && inc.State != types.StateEvaluating &&
-		(inc.State != types.StateAwaitingApproval || inc.ApprovalEpoch <= 0)) {
+		inc.State != types.StateAwaitingApproval) {
 		return nil, nil
 	}
 	d, err := incidentDetail(c, inc.ID)
@@ -1632,25 +1632,34 @@ func undecidedHold(c *client, id string) *types.AuditEntry {
 	return currentHold(d.Incident, d.Decision, d.Audit)
 }
 
-// currentHold is the hold recorded for the step the incident waits at: in
-// OPEN, in EVALUATING, or in AWAITING_APPROVAL unless the round was rejected,
-// the last hold recorded since the incident last changed state or had a
-// decision recorded; nil otherwise. A round without a decision shows it too:
-// who approves should see what the step will wait for. An older controller
-// records fewer holds, so it shows fewer.
+// currentHold returns the hold for the current step. A replacement that is
+// executing can wait before repeating a change.
+// An open approval round can show a wait for the step after approval.
 func currentHold(inc *types.Incident, decision string, trail []*types.AuditEntry) *types.AuditEntry {
-	switch {
-	case inc.State == types.StateExecuting:
+	switch inc.State {
+	case types.StateExecuting:
 		if h := types.CurrentHold(trail); h != nil && h.ToState == inc.State {
 			return h
 		}
 		return nil
-	case inc.State == types.StateOpen, inc.State == types.StateEvaluating:
-	case inc.State == types.StateAwaitingApproval && inc.ApprovalEpoch > 0 && decision != string(types.ApprovalRejected):
-	default:
-		return nil
+	case types.StateOpen, types.StateEvaluating:
+		return types.CurrentHold(trail)
+	case types.StateAwaitingApproval:
+		if decision != string(types.ApprovalRejected) {
+			held := types.CurrentHold(trail)
+			// A legacy park can wait for its first numbered round.
+			// A numbered request open for votes cannot be waiting for
+			// its preview turn, even if the park text was withheld.
+			if held != nil && held.Params[types.HeldForParam] == types.HeldForImpactPreview {
+				if inc.ApprovalEpoch == 0 || decision != "" {
+					return held
+				}
+			} else if inc.ApprovalEpoch > 0 {
+				return held
+			}
+		}
 	}
-	return types.CurrentHold(trail)
+	return nil
 }
 
 // authorisations says who let each executed step run: a person's approval or
