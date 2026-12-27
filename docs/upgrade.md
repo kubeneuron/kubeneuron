@@ -251,7 +251,7 @@ Pods become Ready and the API answers again. SQLite also has both Pod
 replacements, but its Service keeps the same port. Seen in an upgrade
 rehearsal on a kind cluster.
 
-The store migrations of this release go up to SQLite 0047 and PostgreSQL 0038.
+The store migrations of this release go up to SQLite 0048 and PostgreSQL 0039.
 The first (SQLite 0042, PostgreSQL 0033) adds the indexes by which the hourly
 retention pass finds the records it deletes. The next (SQLite 0043, PostgreSQL
 0034) adds a column with a constant default, which records whether the notice
@@ -263,15 +263,17 @@ only those rows. The next (SQLite 0045, PostgreSQL 0036) adds an empty table
 for incident notices that wait for a notification channel; it changes no
 existing table. The next (SQLite 0046, PostgreSQL 0037) adds a column that
 marks an incident whose remove-first replacement is left for an operator and
-whose record names the node pool; it rewrites only those rows. The last (SQLite
+whose record names the node pool; it rewrites only those rows. The next (SQLite
 0047, PostgreSQL 0038) adds a column on incidents for a GPU count and fills it,
 for the records of nodes already marked as gone, on the incidents on those
 nodes that recorded no accelerators, no GPU UUID and no PCI address and no node
 UID other than the record's (see [data and
 privacy](data-and-privacy.md#deletion-and-access)); it rewrites only those
-rows. No migration deletes a row. Each migration is committed by itself, and a
-controller that starts after an interrupted upgrade continues with the
-migrations that are still missing.
+rows. The last (SQLite 0048, PostgreSQL 0039) adds indexes on existing tables,
+for reads the controller makes in its reconcile pass; it adds no column and
+rewrites no rows. No migration deletes a row. Each migration is committed by
+itself, and a controller that starts after an interrupted upgrade continues
+with the migrations that are still missing.
 The
 record of a node marked as gone 30 days or longer before the upgrade can be
 deleted on the first complete read of the Node objects after it, under the
@@ -291,21 +293,50 @@ temporary files on the volume whose free space the controller checks, and not
 to `/var/tmp` or `/tmp`.
 
 With a SQLite store, make sure the controller's volume has enough free space
-before you upgrade. While the controller builds the indexes the store grows,
-and the volume needs free space of about half the size of the store. If you
-made the backup in [step 1](#before-any-upgrade) through the controller (the
-backup endpoint or the backup CronJob), it tells you: the controller writes
-that copy on the same volume, so if the backup succeeded, there was room for
-the migration at that time. A VolumeSnapshot does not tell you this. You can
-also compare the size of the downloaded backup with the capacity of the volume
+before you upgrade. While the controller builds the indexes the store grows.
+Before it runs any migration on an existing store, the controller computes the
+space the index builds that are still missing can need, from the records they
+will index and with a margin, and compares it with the free space of the
+volume. The amount can be more than the indexes take in the end and more than
+the size of the store, so the check can refuse a volume on which the builds
+would have fit. A backup made in [step 1](#before-any-upgrade) through the
+controller (the backup endpoint or the backup CronJob) is written on the same
+volume, but a backup that succeeded does not show that there is room for the
+migration, and neither does a VolumeSnapshot. To estimate the free space,
+compare the size of the downloaded backup with the capacity of the volume
 (`kubectl -n <namespace> get pvc <name>-controller-state`), or, if you collect
 kubelet metrics, read `kubelet_volume_stats_available_bytes` for that claim.
-With too little space the controller does not start the migration: it stops
-with a message that names the space it needs and the space the volume has,
-which the Ready condition of the KubeNeuron object and `kubectl describe pod`
-show, and restarts until there is enough. The store is unchanged. Enlarge the
+
+With too little space the controller migrates nothing in that start: it stops
+with a message that names the space it needs, the space the volume has and the
+schema the store is at, which the Ready condition of the KubeNeuron object and
+`kubectl describe pod` show, and restarts until there is enough. Enlarge the
 volume (`spec.workflowStore.sqlite.size`, if your storage class allows
-expansion), or set the previous images again; no restore is needed.
+expansion). The controller also migrates nothing and stops when it cannot read
+the free space of the volume or count the records; its message then says that
+the store could not be opened, and the log of the stopped controller has the
+cause. A controller built for a platform other than Linux and macOS cannot
+read the free space, so it does not open an existing store that still needs an
+index build.
+
+The volume can still fill up after the check, while a migration runs. In a
+unit test with a write limit set in SQLite, the migration that hit the limit
+was rolled back, the store stayed at the schema before it, and the next open
+completed the migration; no volume was filled. When a migration fails and the
+controller has confirmed that the schema is still the one from before that
+migration, it stops with a message that names the migration and that schema;
+in every other case its message says that the store could not be opened. After
+you enlarge the volume, the next start makes the same check where the store
+already exists and, if the check passes, goes on with the migrations that are
+still missing.
+
+Whether the previous images can open the store without a restore depends on
+the schema the message names: v1.0.0-rc.2 opens a store that is still at
+SQLite 0041 and refuses a newer one. For v1.0.0-rc.1 the limit is the schema
+that "Upgrading from v1.0.0-rc.1" below names as the one the upgrade starts
+from (both read from the tags). A store at a newer schema needs the restore of
+the backup taken before the upgrade, as described below for the return to
+v1.0.0-rc.2.
 
 `spec.workflowStore.retention` needs this release's KubeNeuron CRD, which step 1
 of the [upgrade order](#upgrade-order) applies. Helm does not update CRDs that
@@ -384,8 +415,8 @@ with the new controller during the rolling upgrade. Read from the code.
 
 Before you upgrade:
 
-- Back up the workflow store: this release migrates it (SQLite 0042 to 0047,
-  PostgreSQL 0033 to 0038), and a return to v1.0.0-rc.2 needs that backup
+- Back up the workflow store: this release migrates it (SQLite 0042 to 0048,
+  PostgreSQL 0033 to 0039), and a return to v1.0.0-rc.2 needs that backup
   restored, because its controller refuses a store with a newer schema.
 - A runtime profile's `allowedActions` list now limits every repair step on
   the nodes the profile selects, not only a GPU reset. Before you upgrade,
@@ -1021,12 +1052,14 @@ committed one by one, so a controller that stopped during the upgrade, for
 example because its Pod was removed, can leave the store at a number in
 between. The same rule holds then: a store at SQLite 0042 or later, or
 PostgreSQL 0033 or later, needs the restore, and a store still at SQLite 0041
-or PostgreSQL 0032 does not. With a SQLite store, when the controller did not
-start the migration and stopped with the message that names the space it needs
-and the space the volume has, the store is still at 0041: the controller makes
-that check before the first migration. A migration that fails later for want of
-space falls under the rule above. The rc.2 controller refuses a store that
-needs the restore with a log line that names the store's number (`database
+or PostgreSQL 0032 does not. With a SQLite store, when the controller stopped
+with the message that names the space it needs and the space the volume has,
+that message also names the schema the store is at. The controller makes that
+check before the first migration of a start, so the store is still at SQLite
+0041 unless an earlier start already migrated part of the way. A migration
+that fails later for want of space falls under the rule above. The rc.2
+controller refuses a store that needs the restore with a log line that names
+the store's number (`database
 schema version N is newer than this binary's M; upgrade the binary instead of
 downgrading the store`). Read from the code of this release and of v1.0.0-rc.2.
 Restoring the backup also discards workflow changes made after the backup.
@@ -1289,7 +1322,7 @@ manifest narrows its permissions. Read from its code.
 The controller becomes Ready after it normalizes stored timestamps. Startup time depends on the size of the store and how many timestamps need rewriting. If normalization does not finish, the controller logs a warning and starts anyway; it repeats the normalization on its next start.
 
 Back up the workflow store before upgrading. The upgrade migrates the store
-from SQLite 0037, PostgreSQL 0028 to SQLite 0047, PostgreSQL 0038, and
+from SQLite 0037, PostgreSQL 0028 to SQLite 0048, PostgreSQL 0039, and
 v1.0.0-rc.1 refuses the migrated store.
 
 The first migration (SQLite 0038, PostgreSQL 0029) stores when a signal last

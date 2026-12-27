@@ -13,7 +13,7 @@ API is `v1alpha1`.
 
 ### Read before upgrading
 
-- **Before upgrading:** Back up the workflow store: this release migrates it (SQLite 0042 to 0047, PostgreSQL 0033 to 0038), and a return to v1.0.0-rc.2 needs that backup restored, because its controller refuses a store with a newer schema.
+- **Before upgrading:** Back up the workflow store: this release migrates it (SQLite 0042 to 0048, PostgreSQL 0033 to 0039), and a return to v1.0.0-rc.2 needs that backup restored, because its controller refuses a store with a newer schema.
 
 - If your SQLite backup uses a Kubernetes token with only `get` on the KubeNeuron object, its next download after the upgrade will return `403`. Grant `get` on `kubeneurons/backup` in the `kubeneuron.io` API group through a ClusterRole and ClusterRoleBinding. To grant access to one installation, set `resourceNames` to its name. The repository backup CronJob uses the operator API token and needs no change.
 
@@ -36,21 +36,28 @@ API is `v1alpha1`.
   Seen in upgrade rehearsals on a kind cluster, with a SQLite store and with a
   PostgreSQL store, by the install manifest with a pause between the steps.
 
-- The store migrations of this release go up to SQLite 0047 and PostgreSQL
-  0038. The first (SQLite 0042, PostgreSQL 0033) adds the indexes by which the
-  hourly retention pass finds the records it deletes. The controller builds
-  them before it starts serving, so the first start after the upgrade takes
-  longer on a large store. One later migration adds an empty table for incident
-  notices that wait for a notification channel. Each of the others adds one
-  column on incidents and rewrites either no rows or only the incidents it
-  applies to. No migration deletes a row. Each migration is committed by
-  itself, so an upgrade that is interrupted can leave the store between two of
-  them. See [Upgrading from
-  v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2).
+- The store migrations of this release go up to SQLite 0048 and PostgreSQL
+  0039. The first (SQLite 0042, PostgreSQL 0033) adds the indexes by which the
+  hourly retention pass finds the records it deletes, and the last adds
+  indexes for reads the controller makes in its reconcile pass and rewrites no
+  rows. The controller builds the indexes of both before it starts serving, so
+  the first start after the upgrade takes longer on a large store. One
+  migration between them adds an empty table for incident notices that wait
+  for a notification channel. Each of the others adds one column on incidents
+  and rewrites either no rows or only the incidents it applies to. No
+  migration deletes a row. Each migration is committed by itself, so an
+  upgrade that is interrupted can leave the store between two of them. See
+  [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2).
 
 - With a SQLite store, make sure the controller's volume has enough free space
-  before you upgrade. While the controller builds the indexes the store grows,
-  and the volume needs free space of about half the size of the store. See
+  before you upgrade. While the controller builds the indexes the store grows.
+  Before it runs any migration on an existing store, the controller computes
+  the space the index builds that are still missing can need, from the records
+  they will index and with a margin, and migrates nothing when the volume has
+  less free space than that, or when it cannot read the free space or count
+  the records. The amount can be more than the indexes take in the end and
+  more than the size of the store, so the check can refuse a volume on which
+  the builds would have fit. The volume can still fill up after the check. See
   [Upgrading from v1.0.0-rc.2](docs/upgrade.md#upgrading-from-v100-rc2).
 
 - If you parse the `message` of notifications: after `step <name> failed` an
