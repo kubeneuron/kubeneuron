@@ -86,7 +86,7 @@ func TestEachHoldWritesOneRowThatSaysWhatEndsIt(t *testing.T) {
 			setup: func(t *testing.T, c *Controller, st *sqlite.Store, inc *types.Incident) {
 				c.store = &pauseWriteStore{Store: st, getNodeErr: errors.New("store down")}
 			},
-			want: "playbook prot held: the node's pause setting could not be read, so the step is held as if the node were paused. The setting is read again on every pass.",
+			want: "playbook prot held: the node's pause setting could not be read, so the step is held as if the node were paused. The setting is read again when KubeNeuron next reaches this check, which a wait for the incident's turn for a check with the cloud provider or another hold on the incident can delay.",
 		},
 		{
 			name: "maintenance window",
@@ -221,7 +221,7 @@ func TestAlternatingHoldsWriteAtMostOneRowPerInterval(t *testing.T) {
 	c.store = flaky
 	const (
 		paused     = "playbook prot held: the node is paused, because a GPUNodeConfig for it sets paused to true. This hold ends when that is set to false or the GPUNodeConfig is deleted."
-		unreadable = "playbook prot held: the node's pause setting could not be read, so the step is held as if the node were paused. The setting is read again on every pass."
+		unreadable = "playbook prot held: the node's pause setting could not be read, so the step is held as if the node were paused. The setting is read again when KubeNeuron next reaches this check, which a wait for the incident's turn for a check with the cloud provider or another hold on the incident can delay."
 	)
 	tick := func(i int) {
 		flaky.getNodeErr = nil

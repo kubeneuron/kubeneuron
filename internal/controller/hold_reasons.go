@@ -332,7 +332,7 @@ func (c *Controller) holdText(ctx context.Context, inc *types.Incident, n heldNo
 	switch n.label {
 	case metrics.DeferNodePaused:
 		if n.cause.pauseUnreadable {
-			return held + "the node's pause setting could not be read, so the step is held as if the node were paused. The setting is read again on every pass."
+			return held + "the node's pause setting could not be read, so the step is held as if the node were paused. The setting is read again when KubeNeuron next reaches this check, which a wait for the incident's turn for a check with the cloud provider or another hold on the incident can delay."
 		}
 		return held + "the node is paused, because a GPUNodeConfig for it sets paused to true. This hold ends when that is set to false or the GPUNodeConfig is deleted."
 	case metrics.DeferMaintenanceWindow:
