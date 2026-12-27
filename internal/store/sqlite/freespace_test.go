@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 )
 
 // storeBeforeIndexBuild is a store at the version just before 0042, which
@@ -20,6 +23,7 @@ func storeBeforeIndexBuild(t *testing.T) (path string, size uint64) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	storetest.DropReconcileIndexes(t, s.sqlDB)
 	for _, stmt := range []string{
 		`DROP INDEX idx_events_timestamp`, `DROP INDEX idx_event_outbox_finished`,
 		`DROP INDEX idx_actions_finished`, `DROP INDEX idx_actions_incident`,
@@ -106,15 +110,24 @@ func schemaAndIndex(t *testing.T, path string) (version int, indexed bool) {
 	return version, n == 1
 }
 
-// Building the retention indexes takes up to half of what the store holds:
-// its files less their free pages, which the build reuses. With less free
-// space than that the store is not migrated at all, so the previous release
-// still opens it, and the error says how much it needs and has; with enough,
-// or when the free space cannot be read, it is migrated.
+// Measure the refusal on this copy, then retry at its boundary.
+func requiredSpace(t *testing.T, path string) uint64 {
+	t.Helper()
+	_, err := open(path, func(string) (uint64, error) { return 0, nil })
+	var short *NotEnoughSpaceError
+	if !errors.As(err, &short) || short.Need == 0 || short.Free != 0 {
+		t.Fatalf("Open with no space: %v", err)
+	}
+	return short.Need
+}
+
 func TestOpenRefusesAnIndexBuildWithoutTheSpaceForIt(t *testing.T) {
 	t.Run("too little", func(t *testing.T) {
 		path, size := storeBeforeIndexBuild(t)
-		need := (size - reusable(t, path)) / 2
+		need := requiredSpace(t, path)
+		if need <= (size-reusable(t, path))/2 {
+			t.Fatal("pending builds missing from the budget")
+		}
 		_, err := open(path, func(dir string) (uint64, error) {
 			if dir != filepath.Dir(path) {
 				t.Errorf("free space of %s, want the volume of the store", dir)
@@ -129,24 +142,17 @@ func TestOpenRefusesAnIndexBuildWithoutTheSpaceForIt(t *testing.T) {
 			t.Fatalf("after the refusal: schema %d, indexed %v; want the store as it was", version, indexed)
 		}
 	})
-	for name, free := range map[string]func(string) (uint64, error){
-		"enough":  func(string) (uint64, error) { return 1 << 40, nil },
-		"unknown": func(string) (uint64, error) { return 0, errors.New("statfs: not supported") },
-	} {
-		t.Run(name, func(t *testing.T) {
-			path, _ := storeBeforeIndexBuild(t)
-			s, err := open(path, free)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := s.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if version, indexed := schemaAndIndex(t, path); version != latestSchema || !indexed {
-				t.Fatalf("schema %d, indexed %v; want the store migrated", version, indexed)
-			}
-		})
-	}
+	t.Run("unknown", func(t *testing.T) {
+		path, _ := storeBeforeIndexBuild(t)
+		cause := errors.New("statfs: not supported")
+		_, err := open(path, func(string) (uint64, error) { return 0, cause })
+		if !errors.Is(err, cause) || !strings.Contains(err.Error(), "reading free space") {
+			t.Fatalf("Open = %v", err)
+		}
+		if version, indexed := schemaAndIndex(t, path); version != 41 || indexed {
+			t.Fatalf("schema %d, indexed %v", version, indexed)
+		}
+	})
 	t.Run("free pages", func(t *testing.T) {
 		path, _ := storeBeforeIndexBuild(t)
 		execRaw(t, path, addEvents(20000), `DELETE FROM events WHERE id % 10 != 0`)
@@ -154,7 +160,11 @@ func TestOpenRefusesAnIndexBuildWithoutTheSpaceForIt(t *testing.T) {
 		if free < size/2 {
 			t.Fatalf("%d of %d bytes free in the store, want most of it", free, size)
 		}
-		need := (size - free) / 2
+		need := requiredSpace(t, path)
+		// The remaining 2,000 events each have a 30-byte timestamp.
+		if want := (size-free)/2 + 3*(128*4096+2*2000*(40+30)); need != want {
+			t.Fatalf("budget %d, want %d with free pages excluded", need, want)
+		}
 		s, err := open(path, func(string) (uint64, error) { return need, nil })
 		if err != nil {
 			t.Fatalf("Open with %d bytes free, %d bytes in use: %v", need, size-free, err)
@@ -175,5 +185,37 @@ func TestOpenRefusesAnIndexBuildWithoutTheSpaceForIt(t *testing.T) {
 	})
 }
 
+// An interrupted upgrade may have built the retention indexes already.
+// Recheck space even when only the reconcile indexes are missing.
+func TestOpenChecksSpaceAgainBeforeReconcileIndexes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storetest.DropReconcileIndexes(t, s.sqlDB)
+	if _, err := s.sqlDB.Exec(`DELETE FROM schema_version WHERE version=48`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = open(path, func(string) (uint64, error) { return 0, nil })
+	var short *NotEnoughSpaceError
+	if !errors.As(err, &short) || short.Need == 0 {
+		t.Fatalf("Open with no space: %v", err)
+	}
+	if v, retention := schemaAndIndex(t, path); v != 47 || !retention {
+		t.Fatalf("after refusal: version %d, retention index %v", v, retention)
+	}
+	migrated, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = migrated.Close() }()
+	storetest.DropReconcileIndexes(t, migrated.sqlDB)
+}
+
 // latestSchema is the version of the last migration.
-const latestSchema = 47
+const latestSchema = 48

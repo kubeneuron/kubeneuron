@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -80,6 +81,7 @@ func TestKeptSuccessorMigrationMarksExistingRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	storetest.DropReconcileIndexes(t, s.sqlDB)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}

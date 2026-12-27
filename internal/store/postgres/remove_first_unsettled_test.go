@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/storetest"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -33,6 +34,7 @@ func TestUnsettledRemoveFirstMigrationMarksExistingRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	storetest.DropReconcileIndexes(t, s.sqlDB)
 	for _, stmt := range []string{
 		`ALTER TABLE incidents DROP COLUMN deleted_node_gpus`,
 		`ALTER TABLE incidents DROP COLUMN remove_first_unsettled`,

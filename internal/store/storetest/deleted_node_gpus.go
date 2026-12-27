@@ -15,12 +15,8 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-// SeedDeletedNodeRC2 applies only the migrations shipped through rc.2 and
-// creates registrations with and without incident opening inventory.
-func SeedDeletedNodeRC2(t *testing.T, db *sql.DB, migrations fs.FS, last int) time.Time {
+func installSchema(t *testing.T, db *sql.DB, migrations fs.FS, last int, at string) func(string) {
 	t.Helper()
-	age := time.Now().UTC().Add(-31 * 24 * time.Hour)
-	at := sqlcore.TS(age)
 	execute := func(stmt string) {
 		t.Helper()
 		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
@@ -40,6 +36,16 @@ func SeedDeletedNodeRC2(t *testing.T, db *sql.DB, migrations fs.FS, last int) ti
 		execute(string(stmt))
 		execute(fmt.Sprintf("INSERT INTO schema_version (version, applied_at) VALUES (%d, '%s')", version, at))
 	}
+	return execute
+}
+
+// SeedDeletedNodeRC2 applies only the migrations shipped through rc.2 and
+// creates registrations with and without incident opening inventory.
+func SeedDeletedNodeRC2(t *testing.T, db *sql.DB, migrations fs.FS, last int) time.Time {
+	t.Helper()
+	age := time.Now().UTC().Add(-31 * 24 * time.Hour)
+	at := sqlcore.TS(age)
+	execute := installSchema(t, db, migrations, last, at)
 	execute(fmt.Sprintf(`INSERT INTO nodes(name,platform,node_uid,gpus,agent_last_seen,deleted_at) VALUES
 			('worker','kubernetes','old','[{},{}]','%[1]s','%[1]s'),
 			('live','kubernetes','current','[{}]','%[1]s',NULL)`, at))

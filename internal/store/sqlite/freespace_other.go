@@ -6,8 +6,8 @@ package sqlite
 
 import "errors"
 
-// volumeFreeSpace does not read the free space here, so migrations are not
-// checked against it.
+// Without a free-space reading, opening a store that needs the index
+// build is refused before migration.
 func volumeFreeSpace(string) (uint64, error) {
 	return 0, errors.New("free space unknown on this platform")
 }

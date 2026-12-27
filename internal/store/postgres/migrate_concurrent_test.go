@@ -123,10 +123,12 @@ func oneMigrationBehind(t *testing.T, s *Store) {
 		t.Fatal(err)
 	}
 	newest, _ := newestMigration(t)
-	if newest != 38 {
-		t.Fatalf("this test undoes migrations 35 to 38 by hand, but the newest is %d: undo that one too", newest)
+	if newest != 39 {
+		t.Fatalf("this test undoes migrations 35 to 39 by hand, but the newest is %d: undo that one too", newest)
 	}
+	storetest.DropReconcileIndexes(t, s.sqlDB)
 	for _, stmt := range []string{
+		`DELETE FROM schema_version WHERE version = 39`,
 		`ALTER TABLE incidents DROP COLUMN deleted_node_gpus`,
 		`DELETE FROM schema_version WHERE version = 38`,
 		`ALTER TABLE incidents DROP COLUMN remove_first_unsettled`,
