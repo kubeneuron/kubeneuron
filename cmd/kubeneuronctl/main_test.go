@@ -1577,23 +1577,25 @@ func TestWithheldAssessmentShowsUnknown(t *testing.T) {
 }
 
 func TestRepeatReadinessHold(t *testing.T) {
-	x := types.StateExecuting
-	inc := &types.Incident{State: x}
-	h := &types.AuditEntry{FromState: x, ToState: x, Action: "recovery-held"}
-	if currentHold(inc, "", []*types.AuditEntry{h}) != nil {
-		t.Fatal("unrelated hold shown while executing")
-	}
-	h.Params = map[string]string{types.HeldForParam: types.HeldForRepeatReadiness}
-	if currentHold(inc, "", []*types.AuditEntry{h}) != h {
-		t.Fatal("missing repeat wait")
-	}
-	for _, action := range []string{"add-first-delete-intent", "remove-first-delete-repeated", "remove-first-resizing", "remove-first-done"} {
-		if currentHold(inc, "", []*types.AuditEntry{h, {FromState: x, ToState: x, Action: action}}) != nil {
-			t.Errorf("wait after %s", action)
+	for _, kind := range []string{types.HeldForRepeatReadiness, types.HeldForReplacementRepeat} {
+		x := types.StateExecuting
+		inc := &types.Incident{State: x}
+		h := &types.AuditEntry{FromState: x, ToState: x, Action: "recovery-held"}
+		if currentHold(inc, "", []*types.AuditEntry{h}) != nil {
+			t.Fatal("unrelated hold shown while executing")
 		}
-	}
-	inc.State = types.StateEvaluating
-	if currentHold(inc, "", []*types.AuditEntry{h, {FromState: x, ToState: inc.State, Action: "recover", Result: "controller restarted mid-step; re-evaluating (idempotent action IDs)"}}) != h {
-		t.Fatal("restart lost the repeat hold")
+		h.Params = map[string]string{types.HeldForParam: kind}
+		if currentHold(inc, "", []*types.AuditEntry{h}) != h {
+			t.Fatal("missing repeat wait")
+		}
+		for _, action := range []string{"add-first-delete-intent", "remove-first-delete-repeated", "remove-first-resizing", "remove-first-done"} {
+			if currentHold(inc, "", []*types.AuditEntry{h, {FromState: x, ToState: x, Action: action}}) != nil {
+				t.Errorf("wait after %s", action)
+			}
+		}
+		inc.State = types.StateEvaluating
+		if currentHold(inc, "", []*types.AuditEntry{h, {FromState: x, ToState: inc.State, Action: "recover", Result: "controller restarted mid-step; re-evaluating (idempotent action IDs)"}}) != h {
+			t.Fatal("restart lost the repeat hold")
+		}
 	}
 }

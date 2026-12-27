@@ -2072,6 +2072,12 @@ const round = decision => [row(0, E, E, "recovery-held", "old"), row(1, E, A, "r
   row(3, A, A, "approval-" + decision, "")];
 const X = "EXECUTING", repeat = {...row(1,X,X,"recovery-held","wait"), params:{held_for:"repeat-readiness"}};
 const hold = (state, decision, audit) => { const h = currentHold({incident: {state, approval_epoch: 2}, decision, audit}); return h ? h.result : null; };
+const other = {...repeat, params:{held_for:"replacement-repeat"}, result:"other check"};
+if(hold(X, "", [repeat, other]) !== "other check" || hold(X, "", [other, repeat]) !== "wait" ||
+   hold(E, "", [other,row(2,X,E,"recover","controller restarted mid-step; re-evaluating (idempotent action IDs)")]) !== "other check")
+  throw new Error("missing changed repeat reason");
+for(const action of ["add-first-delete-intent","remove-first-delete-repeated","remove-first-resizing","remove-first-done"])
+  if(hold(X, "", [repeat,other,row(3,X,X,action,"sent")]) !== null) throw new Error("wait after " + action);
 process.stdout.write(JSON.stringify({
   open: hold("OPEN", "", [row(0, "OPEN", "OPEN", "open", ""), row(1, "OPEN", "OPEN", "recovery-held", "a")]),
   outcome: hold(E, "", [row(0, E, E, "recovery-held", "step-outcome: executing platform.drain")]),

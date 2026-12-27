@@ -21,7 +21,7 @@ func CurrentHold(trail []*AuditEntry) *AuditEntry {
 			continue
 		}
 		switch {
-		case repeatReadinessHold(held) && e.auditRow().RestartsStep():
+		case repeatHold(held) && e.auditRow().RestartsStep():
 			// The sweep may have checked a repeat before the walk
 			// recovered the interrupted step in the same pass.
 			continue
@@ -31,21 +31,22 @@ func CurrentHold(trail []*AuditEntry) *AuditEntry {
 			continue
 		case isApprovalDecision(e.Action), holdSupersedingActions[e.Action]:
 			held = nil
-		case repeatReadinessHold(held) && repeatRecorded[e.Action]:
+		case repeatHold(held) && repeatRecorded[e.Action]:
 			held = nil
 		case agentReportWaitEnds[e.Action]:
 			if held != nil && held.Params[HeldForParam] == HeldForAgentReport {
 				held = nil
 			}
-		case e.Action == "recovery-held" && (e.ToState != StateExecuting || repeatReadinessHold(e)):
+		case e.Action == "recovery-held" && (e.ToState != StateExecuting || repeatHold(e)):
 			held = e
 		}
 	}
 	return held
 }
 
-func repeatReadinessHold(e *AuditEntry) bool {
-	return e != nil && e.Params[HeldForParam] == HeldForRepeatReadiness
+func repeatHold(e *AuditEntry) bool {
+	return e != nil && (e.Params[HeldForParam] == HeldForRepeatReadiness ||
+		e.Params[HeldForParam] == HeldForReplacementRepeat)
 }
 
 // These rows can follow the repeat check without a change of state.
@@ -58,6 +59,10 @@ const (
 	// HeldForRepeatReadiness marks a check of a recorded replacement,
 	// which can still be in EXECUTING after a controller restart.
 	HeldForRepeatReadiness = "repeat-readiness"
+	// HeldForReplacementRepeat marks a change to a shown repeat hold.
+	// Another check held the delete or resize, the delete request could
+	// not be recorded, or the resize has no recorded result.
+	HeldForReplacementRepeat = "replacement-repeat"
 	// HeldForParam, on a recovery-held row, names what the hold waits for.
 	HeldForParam = "held_for"
 	// HeldForAgentReport: only a metric alert reported the fault, and the

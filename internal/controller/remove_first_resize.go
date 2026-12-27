@@ -38,7 +38,8 @@ type repeatHold struct {
 	config string
 	files  bool
 	// A resize hold is visible even before a second reload fails.
-	unconfirmed bool
+	unconfirmed     bool
+	pauseUnreadable bool
 	// why is the check that held a repeat of kind holdOther, for the log.
 	why string
 }
@@ -54,9 +55,29 @@ func (c *Controller) repeatHold(ctx context.Context, inc *types.Incident, states
 	return c.mutationRepeatHold(ctx, inc, pinned, rec.Operation, recoverymode.RemoveFirst, states...)
 }
 
-// mutationRepeatHold is repeatHold for a record of strategy that pins the
-// incident's cloud node or not, of operation.
-func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident, pinned bool, operation string, strategy recoverymode.Strategy, states ...types.IncidentState) (repeatHold, error) {
+// mutationRepeatHold checks both delete orders and the resize. A hold with
+// a pool has already recorded its readiness reason. Another check can
+// replace that reason without starting a wait of its own.
+func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident, pinned bool, operation string, strategy recoverymode.Strategy, states ...types.IncidentState) (hold repeatHold, err error) {
+	defer func() {
+		if hold.kind == "" || hold.pool != nil {
+			return
+		}
+		why := hold.why
+		switch hold.kind {
+		case holdConfig:
+			why = hold.config
+		case holdPause, holdNodePause, holdDryRun:
+			if hold.pauseUnreadable {
+				why = unreadablePauseReason
+				break
+			}
+			why, _ = hold.heldFor(inc)
+		case holdApproval:
+			why = fmt.Sprintf("Policy %s requires approval for this step; no approval request is pending", hold.policy)
+		}
+		c.stopRepeat(ctx, inc, why)
+	}()
 	config := c.runtimeConfig(ctx)
 	if config != c.runtime.Load() || config.Engine == nil {
 		return repeatHold{kind: holdOther, why: "the runtime configuration is being replaced"}, nil
@@ -65,8 +86,8 @@ func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident
 	if c.gate.Paused() {
 		return repeatHold{kind: holdPause}, nil
 	}
-	if c.pauseHolds(ctx, inc) {
-		return repeatHold{kind: holdNodePause}, nil
+	if paused, unread := c.pauseHold(ctx, inc); paused {
+		return repeatHold{kind: holdNodePause, pauseUnreadable: unread}, nil
 	}
 	if reason, params, quiet := c.unloadedConfig(ctx, inc.ID, c.stepForLog(ctx, inc, "platform.replace_node"), nil); reason != "" {
 		return repeatHold{kind: holdConfig, config: reason, files: params["config_reload_failed_since"] != "", unconfirmed: quiet}, nil
@@ -102,10 +123,12 @@ func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident
 	}
 	var check readinessCheck
 	if verdict, reason := c.authorizeByPolicy(ctx, inc, step, pol, &check); verdict != policyRun {
+		hold = repeatHold{kind: holdOther, why: "policy " + pol.Name + " does not run the step now: " + reason}
 		if verdict == policyHold && (check.unread || check.tripCount != 0) {
+			hold.pool = &check
 			check.recordRepeat(ctx, c, inc, reason)
 		}
-		return repeatHold{kind: holdOther, why: "policy " + pol.Name + " does not run the step now: " + reason}, nil
+		return hold, nil
 	}
 	if reason, result := c.destructiveStepConfinement(ctx, inc, step); result != confinementAllowed {
 		return repeatHold{kind: holdOther, why: "the step is not confined: " + reason}, nil
@@ -120,13 +143,26 @@ func (c *Controller) mutationRepeatHold(ctx context.Context, inc *types.Incident
 // leaves the record and the wait for a repeat as they were.
 var errRepeatHeld = errors.New("delete repeat held")
 
-// checkRepeatPublication runs inside the record callback of either
-// replacement order. Preflight and the target reads can outlast the
-// publication that allowed the repeat.
+// Recheck before a resize or inside either delete callback. Preflight and
+// the target reads can outlast the publication that allowed the repeat.
 func (c *Controller) checkRepeatPublication(ctx context.Context, inc *types.Incident) error {
 	if held, _, _ := c.unloadedConfig(ctx, inc.ID, c.stepForLog(ctx, inc, "platform.replace_node"), nil); held != "" {
+		c.stopRepeat(ctx, inc, held)
 		return errRepeatHeld
 	}
+	return nil
+}
+
+// The two delete orders record their intent before the provider can send.
+func (p *readinessCheck) recordDeleteRepeat(ctx context.Context, c *Controller, inc *types.Incident, save func() error) error {
+	if err := c.checkRepeatPublication(ctx, inc); err != nil {
+		return err
+	}
+	if err := save(); err != nil {
+		c.stopRepeat(ctx, inc, "KubeNeuron could not record the repeat of the delete request and did not send it; KubeNeuron can try again when it next reaches this check")
+		return err
+	}
+	p.written()
 	return nil
 }
 
@@ -150,6 +186,9 @@ func (h repeatHold) heldFor(inc *types.Incident) (waitingFor, text string) {
 	case holdPause:
 		return "remediation to be resumed", "Setting it back is waiting for remediation to be resumed. To restore capacity: run kubeneuronctl resume."
 	case holdNodePause:
+		if h.pauseUnreadable {
+			return "the node's pause setting to be read", "held: " + unreadablePauseReason
+		}
 		return fmt.Sprintf("the pause on node %s to be lifted", node),
 			fmt.Sprintf("Setting it back is waiting for the pause on node %s to be lifted. To restore capacity: set spec.paused to false in the GPUNodeConfig whose spec.nodeName is %s, or delete that GPUNodeConfig.", node, node)
 	case holdConfig:
@@ -221,12 +260,15 @@ func (c *Controller) sweepResize(ctx context.Context, inc *types.Incident, plat 
 			}
 			return nil
 		}
-		if held, _, _ := c.unloadedConfig(ctx, inc.ID, c.stepForLog(ctx, inc, "platform.replace_node"), nil); held != "" {
+		if c.checkRepeatPublication(ctx, inc) != nil {
 			return nil
 		}
 		err := c.continueRemoveFirst(ctx, inc, plat, *inc.CloudIdentity)
 		if inc.RemoveFirst != nil && inc.RemoveFirst.State[removefirst.StateResizeOperation] != "" {
 			hold.pool.written()
+		} else if inc.RemoveFirst.Open() && removefirst.ResizeMaySend(inc.RemoveFirst.RemoveFirstPlan) {
+			// An unchanged plan and a lost reply can look the same here.
+			c.stopRepeat(ctx, inc, "KubeNeuron has recorded no result yet for setting the pool size back")
 		}
 		return err
 	}

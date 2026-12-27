@@ -891,15 +891,11 @@ func (c *Controller) retryTargetedDelete(ctx context.Context, inc *types.Inciden
 			c.logHeld(inc, "delete", repeatHold{kind: holdOther, why: why})
 			return errRepeatHeld
 		}
-		if err := c.checkRepeatPublication(callCtx, inc); err != nil {
-			return err
-		}
-		recordErr := c.saveRemoveFirst(callCtx, inc, next, deleteRepeatAction,
-			fmt.Sprintf("the cloud still listed machine %s; sending its delete again", rec.MachineName))
+		recordErr := hold.pool.recordDeleteRepeat(callCtx, c, inc, func() error {
+			return c.saveRemoveFirst(callCtx, inc, next, deleteRepeatAction,
+				fmt.Sprintf("the cloud still listed machine %s; sending its delete again", rec.MachineName))
+		})
 		sent = recordErr == nil
-		if sent {
-			hold.pool.written()
-		}
 		return recordErr
 	})
 	if errors.Is(err, errRepeatHeld) {

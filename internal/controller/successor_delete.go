@@ -515,6 +515,7 @@ func (c *Controller) repeatSuccessorDelete(ctx context.Context, inc *types.Incid
 		}
 		if owner != inc.ID {
 			hold = repeatHold{kind: holdOther, why: "the incident no longer handles the original node"}
+			c.stopRepeat(ctx, inc, hold.why)
 		}
 	}
 	logHeld := func(why string) {
@@ -535,14 +536,9 @@ func (c *Controller) repeatSuccessorDelete(ctx context.Context, inc *types.Incid
 			logHeld(why)
 			return errRepeatHeld
 		}
-		if err := c.checkRepeatPublication(ctx, inc); err != nil {
-			return err
-		}
-		err := c.claimSuccessorDelete(ctx, inc, pin)
-		if err == nil {
-			hold.pool.written()
-		}
-		return err
+		return hold.pool.recordDeleteRepeat(ctx, c, inc, func() error {
+			return c.claimSuccessorDelete(ctx, inc, pin)
+		})
 	}
 	sent, found := false, addfirst.Finding(0)
 	if withIntents, ok := plat.(platform.SuccessorDeleteIntents); ok {

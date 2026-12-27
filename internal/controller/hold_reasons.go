@@ -21,8 +21,11 @@ import (
 // same step, a changed hold is written at most this often, so two holds that
 // alternate (a full cap and a cooldown, a pause read that fails and recovers)
 // cannot write a row per tick. The hold in force when the interval has passed
-// is the one written.
+// is the one written. A repeat can replace its reason once sooner (see
+// repeatChangeDue).
 const holdRowInterval = time.Minute
+
+const unreadablePauseReason = "the node's pause setting could not be read, so the step is held as if the node were paused."
 
 // heldNote is a hold met by one pass of the walk, written when the pass ends.
 type heldNote struct {
@@ -212,6 +215,19 @@ func (c *Controller) noteHold(inc *types.Incident, step *playbook.Step, label st
 	c.holds.note(inc.ID, n)
 }
 
+// repeatChangeDue permits one early change to a shown repeat hold. If the
+// last row was itself written early, wait a whole interval from that row.
+// Read both times from the trail so a restart cannot replenish the allowance.
+func repeatChangeDue(trail []*types.AuditEntry, current *types.AuditEntry) bool {
+	for i := len(trail) - 1; i >= 0; i-- {
+		e := trail[i]
+		if e != nil && e != current && auditRow(e).Control("recovery-held") {
+			return current.Time.Sub(e.Time) >= holdRowInterval
+		}
+	}
+	return true
+}
+
 // recordHold writes the hold the pass met as a recovery-held row, when the
 // incident is still in the state the pass read and its readers do not
 // already show that hold (types.CurrentHold).
@@ -231,6 +247,12 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 	if inc.State != state {
 		return
 	}
+	c.writeHold(ctx, inc, n)
+}
+
+// The walk consumes its pending note before calling writeHold. A sweep
+// supplies its own note directly, leaving the walk's note alone.
+func (c *Controller) writeHold(ctx context.Context, inc *types.Incident, n heldNote) {
 	text := n.text
 	if text == "" {
 		text = c.holdText(ctx, inc, n)
@@ -248,16 +270,35 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 	key := fmt.Sprintf("%s|%d|%s|%d|%d|%s", inc.State, inc.ApprovalEpoch, inc.Playbook, inc.StepIndex, inc.Attempt, decision)
 	now := time.Now()
 	row, ok := c.holds.last(inc.ID)
-	if !ok {
+	kind := n.params[types.HeldForParam]
+	repeat := kind == types.HeldForRepeatReadiness || kind == types.HeldForReplacementRepeat
+	var early bool
+	if !ok || repeat {
 		// After a restart, a change of leader or a pass without a hold, the
 		// trail says which hold was written last and when: the same hold is
 		// not written again, and another waits out the interval from that
 		// row.
 		filter := currentHoldEvidence()
 		// A new round can end a preview wait under any step name.
-		filter.RepeatedRequests = state == types.StateAwaitingApproval
-		if trail, err := c.store.AuditMatches(ctx, inc.ID, filter); err == nil {
-			if cur := types.CurrentHold(trail); cur != nil {
+		filter.RepeatedRequests = inc.State == types.StateAwaitingApproval
+		trail, err := c.store.AuditMatches(ctx, inc.ID, filter)
+		if repeat && err != nil {
+			return // Never append a repeat reason blind.
+		}
+		if err == nil {
+			cur := types.CurrentHold(trail)
+			if repeat {
+				// A sweep can end the hold without going through the walk.
+				// Only readiness starts one; other checks can replace it.
+				ok = false
+				shown := cur != nil && (cur.Params[types.HeldForParam] == types.HeldForRepeatReadiness ||
+					cur.Params[types.HeldForParam] == types.HeldForReplacementRepeat)
+				if !shown && kind == types.HeldForReplacementRepeat {
+					return
+				}
+				early = shown && repeatChangeDue(trail, cur)
+			}
+			if cur != nil {
 				row, ok = heldRow{key: key, text: cur.Result, since: cur.Params["config_reload_failed_since"], at: cur.Time}, true
 				// Restore the first-check note's ifNone behaviour after
 				// a restart. Its answer can replace it immediately.
@@ -278,7 +319,7 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 	if n.ifNone && (ok && row.key == key && row.text != "" || c.showsRecoveryHeld(ctx, inc, key)) {
 		return
 	}
-	if ok && row.key == key && (row.text == text && row.since == since || now.Sub(row.at) < holdRowInterval) {
+	if ok && row.key == key && (row.text == text && row.since == since || !early && now.Sub(row.at) < holdRowInterval) {
 		return
 	}
 	if err := c.store.AppendAudit(ctx, &types.AuditEntry{
@@ -343,7 +384,7 @@ func (c *Controller) holdText(ctx context.Context, inc *types.Incident, n heldNo
 	switch n.label {
 	case metrics.DeferNodePaused:
 		if n.cause.pauseUnreadable {
-			return held + "the node's pause setting could not be read, so the step is held as if the node were paused. The setting is read again when KubeNeuron next reaches this check, which a wait for the incident's turn for a check with the cloud provider or another hold on the incident can delay."
+			return held + unreadablePauseReason + " The setting is read again when KubeNeuron next reaches this check, which a wait for the incident's turn for a check with the cloud provider or another hold on the incident can delay."
 		}
 		return held + "the node is paused, because a GPUNodeConfig for it sets paused to true. This hold ends when that is set to false or the GPUNodeConfig is deleted."
 	case metrics.DeferMaintenanceWindow:
