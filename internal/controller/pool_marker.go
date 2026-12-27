@@ -401,10 +401,10 @@ func (l *leftMarker) poolAction() string {
 // of the operator; held is a replacement in the pool left for an operator
 // whose outcome is not recorded, which holds the pool too, or nil.
 func (l *leftMarker) holdAction(held *types.Incident) string {
-	continues := "This replacement continues once the tag is gone; KubeNeuron checks again every minute. "
+	continues := "This replacement continues once the tag is gone; KubeNeuron checks again in about a minute, or later when checks for other incidents come first. "
 	if held != nil {
 		continues = "This replacement continues once the tag is gone and the outcome of incident " + held.ID + " is recorded with " +
-			settlementCommand(held.ID) + "; KubeNeuron checks again every minute. "
+			settlementCommand(held.ID) + "; KubeNeuron checks again in about a minute, or later when checks for other incidents come first. "
 	}
 	if l.owner != nil {
 		return continues + "Check the pool's size and machines against incident " + l.owner.ID + ", then " + operatorSection

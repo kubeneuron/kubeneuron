@@ -99,7 +99,7 @@ func (r *repairReader) repairOn(group string) *cloud.RecoveryHold {
 	command := fmt.Sprintf("aws eks update-nodegroup-config --cluster-name %s --nodegroup-name %s --node-repair-config enabled=false", r.cluster, group)
 	return &cloud.RecoveryHold{Code: cloud.HoldNativeRepair,
 		Reason:     fmt.Sprintf("EKS node auto repair is enabled for node group %s, so KubeNeuron does not replace its nodes.", group),
-		Action:     fmt.Sprintf("Leave repairs of this group to EKS, or turn EKS node auto repair off for this group: %s. EKS then no longer repairs nodes in this group. KubeNeuron checks again every minute.", command),
+		Action:     fmt.Sprintf("Leave repairs of this group to EKS, or turn EKS node auto repair off for this group: %s. EKS then no longer repairs nodes in this group. KubeNeuron checks again in about a minute, or later when checks for other incidents come first.", command),
 		PoolReason: "EKS node auto repair is enabled for this node group",
 		PoolAction: fmt.Sprintf("leave repairs to EKS, or turn it off with %s; EKS then no longer repairs nodes in this group", command)}
 }
@@ -121,20 +121,20 @@ func (r *repairReader) hold(ref cloud.NodeRef, err error) error {
 		if errors.As(err, &api) && slices.Contains([]string{"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "UnauthorizedException"}, api.ErrorCode()) {
 			return &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Cause: err,
 				Reason:     fmt.Sprintf("KubeNeuron could not read %s: %s was denied.", group, read.call),
-				Action:     fmt.Sprintf("Allow %s in the controller's IAM role. KubeNeuron retries every minute.", read.call),
+				Action:     fmt.Sprintf("Allow %s in the controller's IAM role. KubeNeuron tries again in about a minute, or later when checks for other incidents come first.", read.call),
 				PoolReason: fmt.Sprintf("could not read the node group: %s was denied", read.call),
 				PoolAction: fmt.Sprintf("allow %s in the controller's IAM role", read.call)}
 		}
 		return &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Cause: err,
 			Reason:     fmt.Sprintf("KubeNeuron could not read %s: %s failed.", group, read.call),
-			Action:     "KubeNeuron retries every minute.",
+			Action:     "KubeNeuron tries again in about a minute, or later when checks for other incidents come first.",
 			PoolReason: fmt.Sprintf("could not read the node group: %s failed", read.call)}
 	}
 	// Every other error on this path is one of this package's own checks; its
 	// text stays in Cause, for the controller log.
 	return &cloud.RecoveryHold{Code: cloud.HoldUnconfirmed, Cause: err,
 		Reason: fmt.Sprintf("KubeNeuron could not confirm that EKS is not repairing %s: EKS, Auto Scaling or EC2 did not confirm the node's group and state.", group),
-		Action: "KubeNeuron checks again every minute."}
+		Action: "KubeNeuron checks again in about a minute, or later when checks for other incidents come first."}
 }
 
 func (r *repairReader) RepairPolicy(ctx context.Context, ref cloud.NodeRef) (cloud.RepairPolicy, error) {
@@ -189,7 +189,7 @@ func (r *repairReader) openRepair(ctx context.Context, ref cloud.NodeRef) (cloud
 	if err = checkGroupActivities(ctx, r.scaling, group); errors.Is(err, errActivityRunning) {
 		return cloud.RepairObservation{}, &cloud.RecoveryHold{Code: cloud.HoldActivityRunning,
 			Reason: fmt.Sprintf("The Auto Scaling group of node group %s has an unfinished activity.", name),
-			Action: "KubeNeuron checks again every minute."}
+			Action: "KubeNeuron checks again in about a minute, or later when checks for other incidents come first."}
 	} else if err != nil {
 		return cloud.RepairObservation{}, err
 	}
@@ -207,7 +207,7 @@ func (r *repairReader) openRepair(ctx context.Context, ref cloud.NodeRef) (cloud
 	if currentGroup != group || groupState(latest, latestUpdates) != groupState(ng, updates) {
 		return cloud.RepairObservation{}, &cloud.RecoveryHold{Code: cloud.HoldChangedDuringRun,
 			Reason: fmt.Sprintf("Node group %s changed while KubeNeuron was checking it.", name),
-			Action: "KubeNeuron checks again every minute."}
+			Action: "KubeNeuron checks again in about a minute, or later when checks for other incidents come first."}
 	}
 	return cloud.RepairObservation{Known: true, Reason: "EKS repair disabled and settled; ASG and EC2 checks clear"}, nil
 }

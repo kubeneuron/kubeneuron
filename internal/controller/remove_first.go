@@ -453,7 +453,7 @@ func overdueResizeReason(node, pool string, size removefirst.PoolSize, read bool
 		return fmt.Sprintf("Pool %s has had %d of %d nodes for more than an hour: node %s was removed and the pool size was not set back.", pool, size.Current, size.Planned, node)
 	}
 	// A pool's total does not tell us whether the operation finished.
-	return fmt.Sprintf("Pool %s has %d nodes, planned %d. More than an hour after the replacement was planned, KubeNeuron still has no final result for the replacement.", pool, size.Current, size.Planned)
+	return fmt.Sprintf("Pool %s has %d nodes, planned %d. More than an hour after the replacement was planned, KubeNeuron still has no final result for it; the node count alone does not show that the replacement finished.", pool, size.Current, size.Planned)
 }
 
 // removeFirstOverdue ends a plan past the delete that is still open after

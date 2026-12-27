@@ -315,7 +315,7 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 	}
 	if held != nil {
 		hold := "recovery unavailable: " + poolWaitsForOperator(pool, held) + suffix
-		return hold, holdNotificationMessage(hold, "This replacement continues once that outcome is recorded; KubeNeuron checks again every minute.")
+		return hold, holdNotificationMessage(hold, "This replacement continues once that outcome is recorded; KubeNeuron checks again in about a minute, or later when checks for other incidents come first.")
 	}
 	if unread != nil {
 		return c.poolTagsUnread(inc, unread, suffix), ""

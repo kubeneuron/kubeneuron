@@ -24,7 +24,7 @@ func poolWaitsText(pool string, held *types.Incident, suffix string) string {
 		"check the pool's size, set it back if it is short, and run " + settlementCommand(held.ID) + suffix
 }
 
-const poolWaitsAction = "This replacement continues once that outcome is recorded; KubeNeuron checks again every minute."
+const poolWaitsAction = "This replacement continues once that outcome is recorded; KubeNeuron checks again in about a minute, or later when checks for other incidents come first."
 
 // A remove-first replacement left for an operator holds the next one in its
 // pool before the node is cordoned, on each cloud's pool label: one
@@ -94,7 +94,7 @@ func TestATagAndAnUnsettledRecordHoldTogether(t *testing.T) {
 	step(t, c, st, id, 20)
 	tagHold := "recovery unavailable: agent pool train carries the kubeneuron-replacing tag aks-train-3:4 of the remove-first replacement of incident old (NEEDS_HUMAN), which ended without removing it; no replacement starts in this pool while the tag is there; KubeNeuron does not start this step"
 	both := tagHold + ". This replacement continues once the tag is gone and the outcome of incident old is recorded with " + settlementCommand("old") +
-		`; KubeNeuron checks again every minute. Check the pool's size and machines against incident old, then remove the tag as described under "When a pool needs an operator" in docs/cloud-azure.md.`
+		`; KubeNeuron checks again in about a minute, or later when checks for other incidents come first. Check the pool's size and machines against incident old, then remove the tag as described under "When a pool needs an operator" in docs/cloud-azure.md.`
 	if got := notices(notifier, both); got != 1 || notices(notifier, "continues once the tag is gone;") != 0 {
 		t.Fatalf("got %d notifications asking for both, want 1: %+v", got, notifier.events)
 	}

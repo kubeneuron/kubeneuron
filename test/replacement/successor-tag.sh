@@ -62,7 +62,7 @@ fi
 # The next replacement in the pool reads its tags. The controller tries to
 # remove the tag and fails: the pool counts the failed update, the log says
 # so, and the tag stays. The replacement holds before its node is cordoned
-# and tells a person once; KubeNeuron checks again every minute.
+# and tells a person once; KubeNeuron checks again in about a minute, or later when checks for other incidents come first.
 audit="$EVIDENCE_DIR/tag-held.json"
 inject "$successor" 124d:3b:00
 held_id=${id:?}

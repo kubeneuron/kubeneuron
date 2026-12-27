@@ -50,7 +50,7 @@ failed=$(jq -er '.tag_updates_failed' "$EVIDENCE_DIR/aks-pool-handed-over.json")
 # replacement's that ended without removing it, and that replacement waits for
 # an operator: the next one holds before its node is cordoned and tells a
 # person once that it continues once the tag is gone and the outcome is
-# recorded; KubeNeuron checks again every minute.
+# recorded; KubeNeuron checks again in about a minute, or later when checks for other incidents come first.
 audit="$EVIDENCE_DIR/replacing-held.json"
 inject "$grown" 124d:3b:00
 held_id=${id:?}
@@ -101,7 +101,7 @@ controller_log
 # shellcheck disable=SC2016 # $id and $first are jq variables
 jq -sRe --arg id "$held_id" --arg first "$first" '[split("\n")[] | fromjson? | select(.msg=="incident notification" and .incident==$id and .kind=="needs_human")] |
   length==2 and (last.message | contains("node pool gpu waits for an operator after incident \($first)") and
-    contains("This replacement continues once that outcome is recorded; KubeNeuron checks again every minute"))' "$EVIDENCE_DIR/tag-controller.log" >/dev/null
+    contains("This replacement continues once that outcome is recorded; KubeNeuron checks again in about a minute, or later when checks for other incidents come first"))' "$EVIDENCE_DIR/tag-controller.log" >/dev/null
 # The person records the outcome of the replacement left for an operator, as
 # the text asks; the record resolves the first incident. The held replacement
 # goes on by itself: it cordons the node, grows the pool with a tag of its own

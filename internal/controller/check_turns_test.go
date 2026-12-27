@@ -1550,8 +1550,20 @@ func TestProviderCheckEndsAtItsLimit(t *testing.T) {
 	}
 }
 
-// The hold of a check that the limit ended says that the provider did not
-// answer, it is shown as a read that failed, and the next check is a turn like
+// The texts that say that a step waits for its turn, as they are printed.
+func TestTurnHoldTexts(t *testing.T) {
+	for got, want := range map[string]string{
+		waitingForFirstCheck: " held: waiting for its turn for the next check with the cloud provider; KubeNeuron has not made that check yet",
+		waitingForStartCheck: " held: waiting for its turn for the check with the cloud provider that KubeNeuron makes right before the step",
+	} {
+		if got != want {
+			t.Errorf("the hold says %q, want %q", got, want)
+		}
+	}
+}
+
+// The hold of a check that the limit ended says that the check did not finish
+// in time, it is shown as a read that failed, and the next check is a turn like
 // any other.
 func TestUnansweredCheckIsHeldAsUnanswered(t *testing.T) {
 	c, st, ids := waitingIncidents(t, recoverymode.Automatic, 1, 0)
@@ -1559,8 +1571,8 @@ func TestUnansweredCheckIsHeldAsUnanswered(t *testing.T) {
 	if asked := p.pass(c, began); len(asked) != 1 {
 		t.Fatalf("the provider was asked %d times, want once", len(asked))
 	}
-	if got := shownHold(t, st, ids[0]); !strings.Contains(got, "did not answer the check within 30 seconds") {
-		t.Errorf("the incident shows %q, want that the provider did not answer", got)
+	if got := shownHold(t, st, ids[0]); !strings.Contains(got, "the check with the cloud provider did not finish within 30 seconds") {
+		t.Errorf("the incident shows %q, want that the check did not finish", got)
 	}
 	if lines := c.ProviderHolds(context.Background()); len(lines) != 1 || !slices.Equal(lines[0].Codes, []string{cloud.HoldReadFailed}) {
 		t.Errorf("status shows %+v, want the one hold with the reason code %s", lines, cloud.HoldReadFailed)

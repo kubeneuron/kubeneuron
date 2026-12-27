@@ -490,11 +490,11 @@ func (c *Controller) takeTurn(ctx context.Context, inc *types.Incident, step, at
 
 // waitingForFirstCheck is the hold of a step that waits for its first check
 // with the cloud provider.
-const waitingForFirstCheck = " held: waiting for a check with the cloud provider; many incidents wait for one"
+const waitingForFirstCheck = " held: waiting for its turn for the next check with the cloud provider; KubeNeuron has not made that check yet"
 
 // waitingForStartCheck is the hold of a step whose check passed and that waits
 // for the one right before it starts.
-const waitingForStartCheck = " held: waiting for the check with the cloud provider that is made right before the step; many incidents wait for one"
+const waitingForStartCheck = " held: waiting for its turn for the check with the cloud provider that KubeNeuron makes right before the step"
 
 // forgetChecks drops the answers kept for inc's attempt in a pass, whose
 // turns decide how long an answer stands.
@@ -577,7 +577,7 @@ func (c *Controller) checkDue(ctx context.Context, incidents []*types.Incident) 
 }
 
 // errProviderNoAnswer is a provider check that providerCheckTimeout ended.
-var errProviderNoAnswer = owntext.Errorf("the cloud provider did not answer the check within 30 seconds")
+var errProviderNoAnswer = owntext.Errorf("the check with the cloud provider did not finish within 30 seconds")
 
 type checkDeadlineKey struct{}
 

@@ -109,7 +109,7 @@ func TestALeftPoolTagHoldsTheNextReplacementBeforeCordon(t *testing.T) {
 			if inc.State != types.StateEvaluating || inc.StepIndex != 0 || inc.Successor != nil || inc.RemediationSlotHeld || p.cordonedNode("n1") || !auditHas(entries, "recovery-unavailable", hold) {
 				t.Fatalf("state=%s step=%d slot=%v, want held before the cordon with %q%s", inc.State, inc.StepIndex, inc.RemediationSlotHeld, hold, dump(entries))
 			}
-			action := "This replacement continues once the tag is gone; KubeNeuron checks again every minute. " + tc.action +
+			action := "This replacement continues once the tag is gone; KubeNeuron checks again in about a minute, or later when checks for other incidents come first. " + tc.action +
 				` as described under "When a pool needs an operator" in docs/cloud-azure.md.`
 			if got := notices(notifier, hold+". "+action); got != 1 {
 				t.Fatalf("got %d notifications with the reason and the action %q: %+v", got, action, notifier.events)
@@ -345,19 +345,19 @@ func TestLeftTagTexts(t *testing.T) {
 		{leftMarker{successor, owner}, successorTagLeft,
 			"agent pool gpu carries the kubeneuron-successor tag of add-first operation inc-7-a1 (incident inc-7, NEEDS_HUMAN), which ended without removing it; no replacement starts in this pool while the tag is there",
 			"check the pool's size and machines against that incident, then " + section,
-			"This replacement continues once the tag is gone; KubeNeuron checks again every minute. Check the pool's size and machines against incident inc-7, then " + section},
+			"This replacement continues once the tag is gone; KubeNeuron checks again in about a minute, or later when checks for other incidents come first. Check the pool's size and machines against incident inc-7, then " + section},
 		{leftMarker{successor, nil}, successorTagLeft,
 			"agent pool gpu carries the kubeneuron-successor tag " + token + ":3 with no matching add-first operation on record for this pool; no replacement starts in this pool while the tag is there",
 			"check the pool's size and machines, then " + section,
-			"This replacement continues once the tag is gone; KubeNeuron checks again every minute. Check the pool's size and machines, then " + section},
+			"This replacement continues once the tag is gone; KubeNeuron checks again in about a minute, or later when checks for other incidents come first. Check the pool's size and machines, then " + section},
 		{leftMarker{replacing, owner}, replacingTagLeft,
 			"agent pool gpu carries the kubeneuron-replacing tag aks-gpu-1:3 of the remove-first replacement of incident inc-7 (NEEDS_HUMAN), which ended without removing it; no replacement starts in this pool while the tag is there",
 			"check the pool's size and machines against that incident, then " + section,
-			"This replacement continues once the tag is gone; KubeNeuron checks again every minute. Check the pool's size and machines against incident inc-7, then " + section},
+			"This replacement continues once the tag is gone; KubeNeuron checks again in about a minute, or later when checks for other incidents come first. Check the pool's size and machines against incident inc-7, then " + section},
 		{leftMarker{replacing, nil}, replacingTagLeft,
 			"agent pool gpu carries the kubeneuron-replacing tag aks-gpu-1:3 with no matching remove-first replacement on record for this pool; no replacement starts in this pool while the tag is there",
 			"check the pool's size and machines, then " + section,
-			"This replacement continues once the tag is gone; KubeNeuron checks again every minute. Check the pool's size and machines, then " + section},
+			"This replacement continues once the tag is gone; KubeNeuron checks again in about a minute, or later when checks for other incidents come first. Check the pool's size and machines, then " + section},
 	} {
 		if got := tc.left.code(); got != tc.code {
 			t.Errorf("code = %q, want %q", got, tc.code)

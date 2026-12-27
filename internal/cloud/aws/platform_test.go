@@ -72,7 +72,7 @@ current-context: test
 
 // unconfirmedOutsideAGroup is the reason recorded for a node outside an EKS
 // managed node group, as the operations guide quotes it.
-const unconfirmedOutsideAGroup = "KubeNeuron could not confirm that EKS is not repairing the node's EKS node group: EKS, Auto Scaling or EC2 did not confirm the node's group and state. KubeNeuron checks again every minute."
+const unconfirmedOutsideAGroup = "KubeNeuron could not confirm that EKS is not repairing the node's EKS node group: EKS, Auto Scaling or EC2 did not confirm the node's group and state. KubeNeuron checks again in about a minute, or later when checks for other incidents come first."
 
 // Stop/start recycle is disabled on AWS for every node. The provider the
 // controller builds, with or without an interruption queue, declares no

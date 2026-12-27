@@ -72,7 +72,7 @@ func repairFixture(t *testing.T, config *et.NodeRepairConfig, flip string) (repa
 	return r, history, ref
 }
 
-const repairOnMessage = "EKS node auto repair is enabled for node group gpu, so KubeNeuron does not replace its nodes. Leave repairs of this group to EKS, or turn EKS node auto repair off for this group: aws eks update-nodegroup-config --cluster-name training --nodegroup-name gpu --node-repair-config enabled=false. EKS then no longer repairs nodes in this group. KubeNeuron checks again every minute."
+const repairOnMessage = "EKS node auto repair is enabled for node group gpu, so KubeNeuron does not replace its nodes. Leave repairs of this group to EKS, or turn EKS node auto repair off for this group: aws eks update-nodegroup-config --cluster-name training --nodegroup-name gpu --node-repair-config enabled=false. EKS then no longer repairs nodes in this group. KubeNeuron checks again in about a minute, or later when checks for other incidents come first."
 
 func TestOpenRepairRechecksManagedNodegroup(t *testing.T) {
 	for _, tc := range []struct {
@@ -142,9 +142,9 @@ func TestRepairReadFailuresNameTheCall(t *testing.T) {
 		want string
 	}{
 		{"denied", &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "User: arn:aws:sts::123456789012:assumed-role/x is not authorized"},
-			"KubeNeuron could not read node group gpu: eks:DescribeNodegroup was denied. Allow eks:DescribeNodegroup in the controller's IAM role. KubeNeuron retries every minute."},
+			"KubeNeuron could not read node group gpu: eks:DescribeNodegroup was denied. Allow eks:DescribeNodegroup in the controller's IAM role. KubeNeuron tries again in about a minute, or later when checks for other incidents come first."},
 		{"throttled", &smithy.GenericAPIError{Code: "ThrottlingException"},
-			"KubeNeuron could not read node group gpu: eks:DescribeNodegroup failed. KubeNeuron retries every minute."},
+			"KubeNeuron could not read node group gpu: eks:DescribeNodegroup failed. KubeNeuron tries again in about a minute, or later when checks for other incidents come first."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, history, ref := repairFixture(t, nil, "")
@@ -176,7 +176,7 @@ func TestNodegroupDiscoveryRequiresNodeLabel(t *testing.T) {
 		t.Fatalf("missing label: policy %+v, error %v", policy, err)
 	}
 	// the package's own error text goes to the log, not the operator
-	want := "KubeNeuron could not confirm that EKS is not repairing the node's EKS node group: EKS, Auto Scaling or EC2 did not confirm the node's group and state. KubeNeuron checks again every minute."
+	want := "KubeNeuron could not confirm that EKS is not repairing the node's EKS node group: EKS, Auto Scaling or EC2 did not confirm the node's group and state. KubeNeuron checks again in about a minute, or later when checks for other incidents come first."
 	if hold.Message() != want || hold.Cause == nil {
 		t.Fatalf("message %q", hold.Message())
 	}

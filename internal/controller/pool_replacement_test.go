@@ -43,7 +43,7 @@ func TestPoolSaysWhetherAnyReplacementIsPossible(t *testing.T) {
 		checked     bool   // the add-first check ran
 		permission  bool   // ... told the permissions were already checked
 	}{
-		{"remove-first, auto repair on", recoverymode.RemoveFirst, cloud.RecoveryEligibility{Mode: cloud.RepairOn, Reason: autoRepair + " KubeNeuron checks again every minute."},
+		{"remove-first, auto repair on", recoverymode.RemoveFirst, cloud.RecoveryEligibility{Mode: cloud.RepairOn, Reason: autoRepair + " KubeNeuron checks again in about a minute, or later when checks for other incidents come first."},
 			&cloud.RecoveryHold{Code: cloud.HoldNativeRepair, Reason: "long", PoolReason: autoRepair, PoolAction: "turn it off"}, nil, "unavailable", cloud.HoldNativeRepair, "", false, false},
 		{"remove-first, possible", recoverymode.RemoveFirst, allowed, nil, nil, "available", "", "", false, false},
 		{"add-first, permission missing", recoverymode.AddFirst, cloud.RecoveryEligibility{}, nil, &cloud.RecoveryHold{Code: cloud.HoldPermissionMissing, Reason: "missing ec2:TerminateInstances", Action: "Allow it."}, "unavailable", cloud.HoldPermissionMissing, "unavailable", false, false},

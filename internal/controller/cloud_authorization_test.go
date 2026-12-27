@@ -326,7 +326,7 @@ func TestUnconfirmedCloudRecoveryHoldsWithoutApprovalAndNotifiesOnce(t *testing.
 	pin := cloud.NodeIdentity{Node: "node-a", NodeUID: "uid", ProviderID: "aws:///zone/i-1", InstanceID: "i-1", BootID: "boot"}
 	hold := &cloud.RecoveryHold{Code: cloud.HoldUnconfirmed,
 		Reason: "KubeNeuron could not confirm that EKS is not repairing the node's EKS node group: EKS, Auto Scaling or EC2 did not confirm the node's group and state.",
-		Action: "KubeNeuron checks again every minute."}
+		Action: "KubeNeuron checks again in about a minute, or later when checks for other incidents come first."}
 	p := &changingEligibilityPlatform{verdict: cloud.RecoveryEligibility{Identity: pin, Mode: cloud.RepairUnknown, Reason: hold.Message()}, err: hold}
 	c, st := stackTestController(t, p)
 	notifier := &recordingNotifier{}

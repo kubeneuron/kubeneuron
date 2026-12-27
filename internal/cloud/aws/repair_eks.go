@@ -148,7 +148,7 @@ func checkUpdateHistory(ctx context.Context, client updateReader, cache *updateC
 		case et.UpdateStatusInProgress:
 			return nil, &cloud.RecoveryHold{Code: cloud.HoldUpdateRunning,
 				Reason: fmt.Sprintf("An EKS update of node group %s (%s) is still in progress.", group, updateKind(u)),
-				Action: "KubeNeuron checks again every minute."}
+				Action: "KubeNeuron checks again in about a minute, or later when checks for other incidents come first."}
 		default:
 			return nil, errors.New("EKS nodegroup update status is unknown")
 		}

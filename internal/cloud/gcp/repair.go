@@ -204,7 +204,7 @@ func (p *Provider) CheckReplacePermission(ctx context.Context, instanceID string
 		list := strings.Join(missing, ", ")
 		return &cloud.RecoveryHold{Code: cloud.HoldPermissionMissing,
 			Reason:     fmt.Sprintf("The controller's service account lacks %s on the cluster's project.", list),
-			Action:     "Grant these permissions to the controller's service account on the project (see docs/cloud-gcp.md). KubeNeuron checks again every minute.",
+			Action:     "Grant these permissions to the controller's service account on the project (see docs/cloud-gcp.md). KubeNeuron checks again in about a minute, or later when checks for other incidents come first.",
 			PoolReason: "the controller lacks " + list + " on the project",
 			PoolAction: "grant these permissions on the project (docs/cloud-gcp.md)"}
 	}
@@ -218,12 +218,12 @@ func permissionReadHold(err error) error {
 	if service, ok := disabledService(err); ok {
 		return &cloud.RecoveryHold{Code: cloud.HoldAPIDisabled, Cause: err,
 			Reason:     fmt.Sprintf("KubeNeuron could not check the controller's permissions on the cluster's project: %s is disabled there.", service),
-			Action:     fmt.Sprintf("Enable %s in the project. KubeNeuron checks again every minute.", service),
+			Action:     fmt.Sprintf("Enable %s in the project. KubeNeuron checks again in about a minute, or later when checks for other incidents come first.", service),
 			PoolReason: fmt.Sprintf("could not check permissions: %s is disabled in the project", service),
 			PoolAction: "enable " + service + " in the cluster's project"}
 	}
 	return &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Cause: err,
 		Reason:     "KubeNeuron could not check the controller's permissions on the cluster's project: Resource Manager testIamPermissions failed.",
-		Action:     "KubeNeuron checks again every minute.",
+		Action:     "KubeNeuron checks again in about a minute, or later when checks for other incidents come first.",
 		PoolReason: "could not check permissions: testIamPermissions failed"}
 }

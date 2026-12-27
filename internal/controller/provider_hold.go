@@ -76,17 +76,17 @@ var providerHoldTexts = map[string]providerHoldText{
 	},
 	cloud.HoldPermissionMissing: {
 		wait:   "KubeNeuron lacks a cloud permission it needs for the node",
-		action: "KubeNeuron checks again every minute. To see which permission to grant ({guide}), run kubeneuronctl incidents show {incident}",
+		action: "KubeNeuron checks again in about a minute, or later when checks for other incidents come first. To see which permission to grant ({guide}), run kubeneuronctl incidents show {incident}",
 		kind:   notify.EventNeedsHuman, withdraw: true,
 	},
 	cloud.HoldAPIDisabled: {
 		wait:   "a cloud API that KubeNeuron needs is disabled in the cluster's project",
-		action: "KubeNeuron checks again every minute. To see which API to enable ({guide}), run kubeneuronctl incidents show {incident}",
+		action: "KubeNeuron checks again in about a minute, or later when checks for other incidents come first. To see which API to enable ({guide}), run kubeneuronctl incidents show {incident}",
 		kind:   notify.EventNeedsHuman, withdraw: true,
 	},
 	cloud.HoldReadFailed: {
 		wait:   "KubeNeuron could not read the node's group or its own permissions from the cloud provider",
-		action: "KubeNeuron checks again every minute. If this lasts, check the controller's access to the provider's API; to see what failed, run kubeneuronctl incidents show {incident}",
+		action: "KubeNeuron checks again in about a minute, or later when checks for other incidents come first. If this lasts, check the controller's access to the provider's API; to see what failed, run kubeneuronctl incidents show {incident}",
 		// It can clear on the next read: a heads-up, and the round stays.
 		kind: notify.EventActionTaken,
 	},
@@ -108,11 +108,11 @@ var providerHoldTexts = map[string]providerHoldText{
 	},
 	holdPoolBusy: {
 		wait:   "the node pool is being updated or has just changed",
-		action: "KubeNeuron checks again every minute.",
+		action: "KubeNeuron checks again in about a minute, or later when checks for other incidents come first.",
 	},
 	"": {
 		wait:   "the cloud provider did not confirm that KubeNeuron may take the node out of service",
-		action: "KubeNeuron checks again every minute. To see the reason, run kubeneuronctl incidents show {incident}",
+		action: "KubeNeuron checks again in about a minute, or later when checks for other incidents come first. To see the reason, run kubeneuronctl incidents show {incident}",
 	},
 }
 

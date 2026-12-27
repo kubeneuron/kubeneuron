@@ -346,7 +346,7 @@ type readFailedPlatform struct {
 
 func (p *readFailedPlatform) RecoveryEligibility(ctx context.Context, pin cloud.NodeIdentity) (cloud.RecoveryEligibility, error) {
 	if p.failing {
-		return cloud.RecoveryEligibility{}, &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Reason: "The pool could not be read.", Action: "KubeNeuron retries every minute."}
+		return cloud.RecoveryEligibility{}, &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Reason: "The pool could not be read.", Action: "KubeNeuron tries again in about a minute, or later when checks for other incidents come first."}
 	}
 	return p.lateMatchPlatform.RecoveryEligibility(ctx, pin)
 }

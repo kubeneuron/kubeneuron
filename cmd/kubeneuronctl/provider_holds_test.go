@@ -20,7 +20,7 @@ import (
 // adds no line; one that fails to answer leaves the rest of status alone.
 func TestStatusSaysWhichIncidentsWaitForTheCloudProvider(t *testing.T) {
 	unconfirmed := "2 incidents wait: the cloud provider cannot confirm the node's group (reason code repair-unconfirmed). Incidents: a, b. Recover the node yourself, or close the incident with kubeneuronctl resolve <incident>"
-	pool := "1 incident waits: the node pool is being updated or has just changed (reason code pool-update-running). Incident: c. KubeNeuron checks again every minute."
+	pool := "1 incident waits: the node pool is being updated or has just changed (reason code pool-update-running). Incident: c. KubeNeuron checks again in about a minute, or later when checks for other incidents come first."
 	for name, tc := range map[string]struct {
 		code int
 		body string
@@ -68,7 +68,7 @@ func TestShowRoundWithdrawnForTheProvider(t *testing.T) {
 	at := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
 	inc := types.Incident{ID: "inc-held", OpenedAt: at, SignalSeen: 1, Class: types.ClassECCDBE, State: types.StateAwaitingApproval,
 		ApprovalEpoch: 1, Playbook: "drain", Target: types.Target{Node: "n1", GPUUUID: "GPU-n1", GPUIndex: -1}}
-	reason := "KubeNeuron could not confirm that EKS is not repairing the node's EKS node group: EKS, Auto Scaling or EC2 did not confirm the node's group and state. KubeNeuron checks again every minute."
+	reason := "KubeNeuron could not confirm that EKS is not repairing the node's EKS node group: EKS, Auto Scaling or EC2 did not confirm the node's group and state. KubeNeuron checks again in about a minute, or later when checks for other incidents come first."
 	audit := []types.AuditEntry{
 		{Time: at, FromState: types.StateEvaluating, ToState: types.StateAwaitingApproval, Actor: "system", Action: "cordon", Result: "step requires human approval"},
 		{Time: at.Add(time.Minute), FromState: types.StateAwaitingApproval, ToState: types.StateAwaitingApproval, Actor: "system", Action: "provider-recovery-unavailable",

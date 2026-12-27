@@ -126,7 +126,7 @@ func (p *Provider) CheckReplacePermission(ctx context.Context, instanceID string
 		list := strings.Join(missing, ", ")
 		return &cloud.RecoveryHold{Code: cloud.HoldPermissionMissing,
 			Reason:     fmt.Sprintf("The controller's identity lacks %s on agent pool %s.", list, t.pool),
-			Action:     "Grant these permissions to the controller's identity on the agent pool (see docs/cloud-azure.md). KubeNeuron checks again every minute.",
+			Action:     "Grant these permissions to the controller's identity on the agent pool (see docs/cloud-azure.md). KubeNeuron checks again in about a minute, or later when checks for other incidents come first.",
 			PoolReason: "the controller lacks " + list + " on the agent pool",
 			PoolAction: "grant these permissions on the agent pool (docs/cloud-azure.md)"}
 	}
@@ -141,7 +141,7 @@ func (p *Provider) CheckReplacePermission(ctx context.Context, instanceID string
 // no advice beyond the next check.
 func permissionReadHold(pool string, err error) error {
 	hold := &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Cause: err,
-		Action: "KubeNeuron checks again every minute."}
+		Action: "KubeNeuron checks again in about a minute, or later when checks for other incidents come first."}
 	answer := "the Azure Resource Manager call failed"
 	if codes := errorCodes(err); len(codes) > 0 && codes[0] != "" {
 		answer = "Azure Resource Manager answered " + cloudid.Show(codes[0], "an unknown code")

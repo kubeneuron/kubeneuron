@@ -142,21 +142,21 @@ func TestCheckReplacePermissionHoldsWithoutTheRawError(t *testing.T) {
 		name, code, want, poolAction string
 		setup                        func(*fakeAKS)
 	}{
-		{"read refused", cloud.HoldReadFailed, "could not read the controller's permissions on agent pool " + testPool + ": Azure Resource Manager answered AuthorizationFailed. Grant Microsoft.Authorization/permissions/read to the identity KubeNeuron uses, or check that it is the identity you expect. KubeNeuron checks again every minute.",
+		{"read refused", cloud.HoldReadFailed, "could not read the controller's permissions on agent pool " + testPool + ": Azure Resource Manager answered AuthorizationFailed. Grant Microsoft.Authorization/permissions/read to the identity KubeNeuron uses, or check that it is the identity you expect. KubeNeuron checks again in about a minute, or later when checks for other incidents come first.",
 			readPermissionsAction,
 			func(f *fakeAKS) { f.permissionsErr = armDenied() }},
 		{"read unauthenticated", cloud.HoldReadFailed, ": Azure Resource Manager answered InvalidAuthenticationToken. Grant Microsoft.Authorization/permissions/read",
 			readPermissionsAction,
 			func(f *fakeAKS) { f.permissionsErr = armAnswer(http.StatusUnauthorized, "InvalidAuthenticationToken") }},
-		{"read throttled", cloud.HoldReadFailed, ": Azure Resource Manager answered TooManyRequests. KubeNeuron checks again every minute.", "",
+		{"read throttled", cloud.HoldReadFailed, ": Azure Resource Manager answered TooManyRequests. KubeNeuron checks again in about a minute, or later when checks for other incidents come first.", "",
 			func(f *fakeAKS) { f.permissionsErr = armAnswer(http.StatusTooManyRequests, "TooManyRequests") }},
-		{"read failed on the server", cloud.HoldReadFailed, ": Azure Resource Manager answered InternalServerError. KubeNeuron checks again every minute.", "",
+		{"read failed on the server", cloud.HoldReadFailed, ": Azure Resource Manager answered InternalServerError. KubeNeuron checks again in about a minute, or later when checks for other incidents come first.", "",
 			func(f *fakeAKS) { f.permissionsErr = armAnswer(http.StatusInternalServerError, "InternalServerError") }},
-		{"read not found", cloud.HoldReadFailed, ": Azure Resource Manager answered ResourceGroupNotFound. KubeNeuron checks again every minute.", "",
+		{"read not found", cloud.HoldReadFailed, ": Azure Resource Manager answered ResourceGroupNotFound. KubeNeuron checks again in about a minute, or later when checks for other incidents come first.", "",
 			func(f *fakeAKS) { f.permissionsErr = armAnswer(http.StatusNotFound, "ResourceGroupNotFound") }},
-		{"read rejected", cloud.HoldReadFailed, ": Azure Resource Manager answered InvalidApiVersionParameter. KubeNeuron checks again every minute.", "",
+		{"read rejected", cloud.HoldReadFailed, ": Azure Resource Manager answered InvalidApiVersionParameter. KubeNeuron checks again in about a minute, or later when checks for other incidents come first.", "",
 			func(f *fakeAKS) { f.permissionsErr = armAnswer(http.StatusBadRequest, "InvalidApiVersionParameter") }},
-		{"read failed", cloud.HoldReadFailed, ": the Azure Resource Manager call failed. KubeNeuron checks again every minute.", "",
+		{"read failed", cloud.HoldReadFailed, ": the Azure Resource Manager call failed. KubeNeuron checks again in about a minute, or later when checks for other incidents come first.", "",
 			func(f *fakeAKS) { f.permissionsErr = errors.New("dial tcp: i/o timeout") }},
 		{"action missing", cloud.HoldPermissionMissing, "lacks Microsoft.ContainerService/managedClusters/agentPools/deleteMachines/action on agent pool " + testPool +
 			". Grant these permissions to the controller's identity on the agent pool (see docs/cloud-azure.md).",

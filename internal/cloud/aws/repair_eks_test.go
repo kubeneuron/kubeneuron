@@ -113,7 +113,7 @@ func TestEKSUpdateHistoryWindow(t *testing.T) {
 		{"our own size change a minute ago", time.Minute, et.UpdateStatusSuccessful, size, "", ""},
 		{"size change with another parameter", time.Minute, et.UpdateStatusSuccessful, append(append([]et.UpdateParam{}, size...), repair...), cloud.HoldRecentChange, ""},
 		{"size change still running", time.Minute, et.UpdateStatusInProgress, size, cloud.HoldUpdateRunning,
-			"An EKS update of node group gpu (DesiredSize) is still in progress. KubeNeuron checks again every minute."},
+			"An EKS update of node group gpu (DesiredSize) is still in progress. KubeNeuron checks again in about a minute, or later when checks for other incidents come first."},
 		{"old change", time.Hour, et.UpdateStatusSuccessful, repair, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,7 +218,7 @@ func TestEKSUpdateThrottlingIsAFailedRead(t *testing.T) {
 	r.eks = &groupWithHistory{r.eks.(*groupHistory), &history{throttle: true, updates: map[string]et.Update{"a": {Id: sdk.String("a"), CreatedAt: &old}}}}
 	_, err := r.OpenRepair(t.Context(), ref)
 	var hold *cloud.RecoveryHold
-	want := "KubeNeuron could not read node group gpu: eks:DescribeUpdate failed. KubeNeuron retries every minute."
+	want := "KubeNeuron could not read node group gpu: eks:DescribeUpdate failed. KubeNeuron tries again in about a minute, or later when checks for other incidents come first."
 	if !errors.As(err, &hold) || hold.Code != cloud.HoldReadFailed || hold.Message() != want || strings.Contains(hold.Message(), "Rate exceeded") {
 		t.Fatalf("got %v", err)
 	}

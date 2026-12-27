@@ -698,8 +698,8 @@ func TestOverdueResizeWithNoFinalResult(t *testing.T) {
 			r.sweepRemoveFirst(t.Context())
 			got := mustIncident(t, st, id)
 			if got.State != types.StateNeedsHuman || got.RemoveFirst.Outcome != types.RemoveFirstNeedsOperator ||
-				!strings.Contains(got.RemoveFirst.Reason, "Pool gpu has 4 nodes, planned 4.") ||
-				!strings.Contains(got.RemoveFirst.Reason, "no final result") || len(told(r, id)) != 1 {
+				!strings.Contains(got.RemoveFirst.Reason, "Pool gpu has 4 nodes, planned 4. More than an hour after the replacement was planned, "+
+					"KubeNeuron still has no final result for it; the node count alone does not show that the replacement finished.") || len(told(r, id)) != 1 {
 				t.Fatalf("state=%s record=%+v", got.State, got.RemoveFirst)
 			}
 		})

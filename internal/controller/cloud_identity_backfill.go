@@ -13,7 +13,7 @@ import (
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
-const waitingForCloudIdentity = "KubeNeuron could not match this node to a cloud instance yet, so it cannot be replaced — the cloud instance could not be identified when the incident opened; KubeNeuron checks again every minute"
+const waitingForCloudIdentity = "KubeNeuron could not match this node to a cloud instance yet, so it cannot be replaced — the cloud instance could not be identified when the incident opened; KubeNeuron checks again in about a minute, or later when checks for other incidents come first"
 
 func recreatedCloudNodeReason(incidentID string) string {
 	return fmt.Sprintf("KubeNeuron could not match this node to a cloud instance, so it cannot be replaced — the node was re-created under the same name after the incident opened, so it is no longer the node the fault was seen on; resolve this incident with %s --actor <who>", resolveCommand(incidentID))

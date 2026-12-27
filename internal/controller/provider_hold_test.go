@@ -27,13 +27,13 @@ var (
 	holdPin         = cloud.NodeIdentity{Node: "node-a", NodeUID: "uid", ProviderID: "aws:///zone/i-1", InstanceID: "i-1", BootID: "boot"}
 	unconfirmedHold = &cloud.RecoveryHold{Code: cloud.HoldUnconfirmed,
 		Reason: "KubeNeuron could not confirm that EKS is not repairing the node's EKS node group: EKS, Auto Scaling or EC2 did not confirm the node's group and state.",
-		Action: "KubeNeuron checks again every minute."}
+		Action: "KubeNeuron checks again in about a minute, or later when checks for other incidents come first."}
 	readFailedHold = &cloud.RecoveryHold{Code: cloud.HoldReadFailed,
 		Reason: "KubeNeuron could not read node group gpu-a: eks:DescribeNodegroup failed.",
-		Action: "KubeNeuron retries every minute."}
+		Action: "KubeNeuron tries again in about a minute, or later when checks for other incidents come first."}
 	poolUpdateHold = &cloud.RecoveryHold{Code: cloud.HoldUpdateRunning,
 		Reason: "An EKS update of node group gpu-a is unfinished.",
-		Action: "KubeNeuron checks again every minute."}
+		Action: "KubeNeuron checks again in about a minute, or later when checks for other incidents come first."}
 	poolChangedHold = &cloud.RecoveryHold{Code: cloud.HoldRecentChange,
 		Reason: "Node group gpu-a changed less than 30 minutes ago.",
 		Action: "KubeNeuron checks again at 2026-11-30T12:00:00Z."}
@@ -272,7 +272,7 @@ func TestProviderHoldTellsEachCodeOnce(t *testing.T) {
 		{notify.EventNeedsHuman, "Incident waits on node node-a waits: the cloud provider cannot confirm the node's group (reason code repair-unconfirmed). " +
 			"Recover the node yourself, or close the incident with kubeneuronctl resolve waits"},
 		{notify.EventActionTaken, "Incident waits on node node-a waits: KubeNeuron could not read the node's group or its own permissions from the cloud provider (reason code read-failed). " +
-			"KubeNeuron checks again every minute. If this lasts, check the controller's access to the provider's API; to see what failed, run kubeneuronctl incidents show waits"},
+			"KubeNeuron checks again in about a minute, or later when checks for other incidents come first. If this lasts, check the controller's access to the provider's API; to see what failed, run kubeneuronctl incidents show waits"},
 		{notify.EventActionTaken, "Incident waits on node node-a waits: the node pool has the cloud provider's own repair on, and KubeNeuron leaves the node to it (reason code native-repair-on). " +
 			"Nothing to do. To have only one of the two repair this pool, turn the other off (see docs/install.md)."},
 	} {
@@ -744,13 +744,13 @@ func TestProviderHoldsCountsWhatWaitsNow(t *testing.T) {
 		{Codes: []string{cloud.HoldUnconfirmed}, Incidents: []string{"u1", "u2"},
 			Line: "2 incidents wait: the cloud provider cannot confirm the node's group (reason code repair-unconfirmed). Incidents: u1, u2. Recover the node yourself, or close the incident with kubeneuronctl resolve <incident>"},
 		{Codes: []string{cloud.HoldReadFailed}, Incidents: []string{"r1"},
-			Line: "1 incident waits: KubeNeuron could not read the node's group or its own permissions from the cloud provider (reason code read-failed). Incident: r1. KubeNeuron checks again every minute. If this lasts, check the controller's access to the provider's API; to see what failed, run kubeneuronctl incidents show r1"},
+			Line: "1 incident waits: KubeNeuron could not read the node's group or its own permissions from the cloud provider (reason code read-failed). Incident: r1. KubeNeuron checks again in about a minute, or later when checks for other incidents come first. If this lasts, check the controller's access to the provider's API; to see what failed, run kubeneuronctl incidents show r1"},
 		{Codes: []string{cloud.HoldNativeRepair}, Incidents: []string{"n1"},
 			Line: "1 incident waits: the node pool has the cloud provider's own repair on, and KubeNeuron leaves the node to it (reason code native-repair-on). Incident: n1. Nothing to do. To have only one of the two repair this pool, turn the other off (see docs/install.md)."},
 		{Codes: []string{cloud.HoldRecentChange, cloud.HoldUpdateRunning}, Incidents: []string{"p1", "p2"},
-			Line: "2 incidents wait: the node pool is being updated or has just changed (reason codes pool-changed-recently, pool-update-running). Incidents: p1, p2. KubeNeuron checks again every minute."},
+			Line: "2 incidents wait: the node pool is being updated or has just changed (reason codes pool-changed-recently, pool-update-running). Incidents: p1, p2. KubeNeuron checks again in about a minute, or later when checks for other incidents come first."},
 		{Incidents: []string{"o1"},
-			Line: "1 incident waits: the cloud provider did not confirm that KubeNeuron may take the node out of service. Incident: o1. KubeNeuron checks again every minute. To see the reason, run kubeneuronctl incidents show o1"},
+			Line: "1 incident waits: the cloud provider did not confirm that KubeNeuron may take the node out of service. Incident: o1. KubeNeuron checks again in about a minute, or later when checks for other incidents come first. To see the reason, run kubeneuronctl incidents show o1"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("lines:\n%+v\nwant:\n%+v", got, want)

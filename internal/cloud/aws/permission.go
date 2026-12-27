@@ -32,7 +32,7 @@ func (r *Recycler) CheckReplacePermission(ctx context.Context, id string) error 
 			// the role's ARN: it stays in Cause, for the controller log.
 			return &cloud.RecoveryHold{Code: cloud.HoldPermissionMissing, Cause: fmt.Errorf("ec2:TerminateInstances denied for %s: %w", id, err),
 				Reason:     "The controller's IAM role is not allowed to call ec2:TerminateInstances on the node's instance.",
-				Action:     "Allow ec2:TerminateInstances in the controller's IAM role (see docs/operations.md). KubeNeuron checks again every minute.",
+				Action:     "Allow ec2:TerminateInstances in the controller's IAM role (see docs/operations.md). KubeNeuron checks again in about a minute, or later when checks for other incidents come first.",
 				PoolReason: "the controller lacks ec2:TerminateInstances",
 				PoolAction: "allow ec2:TerminateInstances in the controller's IAM role"}
 		}
@@ -44,7 +44,7 @@ func (r *Recycler) CheckReplacePermission(ctx context.Context, id string) error 
 		}
 		return &cloud.RecoveryHold{Code: cloud.HoldReadFailed, Cause: fmt.Errorf("EC2 TerminateInstances DryRun failed for %s: %w", id, err),
 			Reason:     "KubeNeuron could not check ec2:TerminateInstances with a dry run: " + answer + ".",
-			Action:     "KubeNeuron checks again every minute.",
+			Action:     "KubeNeuron checks again in about a minute, or later when checks for other incidents come first.",
 			PoolReason: "could not check permissions: " + answer}
 	}
 	return errors.New("EC2 TerminateInstances DryRun returned no authorization result")
