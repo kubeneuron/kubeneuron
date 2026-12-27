@@ -3,11 +3,13 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -194,10 +196,12 @@ func (c *Controller) pollInterruptions(ctx context.Context) {
 	}
 	current := map[string]bool{}
 	displaced := map[string]bool{}
+	// awaited are the incidents that have to close before a notice is taken.
+	awaited := map[string]soonNotice{}
 	recorded := map[string]bool{}
 	// ended are the queue's reports that an interruption is over, by node.
 	ended := map[string][]interruption.Notice{}
-	for _, n := range notices {
+	for _, n := range c.leastTimeFirst(ctx, notices) {
 		if n.Ended {
 			ended[n.Node] = append(ended[n.Node], n)
 			continue
@@ -231,21 +235,30 @@ func (c *Controller) pollInterruptions(ctx context.Context) {
 		}
 		replay, err := c.recordInterruption(ctx, n)
 		// A receipt from an earlier response is enough to acknowledge
-		// redelivery, but cannot keep a different incident open. Failed
+		// redelivery, but cannot keep a different incident open, neither
+		// when it is read nor while it waits to be read again. Failed
 		// reads and writes still count until we can retry the notice.
-		if !n.Once || !replay || err != nil {
+		if !n.Once || !replay || err != nil && !errors.Is(err, errRetryLater) {
 			current[n.Node] = true
 		}
 		if err != nil {
 			recorded[pollKey] = false
+			if errors.Is(err, errRetryLater) {
+				continue // the try that failed was logged
+			}
 			var previous displacedInterruption
 			if errors.As(err, &previous) {
 				// The name is in use again. End its old incident below,
 				// then take the new machine's notice on the next poll.
 				displaced[string(previous)] = true
+				await(awaited, string(previous), n)
 				continue
 			}
-			// Retried on every pass; logged once per notice.
+			var prior priorInterruptionResponse
+			if errors.As(err, &prior) {
+				await(awaited, string(prior), n)
+			}
+			// Tried again as retrySoon says; logged once per notice.
 			if !n.Once {
 				if c.logOnce.first("interruption-record/" + n.Key + "/" + err.Error()) {
 					c.log.Warn("could not record an announced interruption", "node", n.Node, "source", n.Source, "err", err)
@@ -281,7 +294,7 @@ func (c *Controller) pollInterruptions(ctx context.Context) {
 		delete(pending, releaseHold{inc.Target.Node, endedInterruptionRefusals + inc.ID})
 	}
 	c.failedReleases.forgetMissingRefusals(endedInterruptionRefusals, pending)
-	c.endInterruptions(ctx, incidents, current, displaced)
+	c.endInterruptions(ctx, incidents, current, displaced, awaited)
 	c.observeInterruptionWarnings(ctx, incidents)
 }
 
@@ -350,6 +363,49 @@ func (c *Controller) openInterruptionIncidents(ctx context.Context) ([]*types.In
 	return out, nil
 }
 
+// soonNoticeOf is n for retrySoon.
+func soonNoticeOf(n interruption.Notice) soonNotice {
+	return soonNotice{key: interruptionPollKey(n), deadline: n.Deadline, assumed: interruption.AssumedNotice(n.Source)}
+}
+
+// await notes that n is not taken before incident id closes. Of several notices
+// the first counts: leastTimeFirst put them in order.
+func await(awaited map[string]soonNotice, id string, n interruption.Notice) {
+	if _, ok := awaited[id]; !ok {
+		awaited[id] = soonNoticeOf(n)
+	}
+}
+
+// leastTimeFirst is notices in the order in which the time of the pass goes to
+// them: once one could not be taken, the one whose deadline is nearest comes
+// first, and one whose deadline is over last.
+func (c *Controller) leastTimeFirst(ctx context.Context, notices []interruption.Notice) []interruption.Notice {
+	began := firstTries(ctx, retryTakeNotice)
+	if len(began) == 0 {
+		return notices
+	}
+	now := c.janitorTurns.time()
+	due := func(n interruption.Notice) time.Time {
+		first, ok := began[interruptionPollKey(n)]
+		if !ok {
+			first = now
+		}
+		return soonNoticeOf(n).due(first)
+	}
+	ordered := slices.Clone(notices)
+	slices.SortStableFunc(ordered, func(a, b interruption.Notice) int {
+		x, y := due(a), due(b)
+		if x.After(now) != y.After(now) {
+			if x.After(now) {
+				return -1
+			}
+			return 1
+		}
+		return x.Compare(y)
+	})
+	return ordered
+}
+
 func interruptionPollKey(n interruption.Notice) string {
 	return n.Node + "\x00" + n.InstanceID + "\x00" + n.Key
 }
@@ -400,7 +456,8 @@ func (s *interruptionState) settle(id string, open []*types.Incident) {
 
 // recordInterruption opens the node's cloud-interruption incident, or finds
 // the open one, and appends the notice to it unless it is already there.
-// It reports a replay when the takeover record already covers the notice.
+// It reports a replay when the takeover record already covers the notice; for a
+// notice that waits, when its last try found that.
 func (c *Controller) recordInterruption(ctx context.Context, n interruption.Notice) (bool, error) {
 	target := types.Target{Node: n.Node}
 	if n.Once {
@@ -417,6 +474,26 @@ func (c *Controller) recordInterruption(ctx context.Context, n interruption.Noti
 		Source: types.SourceCloudNotice, ObservedAt: time.Now(),
 		Evidence: map[string]string{"kind": string(n.Kind), "source": n.Source},
 	}
+	key := retryKey{interruptionPollKey(n), retryTakeNotice}
+	try, done := retrySoon(ctx, key, soonNoticeOf(n))
+	if !try {
+		return errors.Is(lastFailure(ctx, key), errInterruptionStands), errRetryLater
+	}
+	replay, err := c.takeInterruption(ctx, sig, n)
+	if err == nil && replay {
+		// The queue still has a notice that is recorded: its
+		// acknowledgement did not go through.
+		done(errInterruptionStands)
+	} else {
+		done(err)
+	}
+	return replay, err
+}
+
+// takeInterruption is the try of recordInterruption: it reads the node and
+// records the notice.
+func (c *Controller) takeInterruption(ctx context.Context, sig types.Signal, n interruption.Notice) (bool, error) {
+	target := sig.Target
 	if taken, replay, err := c.ingestInterruption(ctx, sig, n); err != nil || taken {
 		return replay, err
 	}
@@ -507,6 +584,14 @@ type displacedInterruption string
 
 func (displacedInterruption) Error() string {
 	return "the previous machine's interruption must close first"
+}
+
+// priorInterruptionResponse identifies the incident of a replacement's earlier
+// response, which cannot take the notice of another machine.
+type priorInterruptionResponse string
+
+func (priorInterruptionResponse) Error() string {
+	return "the prior interruption response must close first"
 }
 
 // Only an event ID or a timestamp can suppress a warning after restart.
@@ -618,7 +703,7 @@ func (c *Controller) ingestInterruption(ctx context.Context, sig types.Signal, n
 			if id != "" {
 				originalGone := node.deleted && owner != nil && owner.ID == id
 				if !originalGone && !sameInterruptionMachine(inc.CloudIdentity, node.identity) {
-					return errors.New("the prior interruption response must close first")
+					return priorInterruptionResponse(inc.ID)
 				}
 				linked = id
 				if owner == nil {
@@ -629,7 +714,7 @@ func (c *Controller) ingestInterruption(ctx context.Context, sig types.Signal, n
 					if readErr == nil && removedMachine(prior) != nil {
 						// A confirmed removal that did not match the replacement
 						// window cannot take a new signal through this link.
-						return errors.New("the prior interruption response must close first")
+						return priorInterruptionResponse(inc.ID)
 					}
 					if readErr == nil && !prior.State.Terminal() {
 						owner = prior
@@ -974,7 +1059,16 @@ func (c *Controller) holdInterruptionStep(ctx context.Context, inc *types.Incide
 			interruptionHold{kind: interruptionLeadNotReached, due: notice.due(), start: start, assumed: notice.Deadline.IsZero()})
 	}
 	if owner != "" {
+		// The incident of a response that ended waits for the janitor, and a
+		// machine still in service is read again while something else holds
+		// the step: neither is a failure, and both repeat like one.
+		try, done := retrySoon(ctx, retryKey{inc.ID, retryResponseEnded},
+			soonNotice{key: inc.ID, deadline: notice.due()})
+		if !try {
+			return true, errRetryLater
+		}
 		ended, err := c.interruptionResponseEnded(ctx, inc, owner)
+		done(cmp.Or(err, errInterruptionStands))
 		return ended || err != nil, err
 	}
 	if step.Action == "platform.cordon" {
@@ -1206,8 +1300,9 @@ func (c *Controller) pendingWarning(ctx context.Context, inc *types.Incident) (i
 // that takes the node has followed it for interruptionOverdue. Only the
 // incident's own cordon is released. A node that is gone is closed by the
 // vanished-node janitor instead. incidents are the pass's open
-// cloud-interruption incidents.
-func (c *Controller) endInterruptions(ctx context.Context, incidents []*types.Incident, current, displaced map[string]bool) {
+// cloud-interruption incidents. One that a notice waits for (awaited) is tried
+// like the notice: what an earlier try found may be over with the old machine.
+func (c *Controller) endInterruptions(ctx context.Context, incidents []*types.Incident, current, displaced map[string]bool, awaited map[string]soonNotice) {
 	now := c.checkpointNowFunc()()
 	for _, inc := range incidents {
 		node := inc.Target.Node
@@ -1238,7 +1333,14 @@ func (c *Controller) endInterruptions(ctx context.Context, incidents []*types.In
 		if end.owner == "" && !end.displaced && end.stands {
 			continue
 		}
-		try, done := retryIn(ctx, retryKey{inc.ID, retryInterruptionEnd})
+		key := retryKey{inc.ID, retryInterruptionEnd}
+		var try bool
+		var done func(error)
+		if notice, waits := awaited[inc.ID]; waits {
+			try, done = retrySoon(ctx, key, notice)
+		} else {
+			try, done = retryIn(ctx, key)
+		}
 		if !try {
 			continue
 		}

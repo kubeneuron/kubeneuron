@@ -359,7 +359,7 @@ func TestSteadyRequestsLinkedInterruptionOriginalNodeAndEvents(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.c.endInterruptions(ctx, open, current, nil)
+		f.c.endInterruptions(ctx, open, current, nil, nil)
 	}, liveRequests{nodeGets: waitingNodes, eventLists: waitingNodes})
 }
 

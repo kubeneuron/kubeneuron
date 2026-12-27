@@ -664,7 +664,7 @@ func TestASweepSaysWhenItCouldNotRead(t *testing.T) {
 		{"trail of an ended interruption", func(t *testing.T) (*Controller, func(context.Context)) {
 			c, _ := interruptions(t)
 			return c, openOnes(t, c, func(ctx context.Context, incidents []*types.Incident) {
-				c.endInterruptions(ctx, incidents, nil, nil)
+				c.endInterruptions(ctx, incidents, nil, nil, nil)
 			})
 		}, without("DecisionTrail")},
 		{"trail of a warned interruption", func(t *testing.T) (*Controller, func(context.Context)) {
