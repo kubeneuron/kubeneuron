@@ -25,34 +25,47 @@ import (
 // labels cannot be resolved, the check fails toward holding automation —
 // during declared maintenance, not acting is the safe direction.
 func (c *Controller) activeMaintenanceWindow(ctx context.Context, node string) (string, bool) {
+	window, active, _ := c.maintenanceWindow(ctx, node)
+	return window, active
+}
+
+// maintenanceWindow is activeMaintenanceWindow, and the error for which a
+// selector window is only taken as active: that holds automation, but does not
+// show that the node is in the window. An active window without a selector
+// covers the node whatever its labels, so it is returned without the error.
+func (c *Controller) maintenanceWindow(ctx context.Context, node string) (string, bool, error) {
 	windows := c.runtimeConfig(ctx).Windows
-	if len(windows) == 0 {
-		return "", false
-	}
 	now := time.Now()
 	var labels map[string]string
-	labelsResolved := false
+	labelsRead := false
+	var unread error
+	taken := ""
 	for _, w := range windows {
 		if !w.ActiveAt(now) {
 			continue
 		}
 		if len(w.MatchLabels) == 0 {
-			return w.Name, true
+			return w.Name, true, nil
 		}
-		if !labelsResolved {
-			labels = c.nodeLabels(ctx, node)
-			labelsResolved = true
+		if unread != nil {
+			continue
 		}
-		if labels == nil {
-			c.log.Warn("cannot resolve node labels; holding automation during selector window",
-				"node", node, "window", w.Name)
-			return w.Name, true
+		if !labelsRead {
+			if labels, unread = c.nodeLabelsForConfinement(ctx, node); unread != nil {
+				taken = w.Name
+				continue
+			}
+			labelsRead = true
 		}
 		if w.MatchesLabels(labels) {
-			return w.Name, true
+			return w.Name, true, nil
 		}
 	}
-	return "", false
+	if unread != nil {
+		c.log.Warn("cannot resolve node labels; holding automation during selector window",
+			"node", node, "window", taken)
+	}
+	return taken, unread != nil, unread
 }
 
 // autonomyMaintenanceWindowActive answers the narrower question required by
