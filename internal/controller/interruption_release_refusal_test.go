@@ -55,9 +55,9 @@ const endedReleaseFailedLine = "could not release an ended interruption's cordon
 
 // An interruption that ended while the Kubernetes API keeps refusing to
 // release its cordon stays open, and the node stays cordoned. After three
-// refused passes in a row an operator is told once, with the incident, again
-// after a restart; every pass tries again, and the incident closes once the
-// release goes through. The API server's answer is logged once, and with the
+// refused tries in a row an operator is told once, with the incident, again
+// after a restart; the release is tried again, and the incident closes once
+// it goes through. The API server's answer is logged once, and with the
 // notice, and goes nowhere else.
 func TestARefusedReleaseOfAnEndedInterruptionIsReportedOnce(t *testing.T) {
 	refused := true

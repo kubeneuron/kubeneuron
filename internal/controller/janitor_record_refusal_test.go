@@ -284,7 +284,7 @@ func TestARefusedClearingAfterAHandUncordonIsLoggedOnce(t *testing.T) {
 const handUncordonKeptNotice = "Node node-a was uncordoned by hand, but KubeNeuron could not remove from it the " +
 	"annotations of incidents that have ended. While they are on the node, the `karpenter.sh/do-not-disrupt` " +
 	"annotation may stay too, and the next incident that cordons the node can leave it cordoned after its own " +
-	"release. KubeNeuron tries again on every pass. Find out why KubeNeuron's change to the Node does not go " +
+	"release. KubeNeuron tries again. Find out why KubeNeuron's change to the Node does not go " +
 	"through (the controller log has the last answer of the API server) and remove the cause. Do not edit the " +
 	"annotations by hand."
 

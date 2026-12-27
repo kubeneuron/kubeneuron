@@ -110,7 +110,7 @@ func TestARefusedReleaseOfAResolvedIncidentsCordonIsRecordedAndReportedOnce(t *t
 		t.Fatalf("notice = %+v, want a node_kept notice naming the node and the incident", ev)
 	}
 	if want := "Incident inc-reset is closed, but KubeNeuron could not uncordon node node-a, and it stays cordoned. " +
-		"KubeNeuron tries again on every pass. Find out why KubeNeuron's change to the Node does not go through " +
+		"KubeNeuron tries again. Find out why KubeNeuron's change to the Node does not go through " +
 		"(the controller log has the last answer of the API server) and remove the cause; KubeNeuron then " +
 		"releases this incident's hold and removes its annotations from the node, and the node returns to " +
 		"service unless another incident still holds it. If the incident's records are deleted by retention " +
@@ -127,7 +127,7 @@ func TestARefusedReleaseOfAResolvedIncidentsCordonIsRecordedAndReportedOnce(t *t
 	if entry.Params["node"] != "node-a" || entry.Actor != "system" ||
 		entry.FromState != types.StateResolved || entry.ToState != types.StateResolved ||
 		entry.Result != "node node-a could not be uncordoned after the incident closed and stays cordoned; "+
-			"KubeNeuron tries again on every pass" {
+			"KubeNeuron tries again" {
 		t.Fatalf("entry = %+v", entry)
 	}
 

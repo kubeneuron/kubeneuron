@@ -1475,7 +1475,7 @@ func (c *Controller) endedInterruptionReleaseFailed(ctx context.Context, node st
 // could not be released.
 func interruptionKeptMessage(node, incidentID string) string {
 	return "The cloud interruption behind incident " + incidentID + " has ended, but " + nodeStaysCordoned{node: node}.Error() + ". " +
-		"The incident stays open. KubeNeuron tries again on every pass. " +
+		"The incident stays open. KubeNeuron tries again. " +
 		"Find out why KubeNeuron's change to the Node does not go through (the controller log has the last answer of the API server) and remove the cause; " +
 		"KubeNeuron then tries the release again and closes the incident when it goes through."
 }

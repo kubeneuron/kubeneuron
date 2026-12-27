@@ -601,7 +601,7 @@ func handUncordonKeptMessage(node string) string {
 	return fmt.Sprintf("Node %s was uncordoned by hand, but KubeNeuron could not remove from it the annotations "+
 		"of incidents that have ended. While they are on the node, the `karpenter.sh/do-not-disrupt` annotation "+
 		"may stay too, and the next incident that cordons the node can leave it cordoned after its own release. "+
-		"KubeNeuron tries again on every pass. Find out why KubeNeuron's change to the Node does not go through "+
+		"KubeNeuron tries again. Find out why KubeNeuron's change to the Node does not go through "+
 		"(the controller log has the last answer of the API server) and remove the cause. Do not edit the "+
 		"annotations by hand.", node)
 }
@@ -1052,7 +1052,7 @@ func unconfirmedReleaseMessage(node, incidentID string) string {
 // janitor could not release.
 func uncordonFailedMessage(node, incidentID string) string {
 	return fmt.Sprintf("Incident %s is closed, but KubeNeuron could not uncordon node %s, and it stays cordoned. "+
-		"KubeNeuron tries again on every pass. Find out why KubeNeuron's change to the Node does not go "+
+		"KubeNeuron tries again. Find out why KubeNeuron's change to the Node does not go "+
 		"through (the controller log has the last answer of the API server) and remove the cause; KubeNeuron "+
 		"then releases this incident's hold and removes its annotations from the node, and the node returns "+
 		"to service unless another incident still holds it. If the incident's records are deleted by "+
@@ -1077,7 +1077,7 @@ func (c *Controller) recordUncordonFailed(ctx context.Context, node string, inc 
 		" after the incident closed. The node can still be cordoned."
 	if refused {
 		result = "node " + node + " could not be uncordoned after the incident closed and stays cordoned; " +
-			"KubeNeuron tries again on every pass"
+			"KubeNeuron tries again"
 	}
 	return c.store.AppendAudit(ctx, &types.AuditEntry{
 		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
