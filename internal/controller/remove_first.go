@@ -380,7 +380,7 @@ func (c *Controller) continueRemoveFirst(ctx context.Context, inc *types.Inciden
 		return c.parkWithHandover(ctx, inc, handover{
 			What: what,
 			Check: fmt.Sprintf("Find the old machine with your cloud provider, and delete it if nothing needs it. Check the size of the pool; if it is one node short, set it back to %s. Then run",
-				c.plannedPoolSize(ctx, inc)),
+				plannedPoolSize(inc)),
 			Command: settlementCommand(inc.ID),
 		})
 	case errors.Is(err, cloud.ErrRemoveFirstUnavailable) && rec.Phase == cloud.RemoveFirstPlanned:
@@ -396,7 +396,7 @@ func (c *Controller) continueRemoveFirst(ctx context.Context, inc *types.Inciden
 		return c.parkWithHandover(ctx, inc, handover{What: fmt.Sprintf("Pool %s no longer exists, so its size cannot be restored. Nothing more will be changed.", rec.Pool), Check: "Check the cluster, then run", Command: settlementCommand(inc.ID)})
 	case errors.Is(err, cloud.ErrNeedsOperator):
 		c.logRemoveFirstHandover(ctx, inc, err)
-		return c.parkWithHandover(ctx, inc, restoreHandover(err, rec.Pool, c.plannedPoolSize(ctx, inc), inc.ID))
+		return c.parkWithHandover(ctx, inc, restoreHandover(err, rec.Pool, plannedPoolSize(inc), inc.ID))
 	case err != nil:
 		if time.Since(rec.PlannedAt) > removeFirstDeadline && rec.Phase != cloud.RemoveFirstPlanned {
 			c.logRemoveFirstHandover(ctx, inc, err)
@@ -421,8 +421,9 @@ func (c *Controller) logRemoveFirstHandover(ctx context.Context, inc *types.Inci
 }
 
 func (c *Controller) parkMissingRemoveFirstIdentity(ctx context.Context, inc *types.Incident) error {
+	ctx = c.prepareRemoveFirstHandover(ctx, inc)
 	pool := inc.RemoveFirst.Pool
-	planned := c.plannedPoolSize(ctx, inc)
+	planned := plannedPoolSize(inc)
 	return c.parkWithHandover(ctx, inc, handover{
 		What:    fmt.Sprintf("KubeNeuron cannot confirm which cloud machine belonged to node %s when the replacement in pool %s started.", inc.Target.Node, pool),
 		Check:   fmt.Sprintf("Check the original machine and the size of pool %s; if the pool is one node short, set it back to %s. Then run", pool, planned),
@@ -430,9 +431,9 @@ func (c *Controller) parkMissingRemoveFirstIdentity(ctx context.Context, inc *ty
 	})
 }
 
-func (c *Controller) plannedPoolSize(ctx context.Context, inc *types.Incident) string {
-	if size, read := c.observePoolSize(ctx, inc); read {
-		return fmt.Sprintf("%d nodes", size.Planned)
+func plannedPoolSize(inc *types.Incident) string {
+	if total, ok := removefirst.PlannedTotal(inc.RemoveFirst.RemoveFirstPlan); ok {
+		return fmt.Sprintf("%d nodes", total)
 	}
 	return "its size before the replacement"
 }
@@ -673,6 +674,7 @@ func (c *Controller) sweepRemoveFirst(ctx context.Context) {
 			// node pause does not hold it. While the old instance is present,
 			// this resends the plan's own delete with the same request ID,
 			// which Compute Engine runs once for as long as it keeps that ID.
+			sctx = c.prepareRemoveFirstHandover(sctx, inc)
 			err = c.continueRemoveFirst(sctx, inc, plat, *inc.CloudIdentity)
 		}
 		if err != nil {
@@ -757,6 +759,7 @@ func (c *Controller) settleRefusedDelete(ctx context.Context, inc *types.Inciden
 }
 
 func (c *Controller) sweepTargetedDelete(ctx context.Context, inc *types.Incident) error {
+	ctx = c.prepareRemoveFirstHandover(ctx, inc)
 	rec := inc.RemoveFirst
 	if rec.Phase == types.RemoveFirstGrowthHeld && rec.State[stateHeldDeletion] == "true" {
 		return c.settleDeletedTarget(ctx, inc)

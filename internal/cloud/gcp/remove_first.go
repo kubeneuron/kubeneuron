@@ -22,7 +22,7 @@ import (
 // instance's group before the delete, and stateElsewhere are the other groups,
 // in the order of stateGroups; see savedMembers.
 const (
-	stateGroups    = "groups"
+	stateGroups    = removefirst.StateGroups
 	stateElsewhere = "members_elsewhere"
 	noMembers      = "-" // no instance has this name, so no group matches it
 )

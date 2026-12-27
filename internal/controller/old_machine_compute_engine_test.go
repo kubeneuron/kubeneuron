@@ -288,6 +288,11 @@ func TestRemoveFirstOnGKEGoesOnOnceTheMachineIsDeleted(t *testing.T) {
 // Without the size of the pool the hand-over does not name a number.
 func TestRemoveFirstOnGKEHandoverWithoutThePoolSize(t *testing.T) {
 	p, c, incident, audit := removeFirstLeft(t, cloud.RemoveFirstDeleting, computeEngineMachines[2])
+	inc := incident()
+	delete(inc.RemoveFirst.State, "size")
+	if err := c.store.UpdateIncident(t.Context(), inc); err != nil {
+		t.Fatal(err)
+	}
 	p.set(func(p *plannedPlatform) { p.sizeErr = errors.New("unreadable") })
 	c.sweepRemoveFirst(t.Context())
 	if got := incident().RemoveFirst.Reason; !strings.Contains(got, "if it is one node short, set it back to its size before the replacement. Then run") {

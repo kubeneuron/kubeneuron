@@ -840,3 +840,22 @@ func TestOverdueResizeWithNoFinalResult(t *testing.T) {
 		})
 	}
 }
+
+func TestResizeHandoverUsesSavedZoneCount(t *testing.T) {
+	p, c, st, id := resizeNext(t)
+	inc := mustIncident(t, st, id)
+	inc.RemoveFirst.State = map[string]string{"size": "3", "groups": "a,b"}
+	if err := st.UpdateIncident(t.Context(), inc); err != nil {
+		t.Fatal(err)
+	}
+	p.needsOperator, p.sizeErr = true, context.DeadlineExceeded
+	c.platform = resizeReads{p, func(at string) {
+		if at == "pool" {
+			t.Error("read the pool for a count already in the plan")
+		}
+	}}
+	c.sweepRemoveFirst(t.Context())
+	if got := mustIncident(t, st, id).RemoveFirst.Reason; !strings.Contains(got, "6 nodes") {
+		t.Fatalf("handover %q", got)
+	}
+}

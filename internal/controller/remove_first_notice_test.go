@@ -1162,3 +1162,84 @@ func TestQueuedRemoveFirstHandoverOfAnIncidentThatIsNotRead(t *testing.T) {
 		t.Fatalf("unreadable incident: dropped %t, %v, want an error", dropped, err)
 	}
 }
+
+// Change the provider answer during the reads that prepare the hand-over.
+// Only the answer after both reads may end the record.
+type handoverReads struct {
+	*growPlatform
+	audit func()
+}
+
+func (p handoverReads) NodeConditions(context.Context, string) (*types.NodeConditionSnapshot, error) {
+	p.audit()
+	return nil, errors.New("node unavailable")
+}
+
+func TestRemoveFirstHandoverReadsAfterPreparation(t *testing.T) {
+	for _, name := range []string{"grow", "delete", "ended", "settlement"} {
+		t.Run(name, func(t *testing.T) {
+			p := &growPlatform{plannedPlatform: newPlannedPlatform(),
+				reads:       []removefirst.GrowObservation{{State: removefirst.GrowChanged}},
+				deleteState: removefirst.Unknown, settle: removefirst.SettleResult{Confirmed: true}}
+			c, st, id := growing(t, p, 2*removeFirstDeadline)
+			ctx := t.Context()
+			want, settles := types.RemoveFirstNotStarted, 0
+			if name != "grow" {
+				inc := mustIncident(t, st, id)
+				if err := c.claimDeleteIntent(ctx, inc, *inc.CloudIdentity, testGrow.Pool, testGrow.Machine, ""); err != nil {
+					t.Fatal(err)
+				}
+				want, settles = types.RemoveFirstDeleteConfirmed, 1
+				if name == "ended" {
+					endedAs(t, st, id, types.StateExpired, 2*removeFirstDeadline)
+				} else {
+					endedAs(t, st, id, inc.State, 2*removeFirstDeadline)
+				}
+				if name == "settlement" {
+					p.deleteState = removefirst.Deleted
+					p.settleErr = removefirst.ErrTargetChanged
+				}
+			}
+			audits, trails := 0, 0
+			change := func() {
+				if name == "ended" && trails < 2 || name != "ended" && (audits == 0 || trails == 0) {
+					return
+				}
+				p.reads[0] = removefirst.GrowObservation{State: removefirst.GrowNotApplied, Size: testGrow.Before}
+				p.deleteState = removefirst.Deleted
+				p.settleErr = nil
+			}
+			c.platform = handoverReads{p, func() { audits++; change() }}
+			c.store = resizeTrail{st, func(string) { trails++; change() }}
+			c.sweepRemoveFirst(ctx)
+			got := mustIncident(t, st, id)
+			if got.RemoveFirst.Outcome != want || got.State == types.StateNeedsHuman || p.settles != settles || audits+trails != 2 {
+				t.Fatalf("outcome=%q state=%s settlements=%d audit=%d trail=%d", got.RemoveFirst.Outcome, got.State, p.settles, audits, trails)
+			}
+		})
+	}
+}
+
+func TestHeldResizeReadsAfterAudit(t *testing.T) {
+	for _, paused := range []bool{true, false} {
+		p, c, st, id := resizeNext(t)
+		endedAs(t, st, id, types.StateExecuting, 2*removeFirstDeadline)
+		if paused {
+			c.gate.Pause()
+		} else {
+			p.needsOperator = true
+		}
+		reads := 0
+		c.platform = resizeReads{p, func(at string) {
+			if at == "audit" {
+				reads++
+				p.set(func(p *plannedPlatform) { p.size = p.before })
+			}
+		}}
+		c.sweepRemoveFirst(t.Context())
+		got := mustIncident(t, st, id)
+		if reads != 1 || got.RemoveFirst.Outcome != types.RemoveFirstRestored {
+			t.Errorf("paused=%t reads=%d outcome=%q", paused, reads, got.RemoveFirst.Outcome)
+		}
+	}
+}

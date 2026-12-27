@@ -155,6 +155,7 @@ func saveGrowth(next *types.RemoveFirstRecord, g removefirst.Grow) {
 // shows the pool's size as it was: the pool is free at once.
 // Any other read leaves the record to the sweep.
 func (c *Controller) settleRefusedGrow(ctx context.Context, inc *types.Incident) error {
+	ctx = c.prepareRemoveFirstHandover(ctx, inc)
 	g, err := growOf(inc.RemoveFirst)
 	if err != nil {
 		return nil
@@ -209,6 +210,7 @@ func (c *Controller) settleCapacityGrow(ctx context.Context, inc *types.Incident
 // again from here. A pool that shows it moves on to the delete, which the
 // next pass checks and repeats only as a new, fully authorized mutation.
 func (c *Controller) sweepGrow(ctx context.Context, inc *types.Incident) error {
+	ctx = c.prepareRemoveFirstHandover(ctx, inc)
 	rec := inc.RemoveFirst
 	g, gerr := growOf(rec)
 	var obs removefirst.GrowObservation
@@ -278,6 +280,7 @@ func (c *Controller) settleDeletedTarget(ctx context.Context, inc *types.Inciden
 	if settler, ok := c.platform.(interface {
 		SettlePinnedPool(context.Context, string, string, string, removefirst.Grow) (removefirst.SettleResult, error)
 	}); ok {
+		ctx = c.prepareRemoveFirstHandover(ctx, inc)
 		callCtx, cancel := context.WithTimeout(ctx, successorSweepTimeout)
 		res, err := settler.SettlePinnedPool(callCtx, rec.Pool, rec.MachineName, rec.Instance, g)
 		cancel()

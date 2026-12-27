@@ -69,7 +69,7 @@ func (p *plannedPlatform) PlanRemoveFirst(_ context.Context, pin cloud.NodeIdent
 		return cloud.RemoveFirstPlan{}, p.planErr
 	}
 	return cloud.RemoveFirstPlan{Operation: op, Instance: pin.InstanceID, Pool: "gpu", Phase: cloud.RemoveFirstPlanned, PlannedAt: time.Now(),
-		Restore: fmt.Sprintf("resize gpu --num-nodes %d", p.size), State: map[string]string{"size": fmt.Sprint(p.size)}}, nil
+		Restore: fmt.Sprintf("resize gpu --num-nodes %d", p.size), State: map[string]string{"size": fmt.Sprint(p.size), "groups": "z1"}}, nil
 }
 
 func (p *plannedPlatform) ContinueRemoveFirst(_ context.Context, _ cloud.NodeIdentity, plan cloud.RemoveFirstPlan) (cloud.RemoveFirstPlan, error) {
@@ -828,7 +828,7 @@ func TestRemoveFirstSweepWithoutIdentity(t *testing.T) {
 			inc := &types.Incident{ID: "rf-orphan", Target: types.Target{Node: "n3"}, Class: types.ClassFellOffBus, State: state,
 				OpenedAt: now, UpdatedAt: now, StateChangedAt: now,
 				RemoveFirst: &types.RemoveFirstRecord{RemoveFirstPlan: cloud.RemoveFirstPlan{Operation: "rf-orphan-a1", Instance: "i-3", Pool: "gpu",
-					Phase: cloud.RemoveFirstDeleting, PlannedAt: now, Restore: "resize gpu --num-nodes 4"}}}
+					Phase: cloud.RemoveFirstDeleting, PlannedAt: now, Restore: "resize gpu --num-nodes 4", State: map[string]string{"size": "4", "groups": "z1"}}}}
 			if err := st.CreateIncident(ctx, inc); err != nil {
 				t.Fatal(err)
 			}

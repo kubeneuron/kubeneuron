@@ -197,6 +197,7 @@ func (c *Controller) sweepResize(ctx context.Context, inc *types.Incident, plat 
 	if err != nil {
 		return err
 	}
+	ctx = c.prepareRemoveFirstHandover(ctx, inc)
 	rec := inc.RemoveFirst
 	if hold.kind != "" {
 		c.logHeld(inc, "resize", hold)
@@ -276,12 +277,6 @@ func (c *Controller) dropHeldNote(ctx context.Context, inc *types.Incident, acti
 func (c *Controller) sweepUnapprovableResize(ctx context.Context, inc *types.Incident, plat platform.PlannedRemoveFirstRecycler, hold repeatHold) error {
 	// The pool can be restored and the publication can change while we
 	// prepare a hand-over. Read both after the audit and notice lookups.
-	handoverCtx := ctx
-	if !inc.State.Halted() {
-		handoverCtx = c.withDecisionNodeContext(ctx, inc.Target.Node)
-	}
-	note := c.removingSignalNote(ctx, inc)
-	sent, err := c.removeFirstHandoverSent(ctx, inc)
 	size, read := c.observePoolSize(ctx, inc)
 	rec := inc.RemoveFirst
 	if !read {
@@ -290,16 +285,13 @@ func (c *Controller) sweepUnapprovableResize(ctx context.Context, inc *types.Inc
 		if time.Since(rec.PlannedAt) > removeFirstDeadline {
 			// The deadline applies under any policy. Use the failed
 			// observation above for the overdue reason.
-			return c.parkRemoveFirst(handoverCtx, inc, unconfirmedResize(inc.Target.Node, rec.Pool))
+			return c.parkRemoveFirst(ctx, inc, unconfirmedResize(inc.Target.Node, rec.Pool))
 		}
 		return c.saveResizeHold(ctx, inc, "the pool's size to be confirmed", "", "",
 			fmt.Sprintf("The size of node pool %s could not be read.", rec.Pool))
 	}
 	if size.Current >= size.Planned {
 		return c.continueRemoveFirst(removefirst.WithoutSend(ctx), inc, plat, *inc.CloudIdentity)
-	}
-	if err != nil {
-		return err // Only a hand-over needs the notice history.
 	}
 	reason := fmt.Sprintf("Pool %s has %d of %d nodes: node %s was removed and the pool size was not set back.", rec.Pool, size.Current, size.Planned, inc.Target.Node)
 	h := handover{
@@ -312,12 +304,9 @@ func (c *Controller) sweepUnapprovableResize(ctx context.Context, inc *types.Inc
 	if held, _, _ := c.unloadedConfig(ctx, inc.ID, c.stepForLog(ctx, inc, "platform.replace_node"), nil); held != "" {
 		return nil
 	}
-	var notice *storedNotice
-	if !sent {
-		notice, err = c.sendRemoveFirstHandover(handoverCtx, inc, h.withSignalNote(note))
-		if err != nil {
-			return err
-		}
+	notice, err := c.tellRemoveFirstHandover(ctx, inc, h)
+	if err != nil {
+		return err
 	}
 	// status and pools show the pool's size with the operator's part.
 	next := inc.RemoveFirst.Clone()

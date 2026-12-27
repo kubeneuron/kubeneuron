@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
@@ -203,7 +205,9 @@ type SettleResult struct {
 const (
 	StateResizeOperation = "operation"
 	// StateSize is the node count per zone the pool is set back to.
-	StateSize          = "size"
+	StateSize = "size"
+	// StateGroups lists the pool's zonal groups at planning, separated by commas.
+	StateGroups        = "groups"
 	StateEvidence      = "evidence"
 	EvidenceOperation  = "operation"
 	EvidenceFinalState = "final-state"
@@ -257,6 +261,21 @@ func WithoutSend(ctx context.Context) context.Context {
 func MaySend(ctx context.Context) bool {
 	held, _ := ctx.Value(noSendKey{}).(bool)
 	return !held
+}
+
+// PlannedTotal reads the original node count from the saved GKE plan.
+// A hand-over need not read the pool again just to name this count.
+func PlannedTotal(plan cloud.RemoveFirstPlan) (int32, bool) {
+	n, err := strconv.ParseInt(plan.State[StateSize], 10, 32)
+	groups := plan.State[StateGroups]
+	if err != nil || n <= 0 || groups == "" {
+		return 0, false
+	}
+	zones := int64(strings.Count(groups, ",") + 1)
+	if zones > math.MaxInt32/n {
+		return 0, false
+	}
+	return int32(n * zones), true
 }
 
 // PlannedSize is the size a plan sets its pool back to, for the audit; empty

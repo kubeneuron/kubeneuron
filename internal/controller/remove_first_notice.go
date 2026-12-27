@@ -17,6 +17,29 @@ import (
 // to NEEDS_HUMAN, the remove-first operation the move hands over.
 const removeFirstOperationParam = "operation"
 
+type removeFirstPreparationKey struct{}
+
+type removeFirstPreparation struct {
+	note string
+	sent bool
+	err  error
+}
+
+// prepareRemoveFirstHandover collects the audit and notice data before the
+// provider check. Keep it only for this decision, including any settlement
+// it needs. A failed notice lookup matters only for a hand-over.
+func (c *Controller) prepareRemoveFirstHandover(ctx context.Context, inc *types.Incident) context.Context {
+	if ctx.Value(removeFirstPreparationKey{}) != nil {
+		return ctx
+	}
+	if !inc.State.Halted() {
+		ctx = c.withDecisionNodeContext(ctx, inc.Target.Node)
+	}
+	note := c.removingSignalNote(ctx, inc)
+	sent, err := c.removeFirstHandoverSent(ctx, inc)
+	return context.WithValue(ctx, removeFirstPreparationKey{}, removeFirstPreparation{note, sent, err})
+}
+
 // tellRemoveFirstHandover tells an operator about h, the hand-over of inc's
 // open remove-first replacement. An incident that has not ended moves to
 // NEEDS_HUMAN, and that move's notice says it. One that has ended, as one
@@ -24,11 +47,12 @@ const removeFirstOperationParam = "operation"
 // returned notice is then to be stored with the end of the record, by
 // endRemoveFirstHandedOver. The notice is nil when the operator was told.
 func (c *Controller) tellRemoveFirstHandover(ctx context.Context, inc *types.Incident, h handover) (*storedNotice, error) {
-	sent, err := c.removeFirstHandoverSent(ctx, inc)
-	if err != nil || sent {
-		return nil, err
+	ctx = c.prepareRemoveFirstHandover(ctx, inc)
+	prep := ctx.Value(removeFirstPreparationKey{}).(removeFirstPreparation)
+	if prep.err != nil || prep.sent {
+		return nil, prep.err
 	}
-	return c.sendRemoveFirstHandover(ctx, inc, h)
+	return c.sendRemoveFirstHandover(ctx, inc, h.withSignalNote(prep.note))
 }
 
 // removeFirstHandoverSent checks whether a move to NEEDS_HUMAN already
