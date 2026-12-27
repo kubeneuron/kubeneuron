@@ -46,11 +46,11 @@ func (p *refusingTaintPlatform) UpdateDegradedTaintOwners(ctx context.Context, n
 	return p.ownedTaintPlatform.UpdateDegradedTaintOwners(ctx, node, add, drop)
 }
 
-func (p *refusingTaintPlatform) MarkDegradedTaintUnknown(ctx context.Context, node string) (bool, error) {
+func (p *refusingTaintPlatform) MarkDegradedTaintUnknown(ctx context.Context, node, token string) (bool, error) {
 	if p.markErr != nil {
 		return false, p.markErr
 	}
-	return p.ownedTaintPlatform.MarkDegradedTaintUnknown(ctx, node)
+	return p.ownedTaintPlatform.MarkDegradedTaintUnknown(ctx, node, token)
 }
 
 func (p *refusingTaintPlatform) ClearDegradedTaintRecords(ctx context.Context) ([]string, error) {
@@ -258,9 +258,7 @@ func TestKeptTaintWhoseMarkIsRefusedIsReportedAgainAfterAFailedNotice(t *testing
 	p.mark("n1", "PreferNoSchedule")
 	p.owners["n1"], p.recorded["n1"] = []string{"inc-old"}, true
 	p.markErr = errRefusedRecord
-	c.reconcileDegradedTaints(ctx)
-	c.reconcileDegradedTaints(ctx)
-	c.reconcileDegradedTaints(ctx)
+	checkAlertRetry(t, c, notifier, 1, func() { c.reconcileDegradedTaints(ctx) })
 	if len(notifier.events) != 1 {
 		t.Fatalf("notices = %d, want one after the failed one", len(notifier.events))
 	}
@@ -284,7 +282,7 @@ func TestRefusedTaintMarkWithACordonIsLoggedOnce(t *testing.T) {
 	p.owners["n1"], p.recorded["n1"] = []string{"inc-old"}, true
 	p.markErr = errRefusedRecord
 	for range 3 {
-		if c.keepTaintWithCordon(context.Background(), "n1", "inc-old") {
+		if c.keepTaintWithCordon(context.Background(), "n1", "inc-old", "token") {
 			t.Fatal("a refused mark was reported as written")
 		}
 	}
@@ -360,15 +358,13 @@ func TestDegradedRecordsKeptAfterThreeRefusedPassesAreReportedOnce(t *testing.T)
 	}
 }
 
-// A notice that could not be sent is tried again on the next refused pass.
+// A notice that could not be sent is tried again on a later refused pass.
 func TestDegradedRecordsKeptNoticeIsSentAgainAfterAFailure(t *testing.T) {
 	c, _, p, notifier, _ := refusingTaintFixture(t, 1)
 	p.clear = func() ([]string, error) {
 		return nil, errors.Join(platform.NodeChangeRefused{Node: "n1", Err: errRefusedRecord})
 	}
-	for range 4 {
-		c.reconcileDegradedTaints(context.Background())
-	}
+	checkAlertRetry(t, c, notifier, abandonedReleaseNoticeAfter, func() { c.reconcileDegradedTaints(context.Background()) })
 	if len(notifier.events) != 1 || notifier.events[0].Node != "n1" {
 		t.Fatalf("notices = %+v, want one after the failed one", notifier.events)
 	}

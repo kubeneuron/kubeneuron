@@ -36,7 +36,7 @@ func TestDegradedTaintOwnersAreRecordedAndDropped(t *testing.T) {
 	_, p := ownedTaintClient(t, taintedNode("gpu-1", degradedTaint), taintedNode("gpu-2"))
 	ctx := context.Background()
 
-	owners, recorded, unknown, err := p.DegradedTaintOwners(ctx, "gpu-1")
+	owners, recorded, unknown, _, err := p.DegradedTaintOwners(ctx, "gpu-1")
 	if err != nil || recorded || unknown || len(owners) != 0 {
 		t.Fatalf("before any record: %v %v %v %v", owners, recorded, unknown, err)
 	}
@@ -46,14 +46,14 @@ func TestDegradedTaintOwnersAreRecordedAndDropped(t *testing.T) {
 	if err := p.UpdateDegradedTaintOwners(ctx, "gpu-1", []string{"inc-2"}, []string{"inc-1"}); err != nil {
 		t.Fatal(err)
 	}
-	owners, recorded, _, err = p.DegradedTaintOwners(ctx, "gpu-1")
+	owners, recorded, _, _, err = p.DegradedTaintOwners(ctx, "gpu-1")
 	if err != nil || !recorded || !slices.Equal(owners, []string{"inc-2"}) {
 		t.Fatalf("owners = %v (recorded %v, %v), want inc-2 only", owners, recorded, err)
 	}
 	if err := p.UpdateDegradedTaintOwners(ctx, "gpu-2", []string{"inc-3"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, recorded, _, _ := p.DegradedTaintOwners(ctx, "gpu-2"); recorded {
+	if _, recorded, _, _, _ := p.DegradedTaintOwners(ctx, "gpu-2"); recorded {
 		t.Fatal("recorded an owner on a node without the taint")
 	}
 }
@@ -61,16 +61,16 @@ func TestDegradedTaintOwnersAreRecordedAndDropped(t *testing.T) {
 func TestMarkDegradedTaintUnknownRecordsOnce(t *testing.T) {
 	_, p := ownedTaintClient(t, taintedNode("gpu-1", degradedTaint), taintedNode("gpu-2"))
 	ctx := context.Background()
-	if marked, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1"); err != nil || !marked {
+	if marked, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1", "generation"); err != nil || !marked {
 		t.Fatalf("first mark = %v, %v", marked, err)
 	}
-	if marked, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1"); err != nil || marked {
+	if marked, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1", "generation"); err != nil || marked {
 		t.Fatalf("second mark = %v, %v; want no second record, so no second notice", marked, err)
 	}
-	if marked, _ := p.MarkDegradedTaintUnknown(ctx, "gpu-2"); marked {
+	if marked, _ := p.MarkDegradedTaintUnknown(ctx, "gpu-2", "generation"); marked {
 		t.Fatal("marked a node without the taint")
 	}
-	if _, _, unknown, _ := p.DegradedTaintOwners(ctx, "gpu-1"); !unknown {
+	if _, _, unknown, _, _ := p.DegradedTaintOwners(ctx, "gpu-1"); !unknown {
 		t.Fatal("the kept taint does not read back as kept")
 	}
 }
@@ -85,7 +85,7 @@ func TestDegradedTaintRecordsGoWithTheTaint(t *testing.T) {
 		if err := p.UpdateDegradedTaintOwners(ctx, n, []string{"inc-1"}, nil); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.MarkDegradedTaintUnknown(ctx, n); err != nil {
+		if _, err := p.MarkDegradedTaintUnknown(ctx, n, "generation"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -108,7 +108,7 @@ func TestDegradedTaintRecordsGoWithTheTaint(t *testing.T) {
 		t.Fatalf("cleared = %v, %v; want only the node whose taint a human removed", cleared, err)
 	}
 	assertNoDegradedRecords(t, client, "gpu-2")
-	if _, _, unknown, _ := p.DegradedTaintOwners(ctx, "gpu-3"); !unknown {
+	if _, _, unknown, _, _ := p.DegradedTaintOwners(ctx, "gpu-3"); !unknown {
 		t.Fatal("the node still tainted lost its records")
 	}
 }
@@ -119,7 +119,7 @@ func assertNoDegradedRecords(t *testing.T, client *fake.Clientset, name string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ann := range []string{degradedOwnersAnnotation, degradedUnknownAnnotation} {
+	for _, ann := range []string{degradedOwnersAnnotation, degradedUnknownAnnotation, degradedPendingAnnotation} {
 		if _, left := got.Annotations[ann]; left {
 			t.Errorf("%s: annotation %s left behind", name, ann)
 		}
@@ -144,12 +144,12 @@ func TestDegradedTaintWritesLostToAConflictAreRepeated(t *testing.T) {
 	client, p := ownedTaintClient(t, taintedNode("gpu-1", degradedTaint))
 	ctx := context.Background()
 	conflictNextPatches(client, cordonPatchAttempts)
-	marked, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1")
+	marked, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1", "generation")
 	if marked || !errors.Is(err, platform.ErrNodeChangeRefused) {
 		t.Fatalf("MarkDegradedTaintUnknown = %v, %v; want a refusal and nothing written", marked, err)
 	}
 	conflictNextPatches(client, cordonPatchAttempts-1)
-	if marked, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1"); err != nil || !marked {
+	if marked, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1", "generation"); err != nil || !marked {
 		t.Fatalf("retry = %v, %v; want the mark written on the last attempt", marked, err)
 	}
 
@@ -170,18 +170,22 @@ func TestDegradedTaintWritesLostToAConflictAreRepeated(t *testing.T) {
 	}
 }
 
-func TestForgetDegradedTaintUnknown(t *testing.T) {
+func TestAcceptUnknownTaint(t *testing.T) {
 	_, p := ownedTaintClient(t, taintedNode("gpu-1", degradedTaint))
 	ctx := context.Background()
-	if _, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1"); err != nil {
+	if _, err := p.MarkDegradedTaintUnknown(ctx, "gpu-1", "generation"); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.ForgetDegradedTaintUnknown(ctx, "gpu-1"); err != nil {
-		t.Fatal(err)
+	if ok, err := p.TaintNotice(ctx, "gpu-1", "old", true); ok || err != nil {
+		t.Fatalf("old acceptance: %v %v", ok, err)
 	}
-	if marked, _ := p.MarkDegradedTaintUnknown(ctx, "gpu-1"); !marked {
-		t.Fatal("the mark was not forgotten, so the next pass cannot report again")
+	if ok, err := p.TaintNotice(ctx, "gpu-1", "generation", true); !ok || err != nil {
+		t.Fatalf("acceptance: %v %v", ok, err)
 	}
+	if _, _, kept, pending, err := p.DegradedTaintOwners(ctx, "gpu-1"); !kept || pending != "" || err != nil {
+		t.Fatalf("kept %v pending %q err %v", kept, pending, err)
+	}
+
 }
 
 func TestSnapshotStaleDegradedRecordsUsesOnlyTheJanitorList(t *testing.T) {

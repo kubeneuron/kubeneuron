@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
@@ -41,18 +42,19 @@ func (p *refusingRecordsPlatform) MarkCordonHeldIfOwner(ctx context.Context, nod
 	return p.handPlatform.MarkCordonHeldIfOwner(ctx, node, owner)
 }
 
-func (p *refusingRecordsPlatform) MarkCordonUnknownIfOwner(ctx context.Context, node, owner string) (bool, error) {
+func (p *refusingRecordsPlatform) MarkCordonUnknownIfOwner(ctx context.Context, node, owner, token string) (bool, error) {
 	if p.markUnknown != nil {
 		return false, p.markUnknown
 	}
-	return p.handPlatform.MarkCordonUnknownIfOwner(ctx, node, owner)
+	return p.handPlatform.MarkCordonUnknownIfOwner(ctx, node, owner, token)
 }
 
-func (p *refusingRecordsPlatform) ForgetUnknownCordon(ctx context.Context, node, owner string) error {
-	if p.forget != nil {
-		return p.forget
+func (p *refusingRecordsPlatform) CordonNotice(ctx context.Context, node, owner, token string, accepted bool) (bool, error) {
+	if accepted && p.forget != nil {
+		return false, p.forget
 	}
-	return p.handPlatform.ForgetUnknownCordon(ctx, node, owner)
+	return p.handPlatform.CordonNotice(ctx, node, owner, token, accepted)
+
 }
 
 func (p *refusingRecordsPlatform) DropHoldsUncordonedByHand(ctx context.Context, node string, owners []string) (bool, error) {
@@ -171,18 +173,16 @@ func TestAKeptCordonWhoseRecordIsRefusedIsStillReportedOncePerStart(t *testing.T
 	}
 }
 
-// A notice that could not be sent is sent on the next pass.
+// A notice that could not be sent is sent on a later pass.
 func TestANoticeOfAnUnrecordedKeptCordonIsRetried(t *testing.T) {
 	ctx := context.Background()
 	p := &refusingRecordsPlatform{markUnknown: errRefusedRecord}
 	c, notifier, _ := recordRefusalController(t, p, 1)
 	p.cordon(ctx, t, sharedCordonIncident("inc-old", types.ClassECCDBE))
 
-	for range 3 {
-		c.reconcileCordonedNodes(ctx)
-	}
+	checkAlertRetry(t, c, notifier, 1, func() { c.reconcileCordonedNodes(ctx) })
 	if len(notifier.events) != 1 {
-		t.Fatalf("notices = %v, want one on the pass after the failed one", notifier.kinds())
+		t.Fatalf("notices = %v, want one on a later pass after the failed one", notifier.kinds())
 	}
 }
 
@@ -205,42 +205,26 @@ func TestAKeptCordonRecordThatFailedWithoutARefusalSendsNoNotice(t *testing.T) {
 	}
 }
 
-// A notice that could not be sent, about a kept cordon whose record could not
-// be cleared either, is not sent again, and the log says so once, with both
-// answers.
-func TestAnUnsentKeptCordonNoticeWhoseRecordStaysIsLoggedOnce(t *testing.T) {
-	ctx := context.Background()
+// Losing the acknowledgement keeps the mark and permits another send.
+func TestKeptCordonAcceptanceWriteFails(t *testing.T) {
+	ctx := t.Context()
 	p := &refusingRecordsPlatform{forget: errRefusedRecord}
-	c, notifier, logs := recordRefusalController(t, p, 2)
+	c, n, logs := recordRefusalController(t, p, 0)
 	p.cordon(ctx, t, sharedCordonIncident("inc-old", types.ClassECCDBE))
-
+	clock := &passClock{t: time.Now()}
+	c.janitorTurns.now = clock.now
 	for range 3 {
 		c.reconcileCordonedNodes(ctx)
 	}
-	if len(notifier.events) != 0 || notifier.fail != 1 {
-		t.Fatalf("notices = %v, %d failures left; want one failed notice and no other", notifier.kinds(), notifier.fail)
+	if len(n.events) != 1 || len(p.pending["node-a"]) != 1 || strings.Count(logs.String(), "recording acceptance") != 1 {
+		t.Fatalf("events %d, pending %v logs %s", len(n.events), p.pending, logs)
 	}
-	out := logs.String()
-	const msg = "its record could not be cleared, so the notice is not sent again"
-	if n := strings.Count(out, msg); n != 1 {
-		t.Fatalf("%q logged %d times, want once:\n%s", msg, n, out)
+	p.forget = nil
+	clock.add(time.Minute)
+	c.reconcileCordonedNodes(ctx)
+	if len(n.events) != 2 || len(p.pending["node-a"]) != 0 {
+		t.Fatalf("events %d, pending %v", len(n.events), p.pending)
 	}
-	if line := logLine(out, msg); !strings.Contains(line, "keep-cordon-7") || !strings.Contains(line, "slack is down") {
-		t.Fatalf("%q does not carry both answers: %s", msg, line)
-	}
-	if strings.Contains(out, "will retry") {
-		t.Fatalf("the log promises a retry:\n%s", out)
-	}
-}
-
-// logLine returns the first line of out that contains msg.
-func logLine(out, msg string) string {
-	for line := range strings.Lines(out) {
-		if strings.Contains(line, msg) {
-			return line
-		}
-	}
-	return ""
 }
 
 // A node whose bookkeeping the API server refuses to clear after a hand
@@ -344,18 +328,16 @@ func TestRefusedHoldsOfANodeUncordonedByHandAreReportedAfterThreePasses(t *testi
 	}
 }
 
-// A notice that could not be sent is sent on the next refused pass.
+// A notice that could not be sent is sent on a later refused pass.
 func TestANoticeOfHoldsLeftOnANodeUncordonedByHandIsRetried(t *testing.T) {
 	ctx := context.Background()
 	p := &refusingRecordsPlatform{drop: errRefusedRecord}
 	handUncordonedFixture(t, p)
 	c, notifier, _ := recordRefusalController(t, p, 1)
 
-	for range abandonedReleaseNoticeAfter + 2 {
-		c.releaseHoldsUncordonedByHand(ctx)
-	}
+	checkAlertRetry(t, c, notifier, abandonedReleaseNoticeAfter, func() { c.releaseHoldsUncordonedByHand(ctx) })
 	if len(notifier.events) != 1 {
-		t.Fatalf("notices = %v, want one on the pass after the failed one", notifier.kinds())
+		t.Fatalf("notices = %v, want one on a later pass after the failed one", notifier.kinds())
 	}
 }
 

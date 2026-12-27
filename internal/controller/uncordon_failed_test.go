@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
@@ -204,15 +205,13 @@ func (s *failingAuditStore) AppendAudit(ctx context.Context, e *types.AuditEntry
 }
 
 // A notice that could not be sent, or an entry that could not be written, is
-// tried again on the next pass, and the trail still gets one entry.
-func TestAnUnsentUncordonFailedNoticeIsSentOnTheNextPass(t *testing.T) {
+// tried again on a later pass, and the trail still gets one entry.
+func TestAnUnsentUncordonFailedNoticeIsSentOnALaterPass(t *testing.T) {
 	t.Run("notice", func(t *testing.T) {
 		c, st, inc, _, _ := resolvedCordonFixture(t, refusedEveryTime)
 		notifier := &failingNotifier{fail: 1}
 		c.notifier = notifier
-		for range abandonedReleaseNoticeAfter + 2 {
-			c.reconcileCordonedNodes(context.Background())
-		}
+		checkAlertRetry(t, c, notifier, abandonedReleaseNoticeAfter, func() { c.reconcileCordonedNodes(context.Background()) })
 		if len(notifier.events) != 1 {
 			t.Fatalf("notices = %v, want the refused one sent once on a later pass", notifier.kinds())
 		}
@@ -466,6 +465,8 @@ func testReleaseAcrossSettlement(t *testing.T, state types.IncidentState, operat
 			c, st, inc, _, _ := resolvedCordonFixture(t, refusedEveryTime)
 			rn := &failingNotifier{fail: tt.failSend}
 			c.notifier = rn
+			clock := &passClock{t: time.Now()}
+			c.janitorTurns.now = clock.now
 			ctx := t.Context()
 			inc.State = state
 			inc.Successor = &types.SuccessorRecord{Outcome: types.SuccessorHandedOver}
@@ -490,6 +491,7 @@ func testReleaseAcrossSettlement(t *testing.T, state types.IncidentState, operat
 				t.Fatalf("got %s and %s after settlement", saved.State, saved.Successor.Outcome)
 			}
 			for i := range 4 {
+				clock.add(time.Minute)
 				c.reconcileCordonedNodes(ctx)
 				if tt.before+i+1 >= 3+tt.failSend && len(rn.events) != 1 {
 					t.Fatalf("after %d failures: notices %v", fixture.passes, rn.kinds())

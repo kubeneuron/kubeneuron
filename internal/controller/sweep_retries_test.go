@@ -580,8 +580,8 @@ func TestAnUnsavedChangeReadsTheConditionsOnceAMinute(t *testing.T) {
 // unreadTaintOwners fails to read the incidents behind a degraded taint.
 type unreadTaintOwners struct{ *refusingTaintPlatform }
 
-func (unreadTaintOwners) DegradedTaintOwners(context.Context, string) ([]string, bool, bool, error) {
-	return nil, false, false, errNoAnswer
+func (unreadTaintOwners) DegradedTaintOwners(context.Context, string) ([]string, bool, bool, string, error) {
+	return nil, false, false, "", errNoAnswer
 }
 
 // withPlatform puts another platform in the place of the controller's until

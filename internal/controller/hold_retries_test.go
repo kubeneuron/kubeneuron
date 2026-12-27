@@ -36,9 +36,9 @@ func (p *countedRecords) MarkCordonHeldIfOwner(ctx context.Context, node, owner 
 	return p.refusingRecordsPlatform.MarkCordonHeldIfOwner(ctx, node, owner)
 }
 
-func (p *countedRecords) MarkCordonUnknownIfOwner(ctx context.Context, node, owner string) (bool, error) {
+func (p *countedRecords) MarkCordonUnknownIfOwner(ctx context.Context, node, owner, token string) (bool, error) {
 	p.calls++
-	return p.refusingRecordsPlatform.MarkCordonUnknownIfOwner(ctx, node, owner)
+	return p.refusingRecordsPlatform.MarkCordonUnknownIfOwner(ctx, node, owner, token)
 }
 
 func (p *countedRecords) DropHoldsUncordonedByHand(ctx context.Context, node string, owners []string) (bool, error) {
@@ -71,9 +71,9 @@ func (p *countedTaints) RemoveDegradedTaint(ctx context.Context, node string) er
 	return p.refusingTaintPlatform.RemoveDegradedTaint(ctx, node)
 }
 
-func (p *countedTaints) MarkDegradedTaintUnknown(ctx context.Context, node string) (bool, error) {
+func (p *countedTaints) MarkDegradedTaintUnknown(ctx context.Context, node, token string) (bool, error) {
 	p.calls++
-	return p.refusingTaintPlatform.MarkDegradedTaintUnknown(ctx, node)
+	return p.refusingTaintPlatform.MarkDegradedTaintUnknown(ctx, node, token)
 }
 
 // countedOwners counts the writes of the taint's owners alone.

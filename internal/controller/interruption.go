@@ -293,6 +293,9 @@ func (c *Controller) pollInterruptions(ctx context.Context) {
 	for _, inc := range incidents {
 		delete(pending, releaseHold{inc.Target.Node, endedInterruptionRefusals + inc.ID})
 	}
+	for k := range pending {
+		c.forgetCordonReported(interruptionKeptAction+"/"+k.node, strings.TrimPrefix(k.owner, endedInterruptionRefusals))
+	}
 	c.failedReleases.forgetMissingRefusals(endedInterruptionRefusals, pending)
 	c.endInterruptions(ctx, incidents, current, displaced, awaited)
 	c.observeInterruptionWarnings(ctx, incidents)
@@ -1391,6 +1394,7 @@ func (c *Controller) endInterruption(ctx context.Context, inc *types.Incident, e
 			return err
 		}
 		c.failedReleases.reset(node, endedInterruptionRefusals+inc.ID)
+		c.forgetCordonReported(interruptionKeptAction+"/"+node, inc.ID)
 	}
 	endCtx := ctx
 	if ended && end.owner != "" {
@@ -1457,18 +1461,15 @@ func (c *Controller) endedInterruptionReleaseFailed(ctx context.Context, node st
 		return
 	}
 	key := interruptionKeptAction + "/" + node
-	if c.notifier == nil || !c.markCordonReported(key, inc.ID) {
+	report := c.claimAlert(key, inc.ID)
+	if report == nil {
 		return
 	}
 	c.log.Warn("node left cordoned by an ended interruption", "node", node, "incident", inc.ID, "err", err)
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+	report(ctx, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: node, IncidentID: inc.ID,
 		Message: interruptionKeptMessage(node, inc.ID),
-	}); err != nil {
-		c.log.Warn("reporting a node an ended interruption left cordoned failed, will retry",
-			"node", node, "incident", inc.ID, "err", err)
-		c.forgetCordonReported(key, inc.ID)
-	}
+	})
 }
 
 // interruptionKeptMessage is the notice of an ended interruption whose cordon

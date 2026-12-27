@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/google/uuid"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -16,7 +17,7 @@ import (
 // that placed it. A controller with a new store, or one restored from an older
 // backup, has no open incident for any node; removing every taint on that
 // basis returned nodes with a real fault to the scheduler. Such a taint is
-// kept and reported once, like the cordon.
+// kept and reported until accepted, like the cordon.
 
 // taintVerdict is what the janitor may do with a taint no open incident holds.
 type taintVerdict int
@@ -26,7 +27,7 @@ const (
 	taintRemovable taintVerdict = iota
 	// taintUnknown: the store has no record of one of them. Keep and report.
 	taintUnknown
-	// taintKept: already kept for a human. Leave it alone, silently.
+	// taintKept: already kept for a human. Only a pending notice remains.
 	taintKept
 )
 
@@ -39,18 +40,19 @@ func (c *Controller) taintOwnership() platform.DegradedTaintOwnership {
 }
 
 // closedTaintVerdict decides whether the taint on a node may come off. It
-// returns the incident the store has no record of, when the record names one.
+// returns the missing incident for taintUnknown, or the pending notice
+// token for taintKept.
 func (c *Controller) closedTaintVerdict(ctx context.Context, node string) (taintVerdict, string, error) {
 	ownership := c.taintOwnership()
 	if ownership == nil {
 		return taintRemovable, "", nil
 	}
-	owners, _, unknown, err := ownership.DegradedTaintOwners(ctx, node)
+	owners, _, unknown, pending, err := ownership.DegradedTaintOwners(ctx, node)
 	if err != nil {
 		return 0, "", err
 	}
 	if unknown {
-		return taintKept, "", nil
+		return taintKept, pending, nil
 	}
 	if len(owners) > 0 {
 		for _, id := range owners {
@@ -86,7 +88,7 @@ func (c *Controller) storeKnowsNode(ctx context.Context, node string) (bool, err
 // releaseClosedTaint removes the taint from a node no open incident holds, or
 // keeps it when the store does not know what placed it.
 func (c *Controller) releaseClosedTaint(ctx context.Context, tainter platform.NodeTainter, node, why string) {
-	verdict, incidentID, err := c.closedTaintVerdict(ctx, node)
+	verdict, detail, err := c.closedTaintVerdict(ctx, node)
 	if err != nil {
 		c.log.Warn("cannot tell whether the store knows the incidents behind a degraded taint; leaving it",
 			"node", node, "err", err)
@@ -97,20 +99,23 @@ func (c *Controller) releaseClosedTaint(ctx context.Context, tainter platform.No
 	case taintRemovable:
 		c.removeDegradedTaint(ctx, tainter, node, why)
 	case taintUnknown:
-		c.keepUnknownTaint(ctx, node, incidentID)
+		c.keepUnknownTaint(ctx, node, detail)
+	case taintKept:
+		if detail != "" {
+			c.reportKeptTaint(ctx, node, "", detail)
+		}
 	}
 }
 
-// keepUnknownTaint marks the taint kept and notifies once. Once is enforced on
-// the node, as for the cordon.
+// keepUnknownTaint marks the taint and its pending notice together.
 func (c *Controller) keepUnknownTaint(ctx context.Context, node, incidentID string) {
 	try, done := retryIn(ctx, retryKey{node, retryTaintUnknown})
 	if !try {
 		return
 	}
-	marked, err := c.taintOwnership().MarkDegradedTaintUnknown(ctx, node)
-	// A notice that was not sent is a failed try too.
-	defer func() { done(err) }()
+	token := uuid.NewString()
+	marked, err := c.taintOwnership().MarkDegradedTaintUnknown(ctx, node, token)
+	done(err)
 	if err != nil {
 		c.degradedTaintChangeFailed("recording a degraded taint kept for an unknown incident failed, will retry", node, err)
 		if errors.Is(err, platform.ErrNodeChangeRefused) {
@@ -118,21 +123,21 @@ func (c *Controller) keepUnknownTaint(ctx context.Context, node, incidentID stri
 		}
 		return
 	}
+	c.forgetCordonReported(unrecordedUnknownTaintAction+"/"+node, incidentID)
 	if !marked {
 		return
 	}
 	c.log.Warn("keeping a degraded taint whose incident this store has no record of", "node", node, "incident", incidentID)
-	if c.notifier == nil {
-		return
-	}
-	if err = c.notifier.Notify(ctx, notify.NotifyEvent{
+	c.reportKeptTaint(ctx, node, incidentID, token)
+}
+
+func (c *Controller) reportKeptTaint(ctx context.Context, node, incidentID, token string) {
+	c.reportKept(ctx, token, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: node, IncidentID: incidentID, Message: unknownTaintMessage(node),
-	}); err != nil {
-		// As for the cordon: a notice not sent must not leave the record that
-		// stops the next one.
-		c.log.Warn("reporting a degraded taint kept for an unknown incident failed, will retry", "node", node, "err", err)
-		c.forgetUnknownTaint(ctx, node)
-	}
+	}, func(ctx context.Context, accepted bool) (bool, error) {
+		return c.taintOwnership().TaintNotice(ctx, node, token, accepted)
+	})
+
 }
 
 // unrecordedUnknownTaintAction keys the in-memory record of a notice about a
@@ -147,17 +152,14 @@ const unrecordedUnknownTaintAction = "unknown-taint-unrecorded"
 // of leader. Once the mark is written, the notice for the kept taint follows.
 func (c *Controller) reportUnrecordedUnknownTaint(ctx context.Context, node, incidentID string) {
 	key := unrecordedUnknownTaintAction + "/" + node
-	if c.notifier == nil || !c.markCordonReported(key, incidentID) {
+	report := c.claimAlert(key, incidentID)
+	if report == nil {
 		return
 	}
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+	report(ctx, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: node, IncidentID: incidentID,
 		Message: unrecordedUnknownTaintMessage(node),
-	}); err != nil {
-		c.log.Warn("reporting a degraded taint kept for an unknown incident failed, will retry",
-			"node", node, "incident", incidentID, "err", err)
-		c.forgetCordonReported(key, incidentID)
-	}
+	})
 }
 
 // degradedTaintChangeFailed logs a change for the degraded taint, or for its
@@ -174,23 +176,17 @@ func (c *Controller) degradedTaintChangeFailed(msg, node string, err error, attr
 	c.log.Warn(msg, append(append([]any{"node", node}, attrs...), "err", err)...)
 }
 
-func (c *Controller) forgetUnknownTaint(ctx context.Context, node string) {
-	if err := c.taintOwnership().ForgetDegradedTaintUnknown(ctx, node); err != nil {
-		c.log.Warn("clearing the record of an unreported kept taint failed", "node", node, "err", err)
-	}
-}
-
 // keepTaintWithCordon marks the node's taint kept along with a cordon kept for
 // the same unknown incident, so the one cordon notice covers both. It reports
 // whether it did.
-func (c *Controller) keepTaintWithCordon(ctx context.Context, node, incidentID string) bool {
+func (c *Controller) keepTaintWithCordon(ctx context.Context, node, incidentID, token string) bool {
 	ownership := c.taintOwnership()
 	if ownership == nil {
 		return false
 	}
-	owners, _, unknown, err := ownership.DegradedTaintOwners(ctx, node)
+	owners, _, unknown, pending, err := ownership.DegradedTaintOwners(ctx, node)
 	if err != nil || unknown {
-		return false
+		return err == nil && pending == token
 	}
 	if len(owners) > 0 {
 		if !slices.Contains(owners, incidentID) {
@@ -202,7 +198,7 @@ func (c *Controller) keepTaintWithCordon(ctx context.Context, node, incidentID s
 	// A refused mark is logged and the cordon notice goes without the taint;
 	// the janitor's pass over tainted nodes keeps trying the mark and reports
 	// it on its own.
-	marked, err := ownership.MarkDegradedTaintUnknown(ctx, node)
+	marked, err := ownership.MarkDegradedTaintUnknown(ctx, node, token)
 	if err != nil {
 		c.degradedTaintChangeFailed("recording a degraded taint kept for an unknown incident failed, will retry", node, err)
 	}
@@ -234,7 +230,7 @@ func (c *Controller) syncTaintOwners(ctx context.Context, node string) {
 	if ownership == nil {
 		return
 	}
-	owners, _, _, err := ownership.DegradedTaintOwners(ctx, node)
+	owners, _, _, _, err := ownership.DegradedTaintOwners(ctx, node)
 	if err != nil {
 		c.log.Warn("reading the incidents behind a degraded taint failed, will retry", "node", node, "err", err)
 		passMissed(ctx)
@@ -333,6 +329,9 @@ func (c *Controller) clearDegradedTaintRecords(ctx context.Context) {
 			delete(pending, releaseHold{node, degradedRecordsKey})
 		}
 	}
+	for k := range pending {
+		c.forgetCordonReported(degradedRecordsKeptAction+"/"+k.node, "")
+	}
 	c.failedReleases.forgetMissingRefusals(degradedRecordsKey, pending)
 }
 
@@ -360,17 +359,14 @@ func (c *Controller) clearingDegradedRecordsRefused(ctx context.Context, node st
 		return
 	}
 	key := degradedRecordsKeptAction + "/" + node
-	if c.notifier == nil || !c.markCordonReported(key, "") {
+	report := c.claimAlert(key, "")
+	if report == nil {
 		return
 	}
 	c.log.Warn("KubeNeuron's records stay on a node whose degraded taint was removed by hand", "node", node, "err", err)
-	if err := c.notifier.Notify(ctx, notify.NotifyEvent{
+	report(ctx, notify.NotifyEvent{
 		Kind: notify.EventNodeKept, Node: node, Message: degradedRecordsKeptMessage(node),
-	}); err != nil {
-		c.log.Warn("reporting KubeNeuron's records left on a node whose degraded taint was removed by hand failed, will retry",
-			"node", node, "err", err)
-		c.forgetCordonReported(key, "")
-	}
+	})
 }
 
 // degradedRecordsKeptMessage is the notice for a node whose degraded taint a

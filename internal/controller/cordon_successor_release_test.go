@@ -430,7 +430,7 @@ func (p *releasePlatform) MarkCordonHeldIfOwner(_ context.Context, node, owner s
 	return mark(&p.held, p.cordoned[node], node, owner), nil
 }
 
-func (p *releasePlatform) MarkCordonUnknownIfOwner(_ context.Context, node, owner string) (bool, error) {
+func (p *releasePlatform) MarkCordonUnknownIfOwner(_ context.Context, node, owner, token string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	mark(&p.held, p.cordoned[node], node, owner)
@@ -441,11 +441,11 @@ func (p *releasePlatform) ClearUnknownCordonsReleasedByHand(context.Context) ([]
 	return nil, nil
 }
 
-func (p *releasePlatform) ForgetUnknownCordon(_ context.Context, node, owner string) error {
+func (p *releasePlatform) CordonNotice(_ context.Context, node, owner, token string, accepted bool) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.unknown[node] = slices.DeleteFunc(p.unknown[node], func(o string) bool { return o == owner })
-	return nil
+	return slices.Contains(p.unknown[node], owner), nil
+
 }
 
 // mark adds owner to (*marks)[node] if owners holds it, and reports whether

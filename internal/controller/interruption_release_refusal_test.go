@@ -172,14 +172,12 @@ func TestAnEndedInterruptionsReleaseThatGoesThroughEndsTheCount(t *testing.T) {
 	}
 }
 
-// A notice that could not be sent is sent on the next pass.
-func TestAnUnsentEndedInterruptionNoticeIsSentOnTheNextPass(t *testing.T) {
+// A notice that could not be sent is sent on a later pass.
+func TestAnUnsentEndedInterruptionNoticeIsSentOnALaterPass(t *testing.T) {
 	c, _, _, _, _ := endedInterruptionFixture(t, refusedAlways)
 	notifier := &failingNotifier{fail: 1}
 	c.notifier = notifier
-	for range abandonedReleaseNoticeAfter + 2 {
-		c.pollInterruptions(context.Background())
-	}
+	checkAlertRetry(t, c, notifier, abandonedReleaseNoticeAfter, func() { c.pollInterruptions(context.Background()) })
 	if kept := nodeKept(&notifier.recordingNotifier); len(kept) != 1 {
 		t.Fatalf("notices %+v, want the refused one sent once on a later pass", kept)
 	}
