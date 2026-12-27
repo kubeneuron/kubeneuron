@@ -8,6 +8,8 @@
 #   hack/test-install-manifest-namespaces.sh            # renders config/default
 #   hack/test-install-manifest-namespaces.sh FILE       # checks a built manifest
 set -euo pipefail
+# shellcheck source=hack/install-test-bash.sh
+source "$(dirname "${BASH_SOURCE[0]}")/install-test-bash.sh"
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

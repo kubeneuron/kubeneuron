@@ -3,6 +3,8 @@
 # --version latest against a fake GitHub API and cluster: a repository whose
 # only releases are pre-releases answers 404, and the installer must say so.
 set -euo pipefail
+# shellcheck source=hack/install-test-bash.sh
+source "$(dirname "${BASH_SOURCE[0]}")/install-test-bash.sh"
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

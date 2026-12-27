@@ -8,6 +8,8 @@
 #   hack/test-install-flags.sh
 
 set -euo pipefail
+# shellcheck source=hack/install-test-bash.sh
+source "$(dirname "${BASH_SOURCE[0]}")/install-test-bash.sh"
 
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 INSTALL_SH="$REPO_ROOT/deploy/install.sh"
