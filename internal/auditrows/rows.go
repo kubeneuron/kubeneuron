@@ -30,6 +30,7 @@ type Row struct {
 const (
 	executing  = "EXECUTING"
 	evaluating = "EVALUATING"
+	verifying  = "VERIFYING"
 	awaiting   = "AWAITING_APPROVAL"
 )
 
@@ -73,6 +74,26 @@ const (
 	// v1.0.0-rc.2: they wrote no row for the return to the quiesce step.
 	QuiesceAgainAction = "quiesce-again"
 	QuiesceAgainResult = "The node carries KubeNeuron's mark that it switched the accelerator stack off, and KubeNeuron holds no current record of the repair that did it; this incident goes back to its quiesce step so that KubeNeuron can restore the stack"
+
+	// StartAgainResult has no counterpart in the releases up to v1.0.0-rc.2:
+	// they went on with the next step.
+	StartAgainAction = "start-again"
+	StartAgainResult = "Earlier steps of this playbook were only simulated, and KubeNeuron now runs steps for real; the playbook starts again from its first step"
+)
+
+// Texts that say whether a step ran for real.
+const (
+	// StepOutcomePrefix starts the outcome of a step. The start of a step has
+	// its own prefix. Releases that recorded no outcome wrote the words below
+	// on the start itself.
+	StepOutcomePrefix = "step-outcome: "
+	ExecutingPrefix   = "executing "
+	SimulatingPrefix  = "simulating "
+	UnknownPrefix     = "unknown "
+
+	// SimulatedPrefix starts the result of a simulated step
+	// (types.DryRunPrefix).
+	SimulatedPrefix = "DRY-RUN:"
 )
 
 // StartsStep reports whether r starts a step. Nothing else moves an incident to
@@ -124,6 +145,98 @@ func (r Row) ReturnsToQuiesce() bool {
 	return r.Action == QuiesceAgainAction && r.From == r.To && strings.HasPrefix(r.Result, QuiesceAgainResult)
 }
 
+// StartsAgain reports whether r took the incident back to the first step of its
+// playbook because earlier steps were only simulated.
+func (r Row) StartsAgain() bool {
+	return r.Action == StartAgainAction && (r.From == r.To || r.From == verifying && r.To == evaluating) &&
+		strings.HasPrefix(r.Result, StartAgainResult)
+}
+
+// RunMode says whether a step ran for real.
+type RunMode int
+
+const (
+	// RunNotRecorded says nothing: the record names no mode, or the step did
+	// not start. It must not be read as "nothing ran for real".
+	RunNotRecorded RunMode = iota
+	RunSimulated
+	RunLive
+	// RunUnknown is a step sent for real whose result is not known. A
+	// simulated step always has a known result.
+	RunUnknown
+)
+
+// Real reports whether the step ran, or may have run, for real.
+func (m RunMode) Real() bool { return m == RunLive || m == RunUnknown }
+
+// StepRunMode reads the result text of a step record: an outcome, or the start
+// written by a release that recorded no outcome. The caller has to know that a
+// step wrote the text: a person's words can be the same (see StepRecord).
+func StepRunMode(result string) RunMode {
+	mode, outcome := strings.CutPrefix(result, StepOutcomePrefix)
+	switch {
+	case strings.HasPrefix(mode, SimulatingPrefix):
+		return RunSimulated
+	case strings.HasPrefix(mode, ExecutingPrefix):
+		return RunLive
+	case outcome && strings.HasPrefix(mode, UnknownPrefix):
+		return RunUnknown
+	}
+	return RunNotRecorded
+}
+
+// RunMode is what r says about how its step ran. The row that ends a simulated
+// step says so in every release.
+func (r Row) RunMode() RunMode {
+	switch {
+	case r.LeavesStep():
+		if (r.To == evaluating || r.To == verifying) && strings.HasPrefix(r.Result, SimulatedPrefix) {
+			return RunSimulated
+		}
+	case r.StepRecord() && (r.StartsStep() || strings.HasPrefix(r.Result, StepOutcomePrefix)):
+		return StepRunMode(r.Result)
+	}
+	return RunNotRecorded
+}
+
+// Runs names the steps of one attempt by how they ran, latest first.
+type Runs struct {
+	// Simulated are the steps whose last record of a mode is a simulation.
+	Simulated []string
+	// Real are the steps with any record that they ran, or may have run, for
+	// real.
+	Real []string
+}
+
+// AttemptRuns reads the present attempt of the incident's playbook. rows are
+// all rows of the incident, oldest first.
+//
+// An attempt begins where the incident opened, escalated or started again. The
+// return to the quiesce step does not begin one here: the steps before the
+// quiesce step are not repeated after it.
+func AttemptRuns(rows []Row) Runs {
+	var runs Runs
+	seen, ran := map[string]bool{}, map[string]bool{}
+	for _, r := range slices.Backward(rows) {
+		if r.Escalates() || r.StartsAgain() || r.Control("open") {
+			break
+		}
+		mode := r.RunMode()
+		if mode == RunNotRecorded {
+			continue
+		}
+		if mode.Real() && !ran[r.Action] {
+			ran[r.Action] = true
+			runs.Real = append(runs.Real, r.Action)
+		}
+		if mode == RunSimulated && !seen[r.Action] {
+			runs.Simulated = append(runs.Simulated, r.Action)
+		}
+		seen[r.Action] = true
+	}
+	return runs
+}
+
 // Control matches actions that the controller never writes as the exit from
 // a step to EVALUATING or VERIFYING. For those exits use Escalates or
 // RestartsStep instead.
@@ -140,7 +253,7 @@ func (r Row) StepNamed() bool {
 	case r.To == awaiting && r.From != awaiting:
 		return true
 	case r.LeavesStep():
-		return r.To == evaluating || r.To == "VERIFYING"
+		return r.To == evaluating || r.To == verifying
 	case r.rejectsStep():
 		return true
 	case r.From != r.To || r.settles() || r.vote():

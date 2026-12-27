@@ -19,6 +19,7 @@ func rowKinds(r auditrows.Row) []string {
 	}{
 		{"start", auditrows.Row.StartsStep}, {"exit", auditrows.Row.LeavesStep}, {"restart", auditrows.Row.RestartsStep},
 		{"hold", auditrows.Row.HoldsStep}, {"escalation", auditrows.Row.Escalates}, {"return", auditrows.Row.ReturnsToQuiesce},
+		{"again", auditrows.Row.StartsAgain},
 	} {
 		if k.is(r) {
 			kinds = append(kinds, k.name)
@@ -45,11 +46,14 @@ func TestTheControllersOwnRowsAreRecognised(t *testing.T) {
 	checkRow(t, "escalation from EVALUATING", types.StateEvaluating, types.StateEvaluating, "escalate", escalated, "escalation")
 	checkRow(t, "handover", types.StateExecuting, types.StateNeedsHuman, "escalate", "no next playbook", "exit")
 	checkRow(t, "return to the quiesce step", types.StateEvaluating, types.StateEvaluating, "quiesce-again", auditrows.QuiesceAgainResult+" (attempt 1)", "return")
+	checkRow(t, "return to the first step", types.StateEvaluating, types.StateEvaluating, "start-again", auditrows.StartAgainResult+" (attempt 1)", "again")
+	checkRow(t, "return to the first step while a round waits", types.StateAwaitingApproval, types.StateAwaitingApproval, "start-again", auditrows.StartAgainResult+" (attempt 1)", "again")
+	checkRow(t, "return to the first step after a recurrence", types.StateVerifying, types.StateEvaluating, "start-again", auditrows.StartAgainResult+" (attempt 1)", "again")
 }
 
 // A step may have the action of any of those rows as its name.
 func TestTheRowsOfAStepAreNotTheControllersOwn(t *testing.T) {
-	for _, name := range []string{"drain", "recover", "escalate", "quiesce-again", "recovery-held"} {
+	for _, name := range []string{"drain", "recover", "escalate", "quiesce-again", "start-again", "recovery-held"} {
 		for _, tc := range []struct {
 			row      string
 			from, to types.IncidentState
@@ -68,6 +72,7 @@ func TestTheRowsOfAStepAreNotTheControllersOwn(t *testing.T) {
 			{"end in the words of an escalation, no attempt", types.StateExecuting, types.StateEvaluating, "drain failed; escalating soft -> hard", []string{"exit"}},
 			{"handover in the words of an escalation", types.StateExecuting, types.StateNeedsHuman, "drain failed; escalating soft -> hard (attempt 1)", []string{"exit"}},
 			{"end in the words of a return to quiesce", types.StateExecuting, types.StateEvaluating, auditrows.QuiesceAgainResult + " (attempt 1)", []string{"exit"}},
+			{"end in the words of a return to the first step", types.StateExecuting, types.StateEvaluating, auditrows.StartAgainResult + " (attempt 1)", []string{"exit"}},
 			{"handover in the words of a hold", types.StateExecuting, types.StateNeedsHuman, "cloud recovery unavailable: the pool is updated (attempt 1)", []string{"exit"}},
 		} {
 			checkRow(t, "a step named "+name+", "+tc.row, tc.from, tc.to, name, tc.result, tc.want...)
@@ -174,6 +179,97 @@ func TestNeedsResultInTheStatesOfAStep(t *testing.T) {
 			if got := row.NeedsResult(); got != (from == to && want[to]) {
 				t.Errorf("%s to %s: %t", from, to, got)
 			}
+		}
+	}
+}
+
+func TestHowAStepRan(t *testing.T) {
+	const (
+		eval   = string(types.StateEvaluating)
+		exec   = string(types.StateExecuting)
+		verify = string(types.StateVerifying)
+		wait   = string(types.StateAwaitingApproval)
+	)
+	if auditrows.SimulatedPrefix != types.DryRunPrefix {
+		t.Fatalf("a simulated result starts with %q, and the reader looks for %q", types.DryRunPrefix, auditrows.SimulatedPrefix)
+	}
+	for _, tc := range []struct {
+		name     string
+		from, to string
+		result   string
+		want     auditrows.RunMode
+	}{
+		{"start", eval, exec, "step-start: platform.drain", auditrows.RunNotRecorded},
+		{"live outcome", exec, exec, "step-outcome: executing platform.drain", auditrows.RunLive},
+		{"simulated outcome", exec, exec, "step-outcome: simulating platform.drain", auditrows.RunSimulated},
+		{"outcome not known", exec, exec, "step-outcome: unknown platform.drain", auditrows.RunUnknown},
+		{"not started", exec, exec, "step-outcome: not started platform.drain", auditrows.RunNotRecorded},
+		{"outcome recovered after a restart", eval, eval, "step-outcome: executing platform.drain", auditrows.RunLive},
+		{"start of an earlier release", eval, exec, "executing platform.drain", auditrows.RunLive},
+		{"simulated start of an earlier release", wait, exec, "simulating platform.drain", auditrows.RunSimulated},
+		{"end of a simulated step", exec, eval, "DRY-RUN: would execute platform.drain on n1", auditrows.RunSimulated},
+		{"end of a simulated last step", exec, verify, "DRY-RUN: would execute platform.drain on n1", auditrows.RunSimulated},
+		{"end of a step", exec, eval, "step complete", auditrows.RunNotRecorded},
+		{"note of a step", exec, exec, "executing on 3 Pods", auditrows.RunNotRecorded},
+		{"vote of a person", wait, wait, "step-outcome: executing platform.drain", auditrows.RunNotRecorded},
+		{"resolve by a person", exec, string(types.StateResolved), "DRY-RUN: done by hand", auditrows.RunNotRecorded},
+	} {
+		if got := (auditrows.Row{From: tc.from, To: tc.to, Action: "drain", Result: tc.result}).RunMode(); got != tc.want {
+			t.Errorf("%s: mode %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	for mode, real := range map[auditrows.RunMode]bool{
+		auditrows.RunNotRecorded: false, auditrows.RunSimulated: false, auditrows.RunLive: true, auditrows.RunUnknown: true,
+	} {
+		if mode.Real() != real {
+			t.Errorf("mode %d: real is %t, want %t", mode, mode.Real(), real)
+		}
+	}
+}
+
+func TestTheRunsOfTheLatestAttempt(t *testing.T) {
+	row := func(from, to types.IncidentState, action, result string) auditrows.Row {
+		return auditrows.Row{From: string(from), To: string(to), Actor: "system", Action: action, Result: result}
+	}
+	outcome := func(step, mode string) auditrows.Row {
+		return row(types.StateExecuting, types.StateExecuting, step, "step-outcome: "+mode+" platform."+step)
+	}
+	opened := row("", types.StateOpen, "open", "opened")
+	for _, tc := range []struct {
+		name      string
+		rows      []auditrows.Row
+		simulated []string
+		real      []string
+	}{
+		{"nothing ran", []auditrows.Row{opened}, nil, nil},
+		{"latest first", []auditrows.Row{opened, outcome("cordon", "simulating"), outcome("drain", "simulating")}, []string{"drain", "cordon"}, nil},
+		{"both kinds", []auditrows.Row{opened, outcome("cordon", "executing"), outcome("drain", "simulating")}, []string{"drain"}, []string{"cordon"}},
+		{"simulated, then for real", []auditrows.Row{opened, outcome("drain", "simulating"), outcome("drain", "executing")}, nil, []string{"drain"}},
+		{"for real, then simulated", []auditrows.Row{opened, outcome("drain", "executing"), outcome("drain", "simulating")}, []string{"drain"}, []string{"drain"}},
+		{"simulated, then sent with no known result", []auditrows.Row{opened, outcome("drain", "simulating"), outcome("drain", "unknown")}, nil, []string{"drain"}},
+		{"simulated, then not started", []auditrows.Row{opened, outcome("drain", "simulating"), outcome("drain", "not started")}, []string{"drain"}, nil},
+		{"admitted for real, then simulated, in an earlier release", []auditrows.Row{
+			opened,
+			row(types.StateEvaluating, types.StateExecuting, "drain", "executing platform.drain"),
+			row(types.StateExecuting, types.StateEvaluating, "drain", "DRY-RUN: would execute platform.drain on n1"),
+		}, []string{"drain"}, []string{"drain"}},
+		{"an earlier playbook", []auditrows.Row{
+			opened, outcome("cordon", "simulating"),
+			row(types.StateVerifying, types.StateEvaluating, "escalate", "recurred; escalating soft -> hard (attempt 1)"),
+			outcome("drain", "executing"),
+		}, nil, []string{"drain"}},
+		{"started again", []auditrows.Row{
+			opened, outcome("cordon", "simulating"),
+			row(types.StateEvaluating, types.StateEvaluating, "start-again", auditrows.StartAgainResult+" (attempt 1)"),
+		}, nil, nil},
+		{"returned to the quiesce step", []auditrows.Row{
+			opened, outcome("cordon", "simulating"),
+			row(types.StateEvaluating, types.StateEvaluating, "quiesce-again", auditrows.QuiesceAgainResult+" (attempt 1)"),
+		}, []string{"cordon"}, nil},
+	} {
+		got := auditrows.AttemptRuns(tc.rows)
+		if !slices.Equal(got.Simulated, tc.simulated) || !slices.Equal(got.Real, tc.real) {
+			t.Errorf("%s: simulated %v, real %v; want %v, %v", tc.name, got.Simulated, got.Real, tc.simulated, tc.real)
 		}
 	}
 }

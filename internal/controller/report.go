@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -199,7 +200,7 @@ func (c *Controller) RecoveryReport(ctx context.Context, window time.Duration) (
 // name ("record", "notify", "reset"). This preserves report compatibility
 // without a schema migration.
 const (
-	auditExecutingPrefix = "executing "
+	auditExecutingPrefix = auditrows.ExecutingPrefix
 	// auditSimulatingPrefix marks a step the controller entered EXECUTING for
 	// and then simulated, because the LIVE gate said dry-run.
 	//
@@ -211,7 +212,7 @@ const (
 	// told it got its GPU-hours back from ladders that touched nothing. That is
 	// precisely the number the observed-only bucket exists to protect, reached
 	// one layer down.
-	auditSimulatingPrefix = "simulating "
+	auditSimulatingPrefix = auditrows.SimulatingPrefix
 	// auditStepStartPrefix says a step durably entered EXECUTING. It deliberately
 	// does not claim that its side effect ran: a DryRun reload can land after
 	// admission but before executeStep's final safety check. The corresponding
@@ -220,8 +221,8 @@ const (
 	// auditStepOutcomePrefix namespaces the durable post-dispatch outcome. It
 	// is kept separate from the historical executing/simulating prefixes so the
 	// store can fall back to records written before outcome auditing existed.
-	auditStepOutcomePrefix = "step-outcome: "
-	auditStepUnknownPrefix = auditStepOutcomePrefix + "unknown "
+	auditStepOutcomePrefix = auditrows.StepOutcomePrefix
+	auditStepUnknownPrefix = auditStepOutcomePrefix + auditrows.UnknownPrefix
 	// auditStepNotStartedPrefix is the outcome of a step that failed before
 	// its own action ran: an add-first step whose replacement never came.
 	// Every reader counts it as the unknown outcome it stands for, except
