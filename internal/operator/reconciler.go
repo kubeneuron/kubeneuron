@@ -6,13 +6,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 	appsv1 "k8s.io/api/apps/v1"
@@ -35,6 +37,7 @@ import (
 	kubeneuronv1alpha1 "github.com/kubeneuron/kubeneuron/api/v1alpha1"
 	"github.com/kubeneuron/kubeneuron/internal/action"
 	"github.com/kubeneuron/kubeneuron/internal/inventory"
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 )
@@ -72,6 +75,8 @@ type KubeNeuronReconciler struct {
 	// Recorder emits Kubernetes Events on the KubeNeuron object; nil (tests)
 	// disables event emission.
 	Recorder record.EventRecorder
+	// eventLog stands in for standard error in tests of long Event notes.
+	eventLog io.Writer
 	// AllowNodeLevelActions permits installations to opt into alpha node-level actions.
 	AllowNodeLevelActions bool
 	// DefaultAgentAdapters are added to every installation's
@@ -152,28 +157,63 @@ const lastingConflictPasses = 20
 
 // event emits a Kubernetes Event when a recorder is wired.
 func (r *KubeNeuronReconciler) event(installation *kubeneuronv1alpha1.KubeNeuron, eventType, reason, message string) {
+	r.recordEvent(installation, eventType, reason, message, false)
+}
+
+// patchReadyWithEvent writes the message to Ready before a shortened
+// Event can name that condition. A failed write still gets a warning.
+func (r *KubeNeuronReconciler) patchReadyWithEvent(ctx context.Context, installation, before *kubeneuronv1alpha1.KubeNeuron, reason, message string) error {
+	if len(message) <= maxEventNote {
+		r.event(installation, corev1.EventTypeWarning, reason, message)
+	}
+	err := r.Status().Patch(ctx, installation, client.MergeFrom(before))
+	if len(message) > maxEventNote {
+		r.recordEvent(installation, corev1.EventTypeWarning, reason, message, err == nil)
+	}
+	return err
+}
+
+func (r *KubeNeuronReconciler) recordEvent(installation *kubeneuronv1alpha1.KubeNeuron, eventType, reason, message string, readyWritten bool) {
 	if r.Recorder == nil {
 		return
 	}
-	r.Recorder.Event(installation, eventType, reason, eventNote(message))
+	if len(message) > maxEventNote {
+		// The usual logger can sample out the only copy of the command.
+		out := r.eventLog
+		if out == nil {
+			out = os.Stderr
+		}
+		// Match the operator's default JSON format even when a higher
+		// log level would suppress the line.
+		level := "info"
+		if eventType == corev1.EventTypeWarning {
+			level = "warn"
+		}
+		err := json.NewEncoder(out).Encode(map[string]string{
+			"level": level, "ts": time.Now().Format(time.RFC3339), "msg": message,
+			"installation": installation.Name, "reason": reason,
+		})
+		if err != nil && !readyWritten {
+			return
+		}
+	}
+	r.Recorder.Event(installation, eventType, reason, eventNote(message, readyWritten))
 }
 
 // maxEventNote is the longest note events.k8s.io/v1 accepts, in bytes.
 const maxEventNote = 1024
 
-// eventNote cuts message to maxEventNote bytes, at a character boundary and
-// with an ellipsis, so that the note stays within what events.k8s.io/v1
-// accepts. The condition the Event repeats keeps the whole sentence.
-func eventNote(message string) string {
-	if len(message) <= maxEventNote {
-		return message
+const (
+	eventReadyPointer = "This message is shortened. Read the Ready condition of this KubeNeuron object before you act."
+	eventLogPointer   = "This message is shortened. Read the operator log before you act."
+)
+
+func eventNote(message string, readyWritten bool) string {
+	pointer := eventLogPointer
+	if readyWritten {
+		pointer = eventReadyPointer
 	}
-	const ellipsis = "…"
-	cut := maxEventNote - len(ellipsis)
-	for cut > 0 && !utf8.RuneStart(message[cut]) {
-		cut--
-	}
-	return message[:cut] + ellipsis
+	return notify.Summary(message, "", pointer, maxEventNote)
 }
 
 // deniedStepNote is the note of the observe step that takes the place of a
@@ -908,11 +948,10 @@ func (r *KubeNeuronReconciler) updateReconcileFailure(
 		// here would churn status on every busy cluster.
 		return reconcileErr
 	}
-	// The Event and the Ready condition name the failed step; the cause,
-	// which can be any client or webhook text, reaches the operator log
-	// through the returned error.
+	// Ready names the failed step. A long Event points to Ready or
+	// the operator log. The returned error carries the underlying
+	// client or webhook text to the log separately.
 	message := reconcileFailureText(reconcileErr)
-	r.event(installation, corev1.EventTypeWarning, "ReconcileFailed", message)
 	before := installation.DeepCopy()
 	installation.Status.ObservedGeneration = installation.Generation
 	configurationStatus := metav1.ConditionUnknown
@@ -954,9 +993,10 @@ func (r *KubeNeuronReconciler) updateReconcileFailure(
 	setTLSMaterialCondition(installation, reconcileErr)
 
 	if reflect.DeepEqual(before.Status, installation.Status) {
+		r.event(installation, corev1.EventTypeWarning, "ReconcileFailed", message)
 		return reconcileErr
 	}
-	if statusErr := r.Status().Patch(ctx, installation, client.MergeFrom(before)); statusErr != nil {
+	if statusErr := r.patchReadyWithEvent(ctx, installation, before, "ReconcileFailed", message); statusErr != nil {
 		return errors.Join(reconcileErr, fmt.Errorf("update KubeNeuron failure status: %w", statusErr))
 	}
 	return reconcileErr

@@ -1634,25 +1634,28 @@ func TestQueuedNoticeAfterAnEarlierRecordedSizeIsSent(t *testing.T) {
 	}
 }
 
-// pagedSummary is the text PagerDuty was given.
-type pagedSummary struct{ text string }
+// pagedSummary captures the summary and the notice in custom details.
+type pagedSummary struct{ text, message string }
 
 func (s *pagedSummary) RoundTrip(r *http.Request) (*http.Response, error) {
 	defer func() { _ = r.Body.Close() }()
 	var event struct {
 		Payload struct {
 			Summary string `json:"summary"`
+			Details struct {
+				Message string `json:"message"`
+			} `json:"custom_details"`
 		} `json:"payload"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
 		return nil, err
 	}
-	s.text = event.Payload.Summary
+	s.text, s.message = event.Payload.Summary, event.Payload.Details.Message
 	return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
 }
 
-// PagerDuty cuts a long summary at its end. With long names that is in the
-// commands; the warning that they may be out of date is whole.
+// When the commands would not fit, the warning that they may be out of
+// date stays with them in custom details.
 func TestEarlierNoticeKeepsItsWarningOnPagerDuty(t *testing.T) {
 	const id, pool = "fell-off-bus-gke-production-gpu-com-inference-serving-abc12345-bbzz-00aabbcc", "inference-serving-workers"
 	resize := func(size int) string {
@@ -1676,8 +1679,12 @@ func TestEarlierNoticeKeepsItsWarningOnPagerDuty(t *testing.T) {
 	c.notifier = hook
 	c.sweepSuccessorNotices(t.Context())
 	stored := againSentence + "Incident " + id
-	if !strings.Contains(got.text, stored) || strings.Contains(got.text, "can bill") {
-		t.Fatalf("%d bytes, want the warning whole and the end cut: %q", len(got.text), got.text)
+	if !strings.HasPrefix(got.message, stored) || !strings.Contains(got.message, resize(3)) ||
+		!strings.Contains(got.message, resize(4)) || !strings.Contains(got.message, "can bill") {
+		t.Fatalf("missing warning, commands or cost in custom details: %q", got.message)
+	}
+	if strings.Contains(got.text, "gcloud") || strings.Contains(got.text, "check the pool") {
+		t.Fatalf("shortened summary gives instructions: %q", got.text)
 	}
 }
 

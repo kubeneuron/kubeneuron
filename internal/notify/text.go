@@ -40,3 +40,18 @@ func unsafeRune(r rune, keepLines bool) bool {
 	}
 	return false
 }
+
+// Summary returns the full text when it fits. Otherwise
+// it keeps only the heading and a pointer to where to look next. A command
+// in the body can have a condition after it, so never take a prefix of the
+// body. The heading must be free of instructions and the pointer must fit
+// in limit bytes on its own.
+func Summary(full, heading, pointer string, limit int) string {
+	if len(full) <= limit {
+		return full
+	}
+	if heading == "" || len(heading)+2+len(pointer) > limit {
+		return pointer
+	}
+	return heading + ". " + pointer
+}
