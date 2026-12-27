@@ -93,10 +93,13 @@ func (c *Controller) applyHostTooling(ctx context.Context, inc *types.Incident, 
 		c.holdHostTooling(ctx, inc, step, refusal)
 		return true, nil
 	case hostToolingHandOver:
-		c.log.Info("handing over: the node's agent does not start for missing host tooling",
-			"incident", inc.ID, "node", inc.Target.Node, "playbook", inc.Playbook, "restarts", refusal.Restarts)
 		h := hostToolingHandover(inc, step, refusal, hold)
-		return true, c.quarantine(ctx, inc, h.withSignalNote(note))
+		written, err := c.tryQuarantine(ctx, inc, h.withSignalNote(note), false)
+		if written {
+			c.log.Info("handing over: the node's agent does not start for missing host tooling",
+				"incident", inc.ID, "node", inc.Target.Node, "playbook", inc.Playbook, "restarts", refusal.Restarts)
+		}
+		return true, err
 	}
 	return false, nil
 }

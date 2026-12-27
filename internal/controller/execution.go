@@ -1557,26 +1557,40 @@ func (c *Controller) escalate(ctx context.Context, inc *types.Incident, reason f
 // escalateAfterStep keeps the classified reason in the audit's detail; the result
 // and the channels get only its own sentence.
 func (c *Controller) escalateAfterStep(ctx context.Context, inc *types.Incident, reason failure, completed bool) error {
+	next, h := c.escalation(ctx, inc, reason)
+	if next == nil {
+		return c.quarantineAfterStep(ctx, inc, h, completed)
+	}
+	return c.escalateTo(ctx, inc, reason, next, completed)
+}
+
+// escalation chooses the next playbook or the hand-over at the end of
+// the ladder without changing the incident.
+func (c *Controller) escalation(ctx context.Context, inc *types.Incident, reason failure) (*playbook.Playbook, handover) {
 	if inc.Attempt >= maxEscalationAttempts {
 		// The ladder has climbed as far as it is allowed to on its own. Fail
 		// closed to a human instead of continuing to drive destructive rungs.
-		return c.quarantineAfterStep(ctx, inc, c.ladderEnd(ctx, inc, reason,
+		return nil, c.ladderEnd(ctx, inc, reason,
 			handover{
 				What:        fmt.Sprintf("KubeNeuron stopped automatic repair after %d attempts.", inc.Attempt),
 				Check:       "Review the steps recorded in this incident and check whether the affected node still needs repair. Then run",
 				Command:     resolveCommand(inc.ID),
 				auditParams: map[string]string{"cause": reason.cause()},
-			}), completed)
+			})
 	}
 	next, ok := c.runtimeConfig(ctx).Engine.Escalation(inc.Playbook)
 	if !ok {
-		return c.quarantineAfterStep(ctx, inc, c.ladderEnd(ctx, inc, reason, handover{
+		return nil, c.ladderEnd(ctx, inc, reason, handover{
 			What:        fmt.Sprintf("KubeNeuron could not continue the repair: no next playbook is configured after playbook %s.", inc.Playbook),
 			Check:       "Review the last step in the incident and check whether the affected node needs further repair. Then run",
 			Command:     resolveCommand(inc.ID),
 			auditParams: map[string]string{"cause": reason.cause()},
-		}), completed)
+		})
 	}
+	return next, handover{}
+}
+
+func (c *Controller) escalateTo(ctx context.Context, inc *types.Incident, reason failure, next *playbook.Playbook, completed bool) error {
 	previous := inc.Playbook
 	inc.Playbook = next.Name
 	inc.StepIndex = 0
@@ -1737,6 +1751,13 @@ func (c *Controller) quarantine(ctx context.Context, inc *types.Incident, reason
 }
 
 func (c *Controller) quarantineAfterStep(ctx context.Context, inc *types.Incident, reason handover, completed bool) error {
+	_, err := c.tryQuarantine(ctx, inc, reason, completed)
+	return err
+}
+
+// tryQuarantine reports whether the hand-over was written. A publication
+// hold is not an error, but callers must leave dependent records open.
+func (c *Controller) tryQuarantine(ctx context.Context, inc *types.Incident, reason handover, completed bool) (written bool, err error) {
 	reason = c.withRemovingSignals(ctx, inc, reason)
 	nctx, notice := withNotice(ctx, inc, types.StateNeedsHuman, notify.NotifyEvent{
 		Kind: notify.EventNeedsHuman, Incident: inc,
@@ -1749,13 +1770,13 @@ func (c *Controller) quarantineAfterStep(ctx context.Context, inc *types.Inciden
 	if step != nil && (inc.State == types.StateEvaluating || inc.State == types.StateAwaitingApproval) {
 		nctx = c.withDecisionNodeContext(nctx, inc.Target.Node)
 		if c.holdForConfig(nctx, inc, step, nil) {
-			return nil
+			return false, nil
 		}
 	}
 	if err := c.handOver(nctx, inc, "system", "quarantine", reason, completed); err != nil {
-		return err
+		return false, err
 	}
-	return c.sendNotice(ctx, notice)
+	return true, c.sendNotice(ctx, notice)
 }
 
 // holdOnPausedNode moves a step held on a paused node to EVALUATING, where it

@@ -526,42 +526,58 @@ func playbookCooldownAction(name string) types.ActionType {
 	return types.ActionType("playbook:" + name)
 }
 
-// refuseUnrecyclableNode reports whether the incident's next step is a
-// recycle_node whose target instance provably cannot be recycled — the
-// per-instance verdict behind the provider-scoped capability. Capabilities
-// gate the playbook at compile time, but an autoscaling-group member fails
-// its group's health check the moment it stops and is terminated mid-recycle,
-// so before this check the gap surfaced as a step timeout after a human had
-// already approved the step. A definitive verdict escalates the ladder (the
-// next rung is typically ReplaceNode, which is exactly what the node group
-// wants); a transient lookup failure changes nothing — RecycleNode re-checks
-// before issuing the stop, so the worst case is the old crisp step failure,
-// never a blind stop.
-func (c *Controller) refuseUnrecyclableNode(ctx context.Context, inc *types.Incident, step *playbook.Step) (failure, bool) {
+// refuseUnrecyclableNode reports whether to stop evaluation. A confirmed
+// refusal (for example, an autoscaling group would terminate the stopped
+// instance) escalates before approval. An inconclusive first probe leaves
+// the decision to the other guards, including the check before the stop.
+func (c *Controller) refuseUnrecyclableNode(ctx context.Context, inc *types.Incident, step *playbook.Step) (bool, error) {
 	// Registry fact, not a wire-string match: any action that reinitializes the
 	// instance in place needs the same per-instance viability verdict.
 	def, ok := action.ByWire(step.Action)
 	if c.simulating(ctx, inc) || !ok || def.CloudPrimitive != action.CloudPrimitiveReinitializeInPlace {
-		return failure{}, false
+		return false, nil
 	}
 	recycler, ok := c.platform.(platform.NodeRecycler)
 	if !ok || !recycler.CloudRecyclingConfigured() {
-		return failure{}, false // recycleNodeStep owns the no-provider failure path
+		return false, nil // recycleNodeStep owns the no-provider failure path
 	}
-	err := recycler.CheckRecycleNode(ctx, inc.Target.Node)
-	if err == nil {
-		return failure{}, false
+	probe := func(ctx context.Context) error {
+		return recycler.CheckRecycleNode(ctx, inc.Target.Node)
 	}
-	if errors.Is(err, cloud.ErrRecycleNotViable) {
-		if c.log != nil {
-			c.log.Warn("cloud recycle refused", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
+	err := answerErrInTime(ctx, probe)
+	if !errors.Is(err, cloud.ErrRecycleNotViable) {
+		if err != nil && c.log != nil {
+			c.log.Debug("recycle viability could not be established; proceeding (RecycleNode re-checks before stopping)",
+				"incident", inc.ID, "step", step.Name, "node", inc.Target.Node, "err", stepLogError(err))
 		}
-		reason := errorFailure("refusing recycle_node before requesting approval", cloud.ErrRecycleNotViable, cloudMachine(inc, step.Action))
-		return reason, true
+		return false, nil
 	}
-	c.log.Debug("recycle viability could not be established; proceeding (RecycleNode re-checks before stopping)",
-		"incident", inc.ID, "step", step.Name, "node", inc.Target.Node, "err", stepLogError(err))
-	return failure{}, false
+
+	// A refusal can become stale while preparing either transition. Only
+	// a second refusal and the current publication can move the incident.
+	reason := errorFailure("refusing recycle_node before requesting approval", cloud.ErrRecycleNotViable, cloudMachine(inc, step.Action))
+	next, h := c.escalation(ctx, inc, reason)
+	ctx = c.withDecisionNodeContext(ctx, inc.Target.Node)
+	if next == nil {
+		h = c.withRemovingSignals(ctx, inc, h)
+	}
+	err = answerErrInTime(ctx, probe)
+	if !errors.Is(err, cloud.ErrRecycleNotViable) {
+		// Record the wait without counting an unconfirmed refusal.
+		c.noteHold(inc, step, metrics.DeferRecycleNotViable, holdCause{undecided: true})
+		return true, nil
+	}
+	if c.holdForConfig(ctx, inc, step, nil) {
+		return true, nil
+	}
+	c.deferStep(inc, step, metrics.DeferRecycleNotViable)
+	if c.log != nil {
+		c.log.Warn("cloud recycle refused", "incident", inc.ID, "step", step.Name, "err", stepLogError(err))
+	}
+	if next == nil {
+		return true, c.quarantine(ctx, inc, h)
+	}
+	return true, c.escalateTo(ctx, inc, reason, next, false)
 }
 
 // armingAdmission is refuseUnarmedAgent's verdict on one step.

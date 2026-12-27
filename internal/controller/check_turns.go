@@ -270,6 +270,7 @@ func (t *checkTurns) ask(id string, key cloudAssessmentKey, jump turnJump) (verd
 	if !t.inPass {
 		return turnNow, turnHold{}, false
 	}
+	alreadyAsked := t.asked[id]
 	t.asked[id] = true
 	now := t.clock()
 	e := t.entries[id]
@@ -296,7 +297,9 @@ func (t *checkTurns) ask(id string, key cloudAssessmentKey, jump turnJump) (verd
 	if jump != (turnJump{}) && jump != e.jumped && !e.jump {
 		e.jump, e.jumpAt = true, now
 	}
-	if t.roomLocked() {
+	// The ordinary walk can arrive more than a minute after checkDue.
+	// Queue an expired answer then, without giving a second turn this pass.
+	if !alreadyAsked && t.roomLocked() {
 		t.given++
 		t.lastJumped = e.jump
 		return turnNow, turnHold{}, false
@@ -443,7 +446,8 @@ type checkTurnHandle struct {
 	c       *Controller
 	ctx     context.Context
 	inc     *types.Incident
-	step    *playbook.Step
+	step    *playbook.Step // the assessment, possibly for a later recycle
+	at      *playbook.Step // the actual step that owns this turn
 	jump    turnJump
 	started time.Time
 	was     types.Incident
@@ -463,7 +467,7 @@ func (h *checkTurnHandle) finish(passed bool) {
 		h.c.turns.drop(h.inc.ID, h.started)
 		return
 	}
-	h.c.turns.done(h.inc.ID, h.c.assessmentKey(h.ctx, h.inc, h.step), h.jump, h.started, passed,
+	h.c.turns.done(h.inc.ID, h.c.assessmentKey(h.ctx, h.inc, h.at), h.jump, h.started, passed,
 		turnHold{note: h.c.holds.met(h.inc.ID), counted: h.counted})
 }
 
@@ -474,16 +478,18 @@ func (h *checkTurnHandle) finish(passed bool) {
 func (c *Controller) takeTurn(ctx context.Context, inc *types.Incident, step, at *playbook.Step) (turnVerdict, *checkTurnHandle) {
 	jump := turnJump{}
 	round, _ := ctx.Value(approvalRoundKey{}).(*approvalRound)
-	if key := stepContentHash(inc.Playbook, step); inc.State == types.StateAwaitingApproval && round != nil && round.decision != nil {
+	if key := stepContentHash(inc.Playbook, at); inc.State == types.StateAwaitingApproval && round != nil && round.decision != nil {
 		jump = turnJump{step: key, epoch: inc.ApprovalEpoch, decided: true}
 	} else if inc.RemediationSlotHeld {
 		jump = turnJump{step: key}
 	}
-	verdict, hold, first := c.turns.ask(inc.ID, c.assessmentKey(ctx, inc, step), jump)
+	// A check of the rung before its cordon cannot stand in for the
+	// viability probe at the recycle step itself.
+	verdict, hold, first := c.turns.ask(inc.ID, c.assessmentKey(ctx, inc, at), jump)
 	switch verdict {
 	case turnNow:
 		c.forgetChecks(inc)
-		return verdict, &checkTurnHandle{c: c, ctx: ctx, inc: inc, step: step, jump: jump, started: c.turns.clock(), was: *inc}
+		return verdict, &checkTurnHandle{c: c, ctx: ctx, inc: inc, step: step, at: at, jump: jump, started: c.turns.clock(), was: *inc}
 	case turnQueued:
 		if first {
 			c.holds.note(inc.ID, heldNote{step: at.Name, action: at.Action, text: at.Name + waitingForFirstCheck, ifNone: true})

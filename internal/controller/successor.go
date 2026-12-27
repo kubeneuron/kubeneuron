@@ -412,8 +412,10 @@ func (c *Controller) planSuccessor(ctx context.Context, inc *types.Incident) err
 			h.What, h.Check = what, check
 		}
 		if !inc.State.Halted() {
-			if err := c.quarantineAfterStep(ctx, inc, h, false); err != nil {
+			if written, err := c.tryQuarantine(ctx, inc, h, false); err != nil {
 				return err
+			} else if !written {
+				return errHandoverUnsaved
 			}
 		}
 		return errors.New(h.message())

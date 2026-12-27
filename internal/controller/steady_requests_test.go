@@ -296,8 +296,8 @@ func TestSteadyRequestsRecycleHeldByConfigNodeAndProvider(t *testing.T) {
 	f := waitingBook(t, "platform.recycle_node")
 	f.pendingConfig()
 	f.seed(t)
-	// Each incident checks viability before the shared configuration hold.
-	f.checkPasses(t, f.c.reconcile, liveRequests{nodeGets: waitingNodes, recycleChecks: waitingNodes, configGets: 1})
+	// A shared configuration hold comes before any node or viability check.
+	f.checkPasses(t, f.c.reconcile, liveRequests{configGets: 1})
 	f.wantReason(t, "has not yet loaded the published configuration")
 }
 

@@ -188,7 +188,7 @@ func TestStepLogRecycleCheck(t *testing.T) {
 	inc := &types.Incident{ID: "inc", Target: types.Target{Node: "node-a"}}
 	step := &playbook.Step{Name: "recycle", Action: "platform.recycle_node"}
 	ctx := context.WithValue(t.Context(), pinnedSimulateKey{}, false)
-	if _, stop := c.refuseUnrecyclableNode(ctx, inc, step); stop {
+	if stop, err := c.refuseUnrecyclableNode(ctx, inc, step); stop || err != nil {
 		t.Fatal("transient failure stopped recycle")
 	}
 	logs.requireStepCause(t, inc.ID, step.Name, "transient: [redacted]")

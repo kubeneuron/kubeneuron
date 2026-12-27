@@ -82,7 +82,11 @@ func (c *Controller) sendRemoveFirstHandover(ctx context.Context, inc *types.Inc
 	operation := inc.RemoveFirst.Operation
 	if !inc.State.Halted() {
 		h.auditParams = map[string]string{removeFirstOperationParam: operation}
-		return nil, c.quarantineAfterStep(ctx, inc, h, false)
+		written, err := c.tryQuarantine(ctx, inc, h, false)
+		if !written && err == nil {
+			return nil, errHandoverUnsaved
+		}
+		return nil, err
 	}
 	h = c.withRemovingSignals(ctx, inc, h)
 	return &storedNotice{

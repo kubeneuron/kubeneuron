@@ -52,7 +52,7 @@ func (c *Controller) authorizeAndStartStep(ctx context.Context, inc *types.Incid
 		case turnHeld, turnQueued:
 			return nil
 		case turnNow:
-			if held, err := c.checkWithProvider(ctx, turn, step); held || err != nil {
+			if held, err := c.checkWithProvider(ctx, turn); held || err != nil {
 				return err
 			}
 		}
@@ -103,9 +103,16 @@ func (c *Controller) authorizeAndStartStep(ctx context.Context, inc *types.Incid
 // checkWithProvider is the turn of an incident: what the provider and the
 // policy's recovery settings say of its step. A turn that does not hold the
 // step ends before the incident goes on: a step that starts owns it.
-func (c *Controller) checkWithProvider(ctx context.Context, turn *checkTurnHandle, step *playbook.Step) (held bool, err error) {
+func (c *Controller) checkWithProvider(ctx context.Context, turn *checkTurnHandle) (held bool, err error) {
 	defer turn.finish(false)
-	ctx, inc := withCheckDeadline(ctx), turn.inc
+	ctx, inc, step := withCheckDeadline(ctx), turn.inc, turn.at
+	// Check the actual step, not a later recycle assessed before a cordon.
+	// A parked round already went through evaluation.
+	if inc.State == types.StateEvaluating {
+		if refused, err := c.refuseUnrecyclableNode(ctx, inc, step); refused || err != nil {
+			return true, err
+		}
+	}
 	held, skip, err := c.holdUnavailableCloudRecovery(ctx, inc, turn.step)
 	if held || err != nil {
 		return true, err

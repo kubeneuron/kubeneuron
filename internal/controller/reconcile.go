@@ -605,16 +605,7 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 				fmt.Sprintf("the replacement of step %s already ran before the restart: instance %s was removed; it is not run again", step.Name, requested.Params["instance_id"]), nil, "", true, nil)
 		}
 	}
-	// A recycle whose instance provably cannot be recycled (an autoscaling-group
-	// member) escalates now — before a human is asked to approve a step the
-	// node group would fight and lose by timeout. Likewise an agent-destructive
-	// step on a node whose agent definitively registered as unarmed: the human
-	// must never be asked to approve a step the node will provably refuse.
-	if reason, refused := c.refuseUnrecyclableNode(ctx, inc, step); refused {
-		c.deferStep(inc, step, metrics.DeferRecycleNotViable)
-		return c.escalate(ctx, inc, reason)
-	}
-	// So does a reset the node's report has since said cannot succeed; at
+	// Refuse a reset the node's report has since said cannot succeed; at
 	// the first step the playbook was judged as a whole above. A reset the
 	// node's runtime profile has since come not to allow goes to a person.
 	if inc.StepIndex > 0 {

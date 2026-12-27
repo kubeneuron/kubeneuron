@@ -197,7 +197,7 @@ func (c *Controller) noteHold(inc *types.Incident, step *playbook.Step, label st
 			return
 		}
 	case metrics.DeferAcceleratorEvidence, metrics.DeferConfinement, metrics.DeferProfileAction,
-		metrics.DeferUnarmedAgent:
+		metrics.DeferUnarmedAgent, metrics.DeferRecycleNotViable:
 		if !cause.undecided {
 			return
 		}
@@ -255,6 +255,11 @@ func (c *Controller) recordHold(ctx context.Context, inc *types.Incident, state 
 		if trail, err := c.decisionTrail(ctx, inc.ID); err == nil {
 			if cur := types.CurrentHold(trail); cur != nil {
 				row, ok = heldRow{key: key, text: cur.Result, since: cur.Params["config_reload_failed_since"], at: cur.Time}, true
+				// Restore the first-check note's ifNone behaviour after
+				// a restart. Its answer can replace it immediately.
+				if strings.HasSuffix(row.text, waitingForFirstCheck) {
+					row.at = time.Time{}
+				}
 			} else if ended := types.CurrentHold(withoutHoldEnds(trail)); ended != nil {
 				// A wait or a step result ended the last hold, so no hold
 				// is shown and any hold is written, but not within the
@@ -380,6 +385,8 @@ func (c *Controller) holdText(ctx context.Context, inc *types.Incident, n heldNo
 		return held + "the node's labels could not be read, so it is not known whether the node is among those where this installation allows disruptive actions (spec.safety.destructiveExecution.nodeSelector). They are read again when KubeNeuron next reaches this check, which another hold on the incident can delay; if they still cannot be read at a check made after the evidence deadline has passed, the incident goes to NEEDS_HUMAN, unless the check of the configuration that KubeNeuron makes before that hand-over holds it."
 	case metrics.DeferProfileAction:
 		return held + "it cannot be told yet whether the runtime profiles that select the node allow this step's action. This is checked again when KubeNeuron next reaches this check, which another hold on the incident can delay; if it still cannot be told at a check made after the evidence deadline has passed, the incident goes to NEEDS_HUMAN, unless the check of the configuration that KubeNeuron makes before that hand-over holds it."
+	case metrics.DeferRecycleNotViable:
+		return held + "KubeNeuron could not confirm the cloud provider's refusal to restart this machine in place. KubeNeuron asks again when it next reaches this check."
 	case metrics.DeferUnarmedAgent:
 		return held + "the node's agent still registers as not armed for disruptive actions, although the node is among those where this installation allows them (spec.safety.destructiveExecution.nodeSelector). The agent's registration is read again when KubeNeuron next reaches this check, which another hold on the incident can delay; if it still registers as not armed at a check made after a grace period, the step is refused, and the incident moves on to the next playbook or goes to NEEDS_HUMAN."
 	}
