@@ -17,6 +17,12 @@ import (
 // the time is used up the one that waits longest is still made.
 const passRetryBudget = 2 * time.Second
 
+// retrySoonFor is how long a call of retrySoon is made again on the next pass
+// after it failed, from its first try on. A provider can announce an
+// interruption two minutes ahead or less, and a wait of checkTurnAge would
+// leave no time for the checkpoint warning.
+const retrySoonFor = 2 * time.Minute
+
 // errRetryLater is why an incident stays where it is without a new try: the
 // last one failed less than checkTurnAge ago, or the pass has no time left for
 // failed tries. Whoever returns it has asked and written nothing.
@@ -63,6 +69,8 @@ const (
 	retryRecreatedAgent   retryPlace = "recreated-agent-node"
 	retryRepairIdentity   retryPlace = "repair-identity"
 	retryStackRestore     retryPlace = "stack-restore"
+	retryTakeNotice       retryPlace = "take-notice"
+	retryResponseEnded    retryPlace = "response-ended"
 )
 
 // retryKey is one incident's call; an empty incident is for a call that is the
@@ -96,6 +104,10 @@ type passRetries struct {
 	// starter is the entry that waits longest when the pass begins: its try is
 	// made even when the time is used up.
 	starter retryKey
+	// urgent is the notice of a repeated retrySoon call that has the least time
+	// left when the pass begins: what it waits for is tried once even when the
+	// time is used up.
+	urgent string
 	// walked is whether the pass came to every incident.
 	walked bool
 	// missed is whether the pass left some calls out, because it could not
@@ -107,6 +119,26 @@ type retryEntry struct {
 	due   time.Time // when the call may be tried again
 	last  time.Time // when the last try began; zero before the first
 	asked bool      // in this pass
+	// first is when the first try of a retrySoon call began; zero for others.
+	first  time.Time
+	notice soonNotice
+	err    error // of the last try; nil before the first
+}
+
+// soonNotice is the announced interruption that a call of retrySoon is for.
+type soonNotice struct {
+	key      string
+	deadline time.Time
+	// assumed is how long after the first try a notice without a deadline is
+	// taken to end.
+	assumed time.Duration
+}
+
+func (n soonNotice) due(first time.Time) time.Time {
+	if !n.deadline.IsZero() {
+		return n.deadline
+	}
+	return first.Add(n.assumed)
 }
 
 // unsavedAnswer is what a live read answered while the write it was read for
@@ -119,8 +151,9 @@ type unsavedAnswer struct {
 }
 
 func (r *passRetries) begin(now time.Time) {
-	r.failed, r.starter, r.walked, r.missed = 0, retryKey{}, false, false
+	r.failed, r.starter, r.urgent, r.walked, r.missed = 0, retryKey{}, "", false, false
 	var first *retryEntry
+	var least time.Time
 	for key, e := range r.entries {
 		e.asked = false
 		if e.due.After(now) {
@@ -128,6 +161,13 @@ func (r *passRetries) begin(now time.Time) {
 		}
 		if first == nil || e.due.Before(first.due) || (e.due.Equal(first.due) && key.before(r.starter)) {
 			first, r.starter = e, key
+		}
+		if e.first.IsZero() || now.Sub(e.first) > retrySoonFor {
+			continue
+		}
+		due := e.notice.due(e.first)
+		if due.After(now) && (r.urgent == "" || due.Before(least) || (due.Equal(least) && e.notice.key < r.urgent)) {
+			r.urgent, least = e.notice.key, due
 		}
 	}
 	for _, a := range r.answers {
@@ -179,6 +219,71 @@ func retryIn(ctx context.Context, key retryKey) (try bool, done func(error)) {
 	return t.retry(key)
 }
 
+// retrySoon is retryIn for a call that an announced interruption waits for. The
+// first try is made at once, whatever the others of the pass took. A failed one
+// is made again on the next pass for retrySoonFor, and after that as the others
+// are. The failed tries share the time of the pass with the others, except the
+// one for the notice with the least time left. A wait that retryIn left for the
+// same key does not count: nothing waited for that try.
+func retrySoon(ctx context.Context, key retryKey, notice soonNotice) (try bool, done func(error)) {
+	t, _ := ctx.Value(passTurnsKey{}).(*checkTurns)
+	if t == nil {
+		return true, func(error) {}
+	}
+	started := t.time()
+	first := started
+	t.mu.Lock()
+	if e := t.retries.entries[key]; t.inPass && e != nil {
+		if e.first.IsZero() {
+			delete(t.retries.entries, key)
+		} else {
+			first = e.first
+		}
+	}
+	t.mu.Unlock()
+	try, tried := t.try(key, true, time.Time{}, notice.key)
+	if !try {
+		return false, nil
+	}
+	return true, func(err error) {
+		tried(err)
+		t.soon(key, notice, first, started)
+	}
+}
+
+// firstTries is when the first try of each retrySoon call of place began that
+// failed and is not done yet. It is no try.
+func firstTries(ctx context.Context, place retryPlace) map[string]time.Time {
+	t, _ := ctx.Value(passTurnsKey{}).(*checkTurns)
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	began := map[string]time.Time{}
+	for key, e := range t.retries.entries {
+		if key.place == place && !e.first.IsZero() {
+			began[key.incident] = e.first
+		}
+	}
+	return began
+}
+
+// soon makes the call of key, whose try that began at started failed, due on
+// the next pass while retrySoonFor from first is not over.
+func (t *checkTurns) soon(key retryKey, notice soonNotice, first, started time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.retries.entries[key]
+	if e == nil {
+		return
+	}
+	e.first, e.notice = first, notice
+	if started.Sub(first) < retrySoonFor {
+		e.due = started
+	}
+}
+
 // retryDue is whether the pass that ctx is of may make the call of key as far as
 // its last failure goes. It is asked before work that only the call has a use
 // for, and is no try: the call itself still asks retryIn.
@@ -195,6 +300,21 @@ func retryDue(ctx context.Context, key retryKey) bool {
 	}
 	e.asked = true
 	return !e.due.After(t.clock())
+}
+
+// lastFailure is what the last try of key ended with, nil when none failed. It
+// is no try.
+func lastFailure(ctx context.Context, key retryKey) error {
+	t, _ := ctx.Value(passTurnsKey{}).(*checkTurns)
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e := t.retries.entries[key]; e != nil {
+		return e.err
+	}
+	return nil
 }
 
 // passMissed notes that the pass ctx is of left some calls out, because it
@@ -214,23 +334,23 @@ func passMissed(ctx context.Context) {
 // up the time of the pass; after a failure the next follows in checkTurnAge at
 // the earliest.
 func (t *checkTurns) retry(key retryKey) (try bool, done func(error)) {
-	return t.try(key, false, time.Time{})
+	return t.try(key, false, time.Time{}, "")
 }
 
 // retryBy is retry for a call whose outcome counts differently after deadline:
 // the first try after it is made at once, whatever the last one left open and
 // however long the others of the pass took. A zero deadline is none.
 func (t *checkTurns) retryBy(key retryKey, deadline time.Time) (try bool, done func(error)) {
-	return t.try(key, false, deadline)
+	return t.try(key, false, deadline, "")
 }
 
 // repeat is retry for a call whose first try does not wait for the time of the
 // pass: only a call that failed before does.
 func (t *checkTurns) repeat(key retryKey) (try bool, done func(error)) {
-	return t.try(key, true, time.Time{})
+	return t.try(key, true, time.Time{}, "")
 }
 
-func (t *checkTurns) try(key retryKey, firstAtOnce bool, deadline time.Time) (bool, func(error)) {
+func (t *checkTurns) try(key retryKey, firstAtOnce bool, deadline time.Time, notice string) (bool, func(error)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.inPass {
@@ -239,6 +359,7 @@ func (t *checkTurns) try(key retryKey, firstAtOnce bool, deadline time.Time) (bo
 	r, now := &t.retries, t.clock()
 	e := r.entries[key]
 	overdue := !deadline.IsZero() && now.After(deadline) && (e == nil || !e.last.After(deadline))
+	urgent := notice != "" && notice == r.urgent && (e == nil || !e.asked)
 	if e != nil {
 		e.asked = true
 		if e.due.After(now) && !overdue {
@@ -246,7 +367,7 @@ func (t *checkTurns) try(key retryKey, firstAtOnce bool, deadline time.Time) (bo
 		}
 	}
 	first := r.starter == key
-	if r.failed >= passRetryBudget && !first && !overdue && (e != nil || !firstAtOnce) {
+	if r.failed >= passRetryBudget && !first && !urgent && !overdue && (e != nil || !firstAtOnce) {
 		if e == nil {
 			r.put(key, now, time.Time{})
 		}
@@ -276,6 +397,7 @@ func (t *checkTurns) tried(key retryKey, started time.Time, err error) {
 	}
 	t.retries.failed += t.clock().Sub(started)
 	t.retries.put(key, started.Add(checkTurnAge), started)
+	t.retries.entries[key].err = err
 }
 
 // unsaved is what was read less than checkTurnAge ago for the write what of
