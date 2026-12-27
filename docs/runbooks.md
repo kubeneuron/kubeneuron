@@ -526,7 +526,9 @@ storm.
 ### KubeNeuronNotificationsDropped
 
 Check the kind label. A dead_letter means delivery attempts failed; event or
-approval_request means the channel queue was full. **Approval requests may be
+approval_request means the channel's queue had no room for one: for an
+approval request the queue was full, for an event it can have had free
+places that it keeps for other messages. **Approval requests may be
 among the lost messages.** `kubeneuronctl status` lists the notifications
 the controller lost since it started, by cause, with the time and channel of
 the last loss. Check Slack/webhook/PagerDuty reachability. An

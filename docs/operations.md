@@ -224,8 +224,8 @@ reconcile walk. Failed deliveries are sent up to 4 times with exponential
 backoff (~21 s total); after the final failure the payload is
 **dead-lettered to the controller log** and
 `kubeneuron_notifications_dropped_total{kind="dead_letter"}` increments —
-the `KubeNeuronNotificationsDropped` alert covers both queue overflow and
-dead-letters. Each line names the channel (`channel`). For the generic webhook, the retry
+the `KubeNeuronNotificationsDropped` alert covers both messages a queue had
+no room for and dead-letters. Each line names the channel (`channel`). For the generic webhook, the retry
 warnings and the dead-letter line carry one of four errors:
 `webhook: could not encode notification`,
 `webhook: could not build request`, `webhook: request failed` or
@@ -250,10 +250,17 @@ of an incident, of a provider hold and of a recovery hold, and the
 `remove_first_handover` notice described under
 [When two incidents need to repair the same node](#when-two-incidents-need-to-repair-the-same-node).
 The controller
-sends the notice at once when its checks in the workflow store succeed and no
-earlier notice of that incident is waiting. While no channel has accepted it,
+sends the notice at once when its checks in the workflow store succeed, no
+earlier notice of that incident is waiting and the queue of at least one
+channel has room for a stored notice. A queue keeps part of its places for
+other messages: it takes a stored notice only up to a first limit, a
+notification that is not stored up to a higher one, and an approval request
+until it is full. So a queue can have no room for a stored notice before it
+is full. A stored notice that no channel's queue has room for stays stored:
+it is not counted or logged as dropped, the try does not use up its pause,
+and a later pass offers it again. While no channel has accepted it,
 the leader sends it again at growing pauses, and on the first pass of a
-restarted controller or a new leader, under the same two conditions; the
+restarted controller or a new leader, under the same conditions; the
 first time it logs
 `incident notice not accepted by a notification channel yet; sending it again until one does`.
 The acceptance of one channel ends this: with several channels, a channel that
@@ -263,7 +270,18 @@ channel accepts the earlier one or the earlier one is dropped. This is the
 order of the incident's stored notices, not of everything a channel receives;
 once one channel has accepted the earlier notice, another channel can get the
 later one first, and two controllers that overlap as leader can break this
-order. A notice sent again carries the text and the incident state of the time
+order. When the queues have room for fewer stored notices than are waiting,
+KubeNeuron offers them in turns: the incident notices of one incident are
+one turn, its notices about a replacement (`successor_kept`,
+`pool_size_not_recorded`) another. The turn of which a queue took a notice
+longest ago comes first; until a queue has taken one of its notices, a turn
+counts from its own time: that of the incident's first waiting notice, or
+the end of the incident's latest replacement. Among the incident notices of
+one incident, a later one is not tried while an earlier one still waits. A
+notice about a replacement is not held back for any other notice of its
+incident, so it can arrive before an earlier one. KubeNeuron keeps the times of earlier offers in
+memory: after a controller restart or a change of leader the turns start
+from the stored times. A notice sent again carries the text and the incident state of the time
 it was written, not the present ones, and it can arrive long after the event,
 up to the events retention period later. With no channel but the controller
 log, the notice is written to the log and then deleted from the store; if the
@@ -339,7 +357,8 @@ notice is not stored.
 
 `kubeneuronctl status` and the Overview of the control panel list the
 notifications the controller lost since the controller started, when it lost
-any: how many a full queue dropped and how many were dead-lettered, how many
+any: how many a channel's queue had no room for (`no room in queue`) and how
+many were dead-lettered, how many
 of them were approval requests, and the time and channel of the last loss.
 When approval requests are among them, they point to the incidents waiting
 for approval. `GET /api/v1/notification-drops` returns the same counts. The
@@ -360,13 +379,30 @@ accepts it, while the round waits for a decision. The controller records in
 the workflow store which channels accepted the request of the current round.
 A channel that has not accepted it gets it again with growing pauses, also
 after a controller restart, until it accepts it or the round is decided or
-expires. The request is not sent again while the parked step is held
+expires. A channel whose queue had no room for the request gets it on the
+first pass that reaches the request and finds room there, without waiting
+for the next pause; the pauses of the other channels do not move. When, at
+such a check, the queue of every configured channel had no room for the
+request and no channel has accepted it, the incident gets a `recovery-held`
+entry, unless another hold of that pass comes first:
+`At the check that recorded this hold, the approval request for this step was not in a notification queue: no channel's queue had room for it. KubeNeuron checks again when it next reaches this request.`
+The entry says what that check found: it can still be shown after a later
+check found room, and the request can have been in a queue before, in a send
+that failed. While the round is undecided and the audit trail still shows
+this hold, KubeNeuron ends it at a later check with an entry of its own: `approval-request-queued`
+(`the approval request was placed in a notification queue; this entry does not say that it was delivered`)
+once the queue of a configured channel has taken the request or a channel
+has accepted it, or `approval-request-no-channel`
+(`no notification channel is configured, so the approval request does not wait for room in a notification queue`)
+when no channel is configured any more. A decision on the round does not
+depend on this notification. The request is not sent again while the parked step is held
 before its decision is read: a cloud-interruption step that waits, a repair
 of a node that another incident owns, or a cloud recovery that is
 unavailable. A channel can receive the same request more than once: when it
 accepted the request but answered with an error or not in time, or when the
 controller did not record the delivery before it stopped. Each
-request sent again to a channel increments
+request sent again to a channel, and each request a queue takes after it had
+no room for it, increments
 `kubeneuron_approval_request_redeliveries_total` and logs a warning; a resend
 that finds the request still in the channel's delivery queue is not sent or
 counted. A channel added while a round waits receives its request; a
@@ -607,7 +643,9 @@ Three independent mechanisms, all fail toward not acting:
       with labels that select the intended nodes.
     - To stop automation meanwhile, use `kubeneuronctl pause`.
 
-A step held by one of these, by a cooldown or by a concurrency limit gets a
+A step held by one of these, by a cooldown or by a concurrency limit, and an
+approval request that no channel's queue had room for (see
+[Notification delivery](#notification-delivery)), gets a
 `recovery-held` entry in the incident's audit trail that names the hold;
 `kubeneuronctl incidents show` prints the latest one as a `waits:` line, the
 panel's incident drawer shows it in a Waits row, and `kubeneuronctl status`
@@ -3658,8 +3696,8 @@ first. Check the incident details in the panel or run
 `kubeneuronctl incidents show <id>` to see the recorded reason and audit
 trail. After the pool is corrected, the
 controller resumes the same incident once its cached eligibility check expires.
-A notification can be lost (for example when the notification queue is full)
-or sent twice after a restart. The reason is always in the incident details and
+A notification can be lost (for example when the notification queue has no
+room for it) or sent twice after a restart. The reason is always in the incident details and
 the audit trail.
 
 Without a cloud provider configured at all, a `RecycleNode`/`ReplaceNode` step
