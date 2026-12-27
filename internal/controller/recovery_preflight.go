@@ -269,7 +269,8 @@ func (c *Controller) skipRecycle(ctx context.Context, inc *types.Incident, step 
 // rungStarted reports whether any step of the incident's current rung has
 // started or has a result at the current Attempt: an action stored under
 // one of the rung's action IDs, or a step start or outcome in the audit
-// trail since the row that bound the rung (opening, escalation or skip).
+// trail since the row that bound the rung (opening, escalation or skip) or took
+// the incident back to its first step.
 func (c *Controller) rungStarted(ctx context.Context, inc *types.Incident, book *playbook.Playbook) (bool, error) {
 	for i := range book.Steps {
 		probe := types.Incident{ID: inc.ID, StepIndex: i, Attempt: inc.Attempt}
@@ -288,7 +289,7 @@ func (c *Controller) rungStarted(ctx context.Context, inc *types.Incident, book 
 	for i := len(trail) - 1; i >= 0; i-- {
 		e := trail[i]
 		row := auditRow(e)
-		if row.Escalates() || row.Control("open", "recycle-skipped") {
+		if row.Escalates() || row.StartsAgain() || row.Control("open", "recycle-skipped") {
 			return false, nil
 		}
 		if e.ToState == types.StateExecuting || e.FromState == types.StateExecuting || e.ToState == types.StateVerifying {

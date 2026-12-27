@@ -102,6 +102,7 @@ var holdSupersedingActions = map[string]bool{
 	// It moved to another step or rung.
 	"escalate":                      true,
 	"quiesce-again":                 true,
+	"start-again":                   true,
 	"recycle-skipped":               true,
 	"recover-confirmed-delete":      true,
 	"recover-confirmed-replacement": true,

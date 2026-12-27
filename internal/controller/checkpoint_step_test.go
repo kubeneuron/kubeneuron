@@ -521,6 +521,7 @@ func TestFirstStepStart(t *testing.T) {
 	returned := func(after time.Duration) *types.AuditEntry {
 		return moved(base, after, types.StateEvaluating, types.StateEvaluating, quiesceAgainAction, quiesceAgainResult+" (attempt 1)", "")
 	}
+	startedAgain := moved(base, 3, types.StateEvaluating, types.StateEvaluating, startAgainAction, startAgainResult+" (attempt 1)", "")
 	named := moved(base, 0, types.StateExecuting, types.StateExecuting, quiesceAgainAction, auditStepOutcomeResult("platform.evict_gpu_workload", false, true), "")
 	restart := func(after time.Duration) *types.AuditEntry { return exit(after, stepRecoverAction, stepRecoverResult) }
 	// The rows of a step have its name as their action.
@@ -567,6 +568,8 @@ func TestFirstStepStart(t *testing.T) {
 		{"another attempt before the restart", []*types.AuditEntry{started(base, 1, "act-1"), restart(2), escalated(3), started(base, 4, "act-2")}, 4, 1},
 		{"another attempt of an earlier release before the restart", []*types.AuditEntry{started(base, 1, ""), restart(2), escalated(3), started(base, 4, "act-2")}, 4, 1},
 		{"another attempt after a return to the quiesce step", []*types.AuditEntry{started(base, 1, ""), restart(2), returned(3), started(base, 4, "act-2")}, 4, 1},
+		{"another attempt after a return to the first step", []*types.AuditEntry{started(base, 1, ""), restart(2), startedAgain, started(base, 4, "act-2")}, 4, 1},
+		{"a step named start-again was held", []*types.AuditEntry{as(startAgainAction, 1, ""), exit(2, startAgainAction, errCloudRecoveryUnavailable.Error()), as(startAgainAction, 3, "act-2")}, 1, 0},
 		{"a step named as that return", []*types.AuditEntry{started(base, 1, ""), named, restart(2), started(base, 3, "act-2")}, 1, 0},
 		// Releases up to v1.0.0-rc.2 wrote no row for the return to the quiesce
 		// step, and one with the attempt number for an escalation.

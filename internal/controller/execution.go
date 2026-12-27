@@ -134,6 +134,10 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 		ctx = next
 	}
 	ctx, _ = c.pinSimulate(ctx, inc)
+	// Every start of a step comes through here, whoever approved it.
+	if handled, err := c.startAgainAfterSimulation(ctx, inc, step); handled || err != nil {
+		return err
+	}
 	// The provider is asked again only for a step that the safety gate would
 	// admit now. A step it would not admit is held below, so many incidents
 	// that wait for one remediation slot ask nothing.
@@ -1617,21 +1621,23 @@ func (c *Controller) escalateTo(ctx context.Context, inc *types.Incident, reason
 	return c.sendNotice(ctx, notice)
 }
 
-// escalateAction and quiesceAgainAction are the actions of the rows that begin
-// an attempt: the next playbook of the ladder, and the return to the quiesce
-// step.
+// escalateAction, quiesceAgainAction and startAgainAction are the actions of the
+// rows that begin an attempt: the next playbook of the ladder, the return to the
+// quiesce step, and the return to the first step after a simulation.
 const (
 	escalateAction     = auditrows.EscalateAction
 	escalatingText     = auditrows.EscalatingText
 	quiesceAgainAction = auditrows.QuiesceAgainAction
 	quiesceAgainResult = auditrows.QuiesceAgainResult
+	startAgainAction   = auditrows.StartAgainAction
+	startAgainResult   = auditrows.StartAgainResult
 )
 
 // beginAttempt raises the attempt number of inc and stores inc and the row that
 // begins the attempt in one transaction. Nothing else raises that number, so
 // the trail has a row between the steps of two attempts, and firstStepStart
-// stops there. An escalation goes to EVALUATING; a return to the quiesce step
-// keeps the state.
+// stops there. An escalation goes to EVALUATING; a return to the quiesce step or
+// to the first step keeps the state.
 func (c *Controller) beginAttempt(ctx context.Context, inc *types.Incident, action, result string, params map[string]string, completed bool) error {
 	inc.Attempt++
 	result += attemptSuffix(inc.Attempt)
@@ -1651,7 +1657,7 @@ func (c *Controller) beginAttempt(ctx context.Context, inc *types.Incident, acti
 
 // beginsAttempt reports whether e is a row of beginAttempt.
 func beginsAttempt(e *types.AuditEntry) bool {
-	return auditRow(e).Escalates() || auditRow(e).ReturnsToQuiesce()
+	return auditRow(e).Escalates() || auditRow(e).ReturnsToQuiesce() || auditRow(e).StartsAgain()
 }
 
 // beginsAttemptNumber reports whether e is the row that began the given attempt.

@@ -83,12 +83,12 @@ func (c *Controller) resumeQueuedStep(ctx context.Context, inc *types.Incident) 
 		return false, nil
 	}
 	// An action no agent took is withdrawn by the walk back where the step
-	// would not start now; one whose agent did not answer before its lease
-	// ended, by the step's failure.
+	// would not start now, or where the playbook starts again; one whose agent
+	// did not answer before its lease ended, by the step's failure.
 	taken := queued.Done || queued.Attempts > 0
 	holds := queued.Done || (queued.Attempts > 0 && queued.LeaseExpiresAt.After(time.Now()))
 	leaseEnded := false
-	if !holds && c.stepHeldAtRestart(ctx, engine, inc) {
+	if !holds && (c.stepHeldAtRestart(ctx, engine, inc) || c.followsSimulation(ctx, inc, step)) {
 		if !taken {
 			return false, nil
 		}
