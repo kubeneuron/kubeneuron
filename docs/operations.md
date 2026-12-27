@@ -255,24 +255,42 @@ it again at growing pauses, and on the first pass of a restarted controller or
 a new leader; the first time it logs
 `incident notice not accepted by a notification channel yet; sending it again until one does`.
 The acceptance of one channel ends this: with several channels, a channel that
-did not accept the notice does not get it again. The notices of one incident
-are sent oldest first: a later one waits until the earlier one is accepted. A
-notice sent again carries the text and the incident state of the time it was
-written, not the present ones, and it can arrive long after the event, up to
-the events retention period later. With no channel but the controller log, the
-notice is written to the log and not kept. A notice can be sent more than
-once: when a channel accepts it after the delivery queue gave up on it and the
-controller has sent it again, when the controller could not delete the stored
-notice or stopped before it did, or after a backup of the workflow store was
-restored. When the delivery queue gives up on a stored notice, it is counted
-as a dead letter in
+did not accept the notice does not get it again. A later stored notice of an
+incident waits while an earlier one of that incident is still stored: until a
+channel accepts the earlier one or the earlier one is dropped. This is the
+order of the incident's stored notices, not of everything a channel receives;
+once one channel has accepted the earlier notice, another channel can get the
+later one first, and two controllers that overlap as leader can break this
+order. A notice sent again carries the text and the incident state of the time
+it was written, not the present ones, and it can arrive long after the event,
+up to the events retention period later. With no channel but the controller
+log, the notice is written to the log and not kept. A notice can be sent more
+than once, for example: when a channel accepts it but its answer is lost or comes
+late, also after the try has timed out; when the controller could not record
+the acceptance or delete the stored notice, or stopped before it did; after a
+backup of the workflow store was restored; when two leaders overlap; when a
+resend read the stored notice before it was removed and reaches the channel's
+queue after the earlier try has ended; and when a repeated step or provider
+check sends again because its earlier send succeeded and the record of that
+was not written. When the delivery queue gives up on a stored notice, it is
+counted as a dead letter in
 `kubeneuron_notifications_dropped_total{kind="dead_letter"}` and among the
 lost notifications of `kubeneuronctl status`, and the count stays when a
 channel accepts the notice later. An `opened` notice stored just before the
 controller stopped can lack the sentence that says the node's agent does not
 start and what to do about it. A notice can still be lost. The note of a
-`notify` step, a provider hold and a withdrawal are stored right after the
-change they report, so a controller that stops in between does not send them.
+`notify` step and the notice of a provider hold that is not sent together with
+a withdrawal are stored right after the change they report, so a controller
+that stops in between does not send them. On SQLite and PostgreSQL, a new
+withdrawal notice is stored together with its decision: when the notice cannot
+be stored, the decision is not recorded either, and a later pass can decide
+again. When storing the note of a `notify` step or such a provider hold notice
+fails and no earlier notice of the incident is stored, KubeNeuron tries to
+send it once without storing it and logs `could not store an incident notice;
+sending it once`. When an earlier notice is stored, or KubeNeuron cannot read
+whether one is, the `notify` step fails like any other failed step; for a
+provider hold the controller logs `provider hold notification failed` and can
+try again if the hold persists.
 A stored notice that no channel accepted is dropped once it is older than the
 events retention period (`spec.workflowStore.retention.events`, 90 days when
 not set), with the log line
@@ -870,13 +888,13 @@ which machine is the new one, or the cloud did not confirm a removal. The
 machine keeps running and is billed. KubeNeuron then sends a `successor_kept`
 notice with the machine's short name and pool, what to check, and the settlement
 command above for that incident. While no notification channel has accepted the
-notice, KubeNeuron sends it again, also while automation is paused: it waits
-about 2 minutes before the second send, about 5 before the third, about 15
-before the fourth, and then about 15 minutes between sends. A channel can get
-the notice more than once: when it took the notice but did not answer in time,
-when the first send was still waiting in its queue behind earlier notices at the
-time of the resend, or when KubeNeuron could not record that a channel had
-accepted it. `kubeneuronctl incidents show <id>` shows
+notice, KubeNeuron sends it again, also while automation is paused: it offers
+the notice to each channel again after about 2 minutes, then after about 5
+more, then after about 15 more, and then about every 15 minutes, and a channel
+that still has the notice in its queue or is still trying it skips the offer.
+A channel can get the notice more than once, for example when it took the
+notice but did not answer in time, or when KubeNeuron could not record that a
+channel had accepted it. `kubeneuronctl incidents show <id>` shows
 `notice: sent <time>`, `pending`, `not sent (no notification channel)`, or
 `not sent (the operation was settled first)` where the settlement command ran
 before a channel accepted the notice.
@@ -3632,16 +3650,18 @@ the incident starts to wait and when the reason changes, and
 Each reason has a code. For a reason that needs a person, KubeNeuron sends
 one notification for each incident and each code: the incident, its node, why
 it waits with the reason code, and what to do, with any command to run at the
-end. KubeNeuron records each notification it sent in the audit trail with the
-action `provider-recovery-notified` and does not send one for the same
-incident and code again: not on the next check, not when the incident waits
-again for the same reason, and not after a restart of the controller or a
-change of leader. A notification can still be lost, for example when the
-notification queue is full, or, if the controller stops after sending it and
-before recording it, sent twice. A simulated incident (`DryRun`) sends no
-notification; the status lines count it. The notification never carries the
-provider's own text: `kubeneuronctl incidents show <id>` gives the reason in
-full.
+end. KubeNeuron records each such notification in the audit trail with the
+action `provider-recovery-notice-recorded`. Once it is recorded, the same code
+alone creates no further notification for the incident: not on the next check,
+not when the incident waits again for the same reason, and not after a restart
+of the controller or a change of leader. The entry says that a notification
+was created; it does not say that the notification was stored or that a
+channel accepted it. Where it was stored, it is sent again until a channel
+accepts it or it is dropped, and it can still be lost or sent more than once
+(see [Notification delivery](#notification-delivery)). A simulated incident
+(`DryRun`) sends no notification; the status lines count it. The notification
+never carries the provider's own text: `kubeneuronctl incidents show <id>`
+gives the reason in full.
 
 | Reason code | The incident waits because | What to do | Notification |
 |---|---|---|---|
