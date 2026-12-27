@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -234,6 +235,10 @@ var drainPollInterval = 5 * time.Second
 
 // Platform implements platform.Platform on Kubernetes.
 type Platform struct {
+	// A drain can time out after Kubernetes accepted an eviction.
+	// Keep the count across retries while the same pods are still listed.
+	forcedMu        sync.Mutex
+	forced          map[string]evictionCounts
 	agentAuthClient kubernetes.Interface
 	client          kubernetes.Interface
 	recycler        platform.InstanceRecycler
@@ -2114,6 +2119,55 @@ func podNames(pods []*corev1.Pod) []string {
 	return names
 }
 
+// Drains can overlap. Take a copy before listing so a late list cannot
+// forget newer pods, and a late API reply still has the same count to use
+// after another drain has seen the pod disappear.
+type evictionCounts map[k8stypes.UID]*atomic.Bool
+
+func (p *Platform) countedEvictions(node string) evictionCounts {
+	p.forcedMu.Lock()
+	defer p.forcedMu.Unlock()
+	return maps.Clone(p.forced[node])
+}
+
+func (p *Platform) trackEvictions(node string, previous evictionCounts, pods []corev1.Pod) evictionCounts {
+	p.forcedMu.Lock()
+	defer p.forcedMu.Unlock()
+	var current evictionCounts
+	for i := range pods {
+		pod := &pods[i]
+		seen := previous[pod.UID]
+		delete(previous, pod.UID)
+		if !unmanagedPod(pod) {
+			continue
+		}
+		if current == nil {
+			current = make(evictionCounts)
+		}
+		if seen == nil {
+			seen = p.forced[node][pod.UID]
+		}
+		if seen == nil {
+			seen = new(atomic.Bool)
+		}
+		if p.forced == nil {
+			p.forced = make(map[string]evictionCounts)
+		}
+		if p.forced[node] == nil {
+			p.forced[node] = make(evictionCounts)
+		}
+		p.forced[node][pod.UID] = seen
+		current[pod.UID] = seen
+	}
+	for uid := range previous {
+		delete(p.forced[node], uid)
+	}
+	if len(p.forced[node]) == 0 {
+		delete(p.forced, node)
+	}
+	return current
+}
+
 // Drain evicts all evictable pods from the node via the Eviction API,
 // respecting PodDisruptionBudgets, then waits for them to terminate.
 func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOptions) error {
@@ -2123,9 +2177,16 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 		defer cancel()
 	}
 
+	var counted evictionCounts
+	if opts.Force {
+		counted = p.countedEvictions(node)
+	}
 	pods, err := p.nodePods(ctx, node)
 	if err != nil {
 		return err
+	}
+	if opts.Force {
+		counted = p.trackEvictions(node, counted, pods)
 	}
 	// Pods whose eviction a PodDisruptionBudget currently blocks (HTTP 429).
 	// kubectl drain retries those until the budget frees up; failing the
@@ -2143,27 +2204,17 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 	// one, for a node it could never drain — while the pod that caused it (an
 	// SRE's `kubectl debug node/...`, which creates a bare pod) sat there
 	// untouched. Doing the disruption and then refusing is worse than either.
-	//
-	// Computed unconditionally, not only when refusing. These are the pods
-	// nothing will recreate, so with force set they are the ones this drain
-	// destroys outright — and that was the one case where their names were
-	// never collected, logged or returned. The step recorded "drained node-x",
-	// no metric moved, and the only trace of a researcher's work was a
-	// Kubernetes Event on a pod that no longer exists.
-	var unmanaged []string
-	for i := range pods {
-		if unmanagedPod(&pods[i]) {
-			unmanaged = append(unmanaged, pods[i].Namespace+"/"+pods[i].Name)
+	if !opts.Force {
+		var unmanaged []string
+		for i := range pods {
+			if unmanagedPod(&pods[i]) {
+				unmanaged = append(unmanaged, pods[i].Namespace+"/"+pods[i].Name)
+			}
 		}
-	}
-	sort.Strings(unmanaged)
-	if len(unmanaged) > 0 {
-		if !opts.Force {
+		if len(unmanaged) > 0 {
+			sort.Strings(unmanaged)
 			return refusedDrain(unmanaged)
 		}
-		slog.Warn("forced drain is destroying pods that nothing will recreate",
-			"node", node, "count", len(unmanaged), "pods", strings.Join(unmanaged, ", "))
-		metrics.ForcedUnmanagedEvictions.Add(float64(len(unmanaged)))
 	}
 
 	// kubectl drain has TWO abort conditions, and this had only ever
@@ -2174,18 +2225,23 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 	// Not a refusal, deliberately. Nearly every serious GPU workload mounts an
 	// emptyDir for /dev/shm — PyTorch's dataloaders require it — so refusing
 	// would make almost every GPU node in a real fleet undrainable, which is
-	// the opposite of useful. The pod is also managed and does reschedule; it
-	// is only the DATA that does not follow it.
-	//
-	// So: say what is being destroyed, on the way past. A training job
-	// checkpointing into a scratch volume loses those checkpoints here, and
-	// until now nothing anywhere recorded that it had happened.
+	// the opposite of useful. Warn about local volumes before requesting
+	// eviction. A request can fail, and a pod without a controller might
+	// never be replaced.
 	if withData := podsWithLocalData(pods); len(withData) > 0 {
-		slog.Warn("drain is evicting pods with local scratch data; the pods reschedule, the "+
-			"data does not",
+		slog.Warn("drain found pods with emptyDir volumes that are not memory-backed; data in such a volume does not move with a pod",
 			"node", node, "count", len(withData), "pods", strings.Join(withData, ", "))
 	}
 
+	evict := func(pod *corev1.Pod) error {
+		err := p.evictPod(ctx, pod, opts)
+		if seen := counted[pod.UID]; err == nil && seen != nil && unmanagedPod(pod) && !seen.Swap(true) {
+			metrics.ForcedUnmanagedEvictions.Inc()
+			slog.Warn("Kubernetes accepted a forced eviction of a pod without a controller",
+				"node", node, "count", 1, "pods", pod.Namespace+"/"+pod.Name)
+		}
+		return err
+	}
 	var blocked []*corev1.Pod
 	budget := map[*corev1.Pod]bool{} // a disruption budget gave the last answer
 	for i := range pods {
@@ -2193,7 +2249,7 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 		if skipDuringDrain(pod, opts.Force) {
 			continue
 		}
-		switch err := p.evictPod(ctx, pod, opts); {
+		switch err := evict(pod); {
 		case err == nil, apierrors.IsNotFound(err):
 		case apierrors.IsTooManyRequests(err):
 			blocked = append(blocked, pod)
@@ -2220,7 +2276,7 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 		}
 		still := blocked[:0]
 		for _, pod := range blocked {
-			switch err := p.evictPod(ctx, pod, opts); {
+			switch err := evict(pod); {
 			case err == nil, apierrors.IsNotFound(err):
 			case apierrors.IsTooManyRequests(err):
 				still = append(still, pod)
@@ -2239,6 +2295,9 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 		return err
 	}
 
+	if len(counted) > 0 {
+		p.trackEvictions(node, counted, nil)
+	}
 	return nil
 }
 
