@@ -263,12 +263,12 @@ func (s *Store) migrationFailure(before, migration int, cause error) error {
 	}
 	db, err := sql.Open("sqlite", sqliteURI(s.path, "mode=ro"))
 	if err != nil {
-		return fmt.Errorf("%w; checking schema after failure: %v", cause, err)
+		return fmt.Errorf("%w; checking schema after failure: %w", cause, err)
 	}
 	defer func() { _ = db.Close() }()
 	var recorded int
 	if err := db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&recorded); err != nil {
-		return fmt.Errorf("%w; checking schema after failure: %v", cause, err)
+		return fmt.Errorf("%w; checking schema after failure: %w", cause, err)
 	}
 	if recorded != before {
 		return fmt.Errorf("%w; found schema %04d after failure", cause, recorded)
