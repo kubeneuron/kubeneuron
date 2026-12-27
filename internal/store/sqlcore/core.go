@@ -709,16 +709,7 @@ func (q *Queries) ListIncidents(ctx context.Context, f store.IncidentFilter) ([]
 			args = append(args, id)
 		}
 	}
-	if len(f.States) > 0 {
-		qs += ` AND state IN (?` + repeat(",?", len(f.States)-1) + `)`
-		for _, st := range f.States {
-			args = append(args, string(st))
-		}
-	}
-	if f.Node != "" {
-		qs += ` AND node=?`
-		args = append(args, f.Node)
-	}
+	qs += q.incidentScope(f, &args)
 	if f.PlanPool != nil {
 		qs += q.planPool(f, &args)
 	}
@@ -754,9 +745,10 @@ func (q *Queries) ListIncidents(ctx context.Context, f store.IncidentFilter) ([]
 		// NULLIF covers pre-0002 rows whose state_changed_at is the empty
 		// string: an unknown end time falls back to updated_at rather than
 		// sorting before every cutoff and dropping the row.
-		qs += ` AND (state NOT IN ('RESOLVED','EXPIRED','SUPERSEDED')
-			OR COALESCE(NULLIF(resolved_at, ''), NULLIF(state_changed_at, ''), updated_at) >= ?)`
-		args = append(args, ts(f.ActiveSince.Add(-time.Second)))
+		// The two disjoint sets have separate partial indexes. Repeat
+		// every other filter on both sides and sort only after the union.
+		args = append(args, args...)
+		qs += " AND " + notEnded + " UNION ALL " + qs + " AND state IN " + endedStates + " AND " + q.keySince(endTime, ts(f.ActiveSince.Add(-time.Second)), &args)
 	}
 	qs += ` ORDER BY opened_at DESC, id`
 	if f.Limit > 0 {

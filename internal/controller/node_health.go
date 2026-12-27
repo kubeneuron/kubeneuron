@@ -332,7 +332,7 @@ func (c *Controller) observeHealth(ctx context.Context, source string, nodes []n
 // openDeviceIncident is the open incident of class on one device of node,
 // when there is one.
 func (c *Controller) openDeviceIncident(ctx context.Context, node string, class types.ProblemClass) (*types.Incident, error) {
-	open, err := c.store.ListIncidents(ctx, store.IncidentFilter{Node: node, States: openStates})
+	open, err := c.store.ListIncidents(ctx, store.IncidentFilter{Node: node, States: openStates, Class: class})
 	if err != nil {
 		return nil, err
 	}

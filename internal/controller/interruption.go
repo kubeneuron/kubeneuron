@@ -335,7 +335,7 @@ func reportEnds(r interruption.Notice, n interruptionNotice) bool {
 // openInterruptionIncidents are the open cloud-interruption incidents, read
 // once per pass.
 func (c *Controller) openInterruptionIncidents(ctx context.Context) ([]*types.Incident, error) {
-	all, err := c.store.ListIncidents(ctx, store.IncidentFilter{States: openStates})
+	all, err := c.store.ListIncidents(ctx, store.IncidentFilter{States: openStates, Class: types.ClassCloudInterruption})
 	if err != nil {
 		return nil, err
 	}

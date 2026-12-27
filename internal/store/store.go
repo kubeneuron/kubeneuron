@@ -78,6 +78,9 @@ func (e RoundEnded) Is(target error) bool { return target == ErrConflict }
 
 // IncidentFilter narrows ListIncidents.
 type IncidentFilter struct {
+	// Nonterminal includes parked and unknown states, excluding only terminal ones.
+	Nonterminal bool
+	Class       types.ProblemClass
 	// PlanPool restricts a successor or remove-first listing to the named
 	// pool and pinned provider. Empty names still compare for equality.
 	PlanPool *PlanPool

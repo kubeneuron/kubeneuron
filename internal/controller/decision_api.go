@@ -133,7 +133,7 @@ func (c *Controller) buildDecisionSnapshot(ctx context.Context, nodeName string,
 		}
 	}
 	if request.Class != decision.ActionObserve {
-		incidents, listErr := c.store.ListIncidents(ctx, store.IncidentFilter{Node: nodeName})
+		incidents, listErr := c.store.ListIncidents(ctx, store.IncidentFilter{Node: nodeName, Nonterminal: true})
 		if listErr != nil {
 			return decision.Snapshot{}, fmt.Errorf("decision snapshot: list node incidents: %w", listErr)
 		}
