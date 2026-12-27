@@ -95,6 +95,10 @@ var holdSupersedingActions = map[string]bool{
 	"agent-start-held":              true,
 	"provider-recovery-unavailable": true,
 	"recovery-unavailable":          true,
+	// It waits for a decision and not for room in a queue any more: a channel
+	// took the approval request, or no channel is configured.
+	"approval-request-queued":     true,
+	"approval-request-no-channel": true,
 	// It moved to another step or rung.
 	"escalate":                      true,
 	"quiesce-again":                 true,

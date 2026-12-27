@@ -15,7 +15,7 @@ const NotificationDropsPath = "/api/v1/notification-drops"
 
 // NotificationDropsInfo is the body of GET /api/v1/notification-drops: the
 // notifications the controller lost since it started (Since), dropped because
-// a channel's queue was full or dead-lettered after the last delivery attempt
+// a channel's queue had no room for it or dead-lettered after the last delivery attempt
 // failed. It holds counts, times and channel names, nothing a notification
 // said and nothing about where a channel sends to.
 type NotificationDropsInfo struct {

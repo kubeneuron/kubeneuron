@@ -115,10 +115,15 @@ func noticeController(st store.Store, n notify.Notifier, log *slog.Logger) *Cont
 // opening, as ingest leaves them when no channel has accepted that notice.
 func openedWaiting(t *testing.T, st *storesqlite.Store, id string) {
 	t.Helper()
+	openedWaitingOn(t, st, id, "node-a")
+}
+
+func openedWaitingOn(t *testing.T, st *storesqlite.Store, id, node string) {
+	t.Helper()
 	ctx := context.Background()
 	now := time.Now().UTC()
 	inc := &types.Incident{
-		ID: id, Target: types.Target{Node: "node-a"}, Class: types.ClassECCDBE,
+		ID: id, Target: types.Target{Node: node}, Class: types.ClassECCDBE,
 		State: types.StateNeedsHuman, OpenedAt: now, UpdatedAt: now, StateChangedAt: now,
 	}
 	if err := st.WithTx(ctx, func(tx store.Tx) error {
@@ -126,7 +131,7 @@ func openedWaiting(t *testing.T, st *storesqlite.Store, id string) {
 			return err
 		}
 		_, err := tx.AddPendingNotice(ctx, &store.PendingNotice{
-			Kind: string(notify.EventOpened), IncidentID: id, Node: "node-a", State: types.StateOpen,
+			Kind: string(notify.EventOpened), IncidentID: id, Node: node, State: types.StateOpen,
 			DedupKey: id + "/opened", Message: "incident opened",
 		})
 		return err
@@ -231,8 +236,8 @@ func TestNoticeStillAtWorker(t *testing.T) {
 				b := notify.NewAsync(fast, log)
 				if name == "second channel" {
 					b.Channel = "webhook"
-					// Full on the first sweep, ready for the retry.
-					for range 256 {
+					// Full for events on the first sweep, ready for the retry.
+					for range 192 {
 						_ = b.Notify(ctx, blocker)
 					}
 					channels = append(channels, b)
@@ -263,8 +268,8 @@ func TestNoticeStillAtWorker(t *testing.T) {
 				time.Sleep(3 * time.Minute) // beyond the jittered first pause
 				sweep(ctx)
 				synctest.Wait()
-				if name == "second channel" && fast.count() != 257 {
-					t.Errorf("second channel got %d calls, want 256 fillers and one notice", fast.count())
+				if name == "second channel" && fast.count() != 193 {
+					t.Errorf("second channel got %d calls, want 192 fillers and one notice", fast.count())
 				}
 				close(slow.hold)
 				synctest.Wait()

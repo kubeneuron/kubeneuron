@@ -1996,7 +1996,7 @@ async function loadRecoveryReport(){
 // The lines kubeneuronctl status prints for the notifications the controller
 // lost since it started: "" when it lost none.
 function notificationDrops(d){
-  const causes = [["queue full", d.queue_full || {}], ["delivery failed after retries", d.dead_letter || {}]];
+  const causes = [["no room in queue", d.queue_full || {}], ["delivery failed after retries", d.dead_letter || {}]];
   if(!causes.some(([, c]) => c.count)) return "";
   const lines = ["notifications lost since the controller started (" + utcTime(d.since) + "):"];
   let approvals = 0;
@@ -2380,7 +2380,7 @@ function sameStateStep(e){
    that say the incident now waits for something other than a hold, or has
    moved to another step: types.HoldSupersedingActions, kept in step by a
    test. */
-const HOLD_SUPERSEDING_ACTIONS = new Set(["agent-start-held", "escalate", "provider-recovery-unavailable", "quiesce-again",
+const HOLD_SUPERSEDING_ACTIONS = new Set(["agent-start-held", "approval-request-no-channel", "approval-request-queued", "escalate", "provider-recovery-unavailable", "quiesce-again",
   "recover-confirmed-delete", "recover-confirmed-recycle", "recover-confirmed-replace", "recover-confirmed-replacement",
   "recover-restored-plan", "recovery-unavailable", "recycle-skipped", "wait-for-node-repair", "wait-for-repair-step"]);
 /* Rows that end the wait for a report of the node's agent and no other hold,

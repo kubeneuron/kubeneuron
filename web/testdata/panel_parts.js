@@ -13,7 +13,7 @@ const result = id => ({incidents: 1, incident_details: [{id, node: "worker-1"}]}
 // The optional lines and recovery report are separate from the two lists
 // behind the Overview counts. Some are read only once a minute.
 const optional = [
-  ["notification-drops", "notificationDrops", {queue_full: {count: 7}}, "queue full: 7"],
+  ["notification-drops", "notificationDrops", {queue_full: {count: 7}}, "no room in queue: 7"],
   ["inventory-summary", "gpuVisibility", {diagnosticText: "check-driver"}, "check-driver"],
   ["provider-holds", "providerHolds", {holds: [{line: "waiting-for-cloud"}]}, "waiting-for-cloud"],
 ];

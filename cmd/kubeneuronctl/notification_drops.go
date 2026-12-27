@@ -31,7 +31,7 @@ func notificationDropLines(c *client) string {
 	for _, cause := range []struct {
 		label string
 		lost  httpapi.NotificationDropInfo
-	}{{"queue full", info.QueueFull}, {"delivery failed after retries", info.DeadLetter}} {
+	}{{"no room in queue", info.QueueFull}, {"delivery failed after retries", info.DeadLetter}} {
 		if cause.lost.Count == 0 {
 			continue
 		}

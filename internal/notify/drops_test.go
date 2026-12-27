@@ -4,6 +4,7 @@ package notify
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -40,14 +41,18 @@ func TestDropsCountEachCauseApart(t *testing.T) {
 }
 
 // A channel counts what it drops on a full queue, an event or an approval
-// request, and what it dead-letters, under its own name.
+// request, and what it dead-letters, under its own name. Events leave the last
+// quarter of the queue to approval requests.
 func TestAsyncCountsWhatItLoses(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	drops := NewDrops()
 	full := NewAsync(&blockingNotifier{}, quiet) // never started: nothing drains the queue
 	full.Channel, full.Drops = "slack", drops
-	for i := 0; i < asyncQueueSize; i++ {
+	for range 192 {
 		_ = full.Notify(context.Background(), testEvent())
+	}
+	for i := range 64 {
+		_ = full.RequestApproval(context.Background(), &types.Incident{ID: fmt.Sprintf("inc-a%d", i)}, "reboot")
 	}
 	if got := drops.Summary().QueueFull.Count; got != 0 {
 		t.Fatalf("counted %d losses before the queue was full", got)

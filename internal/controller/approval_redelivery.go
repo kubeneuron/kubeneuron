@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -39,6 +40,23 @@ type redeliverySlot struct {
 	at       time.Time
 	deadline time.Time
 	accepted map[string]bool
+	// unsent are the channels whose queue had no room for the request. They
+	// get it as soon as there is room, whatever the pause of the others.
+	unsent map[string]bool
+	// handed are the channels that took the request from this process and
+	// have not refused it since.
+	handed map[string]bool
+	// before is what due changed last, for again.
+	before struct {
+		attempt int
+		at      time.Time
+		unsent  map[string]bool
+	}
+	// postponed: at the last check a queue had room, but the request could
+	// not be built.
+	postponed bool
+	// holdChecked: the trail does not show the request as waiting to be sent.
+	holdChecked bool
 }
 
 func jitter(d time.Duration) time.Duration {
@@ -51,7 +69,7 @@ func (r *approvalRedelivery) slot(id string, epoch int, deadline time.Time) *red
 	}
 	s := r.slots[id]
 	if s == nil || s.epoch != epoch {
-		s = &redeliverySlot{epoch: epoch, deadline: deadline, accepted: map[string]bool{}}
+		s = &redeliverySlot{epoch: epoch, deadline: deadline, accepted: map[string]bool{}, unsent: map[string]bool{}, handed: map[string]bool{}}
 		r.slots[id] = s
 	}
 	return s
@@ -65,14 +83,64 @@ func (r *approvalRedelivery) sent(id string, epoch int, deadline, now time.Time)
 	r.slot(id, epoch, deadline).at = now.Add(jitter(approvalRedeliveryPauses[0]))
 }
 
-// again makes the round due on the next pass, undoing the resend due just
-// counted, when that resend could not be built.
+// again undoes what due just recorded, when that send could not be built, so
+// the round is due on the next pass.
 func (r *approvalRedelivery) again(id string, epoch int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if s := r.slots[id]; s != nil && s.epoch == epoch {
-		s.attempt--
-		s.at = time.Time{}
+		s.attempt, s.at = s.before.attempt, s.before.at
+		maps.Copy(s.unsent, s.before.unsent)
+		s.postponed = true
+	}
+}
+
+func (r *approvalRedelivery) queueFull(id string, epoch int) func(string) {
+	return func(channel string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if s := r.slots[id]; s != nil && s.epoch == epoch {
+			s.unsent[channel] = true
+			delete(s.handed, channel)
+		}
+	}
+}
+
+// took is the callback for a channel that was handed the request of round
+// epoch. A stopped queue and one that still holds the request do not call it.
+func (r *approvalRedelivery) took(id string, epoch int) func(string) {
+	return func(channel string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if s := r.slots[id]; s != nil && s.epoch == epoch {
+			s.handed[channel] = true
+		}
+	}
+}
+
+// queued reports whether a queue of want took the request, and whether it is
+// in none because each was full. Neither is so for a request not offered yet.
+// holdChecked: the trail is known not to show the second.
+func (r *approvalRedelivery) queued(id string, epoch int, want []string) (taken, allFull, holdChecked bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.slots[id]
+	if s == nil || s.epoch != epoch {
+		return false, false, true // the store records no acceptance: no such hold
+	}
+	allFull = len(want) > 0 && !s.postponed
+	for _, ch := range want {
+		taken = taken || s.accepted[ch] || s.handed[ch]
+		allFull = allFull && s.unsent[ch] && !s.accepted[ch]
+	}
+	return taken, allFull, s.holdChecked
+}
+
+func (r *approvalRedelivery) setHoldChecked(id string, epoch int, checked bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.slots[id]; s != nil && s.epoch == epoch {
+		s.holdChecked = checked
 	}
 }
 
@@ -87,8 +155,9 @@ func (r *approvalRedelivery) accept(id string, epoch int, channel string) {
 // due returns the channels the round should be sent to now, out of want,
 // and which resend this is; nil when nothing is due. stored are the channels
 // the store recorded as having accepted. A round this process has no record
-// of is due at once.
-func (r *approvalRedelivery) due(id string, epoch int, deadline, now time.Time, want []string, stored map[string]bool) (map[string]bool, int) {
+// of is due at once. A channel whose queue had no room for the request gets it
+// once it is not in full any more, which moves no pause.
+func (r *approvalRedelivery) due(id string, epoch int, deadline, now time.Time, want []string, stored, full map[string]bool) (map[string]bool, int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for other, s := range r.slots {
@@ -97,23 +166,36 @@ func (r *approvalRedelivery) due(id string, epoch int, deadline, now time.Time, 
 		}
 	}
 	s := r.slot(id, epoch, deadline)
+	s.postponed = false
 	for ch := range stored {
 		s.accepted[ch] = true
 	}
+	resend, first := !now.Before(s.at), false
 	missing := false
+	skip := maps.Clone(s.accepted)
 	for _, ch := range want {
-		if !s.accepted[ch] {
+		switch {
+		case s.accepted[ch]:
+		case s.unsent[ch] && !full[ch]:
+			first = true
+		case s.unsent[ch] || !resend:
+			skip[ch] = true
+		default:
 			missing = true
 		}
 	}
-	if !missing || now.Before(s.at) {
+	if !missing && !first {
 		return nil, 0
 	}
-	s.attempt++
-	s.at = now.Add(jitter(approvalRedeliveryPauses[min(s.attempt, len(approvalRedeliveryPauses)-1)]))
-	skip := make(map[string]bool, len(s.accepted))
-	for ch := range s.accepted {
-		skip[ch] = true
+	s.before.attempt, s.before.at, s.before.unsent = s.attempt, s.at, maps.Clone(s.unsent)
+	for ch := range s.unsent {
+		if !skip[ch] {
+			delete(s.unsent, ch)
+		}
+	}
+	if missing {
+		s.attempt++
+		s.at = now.Add(jitter(approvalRedeliveryPauses[min(s.attempt, len(approvalRedeliveryPauses)-1)]))
 	}
 	return skip, s.attempt
 }
@@ -138,20 +220,74 @@ func (c *Controller) approvalDelivered(id string, epoch int) func(string) {
 	}
 }
 
+// approvalSendHold is the hold of a round whose request no channel has,
+// because the queue of each was full.
+const approvalSendHold = "At the check that recorded this hold, the approval request for this step was not in a notification queue: no channel's queue had room for it. KubeNeuron checks again when it next reaches this request."
+
+// The audit rows that end that hold: a queue took the request, or no channel
+// is configured any more.
+const (
+	approvalQueuedAction    = "approval-request-queued"
+	approvalNoChannelAction = "approval-request-no-channel"
+)
+
 // redeliverApprovalRequest sends the request of the incident's current round
-// again to the configured channels that have not accepted it, when the next
-// send is due. It is called only for a round that is still undecided and not
+// again where it is due, and shows a request that no queue had room for as a
+// hold. It is called only for a round that is still undecided and not
 // expired.
 func (c *Controller) redeliverApprovalRequest(ctx context.Context, inc *types.Incident, deadline time.Time) {
-	channels := notify.Channels(c.notifier)
-	if len(channels) == 0 || inc.ApprovalEpoch <= 0 {
+	if inc.ApprovalEpoch <= 0 {
 		return
 	}
+	c.resendApprovalRequest(ctx, inc, deadline)
+	id, epoch := inc.ID, inc.ApprovalEpoch
+	channels := notify.Channels(c.notifier)
+	taken, allFull, checked := c.approvalRetry.queued(id, epoch, channels)
+	switch {
+	case allFull:
+		c.approvalRetry.setHoldChecked(id, epoch, false)
+		if c.holds.met(id) == nil {
+			c.holds.note(id, heldNote{text: approvalSendHold})
+		}
+	case (taken || len(channels) == 0) && !checked:
+		action, result := approvalQueuedAction, "the approval request was placed in a notification queue; this entry does not say that it was delivered"
+		if len(channels) == 0 {
+			action, result = approvalNoChannelAction, "no notification channel is configured, so the approval request does not wait for room in a notification queue"
+		}
+		if err := c.endApprovalSendHold(ctx, inc, action, result); err != nil {
+			c.log.Warn("could not record that an approval request no longer waits for a notification queue; a later pass tries again",
+				"incident", id, "round", epoch, "err", err)
+			return
+		}
+		c.approvalRetry.setHoldChecked(id, epoch, true)
+	}
+}
+
+// endApprovalSendHold ends approvalSendHold when inc's trail still shows it.
+// An earlier process or round can have written it.
+func (c *Controller) endApprovalSendHold(ctx context.Context, inc *types.Incident, action, result string) error {
+	trail, err := c.decisionTrail(ctx, inc.ID)
+	if err != nil {
+		return err
+	}
+	if held := types.CurrentHold(trail); held == nil || held.Result != approvalSendHold {
+		return nil
+	}
+	return c.store.AppendAudit(ctx, &types.AuditEntry{
+		IncidentID: inc.ID, Time: time.Now(), FromState: inc.State, ToState: inc.State,
+		Actor: "system", Action: action, Result: result, DryRun: inc.DryRun,
+	})
+}
+
+// resendApprovalRequest sends the request to the configured channels that have
+// not accepted it, when the next send is due, and to those whose queue was
+// full, once it has room.
+func (c *Controller) resendApprovalRequest(ctx context.Context, inc *types.Incident, deadline time.Time) {
 	delivered := c.approvalDelivered(inc.ID, inc.ApprovalEpoch)
 	if delivered == nil {
 		return
 	}
-	skip, attempt := c.approvalRetry.due(inc.ID, inc.ApprovalEpoch, deadline, time.Now(), channels, inc.ApprovalNotified.Accepted(inc.ApprovalEpoch))
+	skip, attempt := c.approvalRetry.due(inc.ID, inc.ApprovalEpoch, deadline, time.Now(), notify.Channels(c.notifier), inc.ApprovalNotified.Accepted(inc.ApprovalEpoch), notify.ApprovalQueuesFull(c.notifier))
 	if skip == nil {
 		return
 	}
@@ -190,7 +326,10 @@ func (c *Controller) redeliverApprovalRequest(ctx context.Context, inc *types.In
 	ac.Deadline = deadline
 	ac.Delivered = delivered
 	ac.Skip = skip
+	ac.QueueFull = c.approvalRetry.queueFull(inc.ID, inc.ApprovalEpoch)
+	took := c.approvalRetry.took(inc.ID, inc.ApprovalEpoch)
 	ac.Sent = func(channel string) {
+		took(channel)
 		metrics.ApprovalRequestRedeliveries.Inc()
 		c.log.Warn("approval request not accepted by a notification channel yet; sending it again",
 			"incident", inc.ID, "round", inc.ApprovalEpoch, "step", request.StepName, "channel", channel, "resend", attempt)
