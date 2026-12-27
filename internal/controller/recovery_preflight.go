@@ -210,6 +210,7 @@ func (c *Controller) skipRecycle(ctx context.Context, inc *types.Incident, step 
 		// ends an undecided round; an approved one ends only by a resolve.
 		return c.holdRecycle(inc, step, reason+parkedRecycleWayOut(inc))
 	}
+	ctx = withEvaluatingStep(ctx, inc, step)
 	engine := c.runtimeConfig(ctx).Engine
 	book, ok := engine.Playbook(inc.Playbook)
 	if !ok {

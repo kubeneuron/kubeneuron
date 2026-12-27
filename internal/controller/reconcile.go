@@ -676,6 +676,7 @@ func (c *Controller) repairOwnedByAnother(ctx context.Context, inc *types.Incide
 
 func (c *Controller) holdForRepairOwner(ctx context.Context, inc *types.Incident, step *playbook.Step) (bool, error) {
 	if uid := c.repairClaimUID(ctx, inc, step); uid != "" {
+		ctx = withEvaluatingStep(ctx, inc, step)
 		var owner string
 		const missingText, changedText = "node no longer exists in inventory", "node identity changed since the incident opened"
 		missing, changed := errors.New(missingText), errors.New(changedText)
@@ -856,7 +857,7 @@ func takeUnfenced(inc, fresh *types.Incident) {
 // parkRound is parkForApproval with params on the park's audit entry, which
 // also names the round when there are any.
 func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *playbook.Step, note string, params map[string]string) error {
-	if handled, err := c.recheckHostTooling(ctx, inc); handled || err != nil {
+	if handled, err := c.recheckHostTooling(withEvaluatingStep(ctx, inc, step), inc); handled || err != nil {
 		return err
 	}
 	// The operator can publish another configuration during the pass.
@@ -975,6 +976,19 @@ type approvalRound struct {
 
 type approvalRoundKey struct{}
 
+// stepHandoverKey names the step being considered for admission. A
+// parked round sets it only when honouring an approval or withdrawal.
+type stepHandoverKey struct{}
+
+// Mark the branches that can hand over an evaluated step. A decision
+// that the machine is gone is independent of step authorization.
+func withEvaluatingStep(ctx context.Context, inc *types.Incident, step *playbook.Step) context.Context {
+	if inc.State != types.StateEvaluating {
+		return ctx
+	}
+	return context.WithValue(ctx, stepHandoverKey{}, step)
+}
+
 func withApprovalRound(ctx context.Context, round *approvalRound) context.Context {
 	return context.WithValue(ctx, approvalRoundKey{}, round)
 }
@@ -1079,6 +1093,7 @@ func (c *Controller) resumeApprovalRound(ctx context.Context, inc *types.Inciden
 				c.holdForConfig(ctx, inc, held, nil) {
 				return nil
 			}
+			ctx = context.WithValue(ctx, stepHandoverKey{}, held)
 		}
 		if err != nil || done {
 			return c.quarantine(ctx, inc, handover{

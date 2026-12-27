@@ -61,6 +61,7 @@ func (c *Controller) startStep(ctx context.Context, inc *types.Incident, step *p
 // own: the step starts with the entry or not at all. After it returns, the
 // step goroutine owns inc.
 func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident, step *playbook.Step, actor string, also *types.AuditEntry) error {
+	ctx = withEvaluatingStep(ctx, inc, step)
 	// A reload is a writer; admission is a reader.  Holding the read lock until
 	// the step has acquired its gate slot and durably entered EXECUTING gives the
 	// reload a linearization point: when a DryRun reload returns, every later
@@ -1741,6 +1742,16 @@ func (c *Controller) quarantineAfterStep(ctx context.Context, inc *types.Inciden
 		Kind: notify.EventNeedsHuman, Incident: inc,
 		Message: reason.message(),
 	})
+	// Publication can change while preparing the handover, including
+	// during the audit lookup. A step already running must still
+	// record its outcome if the publication changes.
+	step, _ := ctx.Value(stepHandoverKey{}).(*playbook.Step)
+	if step != nil && (inc.State == types.StateEvaluating || inc.State == types.StateAwaitingApproval) {
+		nctx = c.withDecisionNodeContext(nctx, inc.Target.Node)
+		if c.holdForConfig(nctx, inc, step, nil) {
+			return nil
+		}
+	}
 	if err := c.handOver(nctx, inc, "system", "quarantine", reason, completed); err != nil {
 		return err
 	}
