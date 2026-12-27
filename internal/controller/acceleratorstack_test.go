@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,7 +75,9 @@ func (p *stackPlatform) QuiescedNodes(context.Context) ([]string, error) {
 
 // hostActuator answers the agent-side half of a quiesce: the node reports what
 // its own process table says, which is what replaced the controller's guess.
+// The restore asks several nodes at the same time.
 type hostActuator struct {
+	mu      sync.Mutex // held while Execute records an action
 	actions []types.ActionType
 	output  string
 	err     error
@@ -92,7 +95,9 @@ func (a *hostActuator) Capabilities() []types.ActionType {
 func (a *hostActuator) Healthy(context.Context, types.Node) error { return nil }
 
 func (a *hostActuator) Execute(_ context.Context, node types.Node, act types.Action) (*types.ActionResult, error) {
+	a.mu.Lock()
 	a.actions = append(a.actions, act.Type)
+	a.mu.Unlock()
 	if a.err != nil {
 		return asAgentRPC(node, act, &types.ActionResult{OK: false, Error: a.err.Error(), Refusal: a.refusal})
 	}
