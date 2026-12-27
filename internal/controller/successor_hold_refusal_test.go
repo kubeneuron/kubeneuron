@@ -261,6 +261,28 @@ func TestARefusedReleaseAfterARefusedCordonIsReportedToo(t *testing.T) {
 	}
 }
 
+// The words of the two notices a person acts on. A try that was refused is
+// made again about a minute later, not on the next pass.
+func TestSuccessorKeptNoticesSayWhenKubeNeuronTriesAgain(t *testing.T) {
+	const again = "While the replacement is abandoned, KubeNeuron tries again about once a minute, or less often when other calls that failed are waiting too. " +
+		"Find out why KubeNeuron's change to the Node does not go through (the controller log has the last answer of the API server) and remove the cause. "
+	for _, tc := range []struct{ name, got, want string }{
+		{"cordon", successorCordonKeptMessage("n9", "train", "inc-7"),
+			"KubeNeuron added node n9 to pool train as a replacement for incident inc-7 and has abandoned the replacement. " +
+				"KubeNeuron could not cordon the node, so it has not removed it: the node stays in the pool, can take new pods, and is billed. " +
+				again + "Until then, check pool train."},
+		{"release", successorReleaseKeptMessage("n9", "train", "inc-7"),
+			"KubeNeuron added node n9 to pool train as a replacement for incident inc-7 and has abandoned the replacement. " +
+				"KubeNeuron cordoned the node to remove it, stopped because a workload runs on it, the machine it replaces is gone, or the cloud did not confirm the removal, and could not release its cordon: the node stays cordoned and may still be billed. " +
+				"KubeNeuron does not evict the pods on it. " +
+				again + "Until then, check pool train and decide whether this node stays."},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s:\n got %q\nwant %q", tc.name, tc.got, tc.want)
+		}
+	}
+}
+
 // A notice that could not be sent is sent on the next sweep.
 func TestAnUnsentSuccessorKeptNoticeIsSentOnTheNextSweep(t *testing.T) {
 	c, _, _, _ := refusedSuccessorFixture(t, successorRefusals()[0], refusedAlways)

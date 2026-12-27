@@ -1647,7 +1647,7 @@ const (
 func successorCordonKeptMessage(node, pool, incidentID string) string {
 	return fmt.Sprintf("KubeNeuron added node %s to pool %s as a replacement for incident %s and has abandoned the replacement. "+
 		"KubeNeuron could not cordon the node, so it has not removed it: the node stays in the pool, can take new pods, and is billed. "+
-		"KubeNeuron tries again on every pass while the replacement is abandoned. "+
+		"While the replacement is abandoned, KubeNeuron tries again about once a minute, or less often when other calls that failed are waiting too. "+
 		"Find out why KubeNeuron's change to the Node does not go through (the controller log has the last answer of the API server) and remove the cause. "+
 		"Until then, check pool %s.", node, pool, incidentID, pool)
 }
@@ -1658,7 +1658,7 @@ func successorReleaseKeptMessage(node, pool, incidentID string) string {
 	return fmt.Sprintf("KubeNeuron added node %s to pool %s as a replacement for incident %s and has abandoned the replacement. "+
 		"KubeNeuron cordoned the node to remove it, stopped because a workload runs on it, the machine it replaces is gone, or the cloud did not confirm the removal, and could not release its cordon: the node stays cordoned and may still be billed. "+
 		"KubeNeuron does not evict the pods on it. "+
-		"KubeNeuron tries again on every pass while the replacement is abandoned. "+
+		"While the replacement is abandoned, KubeNeuron tries again about once a minute, or less often when other calls that failed are waiting too. "+
 		"Find out why KubeNeuron's change to the Node does not go through (the controller log has the last answer of the API server) and remove the cause. "+
 		"Until then, check pool %s and decide whether this node stays.", node, pool, incidentID, pool)
 }
