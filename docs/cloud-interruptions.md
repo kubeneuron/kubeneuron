@@ -136,7 +136,17 @@ How a message is handled:
   deleted and counted as `kind="unknown"`, `outcome="unrecognised"`.
 
 The controller that leads long-polls the queue (20 seconds per request) and
-records a notice as soon as it arrives. The checkpoint warning then starts on a following reconcile. The controller reconciles every 10 seconds by default, and other work in the same pass can delay the warning. EventBridge adds its own delivery time, and AWS states none. The total time from the event to the warning has not been measured.
+records a notice as soon as it arrives. If a notice cannot be recorded, or a
+recorded one cannot be deleted from the queue, KubeNeuron tries again on later
+passes for two minutes after the first try and about once a minute after that,
+or less often when other calls that failed are waiting too. When several
+notices wait to be recorded or deleted, the one with the least time left goes
+first during those two minutes, and the others can be tried later, when the
+limited time of a pass is used up. The checkpoint warning then starts on a
+following reconcile. The controller reconciles every 10 seconds by default,
+and other work in the same pass can delay the warning. EventBridge adds its
+own delivery time, and AWS states none. The total time from the event to the
+warning has not been measured.
 
 The only change KubeNeuron makes in AWS for this is deleting the messages it
 has read from this queue. The long poll runs without pause while the
