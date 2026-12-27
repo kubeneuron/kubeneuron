@@ -71,6 +71,8 @@ func TestAChangedStepDoesNotTakeAnEarlierActionsResult(t *testing.T) {
 		if fresh == id || escalated.Attempt != started.Attempt+1 {
 			t.Fatalf("the next rung runs under %s (attempt %d), want a new ID", fresh, escalated.Attempt)
 		}
+		// EXECUTING is saved before the step goroutine queues the action.
+		f.queued(escalated)
 		got := claim(t, c2, "boot-1")
 		if got == nil || got.Action.ID != fresh || got.Action.Params["diag_level"] != "2" {
 			t.Fatalf("the agent was given %+v, want the next rung's own action %s", got, fresh)
@@ -130,6 +132,7 @@ func changedStepFixture(t *testing.T, leaseEnded bool, then func(t *testing.T, f
 
 		// The next rung runs its own action under a new ID.
 		fresh := store.IncidentActionID(escalated.ID, escalated.StepIndex, escalated.Attempt)
+		f.queued(escalated)
 		got := claim(t, c2, "boot-1")
 		if got == nil || got.Action.ID != fresh || got.Action.ID == id || got.Action.Params["diag_level"] != "2" {
 			t.Fatalf("the agent was given %+v, want the next rung's own action %s", got, fresh)
