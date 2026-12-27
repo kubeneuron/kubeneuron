@@ -304,6 +304,10 @@ func (p *Platform) ClearDegradedTaintRecords(ctx context.Context) ([]string, err
 			continue
 		}
 		name := cached.Name
+		try, outcome := platform.NodeTurn(ctx, name)
+		if !try {
+			continue
+		}
 		done, err := p.changeNode(ctx, name, "clearing the records of its degraded taint", func(current *corev1.Node) (bool, error) {
 			if !staleDegradedRecords(current) {
 				return false, nil
@@ -317,6 +321,7 @@ func (p *Platform) ClearDegradedTaintRecords(ctx context.Context) ([]string, err
 			ops = append(ops, degradedRecordRemoveOps(current)...)
 			return true, p.jsonPatchNode(ctx, name, ops)
 		})
+		outcome(err)
 		if errors.Is(err, platform.ErrNodeChangeRefused) {
 			refused = append(refused, platform.NodeChangeRefused{Node: name, Err: err})
 			continue

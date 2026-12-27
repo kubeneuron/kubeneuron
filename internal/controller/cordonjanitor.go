@@ -469,12 +469,7 @@ func (c *Controller) clearUnknownCordonsReleasedByHand(ctx context.Context) {
 	if !ok {
 		return
 	}
-	try, done := retryIn(ctx, retryKey{place: retryUnknownCleared})
-	if !try {
-		return
-	}
-	cleared, err := keeper.ClearUnknownCordonsReleasedByHand(ctx)
-	done(err)
+	cleared, _, err := retryNodes(ctx, retryUnknownCleared, func(string) {}, keeper.ClearUnknownCordonsReleasedByHand)
 	for _, node := range cleared {
 		c.log.Info("removed the cordon bookkeeping from a node a human uncordoned", "node", node)
 	}

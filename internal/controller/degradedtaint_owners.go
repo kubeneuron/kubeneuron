@@ -292,13 +292,13 @@ func (c *Controller) clearDegradedTaintRecords(ctx context.Context) {
 	if ownership == nil {
 		return
 	}
-	try, done := retryIn(ctx, retryKey{place: retryTaintRecords})
-	if !try {
+	pending := c.failedReleases.pendingRefusals(degradedRecordsKey)
+	// A node that waits still has its records, and its refusals still count.
+	waiting := func(node string) { delete(pending, releaseHold{node, degradedRecordsKey}) }
+	cleared, made, err := retryNodes(ctx, retryTaintRecords, waiting, ownership.ClearDegradedTaintRecords)
+	if !made {
 		return
 	}
-	pending := c.failedReleases.pendingRefusals(degradedRecordsKey)
-	cleared, err := ownership.ClearDegradedTaintRecords(ctx)
-	done(err)
 	for _, node := range cleared {
 		c.log.Info("cleared the record of a degraded taint removed by hand", "node", node)
 		c.failedReleases.reset(node, degradedRecordsKey)
@@ -306,11 +306,8 @@ func (c *Controller) clearDegradedTaintRecords(ctx context.Context) {
 	}
 	// The platform continues past named refusals but can stop on any
 	// other error. A partial pass alone cannot establish absence.
-	complete := true
+	complete := !stoppedEarly(err)
 	for _, err := range joinedErrors(err) {
-		if r, ok := err.(platform.NodeChangeRefused); !ok || r.Node == "" {
-			complete = false
-		}
 		var refused platform.NodeChangeRefused
 		if errors.As(err, &refused) {
 			delete(pending, releaseHold{refused.Node, degradedRecordsKey})

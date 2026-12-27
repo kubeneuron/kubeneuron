@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/owntext"
+	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -110,8 +111,7 @@ type passRetries struct {
 	urgent string
 	// walked is whether the pass came to every incident.
 	walked bool
-	// missed is whether the pass left some calls out, because it could not
-	// read what they are for.
+	// missed is whether the pass left some calls out without asking for each.
 	missed bool
 }
 
@@ -317,8 +317,55 @@ func lastFailure(ctx context.Context, key retryKey) error {
 	return nil
 }
 
-// passMissed notes that the pass ctx is of left some calls out, because it
-// could not read what they are for.
+// retryNodes makes a call that changes several nodes, with a wait for each node
+// whose change failed: the call leaves such a node out until its wait is over,
+// and changes the others. waiting gets each node left out. A failure before the
+// first node has a wait of its own, and made is false while that one runs.
+func retryNodes(ctx context.Context, place retryPlace, waiting func(node string), call func(context.Context) ([]string, error)) (changed []string, made bool, err error) {
+	try, done := retryIn(ctx, retryKey{place: place})
+	if !try {
+		// No node is asked about, so their waits have to outlast the pass.
+		passMissed(ctx)
+		return nil, false, nil
+	}
+	nodeFailed := false
+	changed, err = call(platform.WithNodeTurns(ctx, func(node string) (bool, func(error)) {
+		try, done := retryIn(ctx, retryKey{node, place})
+		if !try {
+			waiting(node)
+			return false, nil
+		}
+		return true, func(err error) {
+			nodeFailed = nodeFailed || err != nil
+			done(err)
+		}
+	}))
+	if nodeFailed {
+		done(nil)
+	} else {
+		done(err)
+	}
+	if stoppedEarly(err) {
+		passMissed(ctx)
+	}
+	return changed, true, err
+}
+
+// stoppedEarly is whether err, of a call that changes several nodes, can mean
+// that the call did not come to all of them: it goes on only past a refusal
+// that names its node.
+func stoppedEarly(err error) bool {
+	for _, err := range joinedErrors(err) {
+		if r, ok := err.(platform.NodeChangeRefused); !ok || r.Node == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// passMissed notes that the pass ctx is of left some calls out without asking
+// for each: it could not read what they are for, or the call they are part of
+// waits.
 func passMissed(ctx context.Context) {
 	t, _ := ctx.Value(passTurnsKey{}).(*checkTurns)
 	if t == nil {

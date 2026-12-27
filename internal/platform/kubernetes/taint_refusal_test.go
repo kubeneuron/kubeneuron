@@ -217,3 +217,11 @@ func TestClearDegradedTaintRecordsGoesOnPastARefusedNode(t *testing.T) {
 		t.Fatalf("err = %v; want the refusal for gpu-1 joined with the failure", err)
 	}
 }
+
+func TestClearDegradedTaintRecordsAsksForTheTurnOfEachNode(t *testing.T) {
+	client, p := ownedTaintClient(t,
+		withDegradedRecords(taintedNode("gpu-1"), []string{"inc-1"}, false),
+		withDegradedRecords(taintedNode("gpu-2"), nil, true),
+		withDegradedRecords(taintedNode("gpu-3"), []string{"inc-3"}, false))
+	checkNodeTurns(t, client, p.ClearDegradedTaintRecords)
+}

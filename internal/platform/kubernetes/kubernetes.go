@@ -1277,6 +1277,10 @@ func (p *Platform) ClearUnknownCordonsReleasedByHand(ctx context.Context) ([]str
 	var cleared []string
 	var refused []error
 	for _, name := range candidates {
+		try, outcome := platform.NodeTurn(ctx, name)
+		if !try {
+			continue
+		}
 		done, err := p.changeNode(ctx, name, "clearing its released cordon", func(current *corev1.Node) (bool, error) {
 			if !releasedUnknownCordon(current) {
 				return false, nil
@@ -1287,6 +1291,7 @@ func (p *Platform) ClearUnknownCordonsReleasedByHand(ctx context.Context) ([]str
 			}
 			return true, p.jsonPatchNode(ctx, name, ops)
 		})
+		outcome(err)
 		if errors.Is(err, platform.ErrNodeChangeRefused) {
 			refused = append(refused, platform.NodeChangeRefused{Node: name, Err: err})
 			continue
