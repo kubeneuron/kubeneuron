@@ -122,16 +122,24 @@ func repeatTimeout(parent context.Context) (context.Context, context.CancelFunc)
 
 // Repeats run outside the walk that normally records a step hold.
 func (p *readinessCheck) recordRepeat(ctx context.Context, c *Controller, inc *types.Incident, why string) {
-	c.holds.note(inc.ID, heldNote{
-		text:   p.step + " held by policy " + p.policy.Name + ": " + why,
-		params: map[string]string{types.HeldForParam: types.HeldForRepeatReadiness},
-	})
+	c.recordRepeatHold(ctx, inc, types.HeldForRepeatReadiness, p.step+" held by policy "+p.policy.Name+": "+why)
+}
+
+func (c *Controller) stopRepeat(ctx context.Context, inc *types.Incident, why string) {
+	// Only an interrupted or restarted replacement can show this wait.
+	// In particular, do not read an ended incident's trail here.
+	if inc.State == types.StateExecuting || inc.State == types.StateEvaluating {
+		c.recordRepeatHold(ctx, inc, types.HeldForReplacementRepeat, why)
+	}
+}
+
+func (c *Controller) recordRepeatHold(ctx context.Context, inc *types.Incident, kind, text string) {
 	if parent, ok := ctx.Value(repeatAuditParentKey{}).(context.Context); ok {
 		ctx = parent
 	}
 	auditCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	c.recordHold(auditCtx, inc, inc.State)
+	c.writeHold(auditCtx, inc, heldNote{text: text, params: map[string]string{types.HeldForParam: kind}})
 }
 
 func (p *readinessCheck) confirmRepeat(ctx context.Context, c *Controller, inc *types.Incident) string {

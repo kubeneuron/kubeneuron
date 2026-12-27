@@ -1641,7 +1641,7 @@ func undecidedHold(c *client, id string) *types.AuditEntry {
 func currentHold(inc *types.Incident, decision string, trail []*types.AuditEntry) *types.AuditEntry {
 	switch {
 	case inc.State == types.StateExecuting:
-		if h := types.CurrentHold(trail); h != nil && h.ToState == inc.State && h.Params[types.HeldForParam] == types.HeldForRepeatReadiness {
+		if h := types.CurrentHold(trail); h != nil && h.ToState == inc.State {
 			return h
 		}
 		return nil
