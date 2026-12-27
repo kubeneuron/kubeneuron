@@ -637,6 +637,11 @@ func (c *Controller) collectRemoveFirst(ctx context.Context) ([]checkPlace, func
 		parked, err := c.store.ListIncidents(ctx, store.IncidentFilter{States: []types.IncidentState{types.StateNeedsHuman}})
 		if err != nil {
 			c.log.Warn("listing incidents for held pools failed", "err", stepLogError(err))
+			// A failed read is no sign that a pool was settled: the incidents
+			// noted last stay noted, one handed over since then included, and
+			// what this pass read of one wins.
+			c.noteHeldResizes(append(slices.Clone(c.held.noted), open...))
+			return
 		}
 		c.noteHeldResizes(append(slices.Clone(open), parked...))
 	}
