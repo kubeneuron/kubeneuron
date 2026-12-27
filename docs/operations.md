@@ -934,7 +934,8 @@ as before: the incident goes to NEEDS_HUMAN and
 its own `needs_human` notice carries the text; no `remove_first_handover`
 notice is sent then. The notice is stored with the end of the replacement's
 record; when it cannot be stored, the record stays open, nothing is sent, and
-the next pass tries again. While no channel has accepted it, KubeNeuron sends
+KubeNeuron decides again at the replacement's next turn for a check with the
+cloud provider. While no channel has accepted it, KubeNeuron sends
 it again like the other stored incident notices (see
 [Notification delivery](#notification-delivery)), also after a controller
 restart and while automation is paused. A channel can get it more than once,

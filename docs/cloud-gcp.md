@@ -324,8 +324,10 @@ and the incident ends without a recovery; see
 [When two incidents need to repair the same node](operations.md#when-two-incidents-need-to-repair-the-same-node).
 
 If the controller stops before the delete is answered, the delete is not sent
-again. An hour after it was recorded, the incident goes to `NEEDS_HUMAN` and
-says that the removal of the machine could not be confirmed. Check in the
+again. If the first check that comes more than an hour after the replacement
+was planned still cannot confirm the removal, the incident goes to
+`NEEDS_HUMAN` and says that the removal of the machine could not be confirmed.
+Check in the
 cloud whether the machine is gone and what size the pool has, then run the
 command the incident gives:
 
@@ -387,8 +389,11 @@ running, as being created, as stopped (`TERMINATED` in Compute Engine means
 stopped, and its disks can still be billed) or in a state KubeNeuron does
 not know, the plan ends as needs-operator. While Compute Engine shows the
 instance as being stopped or deleted, and while KubeNeuron cannot read it,
-KubeNeuron reads again, and after an hour the plan ends as needs-operator in
-the same way. When this happens before the resize, KubeNeuron does not set
+KubeNeuron reads again, a running step on its own and afterwards at later
+turns of the replacement; when the first read that comes more than an hour
+after the plan was made still fails or still shows the instance as being
+stopped or deleted, the plan ends as needs-operator in the same way. When this
+happens before the resize, KubeNeuron does not set
 the size back, and the pool can stay one node short until an operator acts;
 the hand-over says so. While the incident waits for this plan, the incident
 goes to an operator, and `kubeneuronctl incidents show`, the panel and,
@@ -453,13 +458,19 @@ even if remediation is paused.
 pool gpu: 3 of 4 nodes — replacement of gke-training-gpu-a-0001 needs the operator (incident inc-1)
 ```
 
-If someone sets the size back in that time, the plan ends on the zone sizes.
-After an hour the incident needs an operator. For a plan that stopped before
+If someone sets the size back in that time, KubeNeuron checks the zones and
+any recorded resize operation, and the plan ends when the check finds it
+finished. After an hour, the check at the replacement's next turn decides in
+the same way: when it finds the plan finished, the plan ends; otherwise the
+incident needs an operator. That turn can come later than the hour when checks
+for other incidents and replacements come first. For a plan that stopped
+before
 the delete, KubeNeuron sent neither a resize nor a delete to the cloud, and the
 plan is made again. If the pool changed in a way KubeNeuron cannot set back
 safely (its zones now differ in size, it was put under the autoscaler, its
-zones changed), or the plan has not finished within an hour, also while nothing
-fails, the plan ends as needs-operator. The audit trail explains what to check.
+zones changed), or the plan has not finished at the first check that comes
+more than an hour after it was made, also while nothing fails, the plan ends
+as needs-operator. The audit trail explains what to check.
 If the pool no longer exists, check the cluster. If the original machine cannot
 be identified, check the machine and the size of the pool. Restore the planned
 size if the pool is one node short, unless the pool is now autoscaled; then
@@ -647,14 +658,16 @@ What the read shows decides what follows:
 - No zone lists fewer, but a zone is still changing, lists more machines than
   planned or lists another machine than a planned one, or another GKE operation
   runs on the pool: KubeNeuron sends no delete and reads the whole pool again
-  on its later passes. The incident's audit trail gets a `remove-first-held`
+  at later turns of the replacement. The incident's audit trail gets a
+  `remove-first-held`
   entry that says the pool is still changing or does not list exactly the
   planned machines, and `kubeneuronctl pools`, `kubeneuronctl status` and the
   panel show
   `replacement of <node> is waiting for the pool to stop changing and to list exactly the planned machines (incident <id>)`.
   No notification is sent for the wait.
-- A list cannot be read: no delete is sent, and KubeNeuron reads again within
-  the same hour.
+- A list cannot be read: no delete is sent. If the hour has not passed,
+  KubeNeuron reads again at a later turn of the replacement; if it has, what
+  is said below about the hour applies.
 - The zone of the machine is one below its plan while the machine is still
   listed: KubeNeuron sends no delete, neither a first one nor a repeated one.
   This can be the plan's own delete that the group does not show yet, or a
@@ -664,12 +677,23 @@ What the read shows decides what follows:
 - The machine to replace is already being deleted: KubeNeuron sends nothing and
   waits for that delete, without reading the lists of the other zones.
 
-When the pool has not settled one hour after the replacement was planned,
-KubeNeuron sends no delete and hands the replacement to an operator with
+When the pool has not settled at the first check that comes more than one hour
+after the replacement was planned, KubeNeuron sends no delete and hands the
+replacement to an operator with
 `Replacement of node <node> in pool <pool> started more than an hour ago, and KubeNeuron could not confirm that the machine was removed.`
 The same sentence is used when a delete was sent and the machine is still there
-after the hour, so it does not tell whether a delete was sent. A controller
-restart does not extend the hour. The hour also ends a replacement whose delete
+after the hour, so it does not tell whether a delete was sent. The check is
+made at the replacement's turn, and that turn can come later than the hour
+when checks for other incidents and replacements come first. A delete that
+KubeNeuron had recorded and not yet sent, for example because the controller
+stopped, can be sent at the replacement's turn only if the pool still passes
+the checks described above and no more than an hour has passed since the
+replacement was planned. After the hour no delete is sent: when the pool has
+not settled or the group still lists the machine, the replacement is handed
+over with the sentence above, and a pool that has changed can be handed over
+with its own reason. A check after the hour that finds the machine gone and
+the plan in order can still let the replacement finish. A controller restart
+does not extend the hour. The hour also ends a replacement whose delete
 GKE accepted: when the machine is gone and the pool is not back at its size,
 KubeNeuron hands the replacement to an operator, and it may not have sent the
 resize.

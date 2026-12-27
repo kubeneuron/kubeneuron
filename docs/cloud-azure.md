@@ -83,14 +83,36 @@ AKS:
       not. Do not take that name as the machine to delete: list the pool's
       machines with `az aks machine list` first.
 
-      The hold ends when a later pass confirms that the old machine is gone
+      The hold ends when a later check confirms that the old machine is gone
       and finishes the replacement on the pool; an extra node in the pool, a
       pool busy with another operation or a failed clean-up can keep the hold.
-      While no deletion is confirmed, the hold also ends when a
-      later read shows the pool at its node count from before the growth; that
-      does not show which machine was removed. Once a deletion is confirmed,
-      the pool's node count alone no longer ends the hold. Neither of the two resolves the
-      incident.
+      While no deletion is confirmed, the hold also ends when a later check
+      confirms that the old machine is still in the pool's machine list and
+      reads the pool at its node count from before the growth; the replacement
+      is then recorded as not started. Neither of the two resolves the
+      incident. The node count alone does not end the hold, and a machine that
+      matches the recorded one only in part, or that is listed in a pool with
+      scale-down mode `Deallocate`, does not count as still listed. While no
+      deletion is confirmed and a check cannot confirm that the old machine is
+      still listed, or cannot compare the node counts, the hold stays; at the
+      first such check that is decided more than an hour after the replacement
+      was planned, the replacement is left to an operator. When the machine
+      list gave no confirmation, the text is `After one hour KubeNeuron could
+      not confirm that the old machine left the AKS pool. The machine may
+      still exist and be billed.` When the list had the old machine and the
+      pool's node count could not be read or was not a positive number, or the
+      record has no usable node count from before the growth, the text is
+      `More than an hour has passed since the replacement was planned. AKS
+      still listed the old machine at the last check, and KubeNeuron could not
+      compare the size of the pool with its size before the growth. The
+      machine may still exist and be billed.` When the old machine is listed
+      and the pool has another positive node count, also a smaller one, the
+      hold and its warning stay, also after the hour, and KubeNeuron does not
+      change the size of the pool. Once a deletion is confirmed, the pool's
+      node count alone no longer ends the hold, and the clean-up can go on
+      after the hour. The checks are made at the replacement's turn for a
+      check with the cloud provider: about once a minute, or later when checks
+      for other incidents and replacements come first.
 
       After you have checked the pool, you can end the hold with
       `kubeneuronctl resolve <id> --cloud-operation-settled --reason "<what
@@ -117,14 +139,17 @@ AKS:
   record; the resize is never sent again from it. A pool at the target with
   the tag and the new machine moves on to the delete, which is decided again
   like any other change. A pool whose last update succeeded, without the tag
-  and still at its count two minutes after the record, has the replacement
-  recorded as not started: KubeNeuron did not delete the machine. It does not
+  and still at its count at least two minutes after the record, has the
+  replacement recorded as not started: KubeNeuron did not delete the machine.
+  It does not
   uncordon the node, which earlier steps of the playbook may have cordoned
   and drained, and the incident can still go to an operator. A pool whose
   last update has neither succeeded nor failed, or that is at the target with
-  the tag while its machine list does not yet have the new machine, is read
-  again, for up to an hour after the record, and needs an operator if it is
-  still so then. Any
+  the tag while its machine list does not yet have the new machine, is checked
+  again at later turns of the replacement, and needs an operator if it is
+  still so at the first check that comes more than an hour after the
+  replacement was planned; a check after the hour that finds the pool in order
+  still counts. Any
   other pool needs an operator. Azure does not report the resize operation
   itself, so the result rests on the pool's final state. Once the pool's machine list no longer has the machine, the tag is
   removed if the pool is back at its count and its machines agree with
@@ -246,8 +271,9 @@ replacement to an operator with
 When that check passed and KubeNeuron cannot confirm that its request to
 remove the `kubeneuron-replacing` tag took effect, later passes read the
 pool again; they can find the tag already gone or send the request
-again. If this still fails one hour after the plan of the replacement,
-the replacement is left to an operator with the text below; during a
+again. If this still fails at the first check that comes more than one hour
+after the plan of the replacement, the replacement is left to an operator with
+the text below; during a
 hold after a refused deletion the hour does not apply and KubeNeuron
 keeps reading. When Azure's answer is one that KubeNeuron does not
 retry, the replacement is left to an operator at once, during such a
@@ -268,8 +294,9 @@ count is the number of machines listed, the other saved machines are
 there and the pool carries neither KubeNeuron tag. If it does not hold,
 or the machine list cannot be read, the replacement is left to an
 operator with the second text above. If the pool itself cannot be read,
-KubeNeuron reads again on later passes and leaves the replacement to an
-operator when that still fails one hour after the plan.
+KubeNeuron reads again at later turns of the replacement and leaves the
+replacement to an operator when that still fails at the first check that comes
+more than one hour after the plan.
 
 The pool read, the machine list and the write are separate requests to
 Azure. A change that someone else makes to the pool's machines after

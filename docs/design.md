@@ -498,9 +498,11 @@ Capabilities are provider-scoped; **viability is instance-scoped**.
 `CheckRecycle` renders a per-instance verdict (typed
 `cloud.ErrRecycleNotViable`) — the AWS provider refuses stop/start for
 autoscaling-group members, whose group would terminate a stopped instance
-mid-recycle. The controller consults it when a `recycle_node` step becomes
-current and escalates at admission instead of asking a human to approve a
-step that will fail by timeout; `RecycleNode` re-checks before issuing the
+mid-recycle. The controller consults it at the incident's turn for a check
+with the cloud provider once a `recycle_node` step is current, asks a second
+time when the answer is a refusal, and escalates at admission only when the
+second answer refuses too, instead of asking a human to approve a step that
+will fail by timeout; `RecycleNode` re-checks before issuing the
 stop. On AWS no recycle reaches EC2, whatever the instance: the registry
 declares stop/start, so the operator accepts such a playbook, but the
 provider the controller builds does not offer it, so the guard refuses every
@@ -1005,9 +1007,11 @@ must all have the same count, sets the pool back to that count once the
 instance is gone. Remove-first on a fixed-size pool records a plan on the
 incident before anything changes, with the count of every zone, and records
 the delete and then the resize before it sends each, so after a controller
-that stops between the two calls, or an answer that is lost, the next pass
-reads the plan and either sets the size back or marks the plan
-needs-operator. On an autoscaled pool remove-first needs no plan of sizes:
+that stops between the two calls, or an answer that is lost, KubeNeuron reads
+the plan again at the replacement's turn for a check with the cloud provider,
+and then sets the size back, finds the size already set back and finishes the
+plan, marks the plan needs-operator, or leaves the plan open for a later turn.
+On an autoscaled pool remove-first needs no plan of sizes:
 it records the instance on the incident, deletes it by name, and leaves the
 size to the autoscaler. Neither plan writes a marker into Google Cloud: the
 add-first plan records the pool's members and its resize operations, and a
