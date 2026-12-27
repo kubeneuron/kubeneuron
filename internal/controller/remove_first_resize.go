@@ -385,23 +385,30 @@ func (c *Controller) sweepUnapprovableResize(ctx context.Context, inc *types.Inc
 type heldResizeNotes struct {
 	mu    sync.Mutex
 	pools map[string][]string
+	// noted are the incidents the notes were made from. Only the sweep uses
+	// it.
+	noted []*types.Incident
 }
 
-// noteHeldResizes keeps the notes of the open records the sweep went over,
-// as it left them.
-func (c *Controller) noteHeldResizes(open []*types.Incident) {
+// noteHeldResizes keeps the notes of the given incidents, and which of them
+// have one.
+func (c *Controller) noteHeldResizes(incs []*types.Incident) {
+	var noted []*types.Incident
 	pools := map[string][]string{}
 	seen := map[string]bool{}
 	// The last read of an incident wins.
-	for _, inc := range slices.Backward(open) {
+	for _, inc := range slices.Backward(incs) {
 		if seen[inc.ID] {
 			continue
 		}
 		seen[inc.ID] = true
 		if note := types.RemoveFirstHeldNote(inc); note != "" {
 			pools[inc.RemoveFirst.Pool] = append(pools[inc.RemoveFirst.Pool], note)
+			noted = append(noted, inc)
 		}
 	}
+	slices.Reverse(noted) // the order they came in
+	c.held.noted = noted
 	c.held.mu.Lock()
 	defer c.held.mu.Unlock()
 	c.held.pools = pools
