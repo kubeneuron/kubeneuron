@@ -287,7 +287,7 @@ func TestSilentNodeDoesNotTriggerTheVendorAbsenceRefusal(t *testing.T) {
 		safety.NewGate(safety.Limits{MaxConcurrentRemediations: 4, MaxConcurrentReboots: 1}),
 		nil, nil, nil, &notify.Log{Logger: log}, log)
 
-	if _, mismatched := c.resetVendorAbsentFromNode(ctx, inc, book); mismatched {
+	if vendor, err := c.resetVendorAbsentFromNode(ctx, inc, book); err != nil || vendor != "" {
 		t.Fatal("refused a reset on a node that has reported nothing at all; " +
 			"an agent that has not spoken yet is not evidence of a different runtime")
 	}

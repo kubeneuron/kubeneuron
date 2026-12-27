@@ -307,7 +307,10 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 	if err != nil {
 		return c.removeFirstReadFailure(inc, err, suffix), ""
 	}
-	held := c.poolHeldForOperator(ctx, inc, pool)
+	held, err := c.poolHeldForOperator(ctx, inc, pool)
+	if err != nil {
+		return c.unreadPoolHold(inc, step, err), ""
+	}
 	left, unread := c.leftMarkerOf(ctx, inc)
 	if left != nil {
 		hold := "recovery unavailable: " + left.reason() + suffix
@@ -323,7 +326,11 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 	if c.poolSizeRecorder() != nil {
 		// Until the size is recorded the provider would take the pool for a
 		// short one; its answer would also be reused for a minute after.
-		if other, err := openPoolSize(ctx, c.store, providerOf(inc), pool); err == nil && other != nil {
+		other, err := openPoolSize(ctx, c.store, providerOf(inc), pool)
+		if err != nil {
+			return c.unreadPoolHold(inc, step, err), ""
+		}
+		if other != nil {
 			return poolHoldMessage(poolSizeWaits(pool, other), suffix), ""
 		}
 	}
@@ -368,6 +375,12 @@ func (c *Controller) removeFirstHold(ctx context.Context, inc *types.Incident, s
 		return poolHoldMessage(c.ownReason(inc.ID, err), suffix), ""
 	}
 	return c.removeFirstReadFailure(inc, err, suffix), ""
+}
+
+func (c *Controller) unreadPoolHold(inc *types.Incident, step *playbook.Step, err error) string {
+	reason := c.removeFirstReadFailure(inc, err, heldStepEnding(step))
+	c.noteUnreadPreflight(inc, step, reason)
+	return reason
 }
 
 func (c *Controller) removeFirstReadFailure(inc *types.Incident, err error, suffix string) string {

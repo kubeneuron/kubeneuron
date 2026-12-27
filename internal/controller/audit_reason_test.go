@@ -166,7 +166,11 @@ func TestReasonDoesNotMoveARead(t *testing.T) {
 	base := c.store
 	reads := func(rows ...*types.AuditEntry) (held, stamped bool, why string) {
 		c.store = fixedTrail{Store: base, trail: rows, held: []*types.Incident{other}}
-		held = c.poolHeldForOperator(t.Context(), inc, "gpu") != nil
+		other, err := c.poolHeldForOperator(t.Context(), inc, "gpu")
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = other != nil
 		stamped = c.checkpointRequestsMayStand(t.Context(), inc)
 		_, why = c.verifyRecycledInventory(t.Context(), inc)
 		return held, stamped, why

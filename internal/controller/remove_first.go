@@ -294,9 +294,9 @@ func poolWaitsForOperator(pool string, held *types.Incident) string {
 // that takes the node out of service has started, it is nil too: the node may
 // be cordoned already, and the replacement's plan is refused instead
 // (poolPlanOpen).
-func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Incident, pool string) *types.Incident {
+func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Incident, pool string) (*types.Incident, error) {
 	if pool == "" {
-		return nil
+		return nil, nil
 	}
 	held, err := c.store.ListIncidents(ctx, store.IncidentFilter{UnsettledRemoveFirst: true})
 	if err != nil {
@@ -304,23 +304,23 @@ func (c *Controller) poolHeldForOperator(ctx context.Context, inc *types.Inciden
 		if c.logOnce.first("pool-held/" + inc.ID + "/" + diagnostic) {
 			c.log.Warn("could not read the replacements left for an operator", "incident", inc.ID, "step", c.stepForLog(ctx, inc, "platform.replace_node"), "err", diagnostic)
 		}
-		return nil
+		return nil, err
 	}
 	for _, other := range held {
 		if other.ID != inc.ID && other.RemoveFirst.Pool == pool && providerOf(other) == providerOf(inc) {
 			trail, err := c.decisionTrail(ctx, inc.ID)
 			if err != nil {
-				return nil
+				return nil, err
 			}
 			for _, e := range trail {
 				if action, ok := strings.CutPrefix(e.Result, auditStepStartPrefix); ok && auditRow(e).StepRecord() && takesNodeOutOfService(action) {
-					return nil
+					return nil, nil
 				}
 			}
-			return other
+			return other, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // sentDeleteSaveTimeout bounds the save of a delete whose answer took the rest

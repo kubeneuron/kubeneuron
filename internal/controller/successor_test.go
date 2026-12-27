@@ -522,6 +522,12 @@ func successorFixtureTimeout(t *testing.T, mode recoverymode.Mode, p *successorP
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	c, notifier := successorOnStore(t, st, mode, p, strategy, timeout)
+	return c, st, notifier
+}
+
+func successorOnStore(t *testing.T, st failoverStore, mode recoverymode.Mode, p *successorPlatform, strategy recoverymode.Strategy, timeout time.Duration) (*Controller, *recordingNotifier) {
+	t.Helper()
 	ctx := context.Background()
 	for i := 1; i <= 4; i++ {
 		if err := st.UpsertNode(ctx, &types.Node{Name: nodeName(i), Labels: map[string]string{"pool": "train"}}); err != nil {
@@ -553,7 +559,7 @@ func successorFixtureTimeout(t *testing.T, mode recoverymode.Mode, p *successorP
 	c.SetEngine(engine)
 	c.SetTimings(time.Millisecond, 0)
 	c.successorPoll = time.Millisecond
-	return c, st, notifier
+	return c, notifier
 }
 
 // registerSuccessorAgent keeps the simulated agent reporting while the test runs.

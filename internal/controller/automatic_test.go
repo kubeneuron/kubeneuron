@@ -366,7 +366,7 @@ func TestAutomaticLimitsHoldTheStep(t *testing.T) {
 	})
 }
 
-func mustIncident(t *testing.T, st *sqlite.Store, id string) *types.Incident {
+func mustIncident(t *testing.T, st store.Store, id string) *types.Incident {
 	t.Helper()
 	inc, err := st.GetIncident(context.Background(), id)
 	if err != nil {

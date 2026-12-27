@@ -225,9 +225,13 @@ func (c *Controller) refuseInfeasibleReset(ctx context.Context, inc *types.Incid
 		return mismatchedResetHandover(inc, book.Name, fmt.Errorf("playbook %q resets a %s GPU but incident %s is about a %s device; that reset can never run: %w",
 			book.Name, vendor, inc.ID, inc.Vendor, errResetVendorMismatch))
 	}
-	if vendor, mismatched := c.resetVendorAbsentFromNode(ctx, inc, book); mismatched {
+	absent, err := c.resetVendorAbsentFromNode(ctx, inc, book)
+	if err != nil {
+		return unreadResetInventory{err}
+	}
+	if absent != "" {
 		return mismatchedResetHandover(inc, book.Name, fmt.Errorf("playbook %q resets a %s GPU but node %s reports no %s runtime; that reset can never run: %w",
-			book.Name, vendor, inc.Target.Node, vendor, errResetVendorMismatch))
+			book.Name, absent, inc.Target.Node, absent, errResetVendorMismatch))
 	}
 	// A node whose fresh report says no GPU reset can succeed there, because
 	// the guest has no PCI reset for the device: the ladder moves on before the
@@ -293,10 +297,14 @@ func resetGated(step *playbook.Step) bool {
 	return ok && def.CapabilityGate == action.CapabilityNVIDIAReset
 }
 
+// A failed lookup says nothing about the feasibility of a reset.
+type unreadResetInventory struct{ error }
+
 // resetVendorAbsentFromNode catches the same impossibility as
 // resetVendorMismatch, from the other side: the NODE, not the incident.
 //
-// INERT IN THIS BUILD, and deliberately kept. internal/accelerator carries one
+// Only the mismatch is inert in this build. A failed read holds the first
+// step until the inventory can be read. internal/accelerator carries one
 // adapter, so every report a node can produce says nvidia and the only action
 // with a declared vendor needs nvidia — the lookup below can never miss. The
 // failure described next is therefore one this build cannot reach; it becomes
@@ -317,17 +325,17 @@ func resetGated(step *playbook.Step) bool {
 // reported yet — a fresh install, a restarted agent — reports nothing at all
 // and is left alone, because "no evidence yet" and "evidence of a different
 // runtime" are not the same claim.
-func (c *Controller) resetVendorAbsentFromNode(ctx context.Context, inc *types.Incident, book *playbook.Playbook) (types.AcceleratorVendor, bool) {
+func (c *Controller) resetVendorAbsentFromNode(ctx context.Context, inc *types.Incident, book *playbook.Playbook) (types.AcceleratorVendor, error) {
 	if inc.Vendor.Valid() {
-		return "", false // resetVendorMismatch already answered this
+		return "", nil // resetVendorMismatch already answered this
 	}
 	reports, ok := c.store.(store.AcceleratorReportStore)
 	if !ok {
-		return "", false
+		return "", nil
 	}
 	present, err := reports.ListAcceleratorReports(ctx, inc.Target.Node)
 	if err != nil || len(present) == 0 {
-		return "", false
+		return "", err
 	}
 	has := make(map[types.AcceleratorVendor]bool, len(present))
 	for _, r := range present {
@@ -338,9 +346,9 @@ func (c *Controller) resetVendorAbsentFromNode(ctx context.Context, inc *types.I
 		if !ok || def.Vendor == "" || has[def.Vendor] {
 			continue
 		}
-		return def.Vendor, true
+		return def.Vendor, nil
 	}
-	return "", false
+	return "", nil
 }
 
 // resetVendorMismatch reports the vendor a playbook's reset is scoped to when

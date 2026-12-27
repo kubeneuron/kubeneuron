@@ -142,6 +142,14 @@ func (c *Controller) policyRecoveryPreflight(ctx context.Context, inc *types.Inc
 	return "", "", ""
 }
 
+// noteUnreadPreflight makes the wait visible in status. A running
+// replacement checking a repeat has no step waiting to start.
+func (c *Controller) noteUnreadPreflight(inc *types.Incident, step *playbook.Step, reason string) {
+	if inc.State == types.StateEvaluating || inc.State == types.StateAwaitingApproval {
+		c.holds.note(inc.ID, heldNote{step: step.Name, action: step.Action, text: step.Name + " held: " + reason})
+	}
+}
+
 // holdOrSkipByPolicy applies the preflight at the authorization boundary.
 // It reports whether it handled the step.
 func (c *Controller) holdOrSkipByPolicy(ctx context.Context, inc *types.Incident, step *playbook.Step) (bool, error) {

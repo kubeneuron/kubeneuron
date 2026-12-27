@@ -8,14 +8,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
 // leaveForOperator opens an incident on node whose plan on pool was left for
 // an operator.
-func leaveForOperator(t *testing.T, c *Controller, st *sqlite.Store, node, pool string) *types.Incident {
+func leaveForOperator(t *testing.T, c *Controller, st store.Store, node, pool string) *types.Incident {
 	t.Helper()
 	inc := mustIncident(t, st, openOn(t, c, node))
 	now := time.Now()

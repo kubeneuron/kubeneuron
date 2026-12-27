@@ -431,6 +431,12 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 		// this is a reported fact, not missing evidence, so the ladder should
 		// move on to a rung that can actually work.
 		if err := c.refuseInfeasibleReset(ctx, inc, book); err != nil {
+			var unread unreadResetInventory
+			if errors.As(err, &unread) {
+				c.deferPlaybook(ctx, inc, metrics.DeferRecoveryUnavailable)
+				c.noteUnreadPreflight(inc, &book.Steps[0], fmt.Sprintf("the node inventory cannot be read (%s)", c.ownReason(inc.ID, unread.error)))
+				return nil
+			}
 			c.log.Info("reset playbook refused before any disruptive step",
 				"incident", inc.ID, "playbook", inc.Playbook, "step", c.stepForLog(ctx, inc, "agent.gpu_reset"), "reason", stepLogError(err))
 			// Escalation would re-enter EVALUATING, which the state machine forbids.
