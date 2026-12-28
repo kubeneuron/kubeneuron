@@ -14,6 +14,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -551,6 +552,61 @@ func TestEvictedGPUWorkloadsAreCounted(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(metrics.WorkloadsEvicted.WithLabelValues("cpu")); got != nonGPU {
 		t.Fatal("a workload that holds no GPU must not appear in the eviction count")
+	}
+}
+
+type twoGPUWorkloads struct {
+	evictPlatform
+	secondGone bool
+}
+
+func (p *twoGPUWorkloads) NodeWorkloads(context.Context, string) ([]platform.Workload, error) {
+	return []platform.Workload{
+		{Name: "first", Namespace: "ml", Kind: "Pod", UsesGPU: true, UID: "one"},
+		{Name: "second", Namespace: "ml", Kind: "Pod", UsesGPU: true, UID: "two"},
+	}, nil
+}
+
+func (p *twoGPUWorkloads) EvictWorkload(_ context.Context, w platform.Workload) (bool, error) {
+	p.evicted = append(p.evicted, w.UID)
+	return w.UID != "two" || !p.secondGone, nil
+}
+
+func (p *twoGPUWorkloads) WaitWorkloadsGone(_ context.Context, _ string, ws []platform.Workload) error {
+	for _, w := range ws {
+		p.waited = append(p.waited, w.UID)
+	}
+	return nil
+}
+
+func TestEvictGPUWorkloadsWaitsForBothAndCountsOnlyAcceptances(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		secondGone bool
+		count      float64
+		output     string
+	}{
+		{"second gone", true, 1, "evicted 1 GPU workloads from "},
+		{"both accepted", false, 2, "evicted 2 GPU workloads from "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plat := &twoGPUWorkloads{secondGone: tc.secondGone}
+			c, _, inc := protectionFixture(t, disruptivePlaybook(), nil, plat, nil)
+			counter := metrics.WorkloadsEvicted.WithLabelValues(string(inc.Class))
+			before := testutil.ToFloat64(counter)
+			res, err := c.executePlatformStep(t.Context(), inc, "evict_gpu_workload",
+				&playbook.Step{Name: "evict", Action: "platform.evict_gpu_workload"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"one", "two"}
+			if !slices.Equal(plat.evicted, want) || !slices.Equal(plat.waited, want) {
+				t.Fatalf("requests %v, waited for %v, want both UIDs", plat.evicted, plat.waited)
+			}
+			if got := testutil.ToFloat64(counter) - before; got != tc.count || res.Output != tc.output+inc.Target.Node {
+				t.Fatalf("counted %v, reported %q", got, res.Output)
+			}
+		})
 	}
 }
 
