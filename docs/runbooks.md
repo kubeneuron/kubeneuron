@@ -573,12 +573,15 @@ names it. An expired certificate takes agent transport down fleet-wide.
 observability rules, an incident that goes to `NEEDS_HUMAN` triggers
 `KubeNeuronIncidentNeedsHuman`. When the approval deadline passes (default
 12h), the requested step does not run.
-An incident that previously changed the node or still holds its cordon goes to
-`NEEDS_HUMAN`. Inspect the history with `kubeneuronctl incidents show <id>`,
+An incident goes to `NEEDS_HUMAN` when one of its earlier steps may have
+changed the node, when it still holds its cordon of the node, or when the
+requested step had started before a controller restart. A step that could
+change the node counts when the history holds its start or its outcome,
+unless the history records it as a dry run. Inspect the history with `kubeneuronctl incidents show <id>`,
 check the node and its workloads, and finish with `kubeneuronctl resolve <id>`
 when the node is safe. The cordon janitor then releases this incident's hold.
 
-An untouched incident closes as `EXPIRED`. A fresh signal can open another
+Any other incident closes as `EXPIRED`. A fresh signal can open another
 incident. To start remediation again without waiting for a signal, run
 `kubeneuronctl remediate <node> --class <class> --actor <you>`.
 Incidents already closed as expired before the upgrade retain their
