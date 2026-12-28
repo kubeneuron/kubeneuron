@@ -354,6 +354,10 @@ type Store interface {
 	// eligibility. Callers select currently resolved incidents and distinguish
 	// live from simulated step results.
 	VerifiedStepResults(ctx context.Context, incidentIDs []string) (map[string][]string, error)
+	// ReportStepResults also accepts a system resolve-unchecked from VERIFYING
+	// for incidents opened in dry run. Only a simulated remediation step
+	// can count towards their projection.
+	ReportStepResults(ctx context.Context, incidentIDs []string) (map[string][]string, error)
 
 	// Approvals
 	RecordApproval(ctx context.Context, a *types.Approval) error

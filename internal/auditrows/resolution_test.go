@@ -24,8 +24,8 @@ func TestResolutionReaders(t *testing.T) {
 		"internal/controller/replacement_follower.go": 1, // verified replacement only
 		"internal/controller/reconcile.go":            5, // both writes, audit flag, recovery counter
 		"internal/controller/report.go":               1, // recovery credit
-		"internal/store/store.go":                     2, // display and recovery queries
-		"internal/store/sqlcore/core.go":              4, // queries and their action predicates
+		"internal/store/store.go":                     3, // display, counter and report queries
+		"internal/store/sqlcore/core.go":              6, // queries and their action predicates
 		"internal/controller/step_mode.go":            1, // list
 		"internal/controller/operator_api.go":         3, // detail and two manual request keys
 		"internal/controller/cloud_settlement.go":     1, // manual request key
@@ -62,7 +62,7 @@ func TestResolutionReaders(t *testing.T) {
 					}
 				case token.IDENT:
 					switch lit {
-					case "ResolveAction", "ResolveUncheckedAction", "UncheckedResolution", "VerificationResolution", "VerifiedStepResults", "DisplayStepResults":
+					case "ResolveAction", "ResolveUncheckedAction", "UncheckedResolution", "VerificationResolution", "VerifiedStepResults", "ReportStepResults", "DisplayStepResults":
 						n++
 					}
 				}
