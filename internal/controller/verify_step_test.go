@@ -91,7 +91,8 @@ func rebootedOnce(t *testing.T, st *sqlite.Store, id string) func() string {
 	}
 }
 
-// driveVerify runs the incident until it verifies or halts, and returns it.
+// driveVerify runs the incident until it verifies or halts, and returns it
+// once its last step has handed its notice to the notifier.
 func driveVerify(t *testing.T, c *Controller, st *sqlite.Store, id string) *types.Incident {
 	t.Helper()
 	ctx := context.Background()
@@ -99,6 +100,7 @@ func driveVerify(t *testing.T, c *Controller, st *sqlite.Store, id string) *type
 	for {
 		inc := mustIncident(t, st, id)
 		if inc.State == types.StateVerifying || inc.State.Halted() {
+			waitStepDone(t, c, id)
 			return inc
 		}
 		if inc.State == types.StateAwaitingApproval {

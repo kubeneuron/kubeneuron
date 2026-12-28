@@ -470,7 +470,7 @@ func TestRigObserveStepMessages(t *testing.T) {
 				return i.State == types.StateVerifying
 			})
 			// The step's end is sent after VERIFYING is written: wait for it.
-			waitFor(t, func() bool { return len(stepMessages(notifier)) >= len(tc.want) })
+			waitStepDone(t, c, inc.ID)
 			if got := stepMessages(notifier); !slices.Equal(got, tc.want) {
 				t.Fatalf("action_taken messages = %q, want %q", got, tc.want)
 			}

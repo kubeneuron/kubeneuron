@@ -48,7 +48,9 @@ func TestTrailsReadInAPassGrowWithTheIncidents(t *testing.T) {
 		}
 		for range 4 {
 			c.reconcile(ctx)
-			time.Sleep(2 * time.Millisecond)
+			for i := 1; i <= nodes; i++ {
+				waitStepDone(t, c, openedIncident(t, st, nodeName(i)).ID)
+			}
 		}
 		counter := &trailCounter{Store: st}
 		c.store = counter
