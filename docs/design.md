@@ -887,10 +887,13 @@ on it ends with that incident (audit action `machine-replaced-by-incident`). If
 the other incident resolved after verifying its replacement, this one ends as
 `SUPERSEDED` and sends the closing notification for the one it sent at open.
 If the other incident ended any other way, this one goes to `NEEDS_HUMAN`.
-Until the other incident ends, this one holds. Any other incident whose Node
-is missing is closed on one live read as `RESOLVED` with audit action
-`node-replaced` (`node-unknown` when no inventory row named the node when the
-incident opened) and a resolved notification. The report counts a resolved
+Until the other incident ends, this one holds. Where no other rule for a
+missing Node applies and no step of the incident is running, an incident whose
+Node is missing is closed as `RESOLVED` with audit action `node-gone`
+(`node-unknown` when the incident has no recorded Node UID) and a resolved
+notification. KubeNeuron checks once more that the Node is missing before it
+writes the close. Neither action says that a replacement node exists.
+The report counts a resolved
 incident as recovered only when the controller resolved it from
 `VERIFYING` and its history records a live remediation step, so such a close is not a recovery. Superseded incidents have a
 separate count and degraded GPU-hours category in the report; they never count

@@ -69,8 +69,9 @@ Commands (the workflow runs them in this order):
                      a pod with no controller having evicted NOTHING, then
                      drain it for real once that pod is gone
   test-destructive   Flip to executionMode=Enabled under a confined
-                     destructiveExecution block and assert the ReplaceNode path
-                     closes the incident as replaced.
+                     destructiveExecution block and assert that the
+                     ReplaceNode step reports the termination and that the
+                     incident resolves.
   test-impact        An opted-in GPU toy trainer on the real node, under
                      an AcceleratorRuntimeProfile pinned to the node's own
                      driver and DCGM client (the agent attests only while a
@@ -1424,7 +1425,7 @@ EOF
 	log "test-destructive: asserting ReplaceNode terminated the instance and the incident resolved"
 	# The happy path resolves through the ladder itself: the approved
 	# ReplaceNode step (audited under the approver) reports the termination
-	# and the verify quiet-window closes the incident. The "node-replaced"
+	# and the verify quiet-window closes the incident. The "node-gone"
 	# audit action belongs to the vanished-node janitor — the OTHER closure
 	# path, taken only when the node disappears before the ladder finishes —
 	# so asserting it here would fail exactly when everything worked.

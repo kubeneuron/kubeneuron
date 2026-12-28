@@ -283,12 +283,20 @@ whose record is gone. When this extra write fails,
 the controller logs that and the entry is missing; the interruption
 incident stays as it is.
 
-The incident is closed, once none of its steps is in flight, when the
-controller sees that the deletion of that machine was confirmed, the old
-Node is gone, or the Node of that name is another machine's. A later
-replacement of the same machine can give this confirmation. A hand-over
-of the replacement to a person, its resolution by a person and the
-deletion of its record under retention do not close it. It says
+The incident can be closed, once none of its steps is in flight, when the
+controller sees that the deletion of that machine was confirmed, the old Node
+is gone, or the Node of that name is another machine's. When the old Node is
+gone, KubeNeuron's check for incidents whose Node is missing can reach the
+incident first and apply its rules for an incident on a machine that another
+incident replaced. That check can end the incident as `SUPERSEDED` when the
+replacement has been verified, can hand it to a person (`NEEDS_HUMAN`) when
+the replacement incident ended without a confirmed replacement, and can leave
+it open while the replacement is unfinished. An incident that was handed to a
+person or left open in this way can still be closed as described here. A later
+replacement of the same machine can give this confirmation. A hand-over of the
+replacement to a person, its resolution by a person and the deletion of its
+record under retention do not close it. When the controller closes the
+incident this way, the audit entry says
 `The interruption response ended. It opened alongside replacement incident <id> and ran no repair.`
 This sentence does not say that the machine was deleted, and it does not
 say that the named incident is still open. An end of the notice itself, such as an AWS Health event
@@ -350,7 +358,11 @@ machine and that record is still in the audit trail.
 
 ### Closing
 
-- The node is deleted: the incident is resolved as replaced.
+- The node is deleted: when no other rule for a missing Node applies, the
+  incident is closed as `RESOLVED` with the audit action `node-gone`, or
+  `node-unknown` when the incident has no recorded Node UID. Neither action
+  says that a replacement node exists. An incident that opened alongside a
+  replacement incident can be held or end in another way, as described above.
 - The notice is no longer present and the node is still there: the
   incident is closed as ended. A notice from the AWS queue is delivered once,
   so its absence does not close the incident. It is closed as ended once
