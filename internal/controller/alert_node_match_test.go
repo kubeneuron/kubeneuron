@@ -203,6 +203,57 @@ func TestReadAlertRecord(t *testing.T) {
 	}
 }
 
+// A match says the agent lists the GPU. The alert is still the only report
+// of the fault until the node reports it too.
+func TestNodeConfirmationAfterAlertMatch(t *testing.T) {
+	onEachStore(t, diagBook, "", func(t *testing.T, f *resumeFixture) {
+		ctx := t.Context()
+		c, _ := f.controller()
+		inc := rigIncident()
+		inc.ID = "matched"
+		sig := signal(inc.Class, "n2", "GPU-n2")
+		inc.Target = sig.Target
+		if err := f.st.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+		appendRows(t, c, inc, openRow(inc, types.SourceAlertmanager))
+		node := &types.Node{Name: sig.Target.Node, GPUs: []types.GPUInfo{{UUID: sig.Target.GPUUUID}}}
+		if err := c.recordAlertMatch(ctx, inc, node); err != nil {
+			t.Fatal(err)
+		}
+		count := func(action string) int {
+			t.Helper()
+			rows, err := f.st.AuditTrail(ctx, inc.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(entriesOf(rows, action))
+		}
+		if n := count(alertMatchedAction); n != 1 {
+			t.Fatalf("got %d alert-matched rows, want one", n)
+		}
+
+		for report := 1; report <= 2; report++ {
+			err := f.st.WithTx(ctx, func(tx store.Tx) error {
+				onlyAlert, err := onlyAlertReported(ctx, tx, inc)
+				if err != nil {
+					return err
+				}
+				if onlyAlert != (report == 1) {
+					t.Errorf("before report %d: onlyAlertReported = %t", report, onlyAlert)
+				}
+				return recordNodeConfirmation(ctx, tx, inc, sig)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := count(evidence.ConfirmAction); n != 1 {
+				t.Fatalf("after report %d: got %d node-confirmed rows, want one", report, n)
+			}
+		}
+	})
+}
+
 // The open row says which source opened the incident, and for an alert which
 // report of the agent was the last one then.
 func TestOpenRowNamesTheSourceAndTheLastReport(t *testing.T) {
