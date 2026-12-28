@@ -493,13 +493,15 @@ func TestObserveOnlyPlaybookDeferralsAreNotCounted(t *testing.T) {
 	assertNoDeferrals(t, before)
 }
 
-// evictPlatform reports one GPU pod and one CPU pod on the node.
+// evictPlatform reports one GPU pod, one CPU pod and any pods that leave
+// between the two lists.
 type evictPlatform struct {
 	platform.Platform
-	gone    bool
-	refused error
-	evicted []string
-	waited  []string
+	firstListOnly []platform.Workload
+	gone          bool
+	refused       error
+	evicted       []string
+	waited        []string
 }
 
 func (p *evictPlatform) Name() string { return "evict-test" }
@@ -516,10 +518,13 @@ func (p *evictPlatform) WaitWorkloadsGone(_ context.Context, _ string, ws []plat
 }
 
 func (p *evictPlatform) NodeWorkloads(context.Context, string) ([]platform.Workload, error) {
-	return []platform.Workload{
-		{Name: "trainer", Namespace: "ml", Kind: "Pod", UsesGPU: true},
+	workloads := []platform.Workload{
+		{Name: "trainer", Namespace: "ml", Kind: "Pod", UsesGPU: true, UID: "one"},
 		{Name: "sidecar-metrics", Namespace: "ml", Kind: "Pod", UsesGPU: false},
-	}, nil
+	}
+	workloads = append(workloads, p.firstListOnly...)
+	p.firstListOnly = nil
+	return workloads, nil
 }
 
 func (p *evictPlatform) EvictWorkload(_ context.Context, w platform.Workload) (bool, error) {
@@ -611,7 +616,10 @@ func TestEvictGPUWorkloadsWaitsForBothAndCountsOnlyAcceptances(t *testing.T) {
 }
 
 func TestGoneGPUWorkloadIsNotCounted(t *testing.T) {
-	plat := &evictPlatform{gone: true}
+	// One GPU pod leaves before the second list, the other at eviction.
+	plat := &evictPlatform{gone: true, firstListOnly: []platform.Workload{
+		{Name: "worker", Namespace: "ml", Kind: "Pod", UsesGPU: true, UID: "two"},
+	}}
 	c, _, inc := protectionFixture(t, disruptivePlaybook(), nil, plat, nil)
 	counter := metrics.WorkloadsEvicted.WithLabelValues(string(inc.Class))
 	before := testutil.ToFloat64(counter)
@@ -620,11 +628,13 @@ func TestGoneGPUWorkloadIsNotCounted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plat.evicted) != 1 || len(plat.waited) != 1 || plat.waited[0] != "ml/trainer" {
+	want := []string{"ml/trainer"}
+	if !slices.Equal(plat.evicted, want) || !slices.Equal(plat.waited, want) {
 		t.Fatalf("requests %v, waited for %v", plat.evicted, plat.waited)
 	}
-	if testutil.ToFloat64(counter) != before || !strings.Contains(res.Output, "left the node before the eviction") {
-		t.Fatalf("counted or reported an unaccepted eviction: %q", res.Output)
+	output := "the 2 GPU workloads on " + inc.Target.Node + " left the node before the eviction"
+	if got := testutil.ToFloat64(counter) - before; got != 0 || res.Output != output {
+		t.Fatalf("counted %v, reported %q, want 0 and %q", got, res.Output, output)
 	}
 }
 
