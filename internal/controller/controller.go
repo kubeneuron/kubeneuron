@@ -1560,6 +1560,7 @@ func (c *Controller) notify(ctx context.Context, event notify.NotifyEvent) error
 	if c.notifier == nil {
 		return nil
 	}
+	event.Incident = c.noticeIncident(ctx, event.Incident)
 	return c.notifier.Notify(ctx, event)
 }
 

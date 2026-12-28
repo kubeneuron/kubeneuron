@@ -1108,21 +1108,11 @@ cmd_test_verify_recur() {
 	local state
 	state=$(api GET "/api/v1/incidents/$incident" | jq -r .incident.state)
 
-	# Assert WHY it left VERIFYING, not merely that it did.
-	#
-	# Leaving VERIFYING for anything other than RESOLVED satisfies the wait
-	# above — an approval timeout, an unrelated escalation, a store error. The
-	# phase would report PASS for a recurrence it never detected. The audit
-	# names the cause, so require it.
-	# `.result // ""` because an audit row may legitimately carry no result —
-	# jq's test() errors on null and takes the whole filter down with it, so the
-	# assertion failed on rows it was not even asking about. Found on the first
-	# hardware run: the product had done exactly the right thing (the audit read
-	# "verification failed: signal recurred during quiet window") and the phase
-	# still reported failure.
+	# This playbook has no next rung. Check the cause on the hand-over
+	# itself using only the fields available to an ordinary reader.
 	api GET "/api/v1/incidents/$incident" |
-		jq -e '[.audit[] | select((.result // "") | test("signal recurred during quiet window"))] | length > 0' >/dev/null ||
-		die "the incident left VERIFYING as $state, but no audit entry attributes it to a recurrence; this phase proved nothing about the quiet window"
+		jq -e 'any(.audit[]; .actor == "system" and .from_state == "VERIFYING" and .to_state == "NEEDS_HUMAN" and .action == "quarantine" and ((.result // "") | startswith("The signal came back during the quiet window. ")))' >/dev/null ||
+		die "the incident left VERIFYING as $state without a hand-over for the recurring signal"
 	# Close it: an escalated incident stays OPEN (NEEDS_HUMAN is not halted
 	# for correlation purposes), and the next phase's fault on the same
 	# node+class would ATTACH to it instead of opening its own incident.

@@ -173,7 +173,7 @@ func TestAutomaticRepairFollowerDoesNotRepeatReplacement(t *testing.T) {
 	got := waitSettled(t, c, st, follower.ID, func(i *types.Incident) bool { return i.State.Halted() })
 	entries := trail(t, st, follower.ID)
 	if got.State != types.StateNeedsHuman || got.StepIndex != 0 || !auditHas(entries, "node-repair-released", "closed manually") ||
-		!auditHas(entries, "quarantine", "Incident "+owner+" was replacing this node and ended as RESOLVED without a verified replacement") {
+		!auditHas(entries, "quarantine", "Incident "+owner+" ended as RESOLVED with no confirmed replacement on record") {
 		t.Fatalf("follower reached %s step %d%s", got.State, got.StepIndex, dump(entries))
 	}
 	for _, entry := range entries {
@@ -408,7 +408,7 @@ func TestInventoryFollowerEndsWithItsOwnerAfterOriginalNodeDisappears(t *testing
 				if err := tx.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: "owner", Result: auditStepOutcomeResult("platform.replace_node", false, true)})); err != nil {
 					return err
 				}
-				if err := tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: "owner", Action: "resolve", FromState: types.StateVerifying, ToState: types.StateResolved, Params: map[string]string{"infrastructure_evidence": "verified_replacement_node", "replacement_correlation": "successor", "replacement_node": "new-worker", "replacement_node_uid": "new-uid"}}); err != nil {
+				if err := tx.AppendAudit(ctx, &types.AuditEntry{IncidentID: "owner", Actor: "system", Action: "resolve", FromState: types.StateVerifying, ToState: types.StateResolved, Params: map[string]string{"infrastructure_evidence": "verified_replacement_node", "replacement_correlation": "successor", "replacement_node": "new-worker", "replacement_node_uid": "new-uid"}}); err != nil {
 					return err
 				}
 				return tx.ReleaseNodeRemediation(ctx, "owner")

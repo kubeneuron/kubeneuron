@@ -280,7 +280,7 @@ connect_api
 "$KUBECTL_BIN" wait "kubeneuron/$name" --for='jsonpath={.status.conditions[?(@.type=="GPUVisibility")].reason}=NoGPUResource' --timeout=180s
 [[ -z $("$KUBECTL_BIN" get kubeneuron "$name" -o 'jsonpath={.status.conditions[?(@.type=="ResetAvailable")].type}') ]] || fail "reset condition present with node actions disabled"
 export PATH="$REPO_ROOT/bin:$PATH"
-grep -Eq '^dry-run: +true$' "$work/first-run.out" || fail "first-run incident was not dry-run"
+grep -Fxq 'Mode at open · dry run' "$work/first-run.out" || fail "first-run incident was not dry-run"
 grep -Fq "$name-observe (step " "$work/first-run.out" || fail "first-run incident lacks observe playbook"
 incident=$(awk '$1 == "id:" {print $2}' "$work/first-run.out")
 [[ -n $incident ]] || fail "first-run incident lacks ID"

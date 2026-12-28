@@ -45,24 +45,17 @@ func replacedMachine(owner *types.Incident, trail []*types.AuditEntry) *cloud.No
 		return removed
 	}
 	for _, entry := range trail {
-		if !entry.DryRun && auditRow(entry).StepRecord() && entry.Result == auditStepOutcomeResult("platform.replace_node", false, true) {
+		if successfulReplacement(entry) {
 			return owner.CloudIdentity
 		}
 	}
 	return nil
 }
 
-// startedReplacement reports whether trail's incident started a live
-// replacement step, whatever the step recorded afterwards.
+// startedReplacement includes unmatched live starts that may have sent a request.
 func startedReplacement(trail []*types.AuditEntry) bool {
-	const replace = "platform.replace_node"
-	for _, entry := range trail {
-		if entry.DryRun || !auditRow(entry).StepRecord() {
-			continue
-		}
-		switch entry.Result {
-		case auditStepStartResult(replace), auditExecutingResult(replace),
-			auditStepOutcomeResult(replace, false, true), auditStepOutcomeResult(replace, false, false):
+	for i := range trail {
+		if cloudStepMayHaveRun(trail[i:], "platform.replace_node") {
 			return true
 		}
 	}
@@ -113,13 +106,10 @@ func (c *Controller) machineReplacer(ctx context.Context, inc *types.Incident) (
 func verifiedResolution(owner *types.Incident, trail []*types.AuditEntry) *types.AuditEntry {
 	replaced := false
 	for _, entry := range trail {
-		if entry.DryRun {
-			continue
-		}
 		if replacedByStep(owner, entry) {
 			replaced = true
 		}
-		if replaced && entry.FromState == types.StateVerifying && entry.ToState == types.StateResolved && entry.Action == "resolve" {
+		if replaced && auditRow(entry).VerificationResolution() && !entry.DryRun {
 			switch entry.Params["infrastructure_evidence"] {
 			case "verified_replacement_node", "verified_recycle_inventory":
 				return entry
@@ -191,7 +181,7 @@ func (c *Controller) endWithRemovedMachineIf(ctx context.Context, inc *types.Inc
 		return true, c.supersedeByOwner(ctx, inc, owner.ID, resolution.Params["replacement_node"])
 	}
 	h := handover{
-		What:        fmt.Sprintf("Incident %s was replacing this node and ended as %s without a verified replacement; the Node no longer exists.", owner.ID, owner.State),
+		What:        fmt.Sprintf("Incident %s ended as %s with no confirmed replacement on record. The Node no longer exists.", owner.ID, owner.State),
 		Check:       "Check that the pool has the node you expect, then run",
 		Command:     resolveCommand(inc.ID),
 		auditParams: map[string]string{"owner_id": owner.ID},

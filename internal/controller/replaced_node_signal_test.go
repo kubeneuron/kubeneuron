@@ -461,7 +461,7 @@ func eccAlert(node, gpu string) types.Signal {
 }
 
 // recurrence is the cause recorded when verification failed on a signal.
-const recurrence = "verification failed: signal recurred during quiet window"
+const recurrence = "the signal came back during the quiet window"
 
 // sendXID79 is the agent on node-a reporting that GPU-1 fell off the bus, each
 // time as a new event, taken from the outbox in the transaction of its item.

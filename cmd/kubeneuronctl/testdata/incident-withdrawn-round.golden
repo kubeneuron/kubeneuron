@@ -4,7 +4,8 @@ class:     ecc-dbe
 node:      n1
 gpu:       GPU-n1
 playbook:  cloud-replace (step 1, attempt 0)
-dry-run:   false
+Step mode so far · not recorded
+Mode at open · live
 signals:   2
 opened:    2026-11-26T03:00:00Z
 approval:  round 1 withdrawn: the fault was confirmed on the node, so the Automatic policy decides the step again; no decision is needed

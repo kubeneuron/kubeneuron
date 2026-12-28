@@ -617,6 +617,24 @@ func cmdNodeTopology() *cobra.Command {
 	return topologyCmd
 }
 
+func openingMode(inc *types.Incident) string {
+	if inc.DryRun {
+		return "dry run"
+	}
+	return "live"
+}
+
+func incidentStepMode(inc *types.Incident) string {
+	// Keep even an unfamiliar wire value in a single table cell.
+	label := inc.StepMode.Label()
+	for _, r := range label {
+		if !strconv.IsPrint(r) {
+			return strconv.Quote(label)
+		}
+	}
+	return label
+}
+
 func cmdIncidents() *cobra.Command {
 	c := &cobra.Command{Use: "incidents", Short: "List incidents", RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := newClient(cmd)
@@ -672,11 +690,18 @@ func cmdIncidents() *cobra.Command {
 			return nil
 		}
 		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "ID\tSTATE\tCLASS\tNODE\tGPU\tPLAYBOOK\tSIGNALS\tAGE")
+		_, _ = fmt.Fprintln(w, "ID\tSTATE\tCLASS\tNODE\tGPU\tPLAYBOOK\tSIGNALS\tAGE\tStep mode so far")
 		for _, inc := range incidents {
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
+			mode := incidentStepMode(inc)
+			if inc.StepMode == "" || inc.StepMode == types.StepNotRecorded {
+				mode += " · Mode at open · " + openingMode(inc)
+			}
+			if inc.RecoveryNotChecked {
+				mode += " · Recovery not checked"
+			}
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
 				inc.ID, inc.State, inc.Class, inc.Target.Node, inc.Target.GPUUUID,
-				playbookName(inc), inc.SignalSeen, time.Since(inc.OpenedAt).Round(time.Second))
+				playbookName(inc), inc.SignalSeen, time.Since(inc.OpenedAt).Round(time.Second), mode)
 		}
 		return w.Flush()
 	}}
@@ -724,7 +749,11 @@ func cmdIncidents() *cobra.Command {
 		if gpu == "" && (inc.Vendor != "" || inc.Target.PCIAddr != "") {
 			gpu = "-"
 		}
-		_, _ = fmt.Fprintf(out, "id:        %s\nstate:     %s\nclass:     %s\nnode:      %s\n", inc.ID, inc.State, inc.Class, inc.Target.Node)
+		state := string(inc.State)
+		if inc.RecoveryNotChecked {
+			state += " · Recovery not checked"
+		}
+		_, _ = fmt.Fprintf(out, "id:        %s\nstate:     %s\nclass:     %s\nnode:      %s\n", inc.ID, state, inc.Class, inc.Target.Node)
 		// A node-scoped incident names no device.
 		if gpu != "" {
 			_, _ = fmt.Fprintf(out, "gpu:       %s\n", gpu)
@@ -741,8 +770,11 @@ func cmdIncidents() *cobra.Command {
 		if inc.Playbook != "" {
 			playbook += fmt.Sprintf(" (step %d, attempt %d)", inc.StepIndex, inc.Attempt)
 		}
-		_, _ = fmt.Fprintf(out, "playbook:  %s\ndry-run:   %v\nsignals:   %d\nopened:    %s\n",
-			playbook, inc.DryRun, inc.SignalSeen, humanTime(inc.OpenedAt))
+		_, _ = fmt.Fprintf(out, "playbook:  %s\nStep mode so far · %s\n", playbook, incidentStepMode(inc))
+		if inc.StepMode != types.StepUnreadable {
+			_, _ = fmt.Fprintln(out, "Mode at open · "+openingMode(inc))
+		}
+		_, _ = fmt.Fprintf(out, "signals:   %d\nopened:    %s\n", inc.SignalSeen, humanTime(inc.OpenedAt))
 		if alert := openedByAlert(detail.Audit); alert != "" {
 			_, _ = fmt.Fprintf(out, "opened by: alert %s\n", alert)
 		}

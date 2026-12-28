@@ -140,10 +140,19 @@ func TestFollowerOfAnUnverifiedReplacementGoesToAPerson(t *testing.T) {
 				if err := c.ResolveIncident(ctx, owner, "alice", "closed manually"); err != nil {
 					t.Fatal(err)
 				}
+				before := len(trail(t, st, follower.ID))
+				checked := false
+				ended, err := c.endWithRemovedMachineIf(ctx, follower, func() bool {
+					checked = true
+					return false
+				})
+				if !checked || ended || err != nil || len(trail(t, st, follower.ID)) != before {
+					t.Fatalf("unconfirmed Node removal: checked=%t ended=%t err=%v%s", checked, ended, err, dump(trail(t, st, follower.ID)))
+				}
 				askProviderAgain(c, follower.ID)
 				inc := untilState(t, c, st, follower.ID, func(inc *types.Incident) bool { return inc.State.Halted() })
 				entries := trail(t, st, follower.ID)
-				want := fmt.Sprintf("Incident %s was replacing this node and ended as RESOLVED without a verified replacement; the Node no longer exists. Check that the pool has the node you expect, then run kubeneuronctl resolve %s", owner, inc.ID)
+				want := fmt.Sprintf("Incident %s ended as RESOLVED with no confirmed replacement on record. The Node no longer exists. Check that the pool has the node you expect, then run kubeneuronctl resolve %s", owner, inc.ID)
 				end := entries[len(entries)-1]
 				for _, entry := range entries {
 					if entry.ToState == types.StateNeedsHuman {
@@ -199,7 +208,7 @@ func TestFollowerOfAFailedReplacementGoesToAPerson(t *testing.T) {
 			askProviderAgain(c, follower.ID)
 			inc := untilState(t, c, st, follower.ID, func(inc *types.Incident) bool { return inc.State.Halted() })
 			entries := trail(t, st, follower.ID)
-			want := fmt.Sprintf("Incident %s was replacing this node and ended as %s without a verified replacement; the Node no longer exists. Check that the pool has the node you expect, then run kubeneuronctl resolve %s", owner, ownerInc.State, inc.ID)
+			want := fmt.Sprintf("Incident %s ended as %s with no confirmed replacement on record. The Node no longer exists. Check that the pool has the node you expect, then run kubeneuronctl resolve %s", owner, ownerInc.State, inc.ID)
 			if inc.State != types.StateNeedsHuman || !auditHas(entries, "quarantine", want) {
 				t.Fatalf("follower state = %s, want NEEDS_HUMAN with %q%s", inc.State, want, dump(entries))
 			}

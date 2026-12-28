@@ -109,6 +109,7 @@ func TestEveryIncidentFieldHasAnOwner(t *testing.T) {
 		fixed    = "does not change once the incident is open"
 		apart    = "has a store method of its own; UpdateIncident does not write it"
 		stamped  = "is set by every writer to the time of its own write"
+		view     = "is computed for readers and never written to the incident row"
 	)
 	owners := map[string]string{
 		"ID": fixed, "Class": fixed, "DryRun": fixed, "OpenedAt": fixed,
@@ -119,6 +120,7 @@ func TestEveryIncidentFieldHasAnOwner(t *testing.T) {
 		"StateChangedAt": fenced, "ResolvedAt": fenced,
 
 		"ApprovalNotified": apart, "DeletedNodeGPUs": apart,
+		"StepMode": view, "RecoveryNotChecked": view,
 
 		"Target": unfenced, "SignalSeen": unfenced, "LastSignalAt": unfenced,
 		"Vendor": unfenced, "CloudIdentity": unfenced, "Successor": unfenced,
@@ -134,6 +136,7 @@ func TestEveryIncidentFieldHasAnOwner(t *testing.T) {
 		Version: 4, RepairNodeUID: "fresh", ApprovalNotified: types.ApprovalNotification{Epoch: 1},
 		CloudIdentity: &cloud.NodeIdentity{}, Successor: &types.SuccessorRecord{}, RemoveFirst: &types.RemoveFirstRecord{},
 		Accelerators: []types.IncidentAccelerator{{}}, DeletedNodeGPUs: &zero,
+		StepMode: types.StepDryRun, RecoveryNotChecked: true,
 	}
 	var pass types.Incident
 	takeUnfenced(&pass, &fresh)

@@ -2,7 +2,11 @@
 
 package types
 
-import "time"
+import (
+	"time"
+
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
+)
 
 // TrainingOwner identifies one controller in the observed worker's namespace.
 type TrainingOwner struct {
@@ -108,7 +112,7 @@ func VerifiedInfrastructureTime(trail []*AuditEntry) *time.Time {
 		if entry == nil || entry.ToState == "" || entry.FromState == entry.ToState {
 			continue
 		}
-		if !entry.DryRun && entry.Actor == "system" && entry.Action == "resolve" && entry.FromState == StateVerifying && entry.ToState == StateResolved && (entry.Params["infrastructure_evidence"] == "verified_recycle_inventory" || entry.Params["infrastructure_evidence"] == "verified_replacement_node") && !entry.Time.IsZero() {
+		if !entry.DryRun && entry.Actor == "system" && entry.Action == auditrows.ResolveAction && entry.FromState == StateVerifying && entry.ToState == StateResolved && (entry.Params["infrastructure_evidence"] == "verified_recycle_inventory" || entry.Params["infrastructure_evidence"] == "verified_replacement_node") && !entry.Time.IsZero() {
 			t := entry.Time
 			return &t
 		}

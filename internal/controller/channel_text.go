@@ -23,8 +23,9 @@ import (
 // Classify it before either use. Keep the underlying diagnostic in logs.
 // Build failures with ownFailure or errorFailure (TestChannelTextIsOurOwn).
 type failure struct {
-	said        string
-	auditDetail string
+	signalRecurred bool
+	said           string
+	auditDetail    string
 	// denied is the refusal behind a failed add-first step whose successor
 	// the cloud refused. Where the ladder ends, the handover says what the
 	// cloud refused (ladderEnd).

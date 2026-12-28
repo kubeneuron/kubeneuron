@@ -420,9 +420,9 @@ func TestAddFirstFollowedAfterAStartOfAnEarlierVersionEndsAtTheDeadline(t *testi
 	}
 }
 
-// Only a start of a replace step outside a simulation, without the ID that this
-// version generates for the current step attempt, may have sent a delete that is
-// not recorded; so may one in a trail that cannot be read.
+// A replace step admitted live without this attempt's ID may have sent a
+// delete that was never recorded. A missing outcome after a dry start does
+// not imply a delete. An unreadable trail still requires the guard.
 func TestReplaceStartedUnrecorded(t *testing.T) {
 	start := func(action string, dryRun bool, params map[string]string) *types.AuditEntry {
 		return stepRow(&types.AuditEntry{Action: "replace", Result: auditStepStartResult(action), DryRun: dryRun, Params: params})
@@ -442,7 +442,7 @@ func TestReplaceStartedUnrecorded(t *testing.T) {
 		"earlier version, own ID":     {start("platform.replace_node", false, map[string]string{"action_id": "order-17"}), nil, true},
 		"another attempt":             {start("platform.replace_node", false, map[string]string{"action_id": actionID(&next)}), nil, true},
 		"this version":                {start("platform.replace_node", false, own), nil, false},
-		"simulated":                   {start("platform.replace_node", true, nil), nil, false},
+		"dry opening, no outcome":     {start("platform.replace_node", true, nil), nil, false},
 		"another step":                {start("platform.drain", false, nil), nil, false},
 		"trail not read":              {start("platform.replace_node", false, own), errors.New("no answer"), true},
 	} {

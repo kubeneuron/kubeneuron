@@ -73,20 +73,14 @@ func (c *Controller) verifyRecycledInventory(ctx context.Context, inc *types.Inc
 		return false, "cloud recovery history is unavailable"
 	}
 	var completed time.Time
-	for _, entry := range trail {
-		if entry.DryRun {
-			continue
+	for i, entry := range trail {
+		if cloudStepMayHaveRun(trail[i:], "platform.replace_node") {
+			return false, "replacement awaits correlated accelerator inventory"
 		}
-		const replace = "platform.replace_node"
-		if auditRow(entry).StepRecord() {
-			switch entry.Result {
-			case auditStepStartResult(replace), auditExecutingResult(replace), auditStepOutcomeResult(replace, false, true), auditStepOutcomeResult(replace, false, false):
-				return false, "replacement awaits correlated accelerator inventory"
-			case auditStepStartResult("platform.recycle_node"):
-				completed = time.Time{}
-			}
+		if cloudStartMayHaveRun(trail[i:], "platform.recycle_node") {
+			completed = time.Time{}
 		}
-		if entry.Action == "cloud-pin-updated" && entry.Actor == "system" && entry.Params["instance_id"] == pin.InstanceID &&
+		if entry.Action == "cloud-pin-updated" && !entry.DryRun && entry.Actor == "system" && entry.Params["instance_id"] == pin.InstanceID &&
 			entry.Params["boot_id"] == pin.BootID && entry.Params["previous_boot_id"] != "" && entry.Params["previous_boot_id"] != pin.BootID {
 			completed = entry.Time
 		}

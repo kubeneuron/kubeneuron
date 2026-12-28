@@ -702,7 +702,7 @@ func TestVerifyingWritesThatAreNotSignals(t *testing.T) {
 			entries := trail(t, st, id)
 			recurred := false
 			for _, e := range entries {
-				recurred = recurred || strings.Contains(e.Params["cause"], "signal recurred")
+				recurred = recurred || e.Params["cause"] == recurrence
 			}
 			if tc.recurs != recurred || tc.recurs == (inc.State == types.StateResolved) {
 				t.Fatalf("state = %s, recurred = %v, want recurred = %v%s", inc.State, recurred, tc.recurs, dump(entries))

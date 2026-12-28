@@ -268,7 +268,7 @@ func withMessage(details map[string]any, message string) map[string]any {
 func detail(s string) string { return notify.PlainText(s, false) }
 
 func (n *Notifier) eventPayload(inc *types.Incident, severity, summary string) *payload {
-	return &payload{
+	p := &payload{
 		Summary:  summary,
 		Source:   detail(inc.Target.Node),
 		Severity: severity,
@@ -292,6 +292,10 @@ func (n *Notifier) eventPayload(inc *types.Incident, severity, summary string) *
 			"dry_run":     inc.DryRun,
 		},
 	}
+	if inc.StepMode != "" {
+		p.CustomDetails["step_mode"] = detail(string(inc.StepMode))
+	}
+	return p
 }
 
 // post delivers ev. Its error never carries the routing key or the path

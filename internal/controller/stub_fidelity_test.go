@@ -907,7 +907,7 @@ func unrecordedRemovalSignals(t *testing.T, fixture func(*testing.T) (*Controlle
 		inc, entries = reconcileUntil(t, c, st, id, func(inc *types.Incident, _ []*types.AuditEntry) bool {
 			return inc.State != types.StateVerifying
 		})
-		if e := lastEntry(entries, "quarantine"); inc.State != types.StateNeedsHuman || e == nil || e.Params["cause"] != "verification failed: signal recurred during quiet window" {
+		if e := lastEntry(entries, "quarantine"); inc.State != types.StateNeedsHuman || e == nil || e.Params["cause"] != "the signal came back during the quiet window" {
 			t.Fatalf("state = %s, want the fault again taken as a recurrence%s", inc.State, dump(entries))
 		}
 		if len(replacedNodeSignals(t, st, id)) != 0 || deleteIntents(entries) != 0 {

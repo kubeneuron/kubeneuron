@@ -158,7 +158,9 @@ func (c *Controller) sendOnlyOnce(ctx context.Context, n *storedNotice) error {
 	if n.storeErr != nil {
 		return n.storeErr
 	}
-	taken, err := notify.OfferEvent(ctx, c.notifier, n.ev)
+	ev := n.ev
+	ev.Incident = c.noticeIncident(ctx, ev.Incident)
+	taken, err := notify.OfferEvent(ctx, c.notifier, ev)
 	if err == nil && !taken {
 		return errNoteNotTaken
 	}
@@ -288,6 +290,7 @@ func (c *Controller) deliverNotice(ctx context.Context, ps store.PendingNoticeSt
 		returned bool
 		next     bool
 	)
+	ev.Incident = c.noticeIncident(ctx, ev.Incident)
 	ev = c.checkedInQueue(ev, incident, key)
 	ev.QueueKey = fmt.Sprintf("row/%d", id)
 	ev.Delivered = func(channel string) {

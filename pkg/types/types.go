@@ -370,6 +370,34 @@ func (s IncidentState) Halted() bool {
 	return s.Terminal() || s == StateNeedsHuman
 }
 
+// StepMode describes recorded step outcomes across all attempts of an incident.
+// An older response may omit it. Readers preserve unfamiliar values.
+type StepMode string
+
+const (
+	StepDryRun      StepMode = "dry_run"
+	StepLive        StepMode = "live"
+	StepMixed       StepMode = "mixed"
+	StepNotRecorded StepMode = "not_recorded"
+	StepUnreadable  StepMode = "unreadable"
+)
+
+// Label is the human-readable step mode. Keep unfamiliar values visible.
+func (m StepMode) Label() string {
+	switch m {
+	case "", StepNotRecorded:
+		return "not recorded"
+	case StepDryRun:
+		return "dry run"
+	case StepMixed:
+		return "partly dry run"
+	case StepUnreadable:
+		return "could not be read"
+	default:
+		return string(m)
+	}
+}
+
 // Incident is one open problem on one target. At most one non-terminal
 // incident exists per (Target, Class); correlated signals attach to it.
 type Incident struct {
@@ -382,6 +410,11 @@ type Incident struct {
 	Attempt    int           `json:"attempt"`
 	DryRun     bool          `json:"dry_run"`
 	SignalSeen int           `json:"signals_seen"`
+	// StepMode is computed for readers. DryRun on the stored incident records
+	// the mode at opening and does not change when the installation reloads.
+	StepMode StepMode `json:"step_mode,omitempty"`
+	// RecoveryNotChecked is set only for an explicit unchecked resolution.
+	RecoveryNotChecked bool `json:"recovery_not_checked,omitempty"`
 	// Vendor is the accelerator vendor the originating fault named, empty
 	// when the signal did not say (every XID, every alert, and every row
 	// that predates the column). It exists so a preflight can tell an

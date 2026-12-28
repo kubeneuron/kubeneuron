@@ -952,6 +952,15 @@ func TestExecutedStepResultsSpansMoreIncidentsThanOneINClause(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		if i%2 == 0 {
+			if err := s.AppendAudit(ctx, &types.AuditEntry{
+				IncidentID: id, Time: now,
+				FromState: types.StateVerifying, ToState: types.StateResolved,
+				Actor: "system", Action: "resolve-unchecked",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	got, err := s.ExecutedStepResults(ctx, ids)
 	if err != nil {
@@ -960,6 +969,15 @@ func TestExecutedStepResultsSpansMoreIncidentsThanOneINClause(t *testing.T) {
 	if len(got) != count {
 		t.Fatalf("got evidence for %d of %d incidents; the report would under-count recovery "+
 			"on exactly the fleets big enough to care", len(got), count)
+	}
+	results, unchecked, err := s.DisplayStepResults(ctx, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range ids {
+		if len(results[id]) != 1 || results[id][0] != "executing agent.gpu_reset" || unchecked[id] != (i%2 == 0) {
+			t.Fatalf("display evidence for %s: results=%v unchecked=%t", id, results[id], unchecked[id])
+		}
 	}
 }
 

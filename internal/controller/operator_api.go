@@ -32,7 +32,12 @@ func (c *Controller) ListIncidents(ctx context.Context, states []string, node st
 	for _, s := range states {
 		f.States = append(f.States, types.IncidentState(s))
 	}
-	return c.store.ListIncidents(ctx, f)
+	incidents, err := c.store.ListIncidents(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	c.setStepModes(ctx, incidents)
+	return incidents, nil
 }
 
 // KeptMachines lists the successors left running for an operator that are
@@ -62,6 +67,10 @@ func (c *Controller) IncidentDetail(ctx context.Context, id string) (*types.Inci
 	trail, err := c.store.AuditTrail(ctx, id)
 	if err != nil {
 		return nil, nil, err
+	}
+	inc.StepMode = recordedSteps(trail).mode()
+	if terminal := resolvingEntry(trail); terminal != nil && inc.State == types.StateResolved {
+		inc.RecoveryNotChecked = auditRow(terminal).UncheckedResolution()
 	}
 	return inc, trail, nil
 }

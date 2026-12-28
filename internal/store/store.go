@@ -345,6 +345,9 @@ type Store interface {
 	// with an empty slice, so "nothing ran" and "not asked about" stay
 	// distinguishable at the call site.
 	ExecutedStepResults(ctx context.Context, incidentIDs []string) (map[string][]string, error)
+	// DisplayStepResults also identifies the incidents whose latest resolution
+	// explicitly records a skipped check. Both answers use the same snapshot.
+	DisplayStepResults(ctx context.Context, incidentIDs []string) (results map[string][]string, unchecked map[string]bool, err error)
 	// VerifiedStepResults returns ExecutedStepResults evidence for IDs whose latest
 	// transition into RESOLVED was a system resolve from VERIFYING. When an
 	// incident is reopened and closed again, the latest closure determines

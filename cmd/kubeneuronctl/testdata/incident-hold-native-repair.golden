@@ -3,7 +3,8 @@ state:     EVALUATING
 class:     xid-79
 node:      gpu-node-1
 playbook:  gpu-replace (step 0, attempt 0)
-dry-run:   false
+Step mode so far · not recorded
+Mode at open · live
 signals:   0
 opened:    2026-11-20T15:40:00Z
 recovery:  unavailable [provider] (assessed 2026-11-20T15:41:00Z)

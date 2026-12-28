@@ -425,7 +425,7 @@ func (c *Controller) startStepWithAudit(ctx context.Context, inc *types.Incident
 	// change that ends the step; the recovery report reads that outcome
 	// rather than this start record.
 	wire := step.Action
-	if c.simulating(ctx, inc) {
+	if c.simulating(ctx, inc) && (!known || !def.Compensating || !c.hasRecordedAcceleratorStackQuiesce(ctx, inc)) {
 		wire = ""
 	}
 	var alsoEntries []*types.AuditEntry
@@ -482,11 +482,12 @@ func (c *Controller) runStep(ctx context.Context, engine *playbook.Engine, inc *
 	}
 	outcome := &types.AuditEntry{
 		IncidentID: inc.ID, FromState: inc.State, ToState: inc.State,
-		Actor: "system", Action: step.Name, Result: c.stepOutcome(ctx, inc, step, result, err), DryRun: inc.DryRun,
+		Actor: "system", Action: step.Name, Result: c.stepOutcome(ctx, inc, step, result, err),
 	}
 	// Use the same outcome for the audit, the notice and a hand-over if
 	// the write fails. A live incident can have a simulated step.
-	simulated := outcome.Result == auditStepOutcomeResult(step.Action, true, true)
+	simulated := auditRow(outcome).RunMode() == auditrows.RunSimulated
+	outcome.DryRun = simulated
 	var pending *pendingStepAudit
 	if outcomeWrittenAlone(step.Action) {
 		// A cloud step must not run again, and its outcome is the
@@ -1583,9 +1584,18 @@ func (c *Controller) escalation(ctx context.Context, inc *types.Incident, reason
 	if inc.Attempt >= maxEscalationAttempts {
 		// The ladder has climbed as far as it is allowed to on its own. Fail
 		// closed to a human instead of continuing to drive destructive rungs.
+		// The limit includes rehearsals and restarts. Mention dry runs only
+		// when the history, including the step about to be saved, shows them.
+		what := "KubeNeuron stopped at the playbook attempt limit."
+		if trail, err := c.decisionTrail(ctx, inc.ID); err == nil {
+			steps := recordedSteps(append(trail, pendingStepEntries(ctx, inc)...))
+			if steps.simulated && !steps.needsCheck() {
+				what += " All recorded steps were dry runs."
+			}
+		}
 		return nil, c.ladderEnd(ctx, inc, reason,
 			handover{
-				What:        fmt.Sprintf("KubeNeuron stopped automatic repair after %d attempts.", inc.Attempt),
+				What:        what,
 				Check:       "Review the steps recorded in this incident and check whether the affected node still needs repair. Then run",
 				Command:     resolveCommand(inc.ID),
 				auditParams: map[string]string{"cause": reason.cause()},
@@ -1679,6 +1689,9 @@ func attemptSuffix(attempt int) string {
 // it gives the settlement command: a plain resolve would leave the removal
 // open and the node's repair claimed.
 func (c *Controller) ladderEnd(ctx context.Context, inc *types.Incident, reason failure, h handover) handover {
+	if reason.signalRecurred {
+		h.What = "The signal came back during the quiet window. " + h.What
+	}
 	if reason.mutationOutcome != "" {
 		h.What += " " + reason.mutationOutcome + "."
 	}
