@@ -479,6 +479,35 @@ func TestApprovalSendThatCouldNotBeBuiltIsRestored(t *testing.T) {
 	}
 }
 
+// A channel whose queue is still full gets the request once there is room, also
+// when another channel's resend went out in between; that counts no resend.
+func TestApprovalRequestStaysUnsentWhileAnotherChannelIsResent(t *testing.T) {
+	var r approvalRedelivery
+	now := time.Now()
+	deadline, later, want := now.Add(time.Hour), now.Add(10*time.Minute), []string{"slack", "webhook"}
+	r.sent("inc", 1, deadline, now)
+	r.queueFull("inc", 1)("slack")
+	if skip, attempt := r.due("inc", 1, deadline, later, want, nil, map[string]bool{"slack": true}); skip == nil || !skip["slack"] || skip["webhook"] || attempt != 1 {
+		t.Fatalf("skip %v, resend %d, want webhook only as resend 1", skip, attempt)
+	}
+	if skip, attempt := r.due("inc", 1, deadline, later, want, nil, nil); skip == nil || skip["slack"] || !skip["webhook"] || attempt != 1 {
+		t.Fatalf("skip %v, resend %d, want slack only and no other resend counted", skip, attempt)
+	}
+}
+
+// A channel that accepted the round has the request, although its queue
+// refused a repeat of it.
+func TestAcceptedApprovalRequestIsNotReadAsRefused(t *testing.T) {
+	var r approvalRedelivery
+	now := time.Now()
+	r.sent("inc", 1, now.Add(time.Hour), now)
+	r.queueFull("inc", 1)("slack")
+	r.accept("inc", 1, "slack")
+	if taken, allFull, _ := r.queued("inc", 1, []string{"slack"}); !taken || allFull {
+		t.Fatalf("taken %v, all full %v for a request the channel accepted", taken, allFull)
+	}
+}
+
 // What the park records: one full channel of two, and both full.
 func TestApprovalQueuesAreRecordedAtThePark(t *testing.T) {
 	for _, bothFull := range []bool{false, true} {
@@ -546,6 +575,43 @@ func TestApprovalRequestQueuedAtTheParkEndsAnOldHold(t *testing.T) {
 	c.reconcile(ctx)
 	if got, n := shownHold(t, st, inc.ID), auditCount(t, st, inc.ID, approvalQueuedAction); got != "" || n != 1 {
 		t.Fatalf("hold %q and %d rows that end it", got, n)
+	}
+}
+
+// A queue that took the request ends no hold of another kind.
+func TestApprovalRequestQueuedLeavesAnotherHold(t *testing.T) {
+	ctx := context.Background()
+	c, st, inc := redeliveryFixture(t, queueTo(&requestChannel{got: make(chan string, 8)}, "slack", notify.NewDrops()))
+	const other = "another hold"
+	if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: inc.ID, Time: time.Now(), FromState: types.StateAwaitingApproval, ToState: types.StateAwaitingApproval, Actor: "system", Action: "recovery-held", Result: other}); err != nil {
+		t.Fatal(err)
+	}
+	c.redeliverApprovalRequest(ctx, mustIncident(t, st, inc.ID), time.Now().Add(time.Hour))
+	if taken, _, checked := c.approvalRetry.queued(inc.ID, 1, []string{"slack"}); !taken || !checked {
+		t.Fatalf("taken %v, trail checked %v: the case was not reached", taken, checked)
+	}
+	if got, n := shownHold(t, st, inc.ID), auditCount(t, st, inc.ID, approvalQueuedAction); got != other || n != 0 {
+		t.Fatalf("hold %q and %d rows that end it, want the other hold and none", got, n)
+	}
+}
+
+// A hold the same advance met already is not replaced by the one about the
+// full queues.
+func TestApprovalQueueHoldLeavesANoteOfTheSameAdvance(t *testing.T) {
+	ctx := context.Background()
+	a := queueTo(&requestChannel{got: make(chan string, 8)}, "slack", notify.NewDrops())
+	fillQueue(t, a, 0)
+	c, st, inc := redeliveryFixture(t, a)
+	parked, deadline := mustIncident(t, st, inc.ID), time.Now().Add(time.Hour)
+	c.holds.take(inc.ID)
+	c.redeliverApprovalRequest(ctx, parked, deadline)
+	if got := c.holds.met(inc.ID); got == nil || got.text != approvalSendHold {
+		t.Fatalf("note %+v with every queue full and no other note", got)
+	}
+	c.holds.note(inc.ID, heldNote{text: "another hold"})
+	c.redeliverApprovalRequest(ctx, parked, deadline)
+	if got := c.holds.met(inc.ID); got == nil || got.text != "another hold" {
+		t.Fatalf("note %+v, want the one the advance met first", got)
 	}
 }
 

@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -81,6 +84,33 @@ func TestAsyncAdmitsUpToALimitPerKind(t *testing.T) {
 	if taken, err := OfferNotice(ctx, Multi{a, other}, storedNotice(500)); !taken || err != nil || a.Drops.Summary().QueueFull.Count != lost {
 		t.Fatalf("taken %v, %v and %d losses beside a stopped queue", taken, err, a.Drops.Summary().QueueFull.Count-lost)
 	}
+}
+
+// An event sent directly to a queue is lost only when the queue has no room for
+// it: not when the queue holds it already, nor when the worker has ended.
+func TestNotifyCountsALossOnlyForAFullQueue(t *testing.T) {
+	ctx := context.Background()
+	a := stoppedWorker(&blockingNotifier{}, "slack")
+	metric := metrics.NotificationsDropped.WithLabelValues("event")
+	before := testutil.ToFloat64(metric)
+	check := func(when string, queued, lost int) {
+		t.Helper()
+		count, counted := a.Drops.Summary().QueueFull.Count, testutil.ToFloat64(metric)-before
+		if len(a.queue) != queued || count != lost || counted != float64(lost) {
+			t.Fatalf("%s: queued %d, lost %d, metric %v, want %d queued and %d lost", when, len(a.queue), count, counted, queued, lost)
+		}
+	}
+	for range 2 {
+		_ = a.Notify(ctx, storedNotice(1))
+	}
+	check("the same key twice", 1, 0)
+	for i := range 64 {
+		_ = a.Notify(ctx, storedNotice(i+2))
+	}
+	check("one more than there is room for", 64, 1)
+	a.stop()
+	_ = a.Notify(ctx, testEvent())
+	check("after the worker ended", 0, 1)
 }
 
 // A stored notice no channel has room for is not lost. When one channel takes
