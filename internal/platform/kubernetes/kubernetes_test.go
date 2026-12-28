@@ -2783,21 +2783,46 @@ func TestRefusedEvictionReadsThePod(t *testing.T) {
 	}
 }
 
-func TestEvictWorkloadBudgetTimeout(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		listed := pod("app", controllerRef("ReplicaSet"), corev1.PodRunning, false)
-		listed.Namespace, listed.UID = "ml", "one"
-		client := fake.NewSimpleClientset(listed)
-		client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
-			return true, nil, budgetRefusal()
+// The error names a disruption budget only when the last answer did.
+func TestEvictWorkloadRefusedUntilTheDeadline(t *testing.T) {
+	busy := func() error { return apierrors.NewTooManyRequests("busy", 0) }
+	const (
+		budgetText = "evicting ml/app: still blocked by a PodDisruptionBudget: context deadline exceeded"
+		busyText   = `evicting ml/app: the API server still answered "too many requests" and named no disruption budget: context deadline exceeded`
+	)
+	for _, tc := range []struct {
+		name    string
+		answers []func() error
+		want    string
+	}{
+		{"budget", []func() error{budgetRefusal}, budgetText},
+		{"busy", []func() error{busy}, busyText},
+		{"budget, then busy", []func() error{budgetRefusal, busy}, busyText},
+		{"busy, then budget", []func() error{busy, budgetRefusal}, budgetText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				listed := pod("app", controllerRef("ReplicaSet"), corev1.PodRunning, false)
+				listed.Namespace, listed.UID = "ml", "one"
+				client := fake.NewSimpleClientset(listed)
+				requests := 0
+				client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+					requests++
+					return true, nil, tc.answers[requests-1]()
+				})
+				limit := time.Duration(len(tc.answers))*drainPollInterval - drainPollInterval/2
+				ctx, cancel := context.WithTimeout(t.Context(), limit)
+				defer cancel()
+				accepted, err := (&Platform{client: client}).EvictWorkload(ctx, platform.Workload{Namespace: "ml", Name: "app", UID: "one"})
+				if accepted || !errors.Is(err, context.DeadlineExceeded) || err.Error() != tc.want {
+					t.Errorf("accepted %v, error %v, want %s", accepted, err, tc.want)
+				}
+				if requests != len(tc.answers) {
+					t.Errorf("%d requests, want %d", requests, len(tc.answers))
+				}
+			})
 		})
-		ctx, cancel := context.WithTimeout(t.Context(), drainPollInterval/2)
-		defer cancel()
-		accepted, err := (&Platform{client: client}).EvictWorkload(ctx, platform.Workload{Namespace: "ml", Name: "app", UID: "one"})
-		if accepted || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "evicting ml/app: still blocked by a PodDisruptionBudget") {
-			t.Fatalf("accepted %v, error %v", accepted, err)
-		}
-	})
+	}
 }
 
 func TestEvictionConflictWithoutAReadableUID(t *testing.T) {

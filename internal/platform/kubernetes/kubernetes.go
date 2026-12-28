@@ -2561,8 +2561,11 @@ func (p *Platform) EvictWorkload(ctx context.Context, w platform.Workload) (bool
 		case status == evictionBlocked && apierrors.IsTooManyRequests(err):
 			select {
 			case <-ctx.Done():
-				return false, fmt.Errorf("evicting %s/%s: still blocked by a PodDisruptionBudget: %w",
-					w.Namespace, w.Name, ctx.Err())
+				reason := `the API server still answered "too many requests" and named no disruption budget`
+				if refusedByBudget(err) {
+					reason = "still blocked by a PodDisruptionBudget"
+				}
+				return false, fmt.Errorf("evicting %s/%s: %s: %w", w.Namespace, w.Name, reason, ctx.Err())
 			case <-tick.C:
 			}
 		default:
