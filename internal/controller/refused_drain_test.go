@@ -55,6 +55,10 @@ func onePodAPI(t *testing.T, namespace, name string, refusal *apierrors.StatusEr
 		code := http.StatusOK
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pods":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/"+namespace+"/pods/"+name:
+			pod := list.Items[0]
+			pod.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"}
+			answer = pod
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/"+namespace+"/pods/"+name+"/eviction":
 			status := metav1.Status{Status: metav1.StatusSuccess, Code: http.StatusCreated}
 			if refusal != nil {

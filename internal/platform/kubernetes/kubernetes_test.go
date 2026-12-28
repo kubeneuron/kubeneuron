@@ -2593,6 +2593,9 @@ func TestEvictionUsesListedUID(t *testing.T) {
 					if action.GetNamespace() != listed.Namespace || action.(k8stesting.GetAction).GetName() != listed.Name {
 						t.Fatal("read a different pod")
 					}
+					if attempts < tc.attempts {
+						return true, listed.DeepCopy(), nil
+					}
 					if tc.attempts == 2 {
 						replacement := listed.DeepCopy()
 						replacement.UID = "new"
@@ -2611,13 +2614,11 @@ func TestEvictionUsesListedUID(t *testing.T) {
 					if mode == "targeted" && opts.GracePeriodSeconds != nil {
 						t.Error("targeted eviction changed the grace period")
 					}
-					if attempts == 1 {
-						if err := client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), listed.Namespace, listed.Name); err != nil {
-							t.Fatal(err)
-						}
-						if tc.attempts == 2 {
-							return true, nil, budgetRefusal()
-						}
+					if attempts < tc.attempts {
+						return true, nil, budgetRefusal()
+					}
+					if err := client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), listed.Namespace, listed.Name); err != nil {
+						t.Fatal(err)
 					}
 					return true, nil, tc.answer
 				})
@@ -2638,9 +2639,9 @@ func TestEvictionUsesListedUID(t *testing.T) {
 				} else {
 					err = p.Drain(ctx, "n1", platform.DrainOptions{Force: mode == "forced", GracePeriod: time.Minute})
 				}
-				wantReads := 0
+				wantReads := max(tc.attempts-1, 0) // one for each refusal
 				if tc.answer == conflict {
-					wantReads = 1
+					wantReads++
 				}
 				if reads != wantReads {
 					t.Errorf("GETs %d, want %d", reads, wantReads)
@@ -2681,9 +2682,112 @@ func TestDrainReportsOnlyTheLastRefusal(t *testing.T) {
 	})
 }
 
+// "Too many requests" can be the answer before the UID is compared, so it does
+// not say whether the listed pod is still there.
+func TestRefusedEvictionReadsThePod(t *testing.T) {
+	refusals := map[string]func() error{
+		"budget": budgetRefusal,
+		"busy":   func() error { return apierrors.NewTooManyRequests("busy", 0) },
+	}
+	for _, mode := range []string{"ordinary", "forced", "targeted"} {
+		for refusal, refuse := range refusals {
+			for _, tc := range []struct {
+				name string
+				uid  k8stypes.UID // of the pod the read returns
+				err  error        // of the read
+				gone bool
+			}{
+				{"replaced", "new", nil, true},
+				{"missing", "", apierrors.NewNotFound(corev1.Resource("pods"), "job-0"), true},
+				{"same-uid", "listed", nil, false},
+				{"no-uid", "", nil, false},
+				{"read-failed", "", apierrors.NewInternalError(errors.New("read failed")), false},
+				{"read-forbidden", "", apierrors.NewForbidden(corev1.Resource("pods"), "job-0", errors.New("no")), false},
+				{"read-throttled", "", apierrors.NewTooManyRequests("busy", 0), false},
+			} {
+				t.Run(mode+"/"+refusal+"/"+tc.name, func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						listed := pod("job-0", controllerRef("StatefulSet"), corev1.PodRunning, false)
+						listed.UID = "listed"
+						if mode == "forced" {
+							listed.OwnerReferences = nil
+						}
+						client := fake.NewSimpleClientset(listed)
+						remove := func() {
+							if err := client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), listed.Namespace, listed.Name); err != nil {
+								t.Error(err)
+							}
+						}
+						attempts, reads := 0, 0
+						client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+							reads++
+							if tc.err != nil {
+								return true, nil, tc.err
+							}
+							current := listed.DeepCopy()
+							current.UID = tc.uid
+							return true, current, nil
+						})
+						client.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+							attempts++
+							ev := action.(k8stesting.CreateAction).GetObject().(*policyv1.Eviction)
+							if uid := ev.DeleteOptions.Preconditions.UID; uid == nil || *uid != listed.UID {
+								t.Error("lost the listed UID")
+							}
+							if tc.gone {
+								remove()
+							}
+							if tc.gone || attempts <= 2 {
+								return true, nil, refuse()
+							}
+							remove()
+							return true, nil, nil
+						})
+						p := &Platform{client: client}
+						counted := testutil.ToFloat64(metrics.ForcedUnmanagedEvictions)
+						begin := time.Now()
+						ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+						defer cancel()
+						var err error
+						if mode == "targeted" {
+							var accepted bool
+							accepted, err = p.EvictWorkload(ctx, platform.Workload{Namespace: listed.Namespace, Name: listed.Name, UID: "listed"})
+							if accepted == tc.gone {
+								t.Errorf("accepted %t with the pod gone %t", accepted, tc.gone)
+							}
+						} else {
+							err = p.Drain(ctx, "n1", platform.DrainOptions{Force: mode == "forced"})
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						wantAttempts, wantReads, wantTook, wantCount := 3, 2, 2*drainPollInterval, 0.0
+						if tc.gone {
+							wantAttempts, wantReads, wantTook = 1, 1, 0
+						} else if mode == "forced" {
+							wantCount = 1
+						}
+						if attempts != wantAttempts || reads != wantReads {
+							t.Errorf("requests %d, reads %d, want %d and %d", attempts, reads, wantAttempts, wantReads)
+						}
+						if took := time.Since(begin); took != wantTook {
+							t.Errorf("took %s, want %s", took, wantTook)
+						}
+						if got := testutil.ToFloat64(metrics.ForcedUnmanagedEvictions) - counted; got != wantCount {
+							t.Errorf("counted %v forced evictions, want %v", got, wantCount)
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
 func TestEvictWorkloadBudgetTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		client := fake.NewSimpleClientset()
+		listed := pod("app", controllerRef("ReplicaSet"), corev1.PodRunning, false)
+		listed.Namespace, listed.UID = "ml", "one"
+		client := fake.NewSimpleClientset(listed)
 		client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
 			return true, nil, budgetRefusal()
 		})

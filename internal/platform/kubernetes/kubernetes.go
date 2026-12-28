@@ -2415,19 +2415,21 @@ func (p *Platform) requestEviction(ctx context.Context, namespace, name string, 
 	case apierrors.IsNotFound(err):
 		return evictionGone, nil
 	case apierrors.IsTooManyRequests(err):
+		// The refusal can come before the UID is compared: kube-apiserver
+		// v1.34.1 did so for a disruption budget. A failed read proves nothing
+		// about the pod, so the refusal stands and the caller tries again.
+		if gone, _ := p.listedPodGone(ctx, namespace, name, uid); gone {
+			return evictionGone, nil
+		}
 		return evictionBlocked, err
 	case apierrors.IsConflict(err):
 		// A conflict can also be a concurrent update to the same pod.
-		// Read directly and keep GET failures distinct from eviction replies.
-		current, readErr := p.client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+		// Keep GET failures distinct from eviction replies.
+		gone, readErr := p.listedPodGone(ctx, namespace, name, uid)
 		switch {
-		case apierrors.IsNotFound(readErr):
-			return evictionGone, nil
 		case readErr != nil:
 			return evictionFailed, fmt.Errorf("checking pod after eviction conflict: %w", readErr)
-		case current.UID == "":
-			return evictionFailed, errors.New("cannot evict pod without its UID")
-		case current.UID != uid:
+		case gone:
 			return evictionGone, nil
 		default:
 			return evictionBlocked, err
@@ -2435,6 +2437,22 @@ func (p *Platform) requestEviction(ctx context.Context, namespace, name string, 
 	default:
 		return evictionFailed, err
 	}
+}
+
+// listedPodGone reads the pod directly by namespace and name, once, and
+// reports whether the pod with this UID is gone: no pod has the name, or a pod
+// with another UID has it. With an error nothing is known.
+func (p *Platform) listedPodGone(ctx context.Context, namespace, name string, uid k8stypes.UID) (bool, error) {
+	current, err := p.client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return true, nil
+	case err != nil:
+		return false, err
+	case current.UID == "":
+		return false, errors.New("the pod was returned without its UID")
+	}
+	return current.UID != uid, nil
 }
 
 // waitDrained polls until no evictable pod remains on the node, and no pod
