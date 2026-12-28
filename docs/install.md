@@ -815,7 +815,10 @@ If the installation used operator-issued material before, the operator keeps
 the signing keys of those CAs in the Secrets `<CA Secret>-signing-key`, which
 no KubeNeuron Pod refers to, and no longer uses them. If a CA Secret it issued
 still holds its key, where v1.0.0-rc.2 and earlier kept it, the operator moves
-the key there and changes nothing else in that Secret. The condition
+the key there and changes nothing else in that Secret, when that CA Secret is
+still labelled as managed by KubeNeuron and controlled by this installation, the
+key matches the first CA certificate in it, and `<CA Secret>-signing-key` is
+absent or controlled by this installation. The condition
 `SigningKeysRetained` names these Secrets. They are deleted with the KubeNeuron
 resource. If you will not go back to issuer Operator with these CAs, delete
 them, for example `kubectl -n kube-neuron delete secret

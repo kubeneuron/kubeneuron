@@ -25,8 +25,10 @@ To read it first, run only the `curl` part.
 A release candidate is a pre-release and installs only by its explicit
 version. There is no latest release yet. Upgrading from 0.x is not supported.
 
-Use a Kubernetes 1.29+ cluster with a default StorageClass. The rc.2 and
-rc.3 installers print a CLI download command starting with `cli_dir=`. Run
+Use a Kubernetes 1.29+ cluster with a default StorageClass. For a named release
+of `kubeneuron/kubeneuron`, on Linux or macOS and on amd64 or arm64, the rc.2
+and rc.3 installers print a CLI download command starting with `cli_dir=`;
+otherwise they can print a link to the release instead. Run
 it in the terminal where you ran the installer. It selects the archive for
 that machine and release, verifies its checksum, and extracts the CLI.
 If you installed rc.1, use the [rc.1 CLI downloads and checksums](upgrade.md#download-the-rc1-cli).

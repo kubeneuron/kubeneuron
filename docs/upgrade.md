@@ -238,8 +238,9 @@ controller Service for this installation. If those checks pass, this is how a
 healthy pair looks in v1.0.0-rc.2, and the upgrade can start. Seen in an
 upgrade rehearsal on a kind cluster.
 
-Step 1 replaces the controller and agent Pods of each installation once,
-still using the rc.2 images. Step 2 replaces them again with the new images.
+Step 1 can replace the controller and agent Pods of each installation once,
+still using the rc.2 images, when the operator applies the new Pod templates
+before step 2. Step 2 replaces them with the new images.
 With the install manifest, plan for two interruptions to the API,
 panel and webhooks as the controller Pods are replaced. With PostgreSQL,
 do step 2 immediately after step 1: between the steps the Service already
@@ -628,7 +629,9 @@ Before you upgrade:
   record is incomplete is still `Unknown` with `SnapshotIncomplete`. In
   v1.0.0-rc.2 a request in DryRun was decided as in Enabled mode: for a node
   with no accelerator report it was `Unknown` with `EvidenceStale` and
-  `refresh_evidence`. An installation is in DryRun unless you changed its
+  `refresh_evidence`, when the node record was complete, the node's agent
+  healthy and no earlier check had refused the request. An installation is in
+  DryRun unless you changed its
   execution mode. If a script or an alert reads the reason of a health check,
   add the two new values. Passive checks are not affected. Checked in unit
   tests and by reading the v1.0.0-rc.2 code; not run on a live cluster.
@@ -994,10 +997,11 @@ During and after the upgrade:
 
 - While a controller of v1.0.0-rc.2 still runs, it gives out the actions of
   agent steps by its own rule. When an agent step ran out of time while an
-  agent held its action without answering, that controller gives the action to
-  an agent again once its lease ends, also after the incident went on to
-  another step. An agent that had not started the action then runs it, the
-  result is stored, and the audit trail has no entry for it. This release
+  agent held its action without answering, that controller can give the action
+  to an agent again once its lease ends, when an agent asks for work and the
+  action has attempts left, also after the incident went on to another step. An
+  agent that had not started the action can then run it and its result can be
+  stored, and the audit trail has no entry for it. This release
   withdraws such an action and records the withdrawal. The old rule ends when
   the last controller Pod of v1.0.0-rc.2 is replaced. To avoid it, upgrade
   while no incident runs a step through an agent: `kubeneuronctl incidents`
@@ -1078,12 +1082,13 @@ Incidents and audit records written after the backup are not in the restored
 store, and neither are incident notices that were waiting for a notification
 channel. A node that such an incident still keeps cordoned or tainted with
 `kubeneuron.io/degraded` stays so: the controller of v1.0.0-rc.2 keeps the
-cordon and the taint of an incident it has no record of, and sends one notice
+cordon and the taint of an incident it has no record of, and can send one notice
 naming the node. Check each such node, and uncordon it (and remove the taint)
 yourself when it can return to service. Read from the code of v1.0.0-rc.2.
-Accelerator-stack components that such an incident stopped are started again by
-the controller of v1.0.0-rc.2 on its own; if that keeps failing, it sends one
-notice for the node. Read from the code of v1.0.0-rc.2. An approval request of
+The controller of v1.0.0-rc.2 tries on its own to start again the
+accelerator-stack components that such an incident stopped; if that keeps
+failing, it can send a notice for the node, once per controller process. Read
+from the code of v1.0.0-rc.2. An approval request of
 such an incident can no longer be decided: the API answers that the incident is
 not found, and no step runs. Read from the code of v1.0.0-rc.2.
 
@@ -1129,9 +1134,10 @@ restoring, let open replacements finish or pause remediation and check the
 outcome of any cloud calls already in flight. Compare each affected pool’s
 actual size with its planned size before resuming remediation.
 
-After the restore, the rc.2 controller pauses automation by itself, because
-the restored store is older than the one the controller of this release last
-used. It sends one `store_older` notice, and `kubeneuronctl status` says why
+After the restore, the rc.2 controller pauses automation by itself when it can
+read the record of the store that the controller of this release last used and
+the restored store is older than that. When it newly pauses for this reason, it
+tries to send one `store_older` notice, and `kubeneuronctl status` says why
 automation is paused. Seen in an upgrade rehearsal on a kind cluster with a
 PostgreSQL store restored from `pg_dump`. Check the incidents and the nodes
 as in [Verify after either restore](operations.md#sqlite-workflow-store-backup-and-restore),
@@ -1170,8 +1176,9 @@ done
 ```
 
 Until this step, under issuer Operator the rc.2 operator reports
-`TLSMaterialValid=False` with reason `CARotationRequired` and changes nothing
-in the installation; the controller and agents keep running. Under issuer
+`TLSMaterialValid=False` with reason `CARotationRequired` and stops before it
+updates the controller and the agents; Pods that already run can keep running.
+Under issuer
 External it only sends Warning events `TLSCARotationRequired` and
 `TLSMaterialExpiring`, which say that the authority material is unreadable,
 and the installation stays Ready. After the step
@@ -1181,8 +1188,9 @@ upgrade moves the keys out again. The Secrets `<CA Secret>-signing-key` remain
 until you delete them or the KubeNeuron resource.
 
 Under issuer Operator, the rc.2 operator then carries on by itself, with no
-further step: `TLSMaterialValid` goes away, and the controller and the
-agents restart once. With a SQLite store the KubeNeuron resource is then
+further step: once it has read the keys and its pass succeeds,
+`TLSMaterialValid` goes away, and the controller and the agents restart where
+their Pod templates changed. With a SQLite store the KubeNeuron resource is then
 Ready again. Once it is, this prints `True`:
 
 ```sh
@@ -1199,9 +1207,9 @@ Seen in an upgrade rehearsal on a kind cluster with a PostgreSQL store.
 When the rc.2 operator runs, it makes the ClusterRole and ClusterRoleBinding
 `<name>-controller` again. Applying the rc.2 install manifest deletes nothing
 that is not in it, so the ClusterRoles of this release stay, and the bindings
-`<name>-controller-<role>` keep giving the controller their access. Nothing
-stops working if they stay, but the controller keeps that access too, also
-for a feature that you turn off on rc.2. With the install manifest or
+`<name>-controller-<role>` keep giving the controller their access. If they
+stay, the controller keeps that access too, also for a feature that you turn off
+on rc.2. With the install manifest or
 install.sh, delete those ClusterRoles once
 `kubectl get clusterrolebinding <name>-controller` finds the binding of each
 installation again:
@@ -1218,8 +1226,9 @@ With Helm, the rollback deletes the six ClusterRoles at once. The bindings
 bindings give nothing; the next upgrade uses them again.
 
 With Helm, from the rollback until the rc.2 operator makes the binding
-`<name>-controller` again, the controller has no cluster-wide access: it
-cannot list Nodes or review the tokens of agents. Under issuer Operator the
+`<name>-controller` again, the controller has no cluster-wide access unless
+another binding gives it: it cannot list Nodes or review the tokens of agents.
+Under issuer Operator the
 rc.2 operator makes the binding only after the key step above, so run that
 step right after the rollback. In our checks in November 2026 on a kind
 cluster, the controller logged no error in that time and the Ready condition
@@ -1264,8 +1273,9 @@ the cordon; the reason names both
 numbers and prints two commands, one that keeps the pool's size and one that
 goes back to the count on record, and the next attempt can go on after you ran
 the one you chose. An add-first replacement that v1.0.0-rc.2 planned and that
-ends after the upgrade has no count in its plan: when the count on record does
-not fit at its end, you get a `pool_size_not_recorded` notice that says the
+ends after the upgrade has no count in its plan: when at its end the pool is
+back at its earlier size and the count on record is higher or could not be read,
+you can get a `pool_size_not_recorded` notice that says the
 count before the replacement is not known. See
 [The node count GKE has on record](cloud-gcp.md#the-node-count-gke-has-on-record).
 Read from the code and checked in unit tests with a simulated GKE; not run on
@@ -1406,17 +1416,25 @@ If a policy's circuit breaker tripped on rc.1, upgrading preserves the trip for 
 Always: **CRDs → operator → controller/agent images.**
 
 Upgrading from v1.0.0-rc.1: run both upgrade steps without a pause; install.sh does
-both in one call. Between step 1 and step 2 the v1.0.0-rc.1 controller does not run
-if any policy has a replacement block, which the default cloud pack has: the API, the
-panel and webhooks refuse requests, and no recovery runs. The v1.0.0-rc.1 agents stop
-as well, first on one node per DaemonSet, then on all nodes. While the controller is
-down, the Ready condition does not name the cause; `kubectl logs --previous` of the
-controller Pod does. Step 2 replaces both with the new version. Seen in upgrade
+both in one call. Between step 1 and step 2 a v1.0.0-rc.1 controller Pod does
+not run if it starts with a configuration whose replacement block has
+`successor_zone`, which the configuration made by step 1 for the default cloud
+pack has: once no controller Pod runs, the API, the panel and webhooks refuse
+requests, and no recovery runs. A v1.0.0-rc.1 agent Pod that starts with the
+flag `--nvidia-runtime-devices`, which the operator of this release sets unless
+node-level actions are enabled or `deviceAccess` is `None`, stops at start-up as
+well, on one node per DaemonSet at a time; the other agents can lose readiness
+while no controller acknowledges their reports. While the controller is down,
+the Ready condition does not name the cause; `kubectl logs --previous` of the
+controller Pod does once its container has failed before. Step 2 replaces both
+with the new version. Seen in upgrade
 rehearsals on a kind cluster, with a SQLite store and with a PostgreSQL store, by the
 install manifest with a pause between the steps. If v1.0.0-rc.1 was installed with
-the Helm chart, the controller does not run between `helm upgrade` and step 2 either:
-an agent stops as well, the Ready condition does not name the cause while
-`kubectl logs --previous` of the controller Pod does, and step 2 replaces both. Seen
+the Helm chart, a controller Pod that starts between `helm upgrade` and step 2
+does not run either, under the same condition: an agent Pod that starts with
+that flag stops as well, the Ready condition does not name the cause while
+`kubectl logs --previous` of the controller Pod does once its container has
+failed before, and step 2 replaces both. Seen
 in an upgrade rehearsal on a kind cluster with a PostgreSQL store.
 
 1. **CRDs and operator** (from the release's install manifest):
@@ -1514,8 +1532,9 @@ The second run of a Quick health check (see
 [GPU persistence mode and DCGM's software test](operations.md#gpu-persistence-mode-and-dcgms-software-test))
 needs a controller and an agent of this release: with an earlier version of
 either, the diagnostic runs once, as before. If you roll the controller back
-to an earlier version while such a health check is outstanding, its record
-ends as `completed` or `failed` without `diag_reading` and `diag_runs`, so a
+to an earlier version while such a health check is still queued and the earlier
+controller then finds its result, its record ends as `completed` or `failed`
+without `diag_reading` and `diag_runs`, so a
 `completed` record does not show whether a second run was made. Checked in
 tests of this release's code; for v1.0.0-rc.2, read from the code.
 
@@ -1659,8 +1678,9 @@ kind cluster. The rc.1 controller keeps its default retention whatever
 `StoreRetention` says.
 
 When you upgrade again after this rollback, to rc.2 or to this release, the
-controller pauses automation because the restored store is older than the
-one it last used; check the incidents and run `kubeneuronctl resume`.
+controller can pause automation because the restored store is older than the one
+it last used; check with `kubeneuronctl status` whether automation is paused,
+and if it is, check the incidents and run `kubeneuronctl resume`.
 
 Rolling back only the controller and agent images fails. The rc.2 operator
 passes `--nvidia-runtime-devices` to the agent, except when
