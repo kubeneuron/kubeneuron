@@ -46,7 +46,7 @@ func TestTheControllersOwnRowsAreRecognised(t *testing.T) {
 	checkRow(t, "escalation from EVALUATING", types.StateEvaluating, types.StateEvaluating, "escalate", escalated, "escalation")
 	checkRow(t, "handover", types.StateExecuting, types.StateNeedsHuman, "escalate", "no next playbook", "exit")
 	checkRow(t, "return to the quiesce step", types.StateEvaluating, types.StateEvaluating, "quiesce-again", auditrows.QuiesceAgainResult+" (attempt 1)", "return")
-	checkRow(t, "return to the first step", types.StateEvaluating, types.StateEvaluating, "start-again", auditrows.StartAgainResult+" (attempt 1)", "again")
+	checkRow(t, "return to the first step", types.StateEvaluating, types.StateEvaluating, "start-again", "At least one earlier step was a dry run, and KubeNeuron now runs steps for real; the playbook starts again from its first step (attempt 1)", "again")
 	checkRow(t, "return to the first step while a round waits", types.StateAwaitingApproval, types.StateAwaitingApproval, "start-again", auditrows.StartAgainResult+" (attempt 1)", "again")
 	checkRow(t, "return to the first step after a recurrence", types.StateVerifying, types.StateEvaluating, "start-again", auditrows.StartAgainResult+" (attempt 1)", "again")
 }

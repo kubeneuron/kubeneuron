@@ -990,6 +990,10 @@ func TestTheLastAttemptDoesNotStartAgain(t *testing.T) {
 				f.setDryRun(false)
 				f.walk(true, func(i *types.Incident) bool { return i.State == types.StateNeedsHuman })
 				f.requireDone()
+				rows := trail(t, st, switchedIncident)
+				if got := rows[len(rows)-1].Params["cause"]; got != "at least one earlier step of the playbook was a dry run" {
+					t.Errorf("cause of the hand-over: %q", got)
+				}
 				if got := f.inc().Attempt; got != maxEscalationAttempts || len(f.startedAgain()) != 0 {
 					t.Errorf("attempt %d, %d returns to the first step", got, len(f.startedAgain()))
 				}
