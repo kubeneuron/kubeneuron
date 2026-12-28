@@ -2188,10 +2188,6 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 	if opts.Force {
 		counted = p.trackEvictions(node, counted, pods)
 	}
-	// Pods whose eviction a PodDisruptionBudget currently blocks (HTTP 429).
-	// kubectl drain retries those until the budget frees up; failing the
-	// step instead would escalate the incident to a more destructive rung,
-	// which is exactly backwards for a deliberate availability guard.
 	// PRE-FLIGHT: refuse before evicting anything.
 	//
 	// A pod with no controller is not evictable and nothing will reschedule it,
@@ -2233,15 +2229,17 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 			"node", node, "count", len(withData), "pods", strings.Join(withData, ", "))
 	}
 
-	evict := func(pod *corev1.Pod) error {
-		err := p.evictPod(ctx, pod, opts)
-		if seen := counted[pod.UID]; err == nil && seen != nil && unmanagedPod(pod) && !seen.Swap(true) {
+	evict := func(pod *corev1.Pod) (evictionStatus, error) {
+		status, err := p.evictPod(ctx, pod, opts)
+		if seen := counted[pod.UID]; status == evictionAccepted && seen != nil && unmanagedPod(pod) && !seen.Swap(true) {
 			metrics.ForcedUnmanagedEvictions.Inc()
 			slog.Warn("Kubernetes accepted a forced eviction of a pod without a controller",
 				"node", node, "count", 1, "pods", pod.Namespace+"/"+pod.Name)
 		}
-		return err
+		return status, err
 	}
+	// Retry a budget refusal or an update conflict on the same pod until
+	// the deadline. Failing early can escalate to a more destructive step.
 	var blocked []*corev1.Pod
 	budget := map[*corev1.Pod]bool{} // a disruption budget gave the last answer
 	for i := range pods {
@@ -2249,9 +2247,9 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 		if skipDuringDrain(pod, opts.Force) {
 			continue
 		}
-		switch err := evict(pod); {
-		case err == nil, apierrors.IsNotFound(err):
-		case apierrors.IsTooManyRequests(err):
+		switch status, err := evict(pod); {
+		case err == nil:
+		case status == evictionBlocked:
 			blocked = append(blocked, pod)
 			budget[pod] = refusedByBudget(err)
 		case ctx.Err() != nil:
@@ -2276,9 +2274,9 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 		}
 		still := blocked[:0]
 		for _, pod := range blocked {
-			switch err := evict(pod); {
-			case err == nil, apierrors.IsNotFound(err):
-			case apierrors.IsTooManyRequests(err):
+			switch status, err := evict(pod); {
+			case err == nil:
+			case status == evictionBlocked:
 				still = append(still, pod)
 				budget[pod] = refusedByBudget(err)
 			case ctx.Err() != nil:
@@ -2307,7 +2305,6 @@ func refusedByBudget(err error) bool {
 	return apierrors.HasStatusCause(err, policyv1.DisruptionBudgetCause)
 }
 
-// evictPod issues one Eviction API call for the pod.
 // evictionGrace decides whether to override the pod's own grace period, and
 // with what. It returns capped=false to mean "leave the pod's spec alone".
 func evictionGrace(ctx context.Context, pod *corev1.Pod, opts platform.DrainOptions) (time.Duration, bool) {
@@ -2364,10 +2361,7 @@ const evictionGraceMargin = 30 * time.Second
 // corev1DefaultGracePeriod is Kubernetes' own default when a pod declares none.
 const corev1DefaultGracePeriod = 30 * time.Second
 
-func (p *Platform) evictPod(ctx context.Context, pod *corev1.Pod, opts platform.DrainOptions) error {
-	eviction := &policyv1.Eviction{
-		ObjectMeta: metav1.ObjectMeta{Name: pod.Name, Namespace: pod.Namespace},
-	}
+func (p *Platform) evictPod(ctx context.Context, pod *corev1.Pod, opts platform.DrainOptions) (evictionStatus, error) {
 	// Clamp to what is left of the step, rather than choosing a number.
 	//
 	// terminationGracePeriodSeconds is tenant-writable and unbounded. Honouring
@@ -2383,11 +2377,62 @@ func (p *Platform) evictPod(ctx context.Context, pod *corev1.Pod, opts platform.
 	// anyway. The margin leaves room for the kubelet to act on the SIGKILL
 	// before the context dies, so the node is actually drained rather than
 	// abandoned mid-termination.
+	var seconds *int64
 	if grace, capped := evictionGrace(ctx, pod, opts); capped {
 		secs := int64(grace / time.Second)
-		eviction.DeleteOptions = &metav1.DeleteOptions{GracePeriodSeconds: &secs}
+		seconds = &secs
 	}
-	return p.client.PolicyV1().Evictions(pod.Namespace).Evict(ctx, eviction)
+	return p.requestEviction(ctx, pod.Namespace, pod.Name, pod.UID, seconds)
+}
+
+type evictionStatus int
+
+const (
+	evictionFailed evictionStatus = iota
+	evictionAccepted
+	evictionGone
+	evictionBlocked
+)
+
+// A name can be reused between the list and any attempt, including a retry.
+// Only acceptance counts as an eviction. A missing pod needs no more requests.
+func (p *Platform) requestEviction(ctx context.Context, namespace, name string, uid k8stypes.UID, grace *int64) (evictionStatus, error) {
+	if uid == "" {
+		return evictionFailed, errors.New("cannot evict pod without its UID")
+	}
+	err := p.client.PolicyV1().Evictions(namespace).Evict(ctx, &policyv1.Eviction{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		DeleteOptions: &metav1.DeleteOptions{
+			Preconditions:      &metav1.Preconditions{UID: &uid},
+			GracePeriodSeconds: grace,
+		},
+	})
+	switch {
+	case err == nil:
+		return evictionAccepted, nil
+	case apierrors.IsNotFound(err):
+		return evictionGone, nil
+	case apierrors.IsTooManyRequests(err):
+		return evictionBlocked, err
+	case apierrors.IsConflict(err):
+		// A conflict can also be a concurrent update to the same pod.
+		// Read directly and keep GET failures distinct from eviction replies.
+		current, readErr := p.client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+		switch {
+		case apierrors.IsNotFound(readErr):
+			return evictionGone, nil
+		case readErr != nil:
+			return evictionFailed, fmt.Errorf("checking pod after eviction conflict: %w", readErr)
+		case current.UID == "":
+			return evictionFailed, errors.New("cannot evict pod without its UID")
+		case current.UID != uid:
+			return evictionGone, nil
+		default:
+			return evictionBlocked, err
+		}
+	default:
+		return evictionFailed, err
+	}
 }
 
 // waitDrained polls until no evictable pod remains on the node, and no pod
@@ -2475,8 +2520,9 @@ func copyAnnotations(in map[string]string) map[string]string {
 
 // EvictWorkload evicts a single pod (targeted restart, e.g. XID 94).
 //
-// It handles a 404 and a 429 the way Drain does, and for the same reason Drain
-// spells out: a step failure here escalates the incident to a MORE destructive
+// It handles a missing or replaced pod and a 429 the way Drain does.
+// A conflict on the same pod is returned to the caller.
+// A step failure here escalates the incident to a MORE destructive
 // rung — workload-restart's on_failure is drain-and-reset — so returning the
 // raw error turned a deliberate availability guard, or a pod that had already
 // exited, into draining and resetting the whole GPU.
@@ -2488,15 +2534,11 @@ func (p *Platform) EvictWorkload(ctx context.Context, w platform.Workload) (bool
 	tick := time.NewTicker(drainPollInterval)
 	defer tick.Stop()
 	for {
-		err := p.client.PolicyV1().Evictions(w.Namespace).Evict(ctx, &policyv1.Eviction{
-			ObjectMeta: metav1.ObjectMeta{Name: w.Name, Namespace: w.Namespace},
-		})
+		status, err := p.requestEviction(ctx, w.Namespace, w.Name, k8stypes.UID(w.UID), nil)
 		switch {
 		case err == nil:
-			return true, nil
-		case apierrors.IsNotFound(err):
-			return false, nil
-		case apierrors.IsTooManyRequests(err):
+			return status == evictionAccepted, nil
+		case status == evictionBlocked && apierrors.IsTooManyRequests(err):
 			select {
 			case <-ctx.Done():
 				return false, fmt.Errorf("evicting %s/%s: still blocked by a PodDisruptionBudget: %w",
