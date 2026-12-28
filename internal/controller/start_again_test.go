@@ -486,6 +486,69 @@ func TestAFirstAttemptIsNotAskedAgain(t *testing.T) {
 	})
 }
 
+// requireNotAskedAgain fails unless the attempt began with a row of the given
+// action, the incident is at the first step with no approval asked for since,
+// and it is not asked again as one whose playbook started again.
+func (f *switchedMode) requireNotAskedAgain(began string) {
+	f.t.Helper()
+	inc, rows := f.inc(), trail(f.t, f.st, switchedIncident)
+	last := rows[len(rows)-1]
+	if inc.StepIndex != 0 || inc.Attempt != 1 || last.Action != began || !beginsAttempt(last) {
+		f.t.Fatalf("%s, attempt %d, want the first step right after %s\n%s", f.where(), inc.Attempt, began, dump(rows))
+	}
+	if asked, err := f.c.askForFirstStep(f.t.Context(), inc); asked || err != nil {
+		f.t.Errorf("asked again for the first step: %t, %v", asked, err)
+	}
+	if after := trail(f.t, f.st, switchedIncident); len(after) != len(rows) {
+		f.t.Errorf("%d new audit rows, want none\n%s", len(after)-len(rows), dump(after))
+	}
+}
+
+// The next playbook begins an attempt too, but no playbook started again.
+func TestTheNextPlaybookIsNotAskedForAsOneThatStartedAgain(t *testing.T) {
+	onStores(t, func(t *testing.T, st switchedStore) {
+		cordon := []playbook.Step{{Name: "cordon", Action: "platform.cordon"}}
+		f := newSwitchedMode(t, st, map[string]*playbook.Playbook{
+			"rig":  {Name: "rig", Target: "node", Steps: cordon, OnFailure: playbook.OnFailure{EscalateTo: "next"}},
+			"next": {Name: "next", Target: "node", Steps: cordon},
+		}, "rig")
+		f.walk(true, verifying)
+		f.requireDone("cordon")
+		f.signalAgain()
+		if inc := f.pass(); inc.Playbook != "next" {
+			t.Fatalf("%s, want the next playbook", f.where())
+		}
+		f.requireNotAskedAgain(escalateAction)
+	})
+}
+
+// The return to the quiesce step moves an incident that waits for an approval
+// back to its first step when that is the quiesce step. No playbook started
+// again.
+func TestAReturnToTheQuiesceStepIsNotAskedForAsAPlaybookThatStartedAgain(t *testing.T) {
+	onStores(t, func(t *testing.T, st switchedStore) {
+		f := newSwitchedMode(t, st, map[string]*playbook.Playbook{"rig": {Name: "rig", Target: "node", Steps: []playbook.Step{
+			{Name: "quiesce", Action: "platform.quiesce_accelerator_stack"},
+			{Name: "reboot", Action: "agent.reboot"},
+		}}}, "rig")
+		inc := f.inc()
+		inc.StepIndex = 1 // the quiesce step is done
+		if err := st.UpdateIncident(t.Context(), inc); err != nil {
+			t.Fatal(err)
+		}
+		if inc := f.pass(); inc.State != types.StateAwaitingApproval {
+			t.Fatalf("%s, want the reboot to wait for an approval", f.where())
+		}
+		if !f.c.rewindIncidentsToQuiesce(t.Context(), "node-a") {
+			t.Fatal("the incident did not return to its quiesce step")
+		}
+		if got := f.inc().State; got != types.StateAwaitingApproval {
+			t.Fatalf("state %s, want the round to wait still", got)
+		}
+		f.requireNotAskedAgain(quiesceAgainAction)
+	})
+}
+
 // unreadTrailStore cannot read an audit trail once the reads it is given are
 // used up.
 type unreadTrailStore struct {
