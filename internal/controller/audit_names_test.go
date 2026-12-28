@@ -143,6 +143,45 @@ func TestStepNameDoesNotChangeReplacement(t *testing.T) {
 	}
 }
 
+// The start row of a replacement step called like the pool record, with the
+// label and the pool of the node as params, must not count as the record.
+func TestStepNameIsNoPoolRecord(t *testing.T) {
+	onStores(t, func(t *testing.T, st switchedStore) {
+		ctx := t.Context()
+		c, inc := nameFixture(t)
+		c = restartWith(t, c, st, labelledNodePlatform{})
+		if err := st.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+		step := &playbook.Step{Name: replacementPoolAction, Action: "platform.replace_node",
+			Params: map[string]string{"label": poolLabels[0].label, "pool": "gpu"}}
+		start := stepRow(controlNote(step.Name, auditStepStartResult(step.Action)))
+		start.Params = stepStartParams(inc, step)
+		appendRows(t, c, inc, start)
+
+		// The second call finds the record of the first.
+		pin := machineOf("n1", "uid-n1")
+		for range 2 {
+			if err := c.recordReplacementPool(ctx, inc, pin); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rows, err := st.AuditTrail(ctx, inc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records := 0
+		for _, e := range rows {
+			if auditRow(e).Control(replacementPoolAction) && e.Params["pool"] == "gpu" && e.Params["node_uid"] == pin.NodeUID {
+				records++
+			}
+		}
+		if records != 1 {
+			t.Errorf("%d records of the replaced node's pool, want one", records)
+		}
+	})
+}
+
 func TestStepNameIsNoObservation(t *testing.T) {
 	mark := controlNote(nodeNotFoundAction, "missing")
 	if !lastNodeMark([]*types.AuditEntry{namedStart(nodeNotFoundAction)}).notFound.IsZero() {
@@ -373,6 +412,42 @@ func TestStepNameIsNoEarlierRecord(t *testing.T) {
 			}
 		})
 	}
+}
+
+// While the deletion of its machine is not confirmed, a replacement asks a
+// person once to check a signal of that machine other than a cloud
+// interruption. A step called like the row of that signal, with the params of
+// the row, must not leave the notice out.
+func TestStepNameKeepsTheNoticeToCheckASignal(t *testing.T) {
+	onStores(t, func(t *testing.T, st switchedStore) {
+		ctx := t.Context()
+		inc := removingFirst(types.StateExecuting, 1, cloud.RemoveFirstDeleting, "", machineOf("node-a", "uid-a"), "i-uid-a")
+		c, _, _, _ := replacedNodeFixture(t, inc)
+		c = restartWith(t, c, st, c.platform)
+		if err := st.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+		sig := eccAlert("node-a", "GPU-1")
+		sig.Target.PCIAddr = "0000:01:00.0"
+		appendRows(t, c, inc, namedStep(replacedNodeSignalAction, map[string]string{
+			"signal_class": string(sig.Class), "signal_gpu_uuid": sig.Target.GPUUUID, "signal_pci_addr": sig.Target.PCIAddr,
+		})...)
+
+		// The second report finds the row of the first.
+		for range 2 {
+			if err := c.ingest(ctx, sig); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec := c.notifier.(*recordingNotifier)
+		eventually(t, "one notice to check the signal", func() bool {
+			return notifications(rec, inc.ID, notify.EventActionTaken, removalNoticeText("ecc-dbe", "node-a")) == 1
+		})
+		c.sweepPendingNotices(ctx)
+		if kinds := rec.kinds(); len(kinds) != 1 {
+			t.Errorf("sent %v, want the notice alone", kinds)
+		}
+	})
 }
 
 // The notice that a replacement waits is stored once for each operation.
