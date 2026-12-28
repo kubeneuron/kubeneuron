@@ -2838,6 +2838,9 @@ func TestRefusedEvictionReadsThePod(t *testing.T) {
 				gone bool
 			}{
 				{"replaced", "new", nil, true},
+				{"replaced, same start", "lister", nil, true},
+				{"replaced, longer UID", "listed-2", nil, true},
+				{"replaced, shorter UID", "list", nil, true},
 				{"missing", "", apierrors.NewNotFound(corev1.Resource("pods"), "job-0"), true},
 				{"same-uid", "listed", nil, false},
 				{"no-uid", "", nil, false},
@@ -2859,8 +2862,12 @@ func TestRefusedEvictionReadsThePod(t *testing.T) {
 							}
 						}
 						attempts, reads := 0, 0
-						client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+						client.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
 							reads++
+							// A resource version would allow an answer from the API server's cache.
+							if opts := action.(k8stesting.GetActionImpl).GetOptions; opts != (metav1.GetOptions{}) {
+								t.Errorf("read with options %+v, want none", opts)
+							}
 							if tc.err != nil {
 								return true, nil, tc.err
 							}
