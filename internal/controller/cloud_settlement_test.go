@@ -80,11 +80,11 @@ func TestVerifiedClosureRetainsOwnerForHandedOverCloudPlan(t *testing.T) {
 			}
 			const reason = "checked the cloud operation"
 			resolved, replayed, err := c.ResolveSettledCloudOperation(ctx, owner.ID, "alice", reason, 0, "confirm")
-			if err != nil || replayed || resolved.State != types.StateResolved {
+			if err != nil || replayed || resolved.State != types.StateResolved || resolved.StepMode != types.StepNotRecorded {
 				t.Fatalf("settle: %v %v %v", resolved, replayed, err)
 			}
-			if _, replayed, err = c.ResolveSettledCloudOperation(ctx, owner.ID, "alice", reason, 0, "confirm"); err != nil || !replayed {
-				t.Fatalf("retry: %v %v", replayed, err)
+			if resolved, replayed, err = c.ResolveSettledCloudOperation(ctx, owner.ID, "alice", reason, 0, "confirm"); err != nil || !replayed || resolved.StepMode != types.StepNotRecorded {
+				t.Fatalf("retry: %v %v %v", resolved, replayed, err)
 			}
 			if got := claim(follower.ID); got != follower.ID {
 				t.Fatalf("after settlement owner = %s", got)

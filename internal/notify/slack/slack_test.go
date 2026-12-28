@@ -239,6 +239,7 @@ func TestStepModeInNotice(t *testing.T) {
 	for mode, want := range map[types.StepMode]string{
 		types.StepDryRun: "dry run", types.StepLive: "live", types.StepMixed: "partly dry run",
 		types.StepNotRecorded: "not recorded", types.StepUnreadable: "could not be read", "": "could not be read", "future": "future",
+		"future\n<mode>": "future &lt;mode&gt;",
 	} {
 		inc := incident()
 		inc.StepMode = mode

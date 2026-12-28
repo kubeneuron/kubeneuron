@@ -489,7 +489,9 @@ func (c *Controller) waitingNotice(ctx context.Context, ps store.PendingNoticeSt
 	event = func() notify.NotifyEvent {
 		inc, err := c.store.GetIncident(ctx, p.IncidentID)
 		if err != nil {
-			inc = &types.Incident{ID: p.IncidentID, Target: types.Target{Node: p.Node}}
+			// The opening mode is unknown even if an outcome query
+			// would return no rows. Send the stub without a mode.
+			inc = &types.Incident{ID: p.IncidentID, Target: types.Target{Node: p.Node}, StepMode: types.StepUnreadable}
 		}
 		return waitingEvent(p, inc)
 	}

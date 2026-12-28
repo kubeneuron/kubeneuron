@@ -169,12 +169,25 @@ const cases = {
       assert.ok(rows.includes("Step mode so far · " + label), rows);
       assert.equal(rows.includes("Mode at open · dry run"), label === "not recorded");
       assert.equal(rows.includes("Recovery not checked"), unchecked === true);
+      const summary = p.$("incRows").innerHTML;
+      assert.equal(summary.includes('class="stepMode caution">Recovery not checked'), unchecked === true);
+      assert.equal(summary.includes('class="stepMode caution">Step mode so far · partly dry run'), mode === "mixed");
       await openByKey(p);
       const meta = p.$("dMeta").textContent;
       assert.ok(meta.includes("Step mode so far" + label), meta);
+      assert.equal(p.$("dMeta").innerHTML.includes('class="stepMode caution">partly dry run'), mode === "mixed");
       assert.equal(meta.includes("Mode at open"), mode !== "unreadable");
       if (mode !== "unreadable") assert.ok(meta.includes("Mode at open" + (inc.dry_run ? "dry run" : "live")));
       assert.equal(p.$("dUnchecked").textContent, unchecked === true ? "Recovery not checked" : "");
+      if (unchecked === true) {
+        p.routes["incidents/inc-1"] = 503;
+        await p.poll();
+        assert.ok(p.$("dLoadError").textContent);
+        assert.equal(p.$("dUnchecked").textContent, "");
+        p.routes["incidents/inc-1"] = {incident: inc, audit: []};
+        await p.poll();
+        assert.equal(p.$("dUnchecked").textContent, "Recovery not checked");
+      }
       p.routes["incidents/inc-1"] = {incident: {...inc, recovery_not_checked: undefined}, audit: []};
       await p.poll();
       assert.equal(p.$("dUnchecked").textContent, "");

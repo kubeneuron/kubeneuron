@@ -11,6 +11,8 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/store"
+	"github.com/kubeneuron/kubeneuron/internal/store/sqlite"
+	"github.com/kubeneuron/kubeneuron/pkg/cloud"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
 
@@ -202,7 +204,7 @@ func TestLatestResolutionEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, got := range []*types.Incident{list[0], detail} {
+			for _, got := range []*types.Incident{list[0], detail, c.operationReply(ctx, inc.Clone())} {
 				if got.RecoveryNotChecked != tc.unchecked || got.StepMode != types.StepLive {
 					t.Errorf("%+v: unchecked %t, mode %s", tc, got.RecoveryNotChecked, got.StepMode)
 				}
@@ -213,4 +215,154 @@ func TestLatestResolutionEvidence(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestStepModeOnOperatorReplies(t *testing.T) {
+	onStores(t, func(t *testing.T, st switchedStore) {
+		ctx := t.Context()
+		c := failoverLeader(t, st)
+		reads := &modeReads{Store: st}
+		c.store = struct {
+			*modeReads
+			store.OperationalStore
+		}{reads, st.(store.OperationalStore)}
+		now := time.Now()
+		inc := &types.Incident{ID: "reply", Target: types.Target{Node: "node"}, Class: types.ClassDriverHang, State: types.StateEvaluating, OpenedAt: now, UpdatedAt: now, StateChangedAt: now}
+		if err := st.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AppendAudit(ctx, &types.AuditEntry{
+			IncidentID: inc.ID, Time: now, Actor: "system", Action: "cordon",
+			FromState: types.StateExecuting, ToState: types.StateExecuting, DryRun: true,
+			Result: auditStepOutcomeResult("platform.cordon", true, true),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, op := range []struct {
+			name string
+			run  func(context.Context, string, string, string, int, string) (*types.Incident, bool, error)
+		}{
+			{"ack", c.AcknowledgeIncident},
+			{"resolve", c.ResolveIncidentRequest},
+		} {
+			for i, want := range []types.StepMode{types.StepDryRun, types.StepDryRun, types.StepUnreadable} {
+				reads.fail = want == types.StepUnreadable
+				got, replay, err := op.run(ctx, inc.ID, "operator", "test", 0, op.name)
+				if err != nil || replay != (i > 0) || got == nil {
+					t.Fatalf("%s attempt %d: replay %v, error %v", op.name, i, replay, err)
+				}
+				if got.StepMode != want || got.DryRun || got.RecoveryNotChecked {
+					t.Errorf("%s attempt %d: mode %q, opening %v, unchecked %v", op.name, i, got.StepMode, got.DryRun, got.RecoveryNotChecked)
+				}
+			}
+		}
+	})
+}
+
+type missingNoticeIncident struct{ store.Store }
+
+func (missingNoticeIncident) GetIncident(context.Context, string) (*types.Incident, error) {
+	return nil, errors.New("cannot read incident")
+}
+
+func TestNoticeWithAnUnreadIncident(t *testing.T) {
+	c, st := newIngestTestController(t)
+	ctx := t.Context()
+	rec := &recordingNotifier{}
+	c.notifier = rec
+	reads := &modeReads{Store: st}
+	c.store = missingNoticeIncident{reads}
+	row := &store.PendingNotice{IncidentID: "unread", Node: "n1", Kind: string(notify.EventNeedsHuman), DedupKey: "key", Message: "check"}
+	if added, err := st.AddPendingNotice(ctx, row); err != nil || !added {
+		t.Fatalf("added %v: %v", added, err)
+	}
+	if _, err := c.sendWaitingNotice(ctx, st, row, 0); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := rec.counts(); n != 1 {
+		t.Fatalf("got %d notices", n)
+	}
+	got := rec.event(0).Incident
+	if got == nil || got.ID != row.IncidentID || got.Target.Node != row.Node || got.StepMode != "" || got.DryRun || got.RecoveryNotChecked || reads.pages != 0 {
+		t.Errorf("stub %+v, step reads %d", got, reads.pages)
+	}
+}
+
+type modeChannel struct{ recordingNotifier }
+
+func (ch *modeChannel) RequestApproval(ctx context.Context, inc *types.Incident, _ string) error {
+	return ch.Notify(ctx, notify.NotifyEvent{Incident: inc})
+}
+
+// Every path must replace the opening flag with the recorded step mode on
+// the copy handed to the channel, without changing the original incident.
+func TestStepModeAtEveryNoticeSend(t *testing.T) {
+	for _, path := range []string{"ordinary", "one-shot", "stored", "operation", "approval", "resend"} {
+		t.Run(path, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := sqlite.Open(":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+			ch := &modeChannel{}
+			engine := redeliveryEngine(t)
+			c := redeliveryController(st, engine, ch)
+			inc := keptIncident(types.StateEvaluating, cloud.SuccessorRequested, "", "")
+			inc.Playbook = "pb"
+			if path == "operation" {
+				inc.Successor.Outcome = types.SuccessorHandedOver
+				inc.Successor.NoticeState = types.SuccessorNoticePending
+				inc.Successor.Notice = "check the replacement"
+			} else {
+				inc.Successor = nil
+			}
+			if path == "resend" {
+				inc.State, inc.ApprovalEpoch = types.StateAwaitingApproval, 1
+			}
+			allowCloudApprovalFixture(c, inc)
+			if err := st.UpsertNode(ctx, &types.Node{Name: inc.Target.Node}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.AppendAudit(ctx, &types.AuditEntry{
+				IncidentID: inc.ID, Time: time.Now(), Actor: "system", Action: "cordon",
+				FromState: types.StateExecuting, ToState: types.StateExecuting, DryRun: true,
+				Result: auditStepOutcomeResult("platform.cordon", true, true),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ev := notify.NotifyEvent{Incident: inc, Kind: notify.EventActionTaken, Message: "test"}
+			switch path {
+			case "ordinary":
+				err = c.notify(ctx, ev)
+			case "one-shot":
+				err = c.sendOnlyOnce(ctx, &storedNotice{ev: ev})
+			case "stored":
+				n := c.addNoticeAlone(ctx, inc, "test", ev)
+				if n.id <= 0 {
+					t.Fatal("notice was not stored")
+				}
+				err = c.sendNotice(ctx, n)
+			case "operation":
+				err = c.sendSuccessorNotice(ctx, inc)
+			case "approval":
+				book, _ := engine.Playbook(inc.Playbook)
+				err = c.parkForApproval(ctx, inc, &book.Steps[0], "approval needed")
+			case "resend":
+				err = st.RecordApproval(ctx, &types.Approval{IncidentID: inc.ID, ParkEpoch: inc.ApprovalEpoch, StepName: "reboot",
+					Decision: types.ApprovalRequested, Actor: "system", Channel: "system", At: time.Now()})
+				c.resendApprovalRequest(ctx, inc, time.Now().Add(time.Hour))
+			}
+			if n, _ := ch.counts(); err != nil || n != 1 {
+				t.Fatalf("got %d sends, error %v", n, err)
+			}
+			got := ch.event(0).Incident
+			if got == inc || got.StepMode != types.StepDryRun || !got.DryRun || inc.DryRun || inc.StepMode != "" {
+				t.Errorf("sent %q dry run %v, original %q dry run %v", got.StepMode, got.DryRun, inc.StepMode, inc.DryRun)
+			}
+		})
+	}
 }
