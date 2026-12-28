@@ -544,7 +544,8 @@ func TestDrainNamesThePodOfAFailedEviction(t *testing.T) {
 }
 
 // The time can also run out inside a request. The drain then still says which
-// pods it was waiting for.
+// pods it was waiting for, and says that pods are on the node only when the
+// last list showed them there.
 func TestDrainCutOffInsideARequestNamesThePods(t *testing.T) {
 	old := drainPollInterval
 	drainPollInterval = time.Millisecond
@@ -559,7 +560,8 @@ func TestDrainCutOffInsideARequestNamesThePods(t *testing.T) {
 		"the first eviction": {"create", 0, " (default/app)", "the eviction of 1 pod(s) was not confirmed"},
 		"a repeated eviction": {"create", 1, " (default/app); a disruption budget refused the eviction of 1 of them; kubectl get pdb -n <namespace> lists the budgets",
 			"the eviction of 1 pod(s) was not confirmed; a disruption budget refused the eviction of 1 of them"},
-		"a look at the node": {"list", 2, " (default/app)", "1 pod(s) were still on the node"},
+		"a repeated list of the node": {"list", 2, " (default/app); the pods of the node could not be listed again",
+			"1 pod(s) were last seen on the node; the pods of the node could not be listed again"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -585,6 +587,30 @@ func TestDrainCutOffInsideARequestNamesThePods(t *testing.T) {
 			what, _, _ := strings.Cut(tc.want, ";")
 			wantStopped(t, err, context.Canceled, what+tc.names, tc.want)
 		})
+	}
+}
+
+// Without one successful list of the wait, the drain says nothing about pods.
+func TestDrainWhoseWaitListedNothingNamesNoPods(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := fake.NewSimpleClientset(pod("app", controllerRef("ReplicaSet"), corev1.PodRunning, false))
+	evicted := false
+	client.PrependReactor("*", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		switch {
+		case action.GetSubresource() == "eviction":
+			evicted = true
+			return true, nil, nil
+		case evicted && action.GetVerb() == "list":
+			cancel()
+			return true, nil, context.Canceled
+		}
+		return false, nil, nil
+	})
+	err := (&Platform{client: client}).Drain(ctx, "n1", platform.DrainOptions{})
+	var stopped *platform.DrainStopped
+	if !evicted || !errors.Is(err, context.Canceled) || errors.As(err, &stopped) || strings.Contains(err.Error(), "app") {
+		t.Errorf("evicted %v, got %v", evicted, err)
 	}
 }
 

@@ -2103,11 +2103,21 @@ func unevictedDrain(pods []*corev1.Pod, refused int, cause error) error {
 	}
 }
 
-// remainingDrain is a drain that ended while these pods were still on the
-// node, after their eviction was accepted or their deletion requested.
-func remainingDrain(pods []*corev1.Pod, cause error) error {
-	what := fmt.Sprintf("%d pod(s) were still on the node", len(pods))
-	return &platform.DrainStopped{Result: what, Detail: what + " (" + drainNames(podNames(pods)) + ")", Cause: cause}
+// remainingDrain is a drain that ended while it waited for these pods to leave
+// the node. They are from the last list that succeeded, which can also have
+// pods that came after the evictions. When a later list failed, listed is false
+// and the text does not say that the pods are still there.
+func remainingDrain(pods []*corev1.Pod, listed bool, cause error) error {
+	what, why := fmt.Sprintf("%d pod(s) were still on the node", len(pods)), ""
+	if !listed {
+		what = fmt.Sprintf("%d pod(s) were last seen on the node", len(pods))
+		why = "; the pods of the node could not be listed again"
+	}
+	return &platform.DrainStopped{
+		Result: what + why,
+		Detail: what + " (" + drainNames(podNames(pods)) + ")" + why,
+		Cause:  cause,
+	}
 }
 
 func podNames(pods []*corev1.Pod) []string {
@@ -2492,7 +2502,7 @@ func (p *Platform) waitDrained(ctx context.Context, node string, opts platform.D
 		remaining, err := p.nodePods(ctx, node)
 		if err != nil {
 			if ctx.Err() != nil && len(left) > 0 {
-				return remainingDrain(left, ctx.Err())
+				return remainingDrain(left, false, ctx.Err())
 			}
 			return err
 		}
@@ -2508,7 +2518,7 @@ func (p *Platform) waitDrained(ctx context.Context, node string, opts platform.D
 		}
 		select {
 		case <-ctx.Done():
-			return remainingDrain(left, ctx.Err())
+			return remainingDrain(left, true, ctx.Err())
 		case <-tick.C:
 		}
 	}
