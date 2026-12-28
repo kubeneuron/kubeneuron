@@ -92,7 +92,7 @@ func (c *Controller) startAgainAfterSimulation(ctx context.Context, inc *types.I
 		return true, nil
 	}
 	if inc.Attempt >= maxEscalationAttempts {
-		_, h := c.escalation(ctx, inc, ownFailure("the earlier steps of the playbook were only simulated"))
+		_, h := c.escalation(ctx, inc, ownFailure("at least one earlier step of the playbook was a dry run"))
 		return true, c.quarantine(ctx, inc, h)
 	}
 	from := inc.StepIndex
@@ -102,7 +102,7 @@ func (c *Controller) startAgainAfterSimulation(ctx context.Context, inc *types.I
 	if err := c.beginAttempt(ctx, inc, startAgainAction, startAgainResult, nil, false); err != nil {
 		return true, err
 	}
-	c.log.Info("earlier steps were only simulated; the playbook starts again from its first step",
+	c.log.Info("at least one earlier step was a dry run; the playbook starts again from its first step",
 		"incident", inc.ID, "playbook", inc.Playbook, "from_step", from, "simulated", earlier)
 	return true, nil
 }
@@ -129,7 +129,7 @@ func (c *Controller) startAgainUntried(ctx context.Context, inc *types.Incident,
 	if err := c.beginAttempt(ctx, inc, startAgainAction, startAgainResult, map[string]string{"cause": reason.cause()}, false); err != nil {
 		return false, err
 	}
-	c.log.Info("the repair was only simulated; the playbook starts again from its first step",
+	c.log.Info("a step of the repair was a dry run, or no step ran for real; the playbook starts again from its first step",
 		"incident", inc.ID, "playbook", inc.Playbook, "simulated", facts.runs.Simulated)
 	return true, nil
 }

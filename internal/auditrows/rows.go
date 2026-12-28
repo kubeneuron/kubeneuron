@@ -78,7 +78,7 @@ const (
 	// StartAgainResult has no counterpart in the releases up to v1.0.0-rc.2:
 	// they went on with the next step.
 	StartAgainAction = "start-again"
-	StartAgainResult = "Earlier steps of this playbook were only simulated, and KubeNeuron now runs steps for real; the playbook starts again from its first step"
+	StartAgainResult = "At least one earlier step was a dry run, and KubeNeuron now runs steps for real; the playbook starts again from its first step"
 )
 
 // ResolveAction includes historical resolutions for which the audit did
@@ -165,7 +165,7 @@ func (r Row) ReturnsToQuiesce() bool {
 }
 
 // StartsAgain reports whether r took the incident back to the first step of its
-// playbook because earlier steps were only simulated.
+// playbook because an earlier step was only simulated.
 func (r Row) StartsAgain() bool {
 	return r.Action == StartAgainAction && (r.From == r.To || r.From == verifying && r.To == evaluating) &&
 		strings.HasPrefix(r.Result, StartAgainResult)
