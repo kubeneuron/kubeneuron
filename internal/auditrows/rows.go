@@ -50,6 +50,10 @@ const (
 	approved   = "approved"
 	rejected   = "rejected"
 
+	// rejectedResult is the whole result that v1.0.0-rc.1 wrote on the row of a
+	// rejected step.
+	rejectedResult = "approval rejected"
+
 	// SettledAction is the row of a person who settled an earlier successor.
 	// It is written in whatever state the incident is, and its result is the
 	// reason that person gave.
@@ -321,10 +325,11 @@ func (r Row) vote() bool {
 }
 
 // rejectsStep reports whether r hands over the step a person rejected. The row
-// has the name of the step.
+// has the name of the step. In v1.0.0-rc.1 only its text says so when that
+// person is called system.
 func (r Row) rejectsStep() bool {
 	return r.From == awaiting && r.To == "NEEDS_HUMAN" &&
-		(r.Params[ApprovalDecisionParam] == rejected || r.Actor != "" && r.Actor != controllerActor)
+		(r.Params[ApprovalDecisionParam] == rejected || r.Result == rejectedResult || r.Actor != "" && r.Actor != controllerActor)
 }
 
 // NeedsResult reports whether the states alone leave a step note, a

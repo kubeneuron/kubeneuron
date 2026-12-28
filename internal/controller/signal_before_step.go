@@ -47,7 +47,7 @@ func recordSignalBeforeStep(ctx context.Context, tx store.Tx, inc *types.Inciden
 		return err
 	}
 	for _, entry := range trail {
-		if entry.Action == signalBeforeStepAction && !entry.Time.Before(inc.StateChangedAt) &&
+		if auditRow(entry).Control(signalBeforeStepAction) && !entry.Time.Before(inc.StateChangedAt) &&
 			entry.Params["signal_class"] == string(sig.Class) &&
 			entry.Params["signal_gpu_uuid"] == sig.Target.GPUUUID && entry.Params["signal_pci_addr"] == sig.Target.PCIAddr {
 			return nil

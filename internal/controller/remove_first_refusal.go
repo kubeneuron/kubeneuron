@@ -128,7 +128,7 @@ func (c *Controller) queueGrowthNotice(ctx context.Context, tx store.Tx, inc *ty
 		return nil, err
 	}
 	for _, row := range rows {
-		if row.Action == growthHoldAction && row.Params["operation"] == inc.RemoveFirst.Operation {
+		if auditRow(row).Control(growthHoldAction) && row.Params["operation"] == inc.RemoveFirst.Operation {
 			return nil, nil
 		}
 	}

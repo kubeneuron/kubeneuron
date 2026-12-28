@@ -373,12 +373,13 @@ func (c *Controller) noticeDropped(ctx context.Context, kind notify.EventKind, i
 	}
 	reported := false
 	for _, e := range rows {
-		switch about := e.Params["operation"]; {
-		case about == operation && e.Action == successorNoticeDroppedAction:
+		row, about := auditRow(e), e.Params["operation"]
+		switch {
+		case about == operation && row.Control(successorNoticeDroppedAction):
 			return true, nil
-		case about == operation && e.Action == poolSizeNotSetAction:
+		case about == operation && row.Control(poolSizeNotSetAction):
 			reported = true
-		case reported && e.Action == poolSizeSetAction && e.Params["pool"] == pool:
+		case reported && row.Control(poolSizeSetAction) && e.Params["pool"] == pool:
 			return true, nil
 		}
 	}

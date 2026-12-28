@@ -120,7 +120,7 @@ func (c *Controller) recordReplacedNodeDevices(ctx context.Context, inc *types.I
 	// controller does not ask again, after the fault had longer to hide the
 	// devices.
 	for _, e := range trail {
-		if e.Action == replacedDevicesAction && e.Params["node_uid"] == pin.NodeUID {
+		if auditRow(e).Control(replacedDevicesAction) && e.Params["node_uid"] == pin.NodeUID {
 			return nil
 		}
 	}
@@ -329,7 +329,7 @@ func cloudReplacementFromTrail(inc *types.Incident, trail []*types.AuditEntry) *
 			pool = e
 		case row.Control(replacementInstanceAction):
 			named = e
-		case e.Action == replacedDevicesAction && devices == nil && inc.CloudIdentity != nil && e.Params["node_uid"] == inc.CloudIdentity.NodeUID:
+		case row.Control(replacedDevicesAction) && devices == nil && inc.CloudIdentity != nil && e.Params["node_uid"] == inc.CloudIdentity.NodeUID:
 			// Bound to the node, not to the attempt: the first row stands.
 			devices = e
 		}

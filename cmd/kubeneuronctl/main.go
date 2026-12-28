@@ -1561,11 +1561,15 @@ func playbookName(inc *types.Incident) string {
 	return inc.Playbook
 }
 
+func auditRow(e *types.AuditEntry) auditrows.Row {
+	return auditrows.Row{From: string(e.FromState), To: string(e.ToState), Actor: e.Actor, Action: e.Action, Result: e.Result, Params: e.Params}
+}
+
 // openedByAlert names the metric alert that opened the incident, from the
 // open entry of its trail; "" when something else opened it.
 func openedByAlert(trail []*types.AuditEntry) string {
 	for _, e := range trail {
-		if e.Action == "open" {
+		if auditRow(e).Control("open") {
 			return e.Params["alertname"]
 		}
 	}
@@ -1588,7 +1592,7 @@ func decidedRound(inc *types.Incident, decision, channel string, audit []*types.
 			current = false
 			continue
 		}
-		row := auditrows.Row{From: string(e.FromState), To: string(e.ToState), Actor: e.Actor, Action: e.Action, Result: e.Result, Params: e.Params}
+		row := auditRow(e)
 		if e.Actor == "system" && !row.ApprovalVote(decision) && (row.StepNamed() || e.DetailsWithheld) {
 			round, named := e.Params["approval_round"]
 			current = !inc.StateChangedAt.IsZero() && e.Time.Equal(inc.StateChangedAt) &&

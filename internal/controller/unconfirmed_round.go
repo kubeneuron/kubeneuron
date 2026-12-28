@@ -129,7 +129,7 @@ func (c *Controller) announceWithdrawal(ctx context.Context, inc *types.Incident
 		}
 		round := strconv.Itoa(inc.ApprovalEpoch)
 		for _, entry := range trail {
-			if entry.Action == withdrawnAction && entry.Params[approvalRoundParam] == round {
+			if auditRow(entry).Control(withdrawnAction) && entry.Params[approvalRoundParam] == round {
 				return nil
 			}
 		}

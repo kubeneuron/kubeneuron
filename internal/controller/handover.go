@@ -108,7 +108,7 @@ func (c *Controller) removingSignalNote(ctx context.Context, inc *types.Incident
 	}
 	var classes []string
 	for _, entry := range trail {
-		if entry.Action != replacedNodeSignalAction || entry.Params[removalParam] != removalUnconfirmed {
+		if !auditRow(entry).Control(replacedNodeSignalAction) || entry.Params[removalParam] != removalUnconfirmed {
 			continue
 		}
 		class := entry.Params["signal_class"]

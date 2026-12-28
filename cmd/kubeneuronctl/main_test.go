@@ -221,7 +221,7 @@ func TestIncidentShowNodeNotFoundInTheCluster(t *testing.T) {
 
 // An incident a metric alert opened names that alert under the time it
 // opened, read from the open entry of its trail; one the agent opened names
-// none, whatever entries came after.
+// none, whatever entries came after. A playbook step can be called open too.
 func TestIncidentShowNamesTheAlertThatOpenedIt(t *testing.T) {
 	const opened = "opened:    2026-11-20T15:40:00Z\n"
 	for _, tc := range []struct {
@@ -237,6 +237,8 @@ func TestIncidentShowNamesTheAlertThatOpenedIt(t *testing.T) {
 				"incident": types.Incident{ID: "inc-1", State: types.StateAwaitingApproval, Class: types.ClassECCDBE,
 					Target: types.Target{Node: "n1", GPUUUID: "GPU-1"}, OpenedAt: time.Date(2026, 11, 20, 15, 40, 0, 0, time.UTC)},
 				"audit": []types.AuditEntry{
+					{Action: "open", FromState: types.StateEvaluating, ToState: types.StateExecuting, Actor: "system",
+						Result: "executing platform.drain", Params: map[string]string{"alertname": "of a step"}},
 					{Action: "open", Params: tc.open},
 					{Action: "node-health-signal", Params: map[string]string{"alertname": "GpuDoubleBitEccVolatile"}},
 				},

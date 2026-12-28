@@ -1368,7 +1368,7 @@ func recordAgentDeviceJoin(ctx context.Context, tx store.Tx, inc *types.Incident
 		return err
 	}
 	for _, entry := range trail {
-		if entry.Action == "agent-device-signal" && entry.Params["gpu_uuid"] == sig.Target.GPUUUID {
+		if auditRow(entry).Control("agent-device-signal") && entry.Params["gpu_uuid"] == sig.Target.GPUUUID {
 			return nil
 		}
 	}

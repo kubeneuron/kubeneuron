@@ -38,10 +38,11 @@ func (c *Controller) backfillCloudIdentity(ctx context.Context, inc *types.Incid
 		return "", err
 	}
 	for _, event := range trail {
-		if event.Action == "provider-recovery-unavailable" && event.Result == recreatedCloudNodeReason(inc.ID) {
+		row := auditRow(event)
+		if row.Control(providerRecoveryUnavailable) && event.Result == recreatedCloudNodeReason(inc.ID) {
 			return event.Result, nil
 		}
-		if event.ToState == types.StateExecuting || event.ToState == types.StateAwaitingApproval || event.Action == "policy-authorised" {
+		if event.ToState == types.StateExecuting || event.ToState == types.StateAwaitingApproval || row.Control(policyAuthorisedAction) {
 			return "", nil
 		}
 	}

@@ -154,7 +154,7 @@ func (q *Queries) ClaimRepairStep(ctx context.Context, node, uid, incident, acti
 		}
 		for i := len(entries) - 1; i >= 0; i-- {
 			e := entries[i]
-			if e.Action == "wait-for-repair-step" {
+			if auditRow(e).Control("wait-for-repair-step") {
 				if e.Params["owner_id"] == blocker {
 					return false, nil
 				}

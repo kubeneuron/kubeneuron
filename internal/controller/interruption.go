@@ -950,10 +950,11 @@ func recordedInterruptions(trail []*types.AuditEntry) ([]interruptionNotice, map
 	at := map[string]int{}
 	closed := map[string]bool{}
 	for _, e := range trail {
+		row := auditRow(e)
 		switch {
-		case e.Action == interruptionNoticeEndedAction && e.Params["key"] != "":
+		case row.Control(interruptionNoticeEndedAction) && e.Params["key"] != "":
 			closed[e.Params["key"]] = true
-		case e.Action == InterruptionAction && e.Params["interruption"] != "":
+		case row.Control(InterruptionAction) && e.Params["interruption"] != "":
 			var n interruptionNotice
 			if err := json.Unmarshal([]byte(e.Params["interruption"]), &n); err != nil {
 				continue

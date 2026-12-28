@@ -236,7 +236,7 @@ func (c *Controller) recordReplacedNodeSignal(ctx context.Context, tx store.Tx, 
 		return ingestOutcome{}, err
 	}
 	for _, entry := range trail {
-		if entry.Action == replacedNodeSignalAction && entry.Params["signal_class"] == string(sig.Class) &&
+		if auditRow(entry).Control(replacedNodeSignalAction) && entry.Params["signal_class"] == string(sig.Class) &&
 			entry.Params["signal_gpu_uuid"] == sig.Target.GPUUUID && entry.Params["signal_pci_addr"] == sig.Target.PCIAddr {
 			return ingestOutcome{}, nil
 		}

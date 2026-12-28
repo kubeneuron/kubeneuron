@@ -921,11 +921,15 @@ func (q *Queries) AuditEntries(ctx context.Context, incidentID string, actions .
 	return q.AuditMatches(ctx, incidentID, store.AuditFilter{Actions: actions})
 }
 
+func auditRow(e *types.AuditEntry) auditrows.Row {
+	return auditrows.Row{From: string(e.FromState), To: string(e.ToState), Actor: e.Actor, Action: e.Action, Result: e.Result, Params: e.Params}
+}
+
 // LastNodeAuditIncident checks just the rows for the action, without loading
 // every past incident on a node or relying on a backend-specific JSON query.
 func (q *Queries) LastNodeAuditIncident(ctx context.Context, node, action, key, value string) (string, error) {
 	rows, err := q.db.QueryContext(ctx, `
-		SELECT a.incident_id, a.params FROM audit_log a JOIN incidents i ON i.id=a.incident_id
+		SELECT a.incident_id, a.from_state, a.to_state, a.actor, a.action, a.result, a.params FROM audit_log a JOIN incidents i ON i.id=a.incident_id
 		WHERE i.node=? AND a.action=? ORDER BY a.id DESC`, node, action)
 	if err != nil {
 		return "", err
@@ -933,14 +937,14 @@ func (q *Queries) LastNodeAuditIncident(ctx context.Context, node, action, key, 
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id, raw string
-		if err := rows.Scan(&id, &raw); err != nil {
+		var row auditrows.Row
+		if err := rows.Scan(&id, &row.From, &row.To, &row.Actor, &row.Action, &row.Result, &raw); err != nil {
 			return "", err
 		}
-		var params map[string]string
-		if err := json.Unmarshal([]byte(raw), &params); err != nil {
+		if err := json.Unmarshal([]byte(raw), &row.Params); err != nil {
 			return "", err
 		}
-		if stored, ok := params[key]; ok && stored == value {
+		if stored, ok := row.Params[key]; ok && stored == value && row.Control(action) {
 			return id, nil
 		}
 	}

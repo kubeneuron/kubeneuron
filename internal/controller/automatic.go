@@ -370,7 +370,7 @@ func policyStarts(trail []*types.AuditEntry) map[string]policyStart {
 		if e.ToState == types.StateExecuting && e.FromState != types.StateExecuting {
 			start.authorised = true
 		}
-		if pool, ok := e.Params["pool"]; ok && e.Action == policyAuthorisedAction {
+		if pool, ok := e.Params["pool"]; ok && auditRow(e).Control(policyAuthorisedAction) {
 			start.pool = &recordedPool{label: e.Params["pool_label"], pool: pool}
 		}
 		starts[e.Actor] = start

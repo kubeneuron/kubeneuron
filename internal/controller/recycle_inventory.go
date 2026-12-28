@@ -80,7 +80,7 @@ func (c *Controller) verifyRecycledInventory(ctx context.Context, inc *types.Inc
 		if cloudStartMayHaveRun(trail[i:], "platform.recycle_node") {
 			completed = time.Time{}
 		}
-		if entry.Action == "cloud-pin-updated" && !entry.DryRun && entry.Actor == "system" && entry.Params["instance_id"] == pin.InstanceID &&
+		if auditRow(entry).Control("cloud-pin-updated") && !entry.DryRun && entry.Actor == "system" && entry.Params["instance_id"] == pin.InstanceID &&
 			entry.Params["boot_id"] == pin.BootID && entry.Params["previous_boot_id"] != "" && entry.Params["previous_boot_id"] != pin.BootID {
 			completed = entry.Time
 		}

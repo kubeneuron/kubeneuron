@@ -1096,7 +1096,7 @@ func (c *Controller) recordUncordonFailed(ctx context.Context, node string, inc 
 		return err
 	}
 	for _, entry := range trail {
-		if entry.Action == uncordonFailedAction && entry.Params["node"] == node {
+		if auditRow(entry).Control(uncordonFailedAction) && entry.Params["node"] == node {
 			return nil
 		}
 	}

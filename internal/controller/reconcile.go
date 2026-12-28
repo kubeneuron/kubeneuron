@@ -760,7 +760,7 @@ func ownerFoundInstance(owner *types.Incident, trail []*types.AuditEntry, provid
 		return true
 	}
 	for _, e := range trail {
-		if e.Action == replacementInstanceAction && !e.DryRun && e.Params["provider_id"] == providerID {
+		if auditRow(e).Control(replacementInstanceAction) && !e.DryRun && e.Params["provider_id"] == providerID {
 			return true
 		}
 	}
@@ -2470,7 +2470,7 @@ func (c *Controller) noteVerifyWait(ctx context.Context, inc *types.Incident, re
 	}
 	for i := len(trail) - 1; i >= 0; i-- {
 		e := trail[i]
-		if e.Action == verifyWaitAction {
+		if auditRow(e).Control(verifyWaitAction) {
 			if e.Result == reason {
 				return nil
 			}
