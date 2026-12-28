@@ -308,7 +308,10 @@ neither asked nor waited for, since the drain leaves them alone.
 `EvictGPUWorkload` asks every Pod it will evict: the step lists the node and
 counts its GPU Pods (see its row above) once, before the pre-phase, and
 evicts only the Pods of that listing that are still on the node as the same
-Pod. A Pod that appears during the wait is neither asked nor evicted. A
+Pod. A Pod that appears during the wait is neither asked nor evicted.
+Each eviction request of a `Drain` or an `EvictGPUWorkload` step carries the
+UID of the Pod the step listed as a precondition, which asks Kubernetes not
+to evict another Pod that has the same namespace and name. A
 `checkpoint-max-wait` shorter than a second is honored as written; the stamped
 deadline keeps the fraction. In `DryRun` nothing is patched and nothing waits;
 the audited output says how many Pods would have been asked. That count
