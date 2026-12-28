@@ -185,7 +185,7 @@ If the CLI cannot reach the controller, restart the port-forward in the other
 terminal. If the CLI already printed `manual signal accepted`, repeat the lookup
 starting at `rows=$(...)` to find the incident you submitted.
 
-Look for `dry-run:   true` and the observe playbook. You may first see `OPEN` or
+Look for the line `Mode at open · dry run` and the observe playbook. `Step mode so far` reads `not recorded` here: no step result is recorded for this incident. You may first see `OPEN` or
 `OBSERVING`. The incident shows the node's conditions and any training jobs on
 it and stays under the observe playbook. Close it when you have looked: while
 it is open, an XID application fault that the node's agent reports is added to

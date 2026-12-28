@@ -40,8 +40,7 @@ a T4 inference box — 28 GPUs.
 
 ## 3. Incidents, filtered to what matters
 
-Filter chips (active / awaiting approval / needs human / closed) keep the
-queue readable at fleet scale. In this picture four sample incidents wait for a decision: two row-remap incidents (`row-remap-ok`, XID 63) on the `reset-when-idle` playbook, an ECC double-bit error on `drain-and-reset`, and an H100 that fell off the bus on `fell-off-bus`.
+Filter chips (active / awaiting approval / needs human / closed) keep the queue readable at fleet scale. In the Incidents header, `live` means the last list refresh succeeded. Read `Step mode so far` under the incident ID for recorded step results. Neither label predicts how the next step will run. The pictures in sections 3–5 show older labels. The `dry-run` beside each ID and the `Mode` row in section 4 show the mode at opening. In this picture four sample incidents wait for a decision: two row-remap incidents (`row-remap-ok`, XID 63) on the `reset-when-idle` playbook, an ECC double-bit error on `drain-and-reset`, and an H100 that fell off the bus on `fell-off-bus`.
 
 ![Incidents](assets/tour/03-incidents.png)
 
@@ -56,9 +55,7 @@ Clicking an incident opens its drawer: what is known about the incident (class, 
 Click any incident: its full history renders as a timeline — every state
 transition, the acting identity, each step's outcome. The gold-ringed entries record the human approval as `user:demo` — the identity that
 signed in, not a free-text claim; OIDC sign-ins carry the verified email
-and actions with the shared static token are marked `token:<name>`. In DryRun mode every action is stored as
-`DRY-RUN: would execute …` — the workflow runs end to end, the node stays
-untouched.
+and actions with the shared static token are marked `token:<name>`. In DryRun mode a simulated step is stored with a result such as `DRY-RUN: would execute …`. Not every step after a switch to DryRun is simulated. A step whose action a node's agent had already taken up before the switch can still be waited for and recorded as it ran; after a controller restart this needs that the agent had already answered or still held an unexpired lease on the action within the step's timeout. A restore of an accelerator stack can run for real when the incident's recorded quiesce on that node is confirmed. Neither is certain to succeed. `Step mode so far` in the list and in the drawer sums up what the recorded step results say.
 
 ![The audit trail after a human approval](assets/tour/05-approved.png)
 
@@ -158,8 +155,7 @@ Broad destructive autonomy. `executionMode: Enabled` — real (non-dry-run)
 side effects — is supported but off by default, confined by
 `spec.safety.destructiveExecution` (a non-empty node selector plus an
 exact acknowledgement) and enforced at admission, compilation, controller
-dispatch, and the agent executor. Section 8 shows exactly that confined
-path live: a real `ReplaceNode` terminating an EKS instance. Autonomy
+dispatch, and the agent executor. Autonomy
 beyond the confined blast radius stays deliberately gated, and per-device
 GPU reset remains hardware-gated (bare metal). DryRun with human-approved,
 audited workflows is the recommended production mode today.

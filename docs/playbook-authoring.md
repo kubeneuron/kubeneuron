@@ -29,8 +29,7 @@ playbook: step₁ → step₂ → … → verify quiet window → RESOLVED
   there too, whatever its `approval` says, and no policy authorises it.
 - After the last step the incident waits out the configured quiet window in
   `VERIFYING`; a recurring signal there fails verification and escalates.
-  Outside dry-run it resolves only on a heartbeat of the node's agent, and
-  an accelerator report where one is read, from after the last step ended.
+  When the quiet window has passed, KubeNeuron reads the step records of the incident, over all its attempts, before it resolves the incident on its own. It checks recovery first when a step result says that the step ran for real or leaves the outcome of a real step unknown, when an earlier version recorded a step as started for real, when a step started and may have run for real without a conclusive result, or when the incident opened outside dry run and no result of a simulated step is recorded. A result that says a step was not started asks for no check by itself. The execution mode at that moment does not waive the check. On the ordinary path KubeNeuron then resolves only on a heartbeat of the node's agent, and an accelerator report where one is read, from after the last step ended; a recycle and a replacement are checked on their own evidence. In every other case KubeNeuron resolves the incident without a check: the audit action is `resolve-unchecked`, the result and the notification say `Recovery was not checked.`, and this close starts no playbook cooldown. `Step mode so far` can read `dry run` on an incident that is checked, because a step start without a conclusive result is no step result. If the step records cannot be read, the incident stays in `VERIFYING`. An incident opened for an interruption announced by the cloud follows its own rules.
 - The playbook `cooldown` throttles repeat runs on the same target.
 
 ## Actions (closed set)
