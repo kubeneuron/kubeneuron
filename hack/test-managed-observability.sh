@@ -173,6 +173,9 @@ store_pod=$("$KUBECTL_BIN" -n "$namespace" get pod -l "app.kubernetes.io/instanc
 [[ $("$KUBECTL_BIN" -n "$namespace" get pod "$store_pod" -o jsonpath='{.spec.securityContext.fsGroup}/{.spec.securityContext.runAsUser}/{.spec.volumes[?(@.name=="storage")].persistentVolumeClaim.claimName}') == "65532/65532/$name-metrics-store" ]] ||
 	fail "metrics store pod does not run as 65532 with fsGroup 65532 on its claim"
 
+# The loop below can read the log before the port-forward has opened it; the
+# later port-forwards get their logs first for the same reason.
+: >"$work/forward.log"
 "$KUBECTL_BIN" -n "$namespace" port-forward "pod/$store_pod" :8428 >"$work/forward.log" 2>&1 &
 pf_pid=$!
 port=''
@@ -224,6 +227,7 @@ mapfile -t sources < <("$KUBECTL_BIN" -n "$namespace" get pod -l "app.kubernetes
 ((${#sources[@]} > 1)) || fail "no controller and agent pods to read /metrics from"
 for source in "${sources[@]}"; do
 	read -r pod remote <<<"$source"
+	: >"$work/forward-$pod.log"
 	"$KUBECTL_BIN" -n "$namespace" port-forward "pod/$pod" ":$remote" >"$work/forward-$pod.log" 2>&1 &
 	source_pid=$!
 	local_port=''
@@ -275,6 +279,7 @@ done
 # the liveness alerts do not, since every node and the controller report.
 rules_pod=$("$KUBECTL_BIN" -n "$namespace" get pod -l "app.kubernetes.io/instance=$name,app.kubernetes.io/component=metrics-rules" -o jsonpath='{.items[0].metadata.name}')
 [[ -n $rules_pod ]] || fail "no vmalert pod"
+: >"$work/forward-rules.log"
 "$KUBECTL_BIN" -n "$namespace" port-forward "pod/$rules_pod" :8880 >"$work/forward-rules.log" 2>&1 &
 rules_pid=$!
 rules_port=''
@@ -447,6 +452,7 @@ restart() {
 # store.
 counters_page() {
 	local port='' until=$((SECONDS + 30)) other
+	: >"$work/forward-counters.log"
 	"$KUBECTL_BIN" -n "$namespace" port-forward "deployment/$name-otel-collector" :8888 >"$work/forward-counters.log" 2>&1 &
 	pf_pid=$!
 	while ((SECONDS < until)); do
@@ -526,6 +532,7 @@ note "the Collector's counters do not answer a pod that is not the operator's"
 printf '{"stringData":{"admin-password":"canary-password"}}' >"$work/password.json"
 "$KUBECTL_BIN" -n "$namespace" patch secret "$name-grafana-admin" --type=merge --patch-file "$work/password.json" >/dev/null
 restart deployment "$name-grafana" grafana
+: >"$work/forward-grafana.log"
 "$KUBECTL_BIN" -n "$namespace" port-forward "service/$name-grafana" :3000 >"$work/forward-grafana.log" 2>&1 &
 pf_pid=$!
 grafana_port=''

@@ -156,6 +156,8 @@ export API_HEADER="$work/header"
 { printf 'Authorization: Bearer '; "${k[@]}" -n rehearsal get secret rehearsal-operator-api-token -o jsonpath='{.data.token}' | openssl base64 -d -A; printf '\n'; } >"$API_HEADER"
 export WEBHOOK_HEADER="$work/webhook-header"
 { printf 'Authorization: Bearer '; "${k[@]}" -n rehearsal get secret rehearsal-webhook-token -o jsonpath='{.data.token}' | openssl base64 -d -A; printf '\n'; } >"$WEBHOOK_HEADER"
+# The loop below can read the file before the port-forward has opened it.
+: >"$work/forward"
 "${k[@]}" -n rehearsal port-forward svc/rehearsal-controller :8080 >"$work/forward" 2>&1 &
 pf=$!
 for ((i=0;i<50;i++)); do

@@ -247,6 +247,8 @@ trap cleanup EXIT
 # forward <target> <port>: a port-forward to it, its local port in fwd_port.
 forward() {
 	local log=$work/forward-${#pf_pids[@]}.log deadline=$((SECONDS + 60))
+	# The loop below can read the log before the port-forward has opened it.
+	: >"$log"
 	"$KUBECTL_BIN" -n "$namespace" port-forward "$1" ":$2" >"$log" 2>&1 &
 	pf_pids+=($!)
 	fwd_port=''

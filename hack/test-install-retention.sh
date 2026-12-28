@@ -46,6 +46,9 @@ install() {
 uninstall() { bash "$REPO_ROOT/deploy/install.sh" --name "$name" --namespace "$namespace" --uninstall "$@"; }
 connect_api() {
 	if [[ -n $pf_pid ]]; then kill "$pf_pid" 2>/dev/null || true; wait "$pf_pid" 2>/dev/null || true; fi
+	# The loop below can read the log before the port-forward has opened it, and
+	# must not take the port of an earlier one.
+	: >"$work/forward.log"
 	"$KUBECTL_BIN" -n "$namespace" port-forward "service/$name-controller" :8080 >"$work/forward.log" 2>&1 & pf_pid=$!
 	local deadline=$((SECONDS+60))
 	port=''
