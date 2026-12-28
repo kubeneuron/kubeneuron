@@ -256,9 +256,9 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 	return nil, fmt.Errorf("platform.replace_node: %w: %w", errSuccessorDeletePending, err)
 }
 
-// replaceStartedUnrecorded reports whether a version that recorded no delete
-// before it sent one, v1.0.0-rc.2 or earlier, may have started a replace step
-// of inc. Check starts outside the current attempt against their own outcomes.
+// replaceStartedUnrecorded reports whether an earlier version, which could
+// send a delete without recording it first, may have started a replace step of
+// inc. Check starts outside the current attempt against their own outcomes.
 // Without an outcome, only a live admission may have sent the request.
 // An unreadable trail counts as one with a start of an earlier version.
 func (c *Controller) replaceStartedUnrecorded(ctx context.Context, inc *types.Incident) bool {

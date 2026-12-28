@@ -4,10 +4,9 @@
 # verify-release.sh — check a PUBLISHED release the way a stranger would.
 #
 # Everything else in this repository verifies inputs: the code, the manifests,
-# the image we are about to push. Nothing verified the thing an operator
-# actually consumes — the GitHub release — and three release candidates each
-# found a defect no earlier gate could see, one of them CI diagnostics
-# published as user-facing assets.
+# the image we are about to push. The thing an operator actually consumes is
+# the GitHub release, and it can have a defect that no earlier gate sees, such
+# as CI diagnostics among its assets.
 #
 # So this downloads the release and asserts what install.md promises about it:
 # the asset set is exactly the four kinds, the checksum file covers every one

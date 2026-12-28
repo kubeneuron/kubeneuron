@@ -1627,8 +1627,8 @@ function reasons(result){
 function hintNotes(hints){
   return (hints || []).filter(hint => hint && hint.text).map(hint => `<div class="mt-2 small dim hint">${esc(hint.text)}</div>`).join("");
 }
-// explanation is what a decision says beyond its state and codes. An earlier
-// controller sends it only in the summary, after " — ".
+// explanation is what a decision says beyond its state and codes: its
+// explanation or, without one, what follows " — " in its summary.
 function explanation(result){
   if (result && result.explanation) return result.explanation;
   const summary = (result && result.human_summary) || "";

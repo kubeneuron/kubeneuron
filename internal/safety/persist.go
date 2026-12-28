@@ -49,7 +49,8 @@ type pauseSnapshot struct {
 	Actor     string    `json:"actor,omitempty"`
 	ChangedAt time.Time `json:"changed_at,omitempty"`
 	// StoreOlder says the controller paused because the store is older than
-	// the one it last used. An earlier version ignores it and keeps the pause.
+	// the one it last used. A version without this field ignores it and keeps
+	// the pause.
 	StoreOlder bool `json:"store_older,omitempty"`
 	// StoreOther says the controller paused because the store is not the one
 	// it last used. An earlier version ignores it and keeps the pause.
