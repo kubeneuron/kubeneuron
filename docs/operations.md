@@ -3672,7 +3672,8 @@ its Node is deleted, an incident whose current playbook has the `ReplaceNode`
 or `RecycleNode` step ends as `SUPERSEDED` (see
 [When two incidents need to repair the same node](#when-two-incidents-need-to-repair-the-same-node)),
 and one whose current playbook has neither is resolved with the audit action
-`node-replaced`.
+`node-gone` (`node-unknown` when the incident has no recorded Node UID) when
+no other rule for a missing Node applies.
 Or close the incident with `kubeneuronctl resolve <incident-id>`.
 
 On AKS (experimental; add-first and remove-first each completed on a live
@@ -4221,7 +4222,7 @@ separately.
    GPU *reset*: on an EKS cluster with one NVIDIA T4 the guest had no PCI reset
    for the device. ReplaceNode is the destructive primitive exercised here.
 
-    The separate `node-replaced` audit action (`node-unknown` for a node
+    The separate `node-gone` audit action (`node-unknown` for a node
     KubeNeuron had no record of) belongs to the vanished-node janitor — the other closure path, taken only when the node disappears
     before the ladder finishes — so this phase deliberately does not assert it.
 
