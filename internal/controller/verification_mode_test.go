@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
 	"github.com/kubeneuron/kubeneuron/internal/safety"
@@ -68,6 +69,56 @@ func TestVerificationAfterSwitchToDryRun(t *testing.T) {
 			if got.State != tc.want || (p.reads > 0) != (tc.first != dry) {
 				t.Fatalf("state %s, identity reads %d, want %s%s", got.State, p.reads, tc.want, dump(trail(t, st, "verify")))
 			}
+		})
+	}
+}
+
+func TestUncheckedResolutionText(t *testing.T) {
+	const base = "No new signal arrived during the 2m30s quiet window. Recovery was not checked."
+	for _, tc := range []struct {
+		name      string
+		simulated bool
+		want      string
+	}{
+		{"no steps", false, base},
+		{"dry run only", true, base + " All recorded steps were dry runs."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			onStores(t, func(t *testing.T, st switchedStore) {
+				ctx := t.Context()
+				c := historyController(t, st, st, nil)
+				c.SetTimings(150*time.Second, 0)
+				notices := &recordingNotifier{}
+				c.notifier = notices
+				now := time.Now()
+				inc := incident("verify", types.ClassDriverHang, "node-a", "", types.StateVerifying, now.Add(-time.Hour), now.Add(-5*time.Minute))
+				inc.DryRun = true
+				if err := st.CreateIncident(ctx, inc); err != nil {
+					t.Fatal(err)
+				}
+				if tc.simulated {
+					if err := st.AppendAudit(ctx, &types.AuditEntry{
+						IncidentID: inc.ID, Time: inc.StateChangedAt, Actor: "system", Action: "cordon",
+						FromState: types.StateExecuting, ToState: types.StateExecuting, DryRun: true,
+						Result: auditStepOutcomeResult("platform.cordon", true, true),
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := c.advanceVerifying(ctx, inc); err != nil {
+					t.Fatal(err)
+				}
+				end := resolvingEntry(trail(t, st, inc.ID))
+				if end == nil || end.Action != "resolve-unchecked" || end.Result != tc.want {
+					t.Errorf("close entry %+v, want resolve-unchecked with result %q", end, tc.want)
+				}
+				if n, _ := notices.counts(); n != 1 {
+					t.Fatalf("got %d notices, want one", n)
+				}
+				if got := notices.event(0); got.Kind != notify.EventResolved || got.Message != tc.want {
+					t.Errorf("got %s notice %q, want resolved notice %q", got.Kind, got.Message, tc.want)
+				}
+			})
 		})
 	}
 }
