@@ -273,10 +273,12 @@ later one first, and two controllers that overlap as leader can break this
 order. When the queues have room for fewer stored notices than are waiting,
 KubeNeuron offers them in turns: the incident notices of one incident are
 one turn, its notices about a replacement (`successor_kept`,
-`pool_size_not_recorded`) another. The turn of which a queue took a notice
-longest ago comes first; until a queue has taken one of its notices, a turn
-counts from its own time: that of the incident's first waiting notice, or
-the end of the incident's latest replacement. Among the incident notices of
+`pool_size_not_recorded`) another. Each turn has a time, and the turn with the oldest time comes first. It is
+the time a queue last took a notice of the turn that still waits. While no
+queue has taken one of its waiting notices, it is the time the incident's
+first waiting notice was stored, or the end of the incident's latest
+replacement. If that replacement has not ended yet, the turn has no time and
+comes before the turns that have one. Among the incident notices of
 one incident, a later one is not tried while an earlier one still waits. A
 notice about a replacement is not held back for any other notice of its
 incident, so it can arrive before an earlier one. KubeNeuron keeps the times of earlier offers in
