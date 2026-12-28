@@ -574,6 +574,55 @@ func TestStepNameAddsNoSignalToAHandOver(t *testing.T) {
 	}
 }
 
+// The outcome of a cloud step is written on its own, without a check of the
+// incident's state, so a controller held up between the step and that write
+// can write it after the next leader found the recycle done and went on to
+// verify. In a step called like the note of what verification waits for, that
+// row must not make the next leader write the same note again. This order comes
+// from reading the code: the test appends the rows, it runs one controller.
+func TestLateStepOutcomeDoesNotRepeatTheVerifyWait(t *testing.T) {
+	onStores(t, func(t *testing.T, st switchedStore) {
+		ctx := t.Context()
+		c, inc := nameFixture(t)
+		c = restartWith(t, c, st, labelledNodePlatform{})
+		inc.State = types.StateVerifying
+		if err := st.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+		step := &playbook.Step{Name: verifyWaitAction, Action: "platform.recycle_node"}
+		start := stepRow(controlNote(step.Name, auditStepStartResult(step.Action)))
+		start.Params = stepStartParams(inc, step)
+		verifying := controlNote("recover-confirmed-recycle", "the recycle already ran before the restart")
+		verifying.ToState = types.StateVerifying
+		appendRows(t, c, inc, start, verifying)
+
+		const reason = "node n1 is not Ready"
+		if err := c.noteVerifyWait(ctx, inc, reason); err != nil {
+			t.Fatal(err)
+		}
+		late := stepRow(controlNote(step.Name, auditStepOutcomeResult(step.Action, false, true)))
+		late.Params = map[string]string{"action_id": actionID(inc)}
+		appendRows(t, c, inc, late)
+		if err := c.noteVerifyWait(ctx, inc, reason); err != nil {
+			t.Fatal(err)
+		}
+
+		rows, err := st.AuditTrail(ctx, inc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		notes := 0
+		for _, e := range rows {
+			if auditRow(e).Control(verifyWaitAction) && e.Result == reason {
+				notes++
+			}
+		}
+		if notes != 1 {
+			t.Errorf("%d notes of the same wait, want one%s", notes, dump(rows))
+		}
+	})
+}
+
 // The rows as v1.0.0-rc.2 writes them, in every state of an incident with work
 // left. An incident of an earlier release keeps them. v1.0.0-rc.1 writes the
 // same rows, except that it has none of a replaced node and stores a policy's
