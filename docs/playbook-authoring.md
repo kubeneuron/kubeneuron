@@ -626,6 +626,52 @@ already running can finish.
 The installation-wide `spec.safety.executionMode` still applies on top: under
 `DryRun` nothing executes whatever the policy says.
 
+An incident opened while `spec.safety.executionMode` was `DryRun` stays
+simulated for its whole life, also after the mode is switched to `Enabled`.
+
+For an incident opened under `Enabled`, steps are simulated while the mode is
+`DryRun`. After the mode is back at `Enabled`, and before a step after the
+first one runs for real, KubeNeuron reads from the incident's audit trail how
+the earlier steps of the present attempt ran. If one of them was only a dry run
+then, except in the cases named below, the step does not run: the playbook
+starts again from its first step as a new attempt, and the audit trail gets a
+`start-again` entry. No notification is sent for the `start-again` entry
+itself. A new approval request is still sent where one is needed.
+
+An approval given before the playbook started again does not count for the new
+attempt. An incident that was waiting for approval asks again, now for the
+first step, also where the policy would not ask for approval of that step.
+
+If the audit trail cannot be read, the step does not start. The hold is
+written, when that write succeeds, as a `recovery-held` audit entry with the
+text `<step> held: the audit trail cannot be read, and it says whether the
+earlier steps ran for real`. While an incident waits for approval of the first
+step of a new attempt, a failed read gives the text `<step> held: the audit
+trail cannot be read, and it says whether approval was asked for this step`.
+
+A step that restores an accelerator stack which an earlier step of the incident
+stopped for real still runs, whatever was simulated before it. A replacement
+that was handed to an operator stays with the operator; its playbook does not
+start again.
+
+A step that already ran for real can run a second time. For example: a reboot
+ran for real, a later step was simulated under `DryRun`, and the mode went back
+to `Enabled` before the last step. The playbook then starts again, and the node
+is rebooted again, after a new approval.
+
+Each new start uses one attempt of the incident's attempt limit, so the
+incident can go to a person (`NEEDS_HUMAN`) before the end of its ladder. At
+the limit the playbook does not start again; the incident goes to a person.
+
+When the steps of an incident run for real and its signal comes back during
+verification, and a step of the repair was only simulated in the present
+attempt and did not run for real in it, or steps of the attempt were simulated
+and none of its steps ran for real, KubeNeuron runs the same playbook again as
+a new attempt and does not go on to the next playbook. Cordon and drain count
+as steps of the repair. Reads, checks, notices, an uncordon and the restore of
+an accelerator stack do not; every other step does. While its steps are
+simulated, the incident goes on to the next playbook.
+
 In DryRun or while automation is paused, the agent is not given Quick or Extended diagnostic actions. A Passive check still reads existing evidence. Turning execution on also lets recovery policies act.
 
 > **Warning.** Automatic mode acts without asking. For the node pools and fault classes you list here, KubeNeuron drains the node and restarts or replaces it through your cloud provider's API as soon as the conditions of your policy are met. Workloads on that node are stopped. A replacement instance may not be available, and the cloud provider bills instances according to its own terms. When replacement adds a node first, two instances run and are billed until the old one is removed, and your quota must allow the extra instance. You are responsible for the policy you set here and for its effect on your workloads. Start in dry-run, then in approval mode, before enabling automatic mode.
