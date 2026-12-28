@@ -84,9 +84,10 @@ func TestReportTextOutputStatesWhatItCounts(t *testing.T) {
 		// count is just as load-bearing.
 		"recovered     = resolved by the controller from VERIFYING,\n" +
 			"                  with a recorded live remediation step.",
-		"unverified    = closed without that evidence",
+		"other closed  = RESOLVED incidents outside the recovered count.",
+		"superseded    = incidents in state SUPERSEDED.",
 		"unattended    = recovered without ever asking for an approval",
-		"closed without verified recovery",
+		"other closed incidents", "OTHER CLOSED",
 		// The inventory undercount is disclosed rather than hidden.
 		"were charged 1 GPU each",
 	} {
@@ -139,17 +140,18 @@ func TestReportInterruptionOnlyWindow(t *testing.T) {
 
 // A dry-run ladder a person closed before it verified simulated its steps, so
 // the row it lands in must not say that no policy was bound.
-func TestSimulatedUnverifiedRowDoesNotClaimNoPolicy(t *testing.T) {
+func TestSimulatedOtherClosedDoesNotClaimNoPolicy(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(types.RecoveryReport{From: reportWindow.Add(-7 * 24 * time.Hour), To: reportWindow, DryRunExcluded: 1,
-			Simulated: &types.SimulatedRecovery{Incidents: 1, ObservedOnly: 1}})
+		_ = json.NewEncoder(w).Encode(types.RecoveryReport{From: reportWindow.Add(-7 * 24 * time.Hour), To: reportWindow, DryRunExcluded: 2,
+			Simulated: &types.SimulatedRecovery{Incidents: 2, ObservedOnly: 1}})
 	}))
 	defer server.Close()
 	out, err := runReport(t, server.URL, "report")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "closed unverified     1   ← no simulated repair reached verification") ||
+	if !strings.Contains(out, "note: 2 incidents opened in dry run are left out of the figures above.") ||
+		!strings.Contains(out, "other closed          1   ← RESOLVED incidents outside the count above") ||
 		strings.Contains(out, "no policy bound") {
 		t.Fatalf("report=%q", out)
 	}
