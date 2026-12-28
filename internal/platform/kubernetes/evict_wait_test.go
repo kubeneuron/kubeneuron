@@ -5,6 +5,7 @@ package kubernetes
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -172,4 +173,63 @@ func TestWaitWorkloadsGone(t *testing.T) {
 			t.Fatalf("error = %q, want it to contain %q", err, want)
 		}
 	})
+}
+
+func TestWaitWorkloadsGoneNamesUpToFivePods(t *testing.T) {
+	old := drainPollInterval
+	drainPollInterval = 10 * time.Millisecond
+	defer func() { drainPollInterval = old }()
+
+	const five = "default/a, default/b, default/c, default/d, default/e"
+	for _, tc := range []struct {
+		name string
+		// failedList is the listing during which the time ends and the API
+		// gives an error, or 0 when the time ends and the listing succeeds.
+		failedList int
+		want       string
+	}{
+		{"last list succeeded", 0, "evicted pods still on n1: %s: context canceled"},
+		{"later list failed", 2, "evicted pods last seen on n1: %s; the pods of the node could not be listed again: context canceled"},
+		{"no list succeeded", 1, "evicted pods not known to have left n1: %s; the pods of the node could not be listed: context canceled"},
+	} {
+		for _, pods := range []struct {
+			names []string
+			want  string
+		}{
+			{[]string{"e", "d", "c", "b", "a"}, "5 (" + five + ")"},
+			{[]string{"f", "e", "d", "c", "b", "a"}, "6 (" + five + ", …)"},
+		} {
+			t.Run(fmt.Sprintf("%s, %d pods", tc.name, len(pods.names)), func(t *testing.T) {
+				var evicted []platform.Workload
+				var objects []runtime.Object
+				for _, name := range pods.names {
+					stays := pod(name, controllerRef("ReplicaSet"), corev1.PodRunning, false)
+					stays.UID = k8stypes.UID("uid-" + name)
+					objects = append(objects, stays)
+					evicted = append(evicted, platform.Workload{Name: name, Namespace: "default", UID: string(stays.UID)})
+				}
+				client := fake.NewSimpleClientset(objects...)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				lists := 0
+				client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+					lists++
+					if tc.failedList == 0 {
+						cancel()
+						return false, nil, nil
+					}
+					if lists < tc.failedList {
+						return false, nil, nil
+					}
+					cancel()
+					return true, nil, errors.New("client: secret-api-text")
+				})
+				err := (&Platform{client: client}).WaitWorkloadsGone(ctx, "n1", evicted)
+				want := fmt.Sprintf(tc.want, pods.want)
+				if err == nil || err.Error() != want || !errors.Is(err, context.Canceled) {
+					t.Fatalf("error = %v, want %q", err, want)
+				}
+			})
+		}
+	}
 }
