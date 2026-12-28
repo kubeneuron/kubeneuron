@@ -105,7 +105,7 @@ listed reads none.
 |---|---|---|
 | `diag_level` | `RunDiag` | `1`, `2` or `3`; `1` when absent |
 | `force` | `Drain` | a boolean, off when absent; see below |
-| `note` | `Observe`, `OpenTicket` | the message of the notification; without it the step sends no message of its own |
+| `note` | `Observe`, `OpenTicket` | the message of the notification; without it the step sends no message of its own. A step handled as a dry run does not send it. When KubeNeuron did not store the note and no notification channel took it, the step fails; with no channel configured, writing the note to the controller log is enough. The incident then goes on as after any failed step: to the playbook in `on_failure.escalate_to` if one is configured and the attempt limit allows it, otherwise to a person |
 | `script` | `agent.run_script`, in a file playbook | the name of a script in the agent's `--scripts-dir` |
 
 A param that its action does not read does not block the playbook: it has no
