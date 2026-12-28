@@ -109,3 +109,52 @@ func ReasonIsNoExecutedStep(t *testing.T, open func(t *testing.T) *sqlcore.Core)
 		t.Errorf("a person's reason is an executed step: %q", got[inc.ID])
 	}
 }
+
+// LaterRowKeepsResolution checks that a row written on a closed incident, such
+// as the late release of a repair claim, does not replace the way it closed.
+// open returns an empty store.
+func LaterRowKeepsResolution(t *testing.T, open func(t *testing.T) *sqlcore.Core) {
+	ctx := context.Background()
+	c := open(t)
+	now := time.Now().UTC()
+	const checked, unchecked, step = "inc-checked", "inc-unchecked", "step-outcome: executing platform.drain"
+	ids := []string{checked, unchecked}
+	add := func(id, action string, from, to types.IncidentState, result string) {
+		t.Helper()
+		if err := c.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: now, FromState: from, ToState: to,
+			Actor: "system", Action: action, Result: result}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, id := range ids {
+		// The unchecked close counts in the report of an incident opened in dry run.
+		inc := &types.Incident{ID: id, Target: types.Target{Node: fmt.Sprintf("n%d", i)}, Class: types.ClassFellOffBus,
+			State: types.StateResolved, DryRun: id == unchecked, OpenedAt: now, StateChangedAt: now, UpdatedAt: now}
+		if err := c.CreateIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+		add(id, "drain", types.StateExecuting, types.StateExecuting, step)
+	}
+	add(checked, auditrows.ResolveAction, types.StateVerifying, types.StateResolved, "healthy")
+	add(unchecked, auditrows.ResolveUncheckedAction, types.StateVerifying, types.StateResolved, "not checked")
+	check := func(when string) {
+		t.Helper()
+		verified, err := c.VerifiedStepResults(ctx, ids)
+		if err != nil || len(verified) != 1 || !slices.Equal(verified[checked], []string{step}) {
+			t.Errorf("%s: verified results = %v, %v; want those of %s", when, verified, err, checked)
+		}
+		reported, err := c.ReportStepResults(ctx, ids)
+		if err != nil || len(reported) != 2 || !slices.Equal(reported[checked], []string{step}) || !slices.Equal(reported[unchecked], []string{step}) {
+			t.Errorf("%s: reported results = %v, %v; want those of both incidents", when, reported, err)
+		}
+		_, skipped, err := c.DisplayStepResults(ctx, ids)
+		if err != nil || len(skipped) != 1 || !skipped[unchecked] {
+			t.Errorf("%s: closed without a check = %v, %v; want %s", when, skipped, err, unchecked)
+		}
+	}
+	check("at the close")
+	for _, id := range ids {
+		add(id, "release-node-repair", types.StateResolved, types.StateResolved, "released")
+	}
+	check("after a later row")
+}

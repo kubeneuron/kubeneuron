@@ -16,3 +16,7 @@ func TestExecutedStepRecordsConformance(t *testing.T) {
 func TestReasonIsNoExecutedStepConformance(t *testing.T) {
 	storetest.ReasonIsNoExecutedStep(t, func(t *testing.T) *sqlcore.Core { return openTestStore(t).Core })
 }
+
+func TestLaterRowKeepsResolutionConformance(t *testing.T) {
+	storetest.LaterRowKeepsResolution(t, func(t *testing.T) *sqlcore.Core { return openTestStore(t).Core })
+}
