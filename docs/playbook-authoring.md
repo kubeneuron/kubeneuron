@@ -45,7 +45,7 @@ exposed no PCI reset. On the AKS VM in our run the agent reported that a GPU res
 | `Observe` | records; notifies with `params.note` when set | observe-first playbooks hold in OBSERVING; policy `params.threshold`/`window` control escalation |
 | `Cordon` / `Uncordon` | Kubernetes cordon | intended to annotate the node with the incident reason |
 | `Drain` | Eviction API drain | intended PDB-aware behavior; set a generous `timeout`; `params.force` — see below |
-| `EvictGPUWorkload` | evicts the pods it can tell use a GPU, then waits until they are gone | intended XID 94 targeted restart. A pod counts when a container requests an accelerator resource, when one of its volumes is a hostPath to `/dev` or to a device file under `/dev/nvidia`, `/dev/kfd`, `/dev/dri`, `/dev/accel` or `/dev/neuron`, or when one of its ResourceClaims has a device allocated by the `gpu.nvidia.com`, `gpu.amd.com` or `neuron.aws.com` DRA driver. A claim of any other driver does not count. DaemonSet and mirror pods are not counted through a hostPath volume or a claim. A privileged container with no such volume is not counted: its spec does not say that it uses a GPU. The step reads the claims of a pod only when the pod references one and is not already counted, one claim at a time (`get`). When a claim cannot be read, or has not been created yet, the step fails, names the pod and the claim, and evicts nothing. After the evictions it waits until none of the evicted pods is left on the node; a new pod with the same name does not count. At the step's timeout it fails, names the pods still there, and the playbook's failure path runs. |
+| `EvictGPUWorkload` | evicts the pods it can tell use a GPU, then waits until they are gone | intended XID 94 targeted restart. A pod counts when a container requests an accelerator resource, when one of its volumes is a hostPath to `/dev` or to a device file under `/dev/nvidia`, `/dev/kfd`, `/dev/dri`, `/dev/accel` or `/dev/neuron`, or when one of its ResourceClaims has a device allocated by the `gpu.nvidia.com`, `gpu.amd.com` or `neuron.aws.com` DRA driver. A claim of any other driver does not count. DaemonSet and mirror pods are not counted through a hostPath volume or a claim. A privileged container with no such volume is not counted: its spec does not say that it uses a GPU. The step reads the claims of a pod only when the pod references one and is not already counted, one claim at a time (`get`). When a claim cannot be read, or has not been created yet, the step fails, names the pod and the claim, and evicts nothing. After the evictions it waits until none of the pods whose eviction Kubernetes accepted is left on the node; a new pod with the same name does not count. If the step's time ends during this wait, the step fails, the controller log names up to five of the evicted pods that KubeNeuron had not seen leave, and the playbook's failure path runs. |
 | `GPUReset` | `nvidia-smi --gpu-reset` on the node | refuses while any process holds the device node, naming the holders; pair with `QuiesceAcceleratorStack` |
 | `QuiesceAcceleratorStack` / `RestoreAcceleratorStack` | stops/restarts the GPU vendor's own monitoring on the node | required before `GPUReset` on a GPU Operator cluster (see below) |
 | `RunDiag` | `dcgmi diag -r <params.diag_level> -j`, without `-j` when the client's `diag` help does not list `--json` | levels 1–3; runs the node's dcgmi client named in `spec.agent.hostTooling.dcgmiPath`. A diagnostic that cannot start hands the incident to an operator (`NEEDS_HUMAN`) instead of escalating |
@@ -310,8 +310,14 @@ counts its GPU Pods (see its row above) once, before the pre-phase, and
 evicts only the Pods of that listing that are still on the node as the same
 Pod. A Pod that appears during the wait is neither asked nor evicted.
 Each eviction request of a `Drain` or an `EvictGPUWorkload` step carries the
-UID of the Pod the step listed as a precondition, which asks Kubernetes not
-to evict another Pod that has the same namespace and name. A
+UID of the Pod the step listed as a precondition, which asks Kubernetes not to
+evict another Pod that has the same namespace and name. A request that evicts
+nothing can still use up a disruption that a PodDisruptionBudget allows: in a
+test, kube-apiserver v1.34.1 answered a request that carried the UID of a Pod
+already replaced by another of the same name with a conflict and evicted
+nothing, and the allowed disruptions of the budget still went from 1 to 0. The
+test ran no disruption controller, so how long a cluster keeps that entry was
+not measured. A
 `checkpoint-max-wait` shorter than a second is honored as written; the stamped
 deadline keeps the fraction. In `DryRun` nothing is patched and nothing waits;
 the audited output says how many Pods would have been asked. That count

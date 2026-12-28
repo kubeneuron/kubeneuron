@@ -682,11 +682,19 @@ Before you upgrade:
   claim ([the rule](playbook-authoring.md)). A pod that mounts `/dev` or a
   path under `/dev/dri` for another purpose is evicted too. The impact
   preview, the checkpoint advisory and the dry-run count use the same rule.
-  After the evictions the step waits until the evicted pods are gone from the
-  node. The built-in `kubeneuron-workload-restart` playbook gives its evict
-  step 10 minutes; a step with no timeout of its own has 30 minutes;
-  checkpoint coordination uses the same time. Then the step fails with
-  `evicted pods still on <node>: …` and the playbook's failure path runs.
+  After the evictions the step waits until the pods whose eviction Kubernetes
+  accepted are gone from the node. The built-in `kubeneuron-workload-restart`
+  playbook gives its evict step 10 minutes; a step with no timeout of its own
+  has 30 minutes; checkpoint coordination uses the same time. If the step is
+  ended by its timeout during this wait, the step fails, its audit entry reads
+  `FAILED: the step did not finish in time`, and the playbook's failure path
+  runs. The controller log then names up to five of the evicted pods that
+  KubeNeuron had not seen leave: it has `evicted pods still on <node>: …` when
+  the last list of the node's pods succeeded, and
+  `evicted pods last seen on <node>: …` or
+  `evicted pods not known to have left <node>: …` when that list failed. An
+  error returned just before the timeout can make the audit entry read
+  `FAILED: the step returned an error` instead.
   Before, the step ended at once and the next step started. To tell GPU pods
   from others the controller now needs `get` on `resourceclaims` in
   `resource.k8s.io`. The install manifest and the Helm chart add this rule to
