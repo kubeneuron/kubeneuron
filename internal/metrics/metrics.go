@@ -115,20 +115,21 @@ var (
 		Buckets: []float64{60, 300, 900, 1800, 3600, 7200, 14400, 43200},
 	}, []string{"provider", "pool", "outcome"})
 
-	// IncidentsRecovered counts incidents that ended RESOLVED, split by
+	// IncidentsRecovered counts incidents that the controller resolved from
+	// VERIFYING and whose history records a live remediation step, split by
 	// whether a human decision was needed. unattended="true" is the
 	// automation's actual yield: degradation the fleet absorbed without
 	// waking anybody.
 	IncidentsRecovered = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_incidents_recovered_total",
-		Help: "Incidents the controller resolved after verifying audited live remediation, by class and whether they needed a human decision.",
+		Help: "Incidents the controller resolved from VERIFYING with a recorded live remediation step, by class and whether they needed a human decision.",
 	}, []string{"class", "unattended"})
 
 	// DegradedGPUSeconds accumulates GPU-seconds spent under an incident that
 	// REACHED A TERMINAL STATE, labelled by how it ended. It is deliberately
 	// NOT called "unavailable": a degraded GPU may still have been serving.
-	// Divide by 3600 for GPU-hours; the outcome="resolved" share is the
-	// capacity remediation brought back.
+	// Divide by 3600 for GPU-hours; the outcome="resolved" share also
+	// holds incidents closed by a person or without a remediation step.
 	//
 	// "Terminal" is load-bearing and is the one thing to understand before
 	// reading this series. It is recorded exactly once, when the incident
@@ -142,7 +143,7 @@ var (
 	// charge parked incidents.
 	DegradedGPUSeconds = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kubeneuron_degraded_gpu_seconds_total",
-		Help: "GPU-seconds charged when an incident reached a terminal state, by class and outcome (resolved = returned to service). Parked incidents are counted by kubeneuron_degraded_gpus until they close.",
+		Help: "GPU-seconds charged when an incident reached a terminal state, by class and outcome (resolved includes incidents closed by a person or without a remediation step). Parked incidents are counted by kubeneuron_degraded_gpus until they close.",
 	}, []string{"class", "outcome"})
 
 	// DegradedAcceleratorSeconds is DegradedGPUSeconds per accelerator

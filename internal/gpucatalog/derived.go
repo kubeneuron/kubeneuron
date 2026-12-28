@@ -259,7 +259,7 @@ var DerivedSignals = []DerivedSignal{
 		Formula: `label_replace(kubeneuron_degraded_gpu_seconds_total{outcome="resolved"}, "outcome", "", "outcome", ".*") / 3600`,
 		Inputs:  []string{"kubeneuron_degraded_gpu_seconds_total"},
 		NoData:  "absent until the controller has closed at least one incident as resolved for the class; a fleet with no resolved incident has no sample, not 0.",
-		Help:    "GPU-hours returned to service by resolved incidents, per problem class (resolved degraded GPU-seconds / 3600).",
+		Help:    "Degraded GPU-hours of incidents that ended resolved, per problem class (resolved degraded GPU-seconds / 3600). Includes incidents closed by a person or without a remediation step.",
 	},
 	{
 		Series: "kubeneuron_gpu_fail_slow_score_ratio", Kind: KindGauge, Unit: UnitRatio, Group: DerivedGroupFailSlow, Experimental: true,

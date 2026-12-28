@@ -1,5 +1,5 @@
 {
-  "__comment": "KubeNeuron overview dashboard. Import into Grafana with a Prometheus/VictoriaMetrics datasource scraping the controller's /metrics and dcgm-exporter. The top row (y<8) is the recovery outcome a capacity owner reads: GPU-hours degraded and returned, unattended recovery share, MTTR. Everything below it is process telemetry; rows at y>=37 cover self-monitoring: availability, notification drops, spool backlog, and TLS expiry.",
+  "__comment": "KubeNeuron overview dashboard. Import into Grafana with a Prometheus/VictoriaMetrics datasource scraping the controller's /metrics and dcgm-exporter. The top row (y<8) is the recovery outcome a capacity owner reads: degraded GPU-hours by how each incident ended, unattended recovery share, MTTR. Everything below it is process telemetry; rows at y>=37 cover self-monitoring: availability, notification drops, spool backlog, and TLS expiry.",
   "title": "KubeNeuron",
   "uid": "kubeneuron-overview",
   "schemaVersion": 39,
@@ -24,7 +24,7 @@
           "targetBlank": false
         }
       ],
-      "description": "Cumulative GPU-hours spent under an open incident since controller start, split by how each incident ended; the resolved series is capacity remediation brought back. Drawn from the counter directly because recoveries are sparse enough that increase() over a dashboard window frequently reports zero.",
+      "description": "Cumulative GPU-hours spent under an open incident since controller start, split by how each incident ended; the resolved series includes incidents closed by a person or without a remediation step. Drawn from the counter directly because recoveries are sparse enough that increase() over a dashboard window frequently reports zero.",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -98,7 +98,7 @@
     {
       "type": "timeseries",
       "title": "MTTR by class (p50/p90)",
-      "description": "Median and 90th-percentile time from incident open to resolution, per problem class, over every resolved incident since controller start. Not rate()-based: a fleet resolving a handful of incidents a day leaves a histogram too sparse for a windowed rate to report anything at all.",
+      "description": "Median and 90th-percentile time from incident open to resolution, per problem class, over every resolved incident since controller start. This includes incidents closed by a person or without a remediation step; `Time to recover` in `kubeneuronctl report` does not, and it also leaves out the `cloud-interruption` and `ecc-dbe-history` classes. Not rate()-based: a fleet resolving a handful of incidents a day leaves a histogram too sparse for a windowed rate to report anything at all.",
       "gridPos": {
         "h": 8,
         "w": 7,

@@ -82,7 +82,8 @@ func TestReportTextOutputStatesWhatItCounts(t *testing.T) {
 		// "recovered" counted — and, since an incident can now reach RESOLVED
 		// without anything having been done to the fleet, what it did NOT
 		// count is just as load-bearing.
-		"recovered     = an audited remediation followed by a verified resolution",
+		"recovered     = resolved by the controller from VERIFYING,\n" +
+			"                  with a recorded live remediation step.",
 		"unverified    = closed without that evidence",
 		"unattended    = recovered without ever asking for an approval",
 		"closed without verified recovery",

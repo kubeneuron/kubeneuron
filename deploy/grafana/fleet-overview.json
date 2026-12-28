@@ -292,9 +292,9 @@
     },
     {
       "id": 3,
-      "title": "Cluster: capacity returned (24h)",
+      "title": "Cluster: GPU-hours of resolved incidents (24h)",
       "type": "stat",
-      "description": "GPU-hours recovered from resolved incidents over the last day. Follows the cluster filter only.",
+      "description": "Degraded GPU-hours of incidents that ended resolved in the last day, including incidents closed by a person or without a remediation step. Follows the cluster filter only.",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
@@ -320,7 +320,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "sum(increase(kubeneuron_gpu_recovered_capacity_hours_total{cluster=~\"$cluster\"}[24h]))",
-          "legendFormat": "recovered",
+          "legendFormat": "resolved",
           "instant": true,
           "range": false,
           "format": "time_series"
@@ -403,9 +403,9 @@
     },
     {
       "id": 6,
-      "title": "Cluster: recovered capacity by class",
+      "title": "Cluster: GPU-hours of resolved incidents by class",
       "type": "timeseries",
-      "description": "Cumulative GPU-hours returned to service from resolved incidents. Follows the cluster filter only.",
+      "description": "Cumulative degraded GPU-hours of incidents that ended resolved, including incidents closed by a person or without a remediation step. Follows the cluster filter only.",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"

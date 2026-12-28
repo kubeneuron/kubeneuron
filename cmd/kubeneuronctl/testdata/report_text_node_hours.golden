@@ -29,7 +29,8 @@ ID     STATE  CLASS   NODE    AGE
 inc-2  OPEN   xid-79  node-b  2h0m0s
 
 legend:
-  recovered     = an audited remediation followed by a verified resolution.
+  recovered     = resolved by the controller from VERIFYING,
+                  with a recorded live remediation step.
                   Overlapping recovery intervals on one device count once.
   unverified    = closed without that evidence, including observation and manual closure.
   unattended    = recovered without ever asking for an approval (no human decision).

@@ -394,7 +394,7 @@ groups:
       - record: kubeneuron_gpu_nvlink_errors_per_second
         expr: rate(kubeneuron_gpu_nvlink_errors_total[5m])
 
-  # Capacity returned to service, from the controller's resolved incidents.
+  # Degraded GPU-hours of incidents that ended resolved, however they were closed.
   - name: gpu-derived-capacity
     interval: 30s
     rules:
