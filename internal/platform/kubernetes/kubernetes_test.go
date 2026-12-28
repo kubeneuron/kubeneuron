@@ -2660,6 +2660,55 @@ func TestEvictionUsesListedUID(t *testing.T) {
 	}
 }
 
+func TestDrainReportsOnlyTheLastRefusal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := fake.NewSimpleClientset(pod("app", controllerRef("ReplicaSet"), corev1.PodRunning, false))
+		requests := 0
+		client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			requests++
+			if requests == 1 {
+				return true, nil, budgetRefusal()
+			}
+			return true, nil, apierrors.NewTooManyRequests("busy", 0)
+		})
+		err := (&Platform{client: client}).Drain(t.Context(), "n1", platform.DrainOptions{Timeout: 3 * drainPollInterval / 2})
+		wantStopped(t, err, context.DeadlineExceeded,
+			"the eviction of 1 pod(s) was not confirmed (default/app)",
+			"the eviction of 1 pod(s) was not confirmed")
+		if requests != 2 {
+			t.Fatalf("got %d requests, want 2", requests)
+		}
+	})
+}
+
+func TestEvictWorkloadBudgetTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := fake.NewSimpleClientset()
+		client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, budgetRefusal()
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), drainPollInterval/2)
+		defer cancel()
+		accepted, err := (&Platform{client: client}).EvictWorkload(ctx, platform.Workload{Namespace: "ml", Name: "app", UID: "one"})
+		if accepted || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "evicting ml/app: still blocked by a PodDisruptionBudget") {
+			t.Fatalf("accepted %v, error %v", accepted, err)
+		}
+	})
+}
+
+func TestEvictionConflictWithoutAReadableUID(t *testing.T) {
+	current := pod("app", controllerRef("ReplicaSet"), corev1.PodRunning, false)
+	current.UID = ""
+	client := fake.NewSimpleClientset(current)
+	client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewConflict(corev1.Resource("pods"), current.Name, errors.New("concurrent update"))
+	})
+	status, err := (&Platform{client: client}).requestEviction(t.Context(), current.Namespace, current.Name, "listed", nil)
+	if status != evictionFailed || err == nil || !strings.Contains(err.Error(), "without its UID") {
+		t.Fatalf("status %v, error %v, want failure on missing UID", status, err)
+	}
+}
+
 func TestEvictionConflictWithPodStillPresent(t *testing.T) {
 	old := drainPollInterval
 	drainPollInterval = time.Millisecond
@@ -2713,6 +2762,9 @@ func TestEvictionConflictWithPodStillPresent(t *testing.T) {
 					accepted, err = p.EvictWorkload(ctx, platform.Workload{Namespace: listed.Namespace, Name: listed.Name, UID: string(listed.UID)})
 					if accepted {
 						t.Fatal("reported acceptance after a conflict")
+					}
+					if tc.readErr != nil && (err == nil || !strings.Contains(err.Error(), "checking pod after eviction conflict")) {
+						t.Fatalf("missing read failure context: %v", err)
 					}
 					if wantErr == nil {
 						wantErr = conflict
@@ -2869,6 +2921,71 @@ func TestForcedEvictionsPartialDrain(t *testing.T) {
 	}
 	if tracked := p.forced["n1"]; len(tracked) != 1 || tracked[last.UID] == nil {
 		t.Fatalf("want only the remaining pod tracked, got %v", tracked)
+	}
+}
+
+func TestForcedEvictionRetryForAPreviouslyUnmanagedPod(t *testing.T) {
+	terminating := pod("bare", nil, corev1.PodRunning, false)
+	now := metav1.Now()
+	terminating.DeletionTimestamp = &now
+	for _, tc := range []struct {
+		name     string
+		next     *corev1.Pod
+		requests int
+	}{
+		{"terminating", terminating, 2},
+		{"completed", pod("bare", nil, corev1.PodSucceeded, false), 1},
+		{"adopted", pod("bare", controllerRef("ReplicaSet"), corev1.PodRunning, false), 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				bare := pod("bare", nil, corev1.PodRunning, false)
+				bare.UID = "tracked"
+				client := fake.NewSimpleClientset(bare)
+				p := &Platform{client: client}
+				start := testutil.ToFloat64(metrics.ForcedUnmanagedEvictions)
+				pods := corev1.SchemeGroupVersion.WithResource("pods")
+				requests := 0
+				client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+					requests++
+					if requests == 1 {
+						return true, nil, nil
+					}
+					if seen := p.countedEvictions("n1")[bare.UID]; seen == nil || !seen.Load() {
+						t.Fatal("retry lost the accepted eviction before the pod was gone")
+					}
+					return true, nil, client.Tracker().Delete(pods, bare.Namespace, bare.Name)
+				})
+				opts := platform.DrainOptions{Force: true, Timeout: 3 * drainPollInterval}
+				if err := p.Drain(t.Context(), "n1", opts); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("first drain: %v, want timeout", err)
+				}
+				tc.next.UID = bare.UID
+				if err := client.Tracker().Update(pods, tc.next, bare.Namespace); err != nil {
+					t.Fatal(err)
+				}
+				if err := p.Drain(t.Context(), "n1", opts); err != nil {
+					t.Fatal(err)
+				}
+				if got := testutil.ToFloat64(metrics.ForcedUnmanagedEvictions) - start; requests != tc.requests || got != 1 || len(p.forced) != 0 {
+					t.Fatalf("requests %d, counted %v, retained %v", requests, got, p.forced)
+				}
+			})
+		})
+	}
+}
+
+func TestForcedEvictionTracksOnlyPreviouslyListedTerminatingPods(t *testing.T) {
+	p := &Platform{}
+	a := pod("a", nil, corev1.PodRunning, false)
+	b := pod("b", nil, corev1.PodRunning, false)
+	a.UID, b.UID = "a", "b"
+	first := p.trackEvictions("n1", nil, []corev1.Pod{*a})
+	now := metav1.Now()
+	a.DeletionTimestamp, b.DeletionTimestamp = &now, &now
+	retry := p.trackEvictions("n1", p.countedEvictions("n1"), []corev1.Pod{*a, *b})
+	if len(retry) != 1 || retry[a.UID] != first[a.UID] || p.countedEvictions("n1")[b.UID] != nil {
+		t.Fatalf("tracked %v, want only the original flag for a", retry)
 	}
 }
 

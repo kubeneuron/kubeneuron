@@ -2138,14 +2138,16 @@ func (p *Platform) trackEvictions(node string, previous evictionCounts, pods []c
 		pod := &pods[i]
 		seen := previous[pod.UID]
 		delete(previous, pod.UID)
-		if !unmanagedPod(pod) {
+		if seen == nil {
+			seen = p.forced[node][pod.UID]
+		}
+		// Keep an existing flag for cleanup on success even if the pod
+		// is now terminating, finished or managed by a controller.
+		if seen == nil && !unmanagedPod(pod) {
 			continue
 		}
 		if current == nil {
 			current = make(evictionCounts)
-		}
-		if seen == nil {
-			seen = p.forced[node][pod.UID]
 		}
 		if seen == nil {
 			seen = new(atomic.Bool)
