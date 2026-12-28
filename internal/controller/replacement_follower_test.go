@@ -688,3 +688,50 @@ func TestFollowerWithUnconfirmedIdentityAfterOwnerEnds(t *testing.T) {
 		})
 	}
 }
+
+// A closed owner whose cloud work is not settled gives no answer yet, and one
+// that ran in dry run replaced nothing: the follower's state does not change.
+func TestFollowerIsNotDecidedByUnsettledOrDryRunOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		set   func(owner *types.Incident)
+		waits bool
+	}{
+		{"settled", func(*types.Incident) {}, false},
+		{"dry run", func(owner *types.Incident) { owner.DryRun = true }, true},
+		{"open successor", func(owner *types.Incident) { owner.Successor = &types.SuccessorRecord{} }, true},
+		{"handed over", func(owner *types.Incident) {
+			owner.Successor = &types.SuccessorRecord{Outcome: types.SuccessorHandedOver}
+		}, true},
+		{"needs an operator", func(owner *types.Incident) {
+			owner.RemoveFirst = &types.RemoveFirstRecord{Outcome: types.RemoveFirstNeedsOperator}
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			c, st, notifier := walkFixture(t, false)
+			owner := rigIncident()
+			owner.ID, owner.State = "owner", types.StateResolved
+			owner.CloudIdentity = &cloud.NodeIdentity{Node: "n1", NodeUID: "uid-1", BootID: "first"}
+			tc.set(owner)
+			follower := rigIncident()
+			follower.Class = types.ClassAcceleratorFault
+			follower.CloudIdentity = &cloud.NodeIdentity{Node: "n1", NodeUID: "uid-1", BootID: "second"}
+			for _, inc := range []*types.Incident{owner, follower} {
+				if err := st.CreateIncident(ctx, inc); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.verifyAfterOwnersReplacement(ctx, follower, owner.ID); err != nil {
+				t.Fatal(err)
+			}
+			want, notices := types.StateNeedsHuman, 1
+			if tc.waits {
+				want, notices = types.StateEvaluating, 0
+			}
+			if got := mustIncident(t, st, follower.ID); got.State != want || len(needsHuman(notifier)) != notices {
+				t.Fatalf("follower %s, notices %q, want %s", got.State, needsHuman(notifier), want)
+			}
+		})
+	}
+}
