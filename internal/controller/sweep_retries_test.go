@@ -115,6 +115,13 @@ func (s *refusingStore) GetIncident(ctx context.Context, id string) (*types.Inci
 	return s.Store.GetIncident(ctx, id)
 }
 
+func (s *refusingStore) AuditMatches(ctx context.Context, id string, f store.AuditFilter) ([]*types.AuditEntry, error) {
+	if err := s.answer("AuditMatches"); err != nil {
+		return nil, err
+	}
+	return s.Store.AuditMatches(ctx, id, f)
+}
+
 func (s *refusingStore) DecisionTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
 	if err := s.answer("DecisionTrail"); err != nil {
 		return nil, err
@@ -434,7 +441,7 @@ func TestAnUnsavedCloseOfAnAgentDownIncidentWaitsAMinute(t *testing.T) {
 			passAt(70 * time.Second)
 			listed()
 			// Nor does one that cannot read whether the incident ran a step.
-			readable := without("DecisionTrail")(c)
+			readable := without("AuditMatches")(c)
 			passAt(80 * time.Second)
 			readable()
 			refusing.refuse.Store(false)
@@ -666,11 +673,11 @@ func TestASweepSaysWhenItCouldNotRead(t *testing.T) {
 			return c, openOnes(t, c, func(ctx context.Context, incidents []*types.Incident) {
 				c.endInterruptions(ctx, incidents, nil, nil, nil)
 			})
-		}, without("DecisionTrail")},
+		}, without("AuditMatches")},
 		{"trail of a warned interruption", func(t *testing.T) (*Controller, func(context.Context)) {
 			c, _, _, _, _ := warnedInterruption(t)
 			return c, openOnes(t, c, c.observeInterruptionWarnings)
-		}, without("DecisionTrail")},
+		}, without("AuditMatches")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, sweep := tc.setup(t)

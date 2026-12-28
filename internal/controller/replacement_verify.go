@@ -301,9 +301,8 @@ func successfulReplacement(e *types.AuditEntry) bool {
 // the target and succeeded. A replacement whose result is not known yet is
 // not one: it is left to the recycle check, which holds it.
 func (c *Controller) findCloudReplacement(ctx context.Context, inc *types.Incident) (*cloudReplacement, error) {
-	filter := replacementEvidence("")
+	filter := replacementStepEvidence()
 	filter.Actions = append(filter.Actions, replacementPoolAction, replacementInstanceAction, replacedDevicesAction)
-	filter.Results = []string{auditStepStartResult("platform.recycle_node")}
 	trail, err := c.store.AuditMatches(ctx, inc.ID, filter)
 	if err != nil {
 		return nil, err

@@ -87,7 +87,7 @@ func (c *Controller) machineReplacer(ctx context.Context, inc *types.Incident) (
 			!removedThisMachine(inc, removedMachine(other)) && !removedThisMachine(inc, other.CloudIdentity) {
 			continue
 		}
-		trail, err := c.store.AuditMatches(ctx, other.ID, replacementEvidence(types.StateResolved))
+		trail, err := c.store.AuditMatches(ctx, other.ID, replacementStepEvidence())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -209,10 +209,31 @@ func (c *Controller) supersedeByOwner(ctx context.Context, inc *types.Incident, 
 	return c.sendNotice(ctx, notice)
 }
 
-// Include older outcomes, completed cloud operations and the closing
-// transition together so that verifiedResolution can check their order.
+func replacementActions() []string {
+	return []string{
+		"remove-first-" + types.RemoveFirstDeleteConfirmed,
+		"remove-first-" + types.RemoveFirstRestored,
+		"successor-" + types.SuccessorReplaced,
+	}
+}
+
+// A closed owner's claim depends on the successful outcome or completed
+// operation and the closing transition. Admission alone does not suffice.
 func replacementEvidence(state types.IncidentState) store.AuditFilter {
-	return store.AuditFilter{Entered: state, Replacement: true, Actions: []string{
-		"remove-first-" + types.RemoveFirstDeleteConfirmed, "remove-first-" + types.RemoveFirstRestored, "successor-" + types.SuccessorReplaced,
-	}}
+	return store.AuditFilter{Entered: state, Actions: replacementActions(),
+		Results: []string{auditStepOutcomeResult("platform.replace_node", false, true)}}
+}
+
+func ownerEvidence(state types.IncidentState) store.AuditFilter {
+	f := replacementEvidence(state)
+	f.Actions = append(f.Actions, replacementInstanceAction)
+	return f
+}
+
+// To decide whether a replacement may have started we also need the
+// boundaries and outcomes of attempts that did not succeed.
+func replacementStepEvidence() store.AuditFilter {
+	f := stepEvidence()
+	f.Actions = replacementActions()
+	return f
 }

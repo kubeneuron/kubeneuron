@@ -150,6 +150,10 @@ func (s fixedTrail) DecisionTrail(context.Context, string) ([]*types.AuditEntry,
 	return s.trail, nil
 }
 
+func (s fixedTrail) AuditMatches(context.Context, string, store.AuditFilter) ([]*types.AuditEntry, error) {
+	return s.trail, nil
+}
+
 func (s fixedTrail) ListIncidents(context.Context, store.IncidentFilter) ([]*types.Incident, error) {
 	return s.held, nil
 }

@@ -262,7 +262,7 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 // Without an outcome, only a live admission may have sent the request.
 // An unreadable trail counts as one with a start of an earlier version.
 func (c *Controller) replaceStartedUnrecorded(ctx context.Context, inc *types.Incident) bool {
-	trail, err := c.store.AuditMatches(ctx, inc.ID, store.AuditFilter{Replacement: true})
+	trail, err := c.store.AuditMatches(ctx, inc.ID, stepEvidence())
 	if err != nil {
 		if c.log != nil {
 			c.log.Warn("reading the history of a replacement failed", "incident", inc.ID,

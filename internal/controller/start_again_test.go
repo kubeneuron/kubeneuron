@@ -508,6 +508,13 @@ func (s *unreadTrailStore) AuditTrail(ctx context.Context, id string) ([]*types.
 	return s.switchedStore.AuditTrail(ctx, id)
 }
 
+func (s *unreadTrailStore) AuditMatches(ctx context.Context, id string, f store.AuditFilter) ([]*types.AuditEntry, error) {
+	if err := s.read(); err != nil {
+		return nil, err
+	}
+	return s.switchedStore.AuditMatches(ctx, id, f)
+}
+
 func (s *unreadTrailStore) DecisionTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
 	if err := s.read(); err != nil {
 		return nil, err

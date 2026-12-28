@@ -111,6 +111,11 @@ var holdSupersedingActions = map[string]bool{
 	"recover-confirmed-replace":     true,
 }
 
+// RepeatHoldEndActions lists the actions that end only repeat holds.
+func RepeatHoldEndActions() []string {
+	return slices.Sorted(maps.Keys(repeatRecorded))
+}
+
 // HoldSupersedingActions lists the actions after which CurrentHold returns
 // no earlier hold, sorted.
 func HoldSupersedingActions() []string {

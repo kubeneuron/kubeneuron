@@ -527,8 +527,14 @@ func unconfirmedMachineRemovalHandover(inc *types.Incident) handover {
 	}
 }
 
+// Keep all starts and exits: even another step ends the search for an
+// outcome. A recovered outcome can be in EVALUATING under any step name.
+func stepEvidence() store.AuditFilter {
+	return store.AuditFilter{Transitions: true, StepOutcomes: true}
+}
+
 func cloudStepEvidence() store.AuditFilter {
-	const wire = "platform.recycle_node"
-	return store.AuditFilter{Actions: []string{nodeFoundAction, nodeNotFoundAction}, Replacement: true,
-		Results: []string{auditStepStartResult(wire), auditExecutingResult(wire), auditStepOutcomeResult(wire, false, true), auditStepOutcomeResult(wire, false, false)}}
+	f := stepEvidence()
+	f.Actions = []string{nodeFoundAction, nodeNotFoundAction}
+	return f
 }

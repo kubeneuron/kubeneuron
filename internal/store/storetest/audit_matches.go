@@ -43,7 +43,8 @@ func AuditMatches(t *testing.T, c *sqlcore.Core) {
 		for range 501 {
 			entries = append(entries, types.AuditEntry{Action: "noise", FromState: run, ToState: run})
 		}
-		entries = append(entries, types.AuditEntry{Action: "witness", FromState: run, ToState: run},
+		entries = append(entries, types.AuditEntry{Action: "simulated", FromState: run, ToState: run, DryRun: true, Result: "step-outcome: simulating platform.replace_node"},
+			types.AuditEntry{Action: "witness", FromState: run, ToState: run},
 			types.AuditEntry{Action: "closed", FromState: run, ToState: end},
 			types.AuditEntry{Action: "again", FromState: end, ToState: end, Result: "held"})
 		for i := range entries {
@@ -91,8 +92,8 @@ func AuditMatches(t *testing.T, c *sqlcore.Core) {
 		{store.AuditFilter{}, ""},
 		{store.AuditFilter{RepeatedRequests: true, Actions: []string{"custom"}}, "custom,prior"},
 		{store.AuditFilter{Entered: end}, "closed"},
-		{store.AuditFilter{Replacement: true}, action},
-		{store.AuditFilter{Actions: []string{action, "new"}, Results: []string{"held"}, Replacement: true, ExecutionWitness: true, Terminal: true}, action + ",witness,closed,again,new"},
+		{store.AuditFilter{StepOutcomes: true}, "simulated"},
+		{store.AuditFilter{Actions: []string{action, "new"}, Results: []string{"held"}, StepOutcomes: true, ExecutionWitness: true, Terminal: true}, action + ",simulated,witness,closed,again,new"},
 		{store.AuditFilter{Transitions: true}, action + "x," + action + ",closed,new"},
 	} {
 		rows, err := c.AuditMatches(ctx, id, tc.filter)

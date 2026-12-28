@@ -779,9 +779,7 @@ func (c *Controller) verifyAfterOwnersReplacement(ctx context.Context, inc *type
 	if owner.State != types.StateResolved || owner.DryRun || cloudOperationUnsettled(owner) {
 		return nil
 	}
-	filter := replacementEvidence(owner.State)
-	filter.Actions = append(filter.Actions, replacementInstanceAction)
-	entries, err := c.store.AuditMatches(ctx, ownerID, filter)
+	entries, err := c.store.AuditMatches(ctx, ownerID, ownerEvidence(owner.State))
 	if err != nil {
 		return err
 	}

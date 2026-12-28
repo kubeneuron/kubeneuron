@@ -312,11 +312,11 @@ type repeatAuditStore struct {
 	age                 time.Duration
 }
 
-func (s *repeatAuditStore) DecisionTrail(ctx context.Context, id string) ([]*types.AuditEntry, error) {
+func (s *repeatAuditStore) AuditMatches(ctx context.Context, id string, f store.AuditFilter) ([]*types.AuditEntry, error) {
 	if s.failRead {
 		return nil, errors.New("trail unavailable")
 	}
-	rows, err := s.failoverStore.DecisionTrail(ctx, id)
+	rows, err := s.failoverStore.AuditMatches(ctx, id, f)
 	for _, row := range rows {
 		row.Time = row.Time.Add(-s.age)
 	}

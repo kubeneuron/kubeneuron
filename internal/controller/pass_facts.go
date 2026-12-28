@@ -456,10 +456,10 @@ func (c *Controller) countsAsUnhealthy(ctx context.Context, inc *types.Incident)
 }
 
 // currentHoldEvidence includes same-state decisions and confirmations.
-// Hold deduplication also needs repeated approval requests. These cannot
-// end a wait for an agent report, the only hold policyEvidence checks.
+// Repeat holds can also end when a delete or resize is recorded.
 func currentHoldEvidence() store.AuditFilter {
-	return store.AuditFilter{Transitions: true, Actions: append(types.HoldSupersedingActions(),
+	actions := append(types.HoldSupersedingActions(), types.RepeatHoldEndActions()...)
+	return store.AuditFilter{Transitions: true, Actions: append(actions,
 		"approval-approved", "approval-rejected", "approval-withdrawn", recoveryHeldAction, alertMatchedAction, evidence.ConfirmAction)}
 }
 
@@ -468,6 +468,10 @@ func currentHoldEvidence() store.AuditFilter {
 func policyEvidence() store.AuditFilter {
 	f := currentHoldEvidence()
 	f.ExecutionWitness = true
+	// attemptRuns needs every outcome, and a new approval round can
+	// follow start-again without leaving AWAITING_APPROVAL.
+	f.StepOutcomes = true
+	f.RepeatedRequests = true
 	f.Actions = append(f.Actions, openAction, policyAuthorisedAction)
 	return f
 }

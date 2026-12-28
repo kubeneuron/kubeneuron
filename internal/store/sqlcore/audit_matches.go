@@ -70,10 +70,11 @@ func (q *Queries) AuditMatches(ctx context.Context, id string, f store.AuditFilt
 	if len(f.Results) > 0 {
 		parts = append(parts, branch("id")+"result IN "+in(f.Results, "?"))
 	}
-	if f.Replacement {
-		parts = append(parts, branch("id")+`dry_run=0 AND result IN (
- 'step-start: platform.replace_node', 'executing platform.replace_node',
- 'step-outcome: executing platform.replace_node', 'step-outcome: unknown platform.replace_node')`)
+	if f.StepOutcomes {
+		// Select candidates only. The reader checks provenance with StepRecord
+		// and pairs a start with the first outcome before the next boundary.
+		parts = append(parts, branch("id")+"from_state=to_state AND to_state IN ('EXECUTING','EVALUATING') AND substr(result,1,?)=?")
+		args = append(args, utf8.RuneCountInString(auditrows.StepOutcomePrefix), auditrows.StepOutcomePrefix)
 	}
 	if f.Transitions {
 		parts = append(parts, branch("id")+"from_state<>to_state")

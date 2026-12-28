@@ -83,7 +83,7 @@ type AuditFilter struct {
 	Results          []string
 	Entered          types.IncidentState // changes to this state
 	Transitions      bool                // all changes of state
-	Replacement      bool                // live replacement step records, including earlier formats
+	StepOutcomes     bool                // possible outcomes under any step name, regardless of admission mode
 	RepeatedRequests bool                // possible new rounds within AWAITING_APPROVAL
 	ExecutionWitness bool                // one row within EXECUTING, for evidence a step ran
 	Terminal         bool                // rows in any terminal state
