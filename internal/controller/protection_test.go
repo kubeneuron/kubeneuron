@@ -495,6 +495,8 @@ func TestObserveOnlyPlaybookDeferralsAreNotCounted(t *testing.T) {
 // evictPlatform reports one GPU pod and one CPU pod on the node.
 type evictPlatform struct {
 	platform.Platform
+	gone    bool
+	refused error
 	evicted []string
 	waited  []string
 }
@@ -519,9 +521,9 @@ func (p *evictPlatform) NodeWorkloads(context.Context, string) ([]platform.Workl
 	}, nil
 }
 
-func (p *evictPlatform) EvictWorkload(_ context.Context, w platform.Workload) error {
+func (p *evictPlatform) EvictWorkload(_ context.Context, w platform.Workload) (bool, error) {
 	p.evicted = append(p.evicted, w.Namespace+"/"+w.Name)
-	return nil
+	return !p.gone && p.refused == nil, p.refused
 }
 
 // Evictions are the visible half of "protects workloads": what the remediation
@@ -549,6 +551,36 @@ func TestEvictedGPUWorkloadsAreCounted(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(metrics.WorkloadsEvicted.WithLabelValues("cpu")); got != nonGPU {
 		t.Fatal("a workload that holds no GPU must not appear in the eviction count")
+	}
+}
+
+func TestGoneGPUWorkloadIsNotCounted(t *testing.T) {
+	plat := &evictPlatform{gone: true}
+	c, _, inc := protectionFixture(t, disruptivePlaybook(), nil, plat, nil)
+	counter := metrics.WorkloadsEvicted.WithLabelValues(string(inc.Class))
+	before := testutil.ToFloat64(counter)
+	res, err := c.executePlatformStep(t.Context(), inc, "evict_gpu_workload",
+		&playbook.Step{Name: "evict", Action: "platform.evict_gpu_workload"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plat.evicted) != 1 || len(plat.waited) != 1 || plat.waited[0] != "ml/trainer" {
+		t.Fatalf("requests %v, waited for %v", plat.evicted, plat.waited)
+	}
+	if testutil.ToFloat64(counter) != before || !strings.Contains(res.Output, "left the node before the eviction") {
+		t.Fatalf("counted or reported an unaccepted eviction: %q", res.Output)
+	}
+}
+
+func TestFailedGPUWorkloadEvictionIsNotCounted(t *testing.T) {
+	plat := &evictPlatform{refused: errors.New("pod still present")}
+	c, _, inc := protectionFixture(t, disruptivePlaybook(), nil, plat, nil)
+	counter := metrics.WorkloadsEvicted.WithLabelValues(string(inc.Class))
+	before := testutil.ToFloat64(counter)
+	res, err := c.executePlatformStep(t.Context(), inc, "evict_gpu_workload",
+		&playbook.Step{Name: "evict", Action: "platform.evict_gpu_workload"})
+	if !errors.Is(err, plat.refused) || res != nil || len(plat.waited) != 0 || testutil.ToFloat64(counter) != before {
+		t.Fatalf("refusal: result %v, error %v, wait %v, count change %v", res, err, plat.waited, testutil.ToFloat64(counter)-before)
 	}
 }
 

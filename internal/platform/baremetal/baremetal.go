@@ -336,8 +336,8 @@ func (p *Platform) NodeWorkloads(ctx context.Context, node string) ([]platform.W
 }
 
 // EvictWorkload is not supported on plain bare metal.
-func (p *Platform) EvictWorkload(ctx context.Context, w platform.Workload) error {
-	return fmt.Errorf("baremetal: targeted workload eviction is not supported without an orchestrator")
+func (p *Platform) EvictWorkload(ctx context.Context, w platform.Workload) (bool, error) {
+	return false, fmt.Errorf("baremetal: targeted workload eviction is not supported without an orchestrator")
 }
 
 // ClaimsHoldGPU is not supported on plain bare metal: there are no claims.

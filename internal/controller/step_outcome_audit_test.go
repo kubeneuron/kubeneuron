@@ -78,7 +78,7 @@ func (p *onePodPlatform) Drain(context.Context, string, platform.DrainOptions) e
 	return nil
 }
 
-func (p *onePodPlatform) EvictWorkload(_ context.Context, w platform.Workload) error {
+func (p *onePodPlatform) EvictWorkload(_ context.Context, w platform.Workload) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	kept := p.workloads[:0]
@@ -89,8 +89,9 @@ func (p *onePodPlatform) EvictWorkload(_ context.Context, w platform.Workload) e
 		}
 		kept = append(kept, have)
 	}
+	removed := len(kept) < len(p.workloads)
 	p.workloads = kept
-	return nil
+	return removed, nil
 }
 
 // driveRig approves each step the rig asks about and runs reconcile passes

@@ -340,9 +340,9 @@ type Platform interface {
 
 	// NodeWorkloads lists workloads currently on the node.
 	NodeWorkloads(ctx context.Context, node string) ([]Workload, error)
-	// EvictWorkload removes a single workload (targeted restart for
-	// contained errors like XID 94).
-	EvictWorkload(ctx context.Context, w Workload) error
+	// EvictWorkload reports whether the eviction was accepted. A workload
+	// that is already gone returns false and no error.
+	EvictWorkload(ctx context.Context, w Workload) (accepted bool, err error)
 	// WaitWorkloadsGone returns once none of ws is left on the node, and
 	// fails when ctx ends first.
 	WaitWorkloadsGone(ctx context.Context, node string, ws []Workload) error
