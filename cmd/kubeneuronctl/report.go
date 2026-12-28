@@ -215,7 +215,8 @@ func printRecoveryReport(cmd *cobra.Command, r *types.RecoveryReport, since stri
 	// report that will be misquoted.
 	if !gpus {
 		_, _ = fmt.Fprint(out, "\nlegend:\n"+
-			"  recovered     = an audited remediation followed by a verified resolution.\n"+
+			"  recovered     = resolved by the controller from VERIFYING,\n"+
+			"                  with a recorded live remediation step.\n"+
 			"                  Overlapping recovery intervals on one device count once.\n"+
 			"  unverified    = closed without that evidence, including observation and manual closure.\n"+
 			"  unattended    = recovered without ever asking for an approval (no human decision).\n"+
@@ -227,7 +228,8 @@ func printRecoveryReport(cmd *cobra.Command, r *types.RecoveryReport, since stri
 			"                  window; an incident nothing repaired contributes no repair time.\n")
 	} else {
 		_, _ = fmt.Fprint(out, "\nlegend:\n"+
-			"  recovered     = an audited remediation followed by a verified resolution.\n"+
+			"  recovered     = resolved by the controller from VERIFYING,\n"+
+			"                  with a recorded live remediation step.\n"+
 			"                  Overlapping recovery intervals on one GPU count once in the fleet total.\n"+
 			"  unverified    = closed without that evidence, including observation and manual closure.\n"+
 			"  unattended    = recovered without ever asking for an approval (no human decision).\n"+

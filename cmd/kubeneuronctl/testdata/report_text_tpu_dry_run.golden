@@ -8,7 +8,8 @@ target changed, recovery unverified  0
 Time to recover (n=0)                p50 -  p90 -  mean -
 
 legend:
-  recovered     = an audited remediation followed by a verified resolution.
+  recovered     = resolved by the controller from VERIFYING,
+                  with a recorded live remediation step.
                   Overlapping recovery intervals on one device count once.
   unverified    = closed without that evidence, including observation and manual closure.
   unattended    = recovered without ever asking for an approval (no human decision).

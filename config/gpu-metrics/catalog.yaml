@@ -1708,7 +1708,7 @@ fields:
       kind: counter
       unit: seconds
       factor: 1
-    help: GPU-seconds charged when an incident reached a terminal state, by class and outcome (resolved = returned to service). Parked incidents are counted by kubeneuron_degraded_gpus until they close.
+    help: GPU-seconds charged when an incident reached a terminal state, by class and outcome (resolved includes incidents closed by a person or without a remediation step). Parked incidents are counted by kubeneuron_degraded_gpus until they close.
   - key: kubeneuron:kubeneuron_degraded_gpus
     series: kubeneuron_degraded_gpus
     exporter_exposed: false
@@ -1873,7 +1873,7 @@ fields:
       kind: counter
       unit: count
       factor: 1
-    help: Incidents the controller resolved after verifying audited live remediation, by class and whether they needed a human decision.
+    help: Incidents the controller resolved from VERIFYING with a recorded live remediation step, by class and whether they needed a human decision.
   - key: kubeneuron:kubeneuron_signals_dropped_total
     series: kubeneuron_signals_dropped_total
     exporter_exposed: false
@@ -2233,7 +2233,7 @@ derived:
     inputs:
       - kubeneuron_degraded_gpu_seconds_total
     no_data: absent until the controller has closed at least one incident as resolved for the class; a fleet with no resolved incident has no sample, not 0.
-    help: GPU-hours returned to service by resolved incidents, per problem class (resolved degraded GPU-seconds / 3600).
+    help: Degraded GPU-hours of incidents that ended resolved, per problem class (resolved degraded GPU-seconds / 3600). Includes incidents closed by a person or without a remediation step.
     group: gpu-derived-capacity
   - series: kubeneuron_gpu_fail_slow_score_ratio
     kind: gauge
