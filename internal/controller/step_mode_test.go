@@ -259,6 +259,18 @@ func TestStepModeOnOperatorReplies(t *testing.T) {
 	})
 }
 
+// An incident can close between the read of the incident and the read of its
+// rows. The answer then still shows the state before the close.
+func TestNotCheckedIsShownOnlyOnAClosedIncident(t *testing.T) {
+	for _, state := range types.IncidentStates() {
+		inc := &types.Incident{State: state}
+		stepHistory{}.setDisplayFields(inc, true)
+		if want := state == types.StateResolved; inc.RecoveryNotChecked != want {
+			t.Errorf("%s: recovery not checked = %t, want %t", state, inc.RecoveryNotChecked, want)
+		}
+	}
+}
+
 type missingNoticeIncident struct{ store.Store }
 
 func (missingNoticeIncident) GetIncident(context.Context, string) (*types.Incident, error) {
