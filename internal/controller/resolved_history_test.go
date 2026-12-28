@@ -163,6 +163,7 @@ func TestFlapHistoryAfterRestartWithoutCooldown(t *testing.T) {
 		{"node-gone", true},
 		{"node-replaced", true},
 		{"node-unknown", true},
+		{"resolve", true},
 		{"resolve-unchecked", true},
 		{"observe-quiet", true},
 		{"agent-reports-again", true},
@@ -175,6 +176,8 @@ func TestFlapHistoryAfterRestartWithoutCooldown(t *testing.T) {
 				ctx := t.Context()
 				c, _ := f.controller()
 				inc := mustIncident(t, f.st, "inc-rig")
+				// A dry-run resolve counts for flapping without starting a cooldown.
+				inc.DryRun = tc.action == "resolve"
 				if err := c.transition(ctx, inc, types.StateResolved, "system", tc.action, "", nil); err != nil {
 					t.Fatal(err)
 				}
