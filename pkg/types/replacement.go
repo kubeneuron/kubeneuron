@@ -2,7 +2,11 @@
 
 package types
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
+)
 
 // Replacement names the node that replaced the incident's target, from the
 // resolution that confirmed it, and how it was tied to the replacement; ""
@@ -15,7 +19,7 @@ func Replacement(audit []*AuditEntry) string {
 		if e == nil || e.FromState == e.ToState || e.ToState == "" {
 			continue
 		}
-		if e.Action != "resolve" || e.ToState != StateResolved || e.Params["infrastructure_evidence"] != "verified_replacement_node" {
+		if e.Action != auditrows.ResolveAction || e.ToState != StateResolved || e.Params["infrastructure_evidence"] != "verified_replacement_node" {
 			return ""
 		}
 		how := "named by the cloud operation"

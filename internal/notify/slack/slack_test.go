@@ -36,7 +36,7 @@ func capture(t *testing.T, status int) (*Notifier, *[]string) {
 func incident() *types.Incident {
 	return &types.Incident{
 		ID: "ecc-dbe-n1-abcd", Class: types.ClassECCDBE, State: types.StateExecuting,
-		Target: types.Target{Node: "n1", GPUUUID: "GPU-1"}, DryRun: true,
+		Target: types.Target{Node: "n1", GPUUUID: "GPU-1"}, DryRun: true, StepMode: types.StepDryRun,
 	}
 }
 
@@ -49,7 +49,7 @@ func TestNotifyPostsFormattedMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := (*texts)[0]
-	for _, want := range []string{"ecc-dbe-n1-abcd", "n1", "ecc-dbe", "dry-run"} {
+	for _, want := range []string{"ecc-dbe-n1-abcd", "n1", "ecc-dbe", "Step mode so far · dry run"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("message %q missing %q", got, want)
 		}
@@ -59,10 +59,13 @@ func TestNotifyPostsFormattedMessage(t *testing.T) {
 func TestRequestApprovalIncludesDecisionCommands(t *testing.T) {
 	n, texts := capture(t, http.StatusOK)
 	ac := notify.ApprovalContext{Deadline: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC), ImpactDigest: "sha256:abc", ImpactSummary: "one workload"}
-	if err := n.RequestApprovalWithContext(context.Background(), &types.Incident{ID: "inc-2", ApprovalEpoch: 3}, "reboot", ac); err != nil {
+	if err := n.RequestApprovalWithContext(context.Background(), &types.Incident{ID: "inc-2", ApprovalEpoch: 3, StepMode: types.StepDryRun, DryRun: true}, "reboot", ac); err != nil {
 		t.Fatal(err)
 	}
 	body := (*texts)[0]
+	if strings.Contains(body, "Step mode") || strings.Contains(body, "dry run") {
+		t.Fatalf("approval describes a pending step using earlier results: %q", body)
+	}
 	for _, want := range []string{"kubeneuronctl approve inc-2 --round 3 --impact-digest sha256:abc", "kubeneuronctl reject inc-2 --round 3", "Step reboot does not run until someone approves it. Without a decision by 2026-11-24T12:00:00Z, the step will not run. Reject stops this repair; the incident then waits for the operator."} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q in %q", want, body)
@@ -122,7 +125,7 @@ func TestPoolSizeNotRecordedNoticeIsAWarning(t *testing.T) {
 	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventPoolSizeNotRecorded, Incident: &types.Incident{ID: "inc-1"}, Message: message}); err != nil {
 		t.Fatal(err)
 	}
-	if got := (*texts)[0]; !strings.HasPrefix(got, ":warning: ") || !strings.HasSuffix(got, "\n"+message) {
+	if got := (*texts)[0]; !strings.HasPrefix(got, ":warning: ") || !strings.HasSuffix(got, "\n"+message+"\nStep mode so far · could not be read") {
 		t.Fatalf("text = %q", got)
 	}
 }
@@ -144,7 +147,7 @@ func TestRemoveFirstHandoverNoticeShowsTheIncidentAndMessage(t *testing.T) {
 	if err := n.Notify(context.Background(), notify.NotifyEvent{Kind: notify.EventRemoveFirstHandover, Incident: inc, Message: "Incident inc-1 ended as EXPIRED."}); err != nil {
 		t.Fatal(err)
 	}
-	want := ":no_entry: KubeNeuron remove_first_handover: `inc-1`\n*node:* n1   *class:* gpu-lost   *state:* EXPIRED\nIncident inc-1 ended as EXPIRED."
+	want := ":no_entry: KubeNeuron remove_first_handover: `inc-1`\n*node:* n1   *class:* gpu-lost   *state:* EXPIRED\nIncident inc-1 ended as EXPIRED.\nStep mode so far · could not be read"
 	if got := (*texts)[0]; got != want {
 		t.Fatalf("text = %q, want %q", got, want)
 	}
@@ -212,7 +215,7 @@ func TestInterpolatedValuesShowAsWritten(t *testing.T) {
 	}
 	want := []string{
 		":white_check_mark: KubeNeuron resolved: `incˋ1`\n*node:* n1 *node:* other   *class:* &lt;!here&gt;   *state:* EXECUTING\n" +
-			"resolved: &lt;!channel&gt; &lt;@U123&gt; &lt;https://evil.example|click&gt; &amp;amp; `x` \"q\" 'q'\nline2 [31m ",
+			"resolved: &lt;!channel&gt; &lt;@U123&gt; &lt;https://evil.example|click&gt; &amp;amp; `x` \"q\" 'q'\nline2 [31m \nStep mode so far · could not be read",
 		":no_entry: KubeNeuron: node `nˋ1` needs an operator\n" +
 			"&lt;!channel&gt; &lt;@U123&gt; &lt;https://evil.example|click&gt; &amp;amp; `x` \"q\" 'q'\nline2 [31m ",
 		":no_entry: &lt;!channel&gt; &lt;@U123&gt; &lt;https://evil.example|click&gt; &amp;amp; `x` \"q\" 'q'\nline2 [31m ",
@@ -227,6 +230,24 @@ func TestInterpolatedValuesShowAsWritten(t *testing.T) {
 	for i := range want {
 		if (*texts)[i] != want[i] {
 			t.Errorf("message %d\n got %q\nwant %q", i, (*texts)[i], want[i])
+		}
+	}
+}
+
+func TestStepModeInNotice(t *testing.T) {
+	n, texts := capture(t, http.StatusOK)
+	for mode, want := range map[types.StepMode]string{
+		types.StepDryRun: "dry run", types.StepLive: "live", types.StepMixed: "partly dry run",
+		types.StepNotRecorded: "not recorded", types.StepUnreadable: "could not be read", "": "could not be read", "future": "future",
+	} {
+		inc := incident()
+		inc.StepMode = mode
+		if err := n.Notify(t.Context(), notify.NotifyEvent{Kind: notify.EventNeedsHuman, Incident: inc}); err != nil {
+			t.Fatal(err)
+		}
+		got := (*texts)[len(*texts)-1]
+		if strings.Contains(got, "no real action") || !strings.HasSuffix(got, "Step mode so far · "+want) {
+			t.Errorf("mode %q: %q", mode, got)
 		}
 	}
 }

@@ -268,7 +268,7 @@ func TestStepNameDoesNotHideReplacementOutcome(t *testing.T) {
 			if got, err := c.findCloudReplacement(ctx, inc); err != nil || got == nil {
 				t.Errorf("missing replacement: %v", err)
 			}
-			closeRow := &types.AuditEntry{FromState: types.StateVerifying, ToState: types.StateResolved, Action: "resolve", Params: map[string]string{"infrastructure_evidence": "verified_replacement_node"}}
+			closeRow := &types.AuditEntry{FromState: types.StateVerifying, ToState: types.StateResolved, Actor: "system", Action: "resolve", Params: map[string]string{"infrastructure_evidence": "verified_replacement_node"}}
 			trail := []*types.AuditEntry{outcome, closeRow}
 			if verifiedResolution(inc, trail) != closeRow {
 				t.Error("missing verified resolution")

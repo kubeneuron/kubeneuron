@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
+
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/cloud/addfirst"
@@ -258,9 +258,9 @@ func (c *Controller) replaceRecordingDelete(ctx context.Context, inc *types.Inci
 
 // replaceStartedUnrecorded reports whether a version that recorded no delete
 // before it sent one, v1.0.0-rc.2 or earlier, may have started a replace step
-// of inc: any start that namesAttempt does not tell to be of the current step
-// attempt. Such a step may have sent its delete. A trail that cannot be read
-// counts as one with a start of an earlier version.
+// of inc. Check starts outside the current attempt against their own outcomes.
+// Without an outcome, only a live admission may have sent the request.
+// An unreadable trail counts as one with a start of an earlier version.
 func (c *Controller) replaceStartedUnrecorded(ctx context.Context, inc *types.Incident) bool {
 	trail, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
@@ -271,9 +271,12 @@ func (c *Controller) replaceStartedUnrecorded(ctx context.Context, inc *types.In
 		return true
 	}
 	id := actionID(inc)
-	return slices.ContainsFunc(trail, func(e *types.AuditEntry) bool {
-		return !e.DryRun && auditRow(e).StepRecord() && e.Result == auditStepStartResult("platform.replace_node") && !namesAttempt(e, id)
-	})
+	for i, e := range trail {
+		if e.Result == auditStepStartResult("platform.replace_node") && !namesAttempt(e, id) && cloudStartMayHaveRun(trail[i:], "platform.replace_node") {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Controller) groupIdentityFailure(ctx context.Context, inc *types.Incident) error {

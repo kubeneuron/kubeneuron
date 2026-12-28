@@ -156,6 +156,31 @@ async function resultsOver(p, name, place, first, second, top) {
 }
 
 const cases = {
+  async "Step mode in the list and drawer"(html) {
+    for (const [mode, label, unchecked] of [
+      ["dry_run", "dry run", true], ["mixed", "partly dry run", false],
+      ["live", "live", false], ["not_recorded", "not recorded", false],
+      [undefined, "not recorded", false], ["unreadable", "could not be read", false],
+      ["future <b>mode</b>", "future <b>mode</b>", "true"],
+    ]) {
+      const inc = incident("inc-1", {step_mode: mode, dry_run: mode !== "dry_run", recovery_not_checked: unchecked});
+      const p = await panel(html, "incidents", {incidents: [inc], "incidents/inc-1": {incident: inc, audit: []}});
+      const rows = p.$("incRows").textContent;
+      assert.ok(rows.includes("Step mode so far · " + label), rows);
+      assert.equal(rows.includes("Mode at open · dry run"), label === "not recorded");
+      assert.equal(rows.includes("Recovery not checked"), unchecked === true);
+      await openByKey(p);
+      const meta = p.$("dMeta").textContent;
+      assert.ok(meta.includes("Step mode so far" + label), meta);
+      assert.equal(meta.includes("Mode at open"), mode !== "unreadable");
+      if (mode !== "unreadable") assert.ok(meta.includes("Mode at open" + (inc.dry_run ? "dry run" : "live")));
+      assert.equal(p.$("dUnchecked").textContent, unchecked === true ? "Recovery not checked" : "");
+      p.routes["incidents/inc-1"] = {incident: {...inc, recovery_not_checked: undefined}, audit: []};
+      await p.poll();
+      assert.equal(p.$("dUnchecked").textContent, "");
+      await p.press("Escape");
+    }
+  },
   // A switch to DryRun after the incident opens leaves both the incident
   // and its audit rows marked live. Each step has its own result.
   async "Playbook progress after a switch to dry run"(html) {

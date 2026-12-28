@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/resizediff"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -262,11 +263,14 @@ func (c *Controller) recordReplacementInstance(ctx context.Context, inc *types.I
 // that outcome or the step ended before its delete did, the end of the cloud
 // operation the step recorded.
 func replacedByStep(inc *types.Incident, e *types.AuditEntry) bool {
+	// A step with an operation's name still records its own outcome.
+	row := auditRow(e)
+	if row.RunMode() != auditrows.RunNotRecorded {
+		return successfulReplacement(e)
+	}
 	if e.DryRun {
 		return false
 	}
-	// A step with an operation's name still records its own outcome.
-	row := auditRow(e)
 	switch {
 	case row.Control("remove-first-" + types.RemoveFirstDeleteConfirmed):
 		rec := inc.RemoveFirst
@@ -286,7 +290,11 @@ func replacedByStep(inc *types.Incident, e *types.AuditEntry) bool {
 			rec.Operation == successorOperation(inc) && e.Params["operation"] == rec.Operation &&
 			inc.CloudIdentity != nil && rec.Instance == inc.CloudIdentity.InstanceID
 	}
-	return row.StepRecord() && e.Result == auditStepOutcomeResult("platform.replace_node", false, true)
+	return false
+}
+
+func successfulReplacement(e *types.AuditEntry) bool {
+	return auditRow(e).RunMode() == auditrows.RunLive && e.Result == auditStepOutcomeResult("platform.replace_node", false, true)
 }
 
 // findCloudReplacement reads whether the incident's last cloud step replaced
@@ -297,23 +305,24 @@ func (c *Controller) findCloudReplacement(ctx context.Context, inc *types.Incide
 	if err != nil {
 		return nil, err
 	}
+	return cloudReplacementFromTrail(inc, trail), nil
+}
+
+func cloudReplacementFromTrail(inc *types.Incident, trail []*types.AuditEntry) *cloudReplacement {
 	const replace = "platform.replace_node"
 	var found *cloudReplacement
 	var pool, named, devices *types.AuditEntry
-	for _, e := range trail {
-		if e.DryRun {
-			continue
-		}
+	for i, e := range trail {
 		row := auditRow(e)
 		switch {
-		case row.StepRecord() && (e.Result == auditStepStartResult(replace) || e.Result == auditExecutingResult(replace) ||
-			e.Result == auditStepStartResult("platform.recycle_node")):
+		case cloudStartMayHaveRun(trail[i:], replace):
 			found, named = nil, nil
-			if e.Result == auditStepStartResult("platform.recycle_node") {
-				pool = nil
-			}
+		case cloudStartMayHaveRun(trail[i:], "platform.recycle_node"):
+			found, named, pool = nil, nil, nil
 		case replacedByStep(inc, e):
 			found = &cloudReplacement{since: e.Time}
+		case e.DryRun:
+			continue
 		case row.Control(replacementPoolAction):
 			pool = e
 		case row.Control(replacementInstanceAction):
@@ -324,7 +333,7 @@ func (c *Controller) findCloudReplacement(ctx context.Context, inc *types.Incide
 		}
 	}
 	if found == nil {
-		return nil, nil
+		return nil
 	}
 	if devices != nil {
 		found.noDevices = devices.Params["devices"] == "false"
@@ -333,7 +342,7 @@ func (c *Controller) findCloudReplacement(ctx context.Context, inc *types.Incide
 	if s := inc.Successor; s != nil && s.Outcome == types.SuccessorReplaced && s.ReadyAt != nil {
 		// The successor's agent registered before it was accepted.
 		found.successor, found.since, found.agent = s, *s.ReadyAt, true
-		return found, nil
+		return found
 	}
 	if pool != nil {
 		found.label, found.pool, found.since = pool.Params["label"], pool.Params["pool"], pool.Time
@@ -344,7 +353,7 @@ func (c *Controller) findCloudReplacement(ctx context.Context, inc *types.Incide
 		found.capacity = parseCapacity(pool.Params["capacity"])
 		found.instance = resizeDiffInstance(inc, pool, named)
 	}
-	return found, nil
+	return found
 }
 
 // resizeDiffInstance is the instance the provider found new in the pool for

@@ -281,16 +281,16 @@ func TestIncidentWithoutAPlaybookSaysNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `ID        STATE      CLASS            NODE   GPU    PLAYBOOK         SIGNALS  AGE
-inc-none  OBSERVING  ecc-dbe-history  gpu-7  GPU-a  none             1        AGE
-inc-book  EXECUTING  ecc-dbe          gpu-7  GPU-b  drain-and-reset  3        AGE
+	want := `ID        STATE      CLASS            NODE   GPU    PLAYBOOK         SIGNALS  AGE  Step mode so far
+inc-none  OBSERVING  ecc-dbe-history  gpu-7  GPU-a  none             1        AGE  not recorded · Mode at open · live
+inc-book  EXECUTING  ecc-dbe          gpu-7  GPU-b  drain-and-reset  3        AGE  not recorded · Mode at open · live
 `
-	if got := regexp.MustCompile(`(?m)1h30m[0-9]+s$`).ReplaceAllString(out, "AGE"); got != want {
+	if got := regexp.MustCompile(`(?:AGE|1h30m[0-9]+s) +`).ReplaceAllString(out, "AGE  "); got != want {
 		t.Errorf("incidents printed:\n%s\nwant:\n%s", out, want)
 	}
 	for id, want := range map[string]string{
-		"inc-none": "\nplaybook:  none\ndry-run:   false\n",
-		"inc-book": "\nplaybook:  drain-and-reset (step 2, attempt 1)\ndry-run:   false\n",
+		"inc-none": "\nplaybook:  none\nStep mode so far · not recorded\nMode at open · live\n",
+		"inc-book": "\nplaybook:  drain-and-reset (step 2, attempt 1)\nStep mode so far · not recorded\nMode at open · live\n",
 	} {
 		out, err := runCommand(t, server.URL, "incidents", "show", id)
 		if err != nil {
@@ -1024,25 +1024,25 @@ func TestIncidentsFiltersByNodeAndClass(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(out)
 	}))
 	defer server.Close()
-	age := regexp.MustCompile(`(?m)1h30m[0-9]+s$`)
+	age := regexp.MustCompile(`(?:AGE|1h30m[0-9]+s) +`)
 	for _, tc := range []struct {
 		args  []string
 		query string
 		want  string
 	}{
-		{[]string{"--node", "gpu-7"}, "node=gpu-7", `ID     STATE        CLASS            NODE   GPU    PLAYBOOK         SIGNALS  AGE
-inc-a  OBSERVING    ecc-dbe-history  gpu-7  GPU-a  observe          3        AGE
-inc-b  NEEDS_HUMAN  ecc-dbe          gpu-7  GPU-b  drain-and-reset  1        AGE
+		{[]string{"--node", "gpu-7"}, "node=gpu-7", `ID     STATE        CLASS            NODE   GPU    PLAYBOOK         SIGNALS  AGE  Step mode so far
+inc-a  OBSERVING    ecc-dbe-history  gpu-7  GPU-a  observe          3        AGE  not recorded · Mode at open · live
+inc-b  NEEDS_HUMAN  ecc-dbe          gpu-7  GPU-b  drain-and-reset  1        AGE  not recorded · Mode at open · live
 `},
-		{[]string{"--class", "ecc-dbe-history"}, "", `ID     STATE      CLASS            NODE   GPU    PLAYBOOK  SIGNALS  AGE
-inc-a  OBSERVING  ecc-dbe-history  gpu-7  GPU-a  observe   3        AGE
-inc-c  OBSERVING  ecc-dbe-history  gpu-9  GPU-c  observe   1        AGE
+		{[]string{"--class", "ecc-dbe-history"}, "", `ID     STATE      CLASS            NODE   GPU    PLAYBOOK  SIGNALS  AGE  Step mode so far
+inc-a  OBSERVING  ecc-dbe-history  gpu-7  GPU-a  observe   3        AGE  not recorded · Mode at open · live
+inc-c  OBSERVING  ecc-dbe-history  gpu-9  GPU-c  observe   1        AGE  not recorded · Mode at open · live
 `},
-		{[]string{"--node", "gpu-7", "--class", "ecc-dbe-history", "--state", "observing,needs_human"}, "node=gpu-7&state=OBSERVING%2CNEEDS_HUMAN", `ID     STATE      CLASS            NODE   GPU    PLAYBOOK  SIGNALS  AGE
-inc-a  OBSERVING  ecc-dbe-history  gpu-7  GPU-a  observe   3        AGE
+		{[]string{"--node", "gpu-7", "--class", "ecc-dbe-history", "--state", "observing,needs_human"}, "node=gpu-7&state=OBSERVING%2CNEEDS_HUMAN", `ID     STATE      CLASS            NODE   GPU    PLAYBOOK  SIGNALS  AGE  Step mode so far
+inc-a  OBSERVING  ecc-dbe-history  gpu-7  GPU-a  observe   3        AGE  not recorded · Mode at open · live
 `},
-		{[]string{"--node", "gpu-7", "--state", "needs_human"}, "node=gpu-7&state=NEEDS_HUMAN", `ID     STATE        CLASS    NODE   GPU    PLAYBOOK         SIGNALS  AGE
-inc-b  NEEDS_HUMAN  ecc-dbe  gpu-7  GPU-b  drain-and-reset  1        AGE
+		{[]string{"--node", "gpu-7", "--state", "needs_human"}, "node=gpu-7&state=NEEDS_HUMAN", `ID     STATE        CLASS    NODE   GPU    PLAYBOOK         SIGNALS  AGE  Step mode so far
+inc-b  NEEDS_HUMAN  ecc-dbe  gpu-7  GPU-b  drain-and-reset  1        AGE  not recorded · Mode at open · live
 `},
 		{[]string{"--node", "no-such-node"}, "node=no-such-node", "No incidents for node no-such-node.\n"},
 		{[]string{"--node", "gpu-9", "--class", "ecc-dbe"}, "node=gpu-9", "No incidents of class ecc-dbe for node gpu-9.\n"},
@@ -1054,7 +1054,7 @@ inc-b  NEEDS_HUMAN  ecc-dbe  gpu-7  GPU-b  drain-and-reset  1        AGE
 		if err != nil {
 			t.Fatalf("%v: %v", tc.args, err)
 		}
-		if got := age.ReplaceAllString(out, "AGE"); got != tc.want || len(queries) != 1 || queries[0] != tc.query {
+		if got := age.ReplaceAllString(out, "AGE  "); got != tc.want || len(queries) != 1 || queries[0] != tc.query {
 			t.Errorf("%v: queries %q, printed:\n%s\nwant query %q and:\n%s", tc.args, queries, out, tc.query, tc.want)
 		}
 	}
@@ -1604,5 +1604,56 @@ func TestRepeatReadinessHold(t *testing.T) {
 		if currentHold(inc, "", []*types.AuditEntry{h, {FromState: x, ToState: inc.State, Action: "recover", Result: "controller restarted mid-step; re-evaluating (idempotent action IDs)"}}) != h {
 			t.Fatal("restart lost the repeat hold")
 		}
+	}
+}
+
+func TestIncidentsStepMode(t *testing.T) {
+	for _, tc := range []struct {
+		mode               types.StepMode
+		label              string
+		openDry, unchecked bool
+	}{
+		{"", "not recorded", true, false},
+		{types.StepNotRecorded, "not recorded", false, false},
+		{types.StepLive, "live", true, false},
+		{types.StepDryRun, "dry run", false, true},
+		{types.StepMixed, "partly dry run", false, false},
+		{types.StepUnreadable, "could not be read", true, false},
+		{"future", "future", false, false},
+		{"next\nrow", `"next\nrow"`, false, false},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			inc := &types.Incident{ID: "inc-mode", State: types.StateResolved, StepMode: tc.mode, DryRun: tc.openDry, RecoveryNotChecked: tc.unchecked, OpenedAt: time.Now()}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/incidents" {
+					_ = json.NewEncoder(w).Encode([]*types.Incident{inc})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"incident": inc})
+			}))
+			defer server.Close()
+			open := "live"
+			if tc.openDry {
+				open = "dry run"
+			}
+			for _, args := range [][]string{{"incidents"}, {"incidents", "show", inc.ID}} {
+				out, err := runCommand(t, server.URL, args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				list := len(args) == 1
+				label := "Step mode so far · " + tc.label
+				showOpen := tc.mode != types.StepUnreadable
+				if list {
+					label = "  " + tc.label
+					showOpen = tc.label == "not recorded"
+				}
+				if !strings.Contains(out, "Step mode so far") || !strings.Contains(out, label) || strings.Contains(out, "Mode at open") != showOpen ||
+					showOpen && !strings.Contains(out, "Mode at open · "+open) || strings.Contains(out, "Recovery not checked") != tc.unchecked ||
+					strings.Contains(out, "dry-run:") {
+					t.Errorf("%v: unexpected mode display\n%s", args, out)
+				}
+			}
+		})
 	}
 }

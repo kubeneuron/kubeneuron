@@ -1248,7 +1248,7 @@ func (c *Controller) reportStuckCordon(ctx context.Context, node string, inc *ty
 }
 
 // cloudRecoveryNeedsConfirmation prevents janitor cleanup from standing in for
-// recovery verification. A durable start is enough to require confirmation:
+// recovery verification. An unmatched live start requires confirmation:
 // a controller crash may leave the cloud request's outcome unknown. Historical
 // audit records keep this protection when a playbook is changed or removed.
 func (c *Controller) cloudRecoveryNeedsConfirmation(ctx context.Context, inc *types.Incident) (bool, error) {
@@ -1259,20 +1259,7 @@ func (c *Controller) cloudRecoveryNeedsConfirmation(ctx context.Context, inc *ty
 	if err != nil {
 		return true, err
 	}
-	for _, entry := range trail {
-		if !auditRow(entry).StepRecord() {
-			continue
-		}
-		for _, wire := range []string{"platform.recycle_node", "platform.replace_node"} {
-			if entry.Result == auditStepStartResult(wire) ||
-				entry.Result == auditExecutingResult(wire) ||
-				entry.Result == auditStepOutcomeResult(wire, false, true) ||
-				entry.Result == auditStepOutcomeResult(wire, false, false) {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+	return cloudStepStarted(trail), nil
 }
 
 // playbookHasCloudStep reports whether inc's playbook, as configured now, has

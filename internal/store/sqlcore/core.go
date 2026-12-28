@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
@@ -1009,7 +1010,17 @@ const executedStepResultsChunk = 500
 
 // ExecutedStepResults implements store.Store.
 func (q *Queries) ExecutedStepResults(ctx context.Context, incidentIDs []string) (map[string][]string, error) {
-	return q.executedStepResults(ctx, incidentIDs, "")
+	return q.executedStepResults(ctx, incidentIDs, "", nil)
+}
+
+// DisplayStepResults implements store.Store.
+func (q *Queries) DisplayStepResults(ctx context.Context, ids []string) (map[string][]string, map[string]bool, error) {
+	unchecked := make(map[string]bool)
+	results, err := q.executedStepResults(ctx, ids, "", unchecked)
+	if err != nil {
+		return nil, nil, err
+	}
+	return results, unchecked, nil
 }
 
 // VerifiedStepResults restricts action evidence to incidents whose latest
@@ -1017,15 +1028,25 @@ func (q *Queries) ExecutedStepResults(ctx context.Context, incidentIDs []string)
 func (q *Queries) VerifiedStepResults(ctx context.Context, incidentIDs []string) (map[string][]string, error) {
 	return q.executedStepResults(ctx, incidentIDs, ` AND (
 		SELECT CASE WHEN terminal.actor = 'system' AND terminal.from_state = 'VERIFYING'
-		                AND terminal.action = 'resolve' THEN 1 ELSE 0 END
+		                AND terminal.action = '`+auditrows.ResolveAction+`' THEN 1 ELSE 0 END
 		FROM audit_log terminal
 		WHERE terminal.incident_id = audit_log.incident_id
 		  AND terminal.to_state = 'RESOLVED' AND terminal.from_state <> 'RESOLVED'
 		ORDER BY terminal.id DESC LIMIT 1
-	) = 1`)
+	) = 1`, nil)
 }
 
-func (q *Queries) executedStepResults(ctx context.Context, incidentIDs []string, resolutionFilter string) (map[string][]string, error) {
+func (q *Queries) executedStepResults(ctx context.Context, incidentIDs []string, resolutionFilter string, unchecked map[string]bool) (map[string][]string, error) {
+	result, terminal := "result", ""
+	if unchecked != nil {
+		// Step results are NOT NULL. Return NULL only for an explicit skip
+		// on the last resolution, never a step named like the closing action.
+		result = "CASE WHEN to_state = 'RESOLVED' THEN NULL ELSE result END"
+		terminal = ` OR (actor = 'system' AND from_state = 'VERIFYING' AND to_state = 'RESOLVED'
+			AND action = '` + auditrows.ResolveUncheckedAction + `'
+			AND id = (SELECT MAX(t.id) FROM audit_log t WHERE t.incident_id = audit_log.incident_id
+				AND t.to_state = 'RESOLVED' AND t.from_state <> 'RESOLVED'))`
+	}
 	out := make(map[string][]string, len(incidentIDs))
 	for start := 0; start < len(incidentIDs); start += executedStepResultsChunk {
 		end := min(start+executedStepResultsChunk, len(incidentIDs))
@@ -1048,7 +1069,7 @@ func (q *Queries) executedStepResults(ctx context.Context, incidentIDs []string,
 		// enough: this is auditrows.Row.StepRecord in SQL, and a store test
 		// compares the two.
 		rows, err := q.db.QueryContext(ctx, `
-			SELECT DISTINCT incident_id, result FROM audit_log
+			SELECT DISTINCT incident_id, `+result+` FROM audit_log
 			WHERE incident_id IN (?`+repeat(",?", len(chunk)-1)+`)
 			  AND (
 				(result LIKE 'step-outcome: %'
@@ -1057,18 +1078,23 @@ func (q *Queries) executedStepResults(ctx context.Context, incidentIDs []string,
 						AND params LIKE '%"operation":"%' AND params NOT LIKE '%"operation":""%'))
 				OR (to_state='EXECUTING' AND from_state <> 'EXECUTING'
 					AND result NOT LIKE 'step-start: %')
-			  )`+resolutionFilter, args...)
+			  `+terminal+` )`+resolutionFilter, args...)
 		if err != nil {
 			return nil, err
 		}
 		err = func() error {
 			defer func() { _ = rows.Close() }()
 			for rows.Next() {
-				var id, result string
+				var id string
+				var result sql.NullString
 				if err := rows.Scan(&id, &result); err != nil {
 					return err
 				}
-				out[id] = append(out[id], result)
+				if !result.Valid {
+					unchecked[id] = true
+					continue
+				}
+				out[id] = append(out[id], result.String)
 			}
 			return rows.Err()
 		}()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/store"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -32,7 +33,7 @@ func releasedByClose(inc *types.Incident, from, to types.IncidentState, action s
 	if !to.Terminal() || cloudOperationUnsettled(inc) {
 		return false, false, nil
 	}
-	if from == types.StateVerifying && to == types.StateResolved && action == "resolve" {
+	if from == types.StateVerifying && to == types.StateResolved && action == auditrows.ResolveAction {
 		switch params["infrastructure_evidence"] {
 		case "verified_replacement_node", "verified_recycle_inventory":
 			entries, err := trail()

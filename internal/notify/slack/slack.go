@@ -71,9 +71,12 @@ func (n *Notifier) Notify(ctx context.Context, ev notify.NotifyEvent) error {
 	header := fmt.Sprintf("%s KubeNeuron %s: `%s`", emoji, ev.Kind, code(ev.Incident.ID))
 	body := fmt.Sprintf("*node:* %s   *class:* %s   *state:* %s\n%s",
 		field(ev.Incident.Target.Node), field(string(ev.Incident.Class)), field(string(ev.Incident.State)), text(ev.Message))
-	if ev.Incident.DryRun {
-		body += "\n_dry-run: no real action was taken_"
+	mode := ev.Incident.StepMode
+	if mode == "" {
+		// A failed history read leaves the machine field out of a notice.
+		mode = types.StepUnreadable
 	}
+	body += "\nStep mode so far · " + field(mode.Label())
 	return n.post(ctx, header+"\n"+body)
 }
 

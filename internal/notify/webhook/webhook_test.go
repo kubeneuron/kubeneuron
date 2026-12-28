@@ -32,7 +32,7 @@ func TestNotifyPostsVersionedJSONWithBearer(t *testing.T) {
 	n := New(server.URL, "hook-token")
 	err := n.Notify(context.Background(), notify.NotifyEvent{
 		Kind: notify.EventNeedsHuman, Message: "flap threshold",
-		Incident: &types.Incident{ID: "inc-1", Target: types.Target{Node: "n1"}},
+		Incident: &types.Incident{ID: "inc-1", StepMode: types.StepMixed, Target: types.Target{Node: "n1"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +40,7 @@ func TestNotifyPostsVersionedJSONWithBearer(t *testing.T) {
 	if auth != "Bearer hook-token" || contentType != "application/json" {
 		t.Fatalf("headers = %q %q", auth, contentType)
 	}
-	if got.Version != 1 || got.Kind != "needs_human" || got.Incident == nil || got.Incident.ID != "inc-1" {
+	if got.Version != 1 || got.Kind != "needs_human" || got.Incident == nil || got.Incident.ID != "inc-1" || got.Incident.StepMode != types.StepMixed || got.Incident.DryRun {
 		t.Fatalf("payload = %+v", got)
 	}
 }
@@ -54,10 +54,10 @@ func TestApprovalRequestCarriesStep(t *testing.T) {
 
 	n := New(server.URL, "")
 	ac := notify.ApprovalContext{Deadline: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC), ImpactDigest: "sha256:abc", ImpactSummary: "one workload"}
-	if err := n.RequestApprovalWithContext(context.Background(), &types.Incident{ID: "inc-2", ApprovalEpoch: 3}, "reboot", ac); err != nil {
+	if err := n.RequestApprovalWithContext(context.Background(), &types.Incident{ID: "inc-2", ApprovalEpoch: 3, StepMode: types.StepDryRun, DryRun: true}, "reboot", ac); err != nil {
 		t.Fatal(err)
 	}
-	if got.Kind != "approval_required" || got.Step != "reboot" {
+	if got.Kind != "approval_required" || got.Step != "reboot" || got.Incident == nil || got.Incident.StepMode != types.StepDryRun || !got.Incident.DryRun {
 		t.Fatalf("payload = %+v", got)
 	}
 	body := got.Message

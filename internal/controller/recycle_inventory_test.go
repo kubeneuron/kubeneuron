@@ -41,7 +41,7 @@ func TestRecycleInventoryMatches(t *testing.T) {
 }
 
 func TestRecycleVerificationAfterControllerRestart(t *testing.T) {
-	for _, name := range []string{"verified-recycle", "subsequent-replacement", "mixed-degradation"} {
+	for _, name := range []string{"verified-recycle", "simulated-replace", "simulated-recycle", "subsequent-replacement", "mixed-degradation"} {
 		replacing := name == "subsequent-replacement"
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -70,6 +70,17 @@ func TestRecycleVerificationAfterControllerRestart(t *testing.T) {
 			}
 			if err := st.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: inc.ID, Time: now, Result: auditStepOutcomeResult("platform.recycle_node", false, true)})); err != nil {
 				t.Fatal(err)
+			}
+			if name == "simulated-replace" || name == "simulated-recycle" {
+				wire := "platform.replace_node"
+				if name == "simulated-recycle" {
+					wire = "platform.recycle_node"
+				}
+				for _, result := range []string{auditStepStartResult(wire), auditStepOutcomeResult(wire, true, true)} {
+					if err := st.AppendAudit(ctx, stepRow(&types.AuditEntry{IncidentID: inc.ID, Time: now, Action: "next", Result: result})); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			if replacing {
 				// The target was replaced after its recycle: the old node's

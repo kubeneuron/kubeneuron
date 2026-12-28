@@ -745,19 +745,80 @@ func TestReportCheckpointAgeAtDrain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := st.AppendAudit(ctx, &types.AuditEntry{IncidentID: id, Time: drain, FromState: types.StateEvaluating, ToState: types.StateExecuting, Actor: "policy:test", Result: auditStepStartResult("platform.drain")}); err != nil {
-		t.Fatal(err)
+	const wire = "platform.drain"
+	start := types.AuditEntry{IncidentID: id, Time: drain.Add(-time.Second), FromState: types.StateEvaluating, ToState: types.StateExecuting, Actor: "policy:test", Action: "drain", Result: auditStepStartResult(wire)}
+	outcome := types.AuditEntry{IncidentID: id, Time: drain.Add(-time.Millisecond), FromState: types.StateExecuting, ToState: types.StateExecuting, Actor: "system", Action: "drain"}
+	appendRow := func(e types.AuditEntry) {
+		t.Helper()
+		if err := st.AppendAudit(ctx, &e); err != nil {
+			t.Fatal(err)
+		}
 	}
-	report, err := c.RecoveryReport(ctx, time.Hour)
-	if err != nil {
-		t.Fatal(err)
+	check := func(want bool) {
+		t.Helper()
+		report, err := c.RecoveryReport(ctx, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.IncidentDetails) != 1 || len(report.IncidentDetails[0].Jobs) != 1 {
+			t.Fatalf("missing job: %+v", report.IncidentDetails)
+		}
+		job := report.IncidentDetails[0].Jobs[0]
+		age := job.CheckpointAgeAtDrainSeconds
+		if (age != nil) != want || age != nil && *age != 30 || job.InfrastructureReadySeconds != nil || job.ProgressConfirmedSeconds != nil {
+			t.Errorf("want checkpoint age present = %t, got timings %+v", want, job)
+		}
 	}
-	if len(report.IncidentDetails) != 1 || len(report.IncidentDetails[0].Jobs) != 1 {
-		t.Fatalf("missing job: %+v", report.IncidentDetails)
-	}
-	job := report.IncidentDetails[0].Jobs[0]
-	if job.CheckpointAgeAtDrainSeconds == nil || *job.CheckpointAgeAtDrainSeconds != 30 || job.InfrastructureReadySeconds != nil || job.ProgressConfirmedSeconds != nil {
-		t.Fatalf("unexpected timings: %+v", job)
+	appendRow(start)
+	check(false)
+	outcome.Result = auditStepOutcomeResult(wire, true, true)
+	outcome.DryRun = true
+	appendRow(outcome)
+	check(false)
+	start.Time = drain
+	appendRow(start)
+	outcome.Time = drain.Add(3 * time.Millisecond)
+	outcome.Result = auditStepOutcomeResult(wire, false, true)
+	outcome.DryRun = false
+	appendRow(outcome)
+	check(true)
+}
+
+func TestLastLiveDrainStart(t *testing.T) {
+	const wire = "platform.drain"
+	start := &types.AuditEntry{Action: "a", Time: time.Unix(100, 0), FromState: types.StateEvaluating, ToState: types.StateExecuting, Result: auditStepStartResult(wire)}
+	older := *start
+	older.Time = older.Time.Add(-time.Minute)
+	older.Result = auditExecutingResult(wire)
+	dry := older
+	dry.DryRun = true
+	done := &types.AuditEntry{Action: "a", FromState: types.StateExecuting, ToState: types.StateExecuting, Result: auditStepOutcomeResult(wire, false, true)}
+	other := *done
+	other.Action = "b"
+	unknown := *done
+	unknown.Result = auditStepOutcomeResult(wire, false, false)
+	sim := *done
+	sim.Result = auditStepOutcomeResult(wire, true, true)
+	reopened := &types.AuditEntry{FromState: types.StateResolved, ToState: types.StateOpen}
+	left := &types.AuditEntry{FromState: types.StateExecuting, ToState: types.StateEvaluating}
+	for _, tc := range []struct {
+		name string
+		rows []*types.AuditEntry
+		want time.Time
+	}{
+		{"legacy", []*types.AuditEntry{&older}, older.Time},
+		{"legacy dry", []*types.AuditEntry{&dry}, time.Time{}},
+		{"legacy with outcome", []*types.AuditEntry{&older, &sim}, time.Time{}},
+		{"last live", []*types.AuditEntry{&older, left, start, done}, start.Time},
+		{"later rehearsal", []*types.AuditEntry{&older, left, start, &sim}, older.Time},
+		{"unknown", []*types.AuditEntry{start, &unknown}, time.Time{}},
+		{"different step", []*types.AuditEntry{start, &other}, time.Time{}},
+		{"after exit", []*types.AuditEntry{start, left, done}, time.Time{}},
+		{"reopened", []*types.AuditEntry{start, done, reopened}, time.Time{}},
+	} {
+		if got := lastLiveDrainStart(tc.rows); !got.Equal(tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

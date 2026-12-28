@@ -17,6 +17,7 @@ import (
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
 	"github.com/kubeneuron/kubeneuron/internal/approval"
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/removefirst"
 	"github.com/kubeneuron/kubeneuron/internal/cloud/resizediff"
 	"github.com/kubeneuron/kubeneuron/internal/detect"
@@ -582,7 +583,7 @@ func (c *Controller) advanceEvaluating(ctx context.Context, inc *types.Incident)
 			var also []*types.AuditEntry
 			if !outcome {
 				also = append(also, &types.AuditEntry{IncidentID: inc.ID, FromState: types.StateEvaluating, ToState: types.StateEvaluating,
-					Actor: "system", Action: step.Name, Result: auditStepOutcomeResult(step.Action, false, true), DryRun: inc.DryRun})
+					Actor: "system", Action: step.Name, Result: auditStepOutcomeResult(step.Action, false, true)})
 			}
 			inc.StepIndex++
 			next := types.StateEvaluating
@@ -759,7 +760,7 @@ func ownerFoundInstance(owner *types.Incident, trail []*types.AuditEntry, provid
 		return true
 	}
 	for _, e := range trail {
-		if !e.DryRun && e.Action == replacementInstanceAction && e.Params["provider_id"] == providerID {
+		if e.Action == replacementInstanceAction && !e.DryRun && e.Params["provider_id"] == providerID {
 			return true
 		}
 	}
@@ -1014,7 +1015,7 @@ func (c *Controller) parkRound(ctx context.Context, inc *types.Incident, step *p
 	ac.QueueFull = c.approvalRetry.queueFull(inc.ID, inc.ApprovalEpoch)
 	ac.Sent = c.approvalRetry.took(inc.ID, inc.ApprovalEpoch)
 	c.approvalRetry.sent(inc.ID, inc.ApprovalEpoch, ac.Deadline, time.Now())
-	err := notify.RequestApprovalWithContext(ctx, c.notifier, inc, step.Name, ac)
+	err := notify.RequestApprovalWithContext(ctx, c.notifier, c.noticeIncident(ctx, inc), step.Name, ac)
 	advised.Wait()
 	return err
 }
@@ -1454,7 +1455,7 @@ func requestMismatch(request *types.Approval, playbookName string, step *playboo
 
 // advanceVerifying resolves after a quiet window; a new signal during
 // verification means the remediation did not hold and the ladder escalates.
-// A non-dry-run incident additionally requires positive runtime evidence —
+// Any live step in any attempt requires positive runtime evidence —
 // a fresh agent heartbeat and a fresh, ready accelerator report that still
 // contains the target device, both from after the last step ended. Missing evidence never auto-resolves: it
 // holds, and after the evidence deadline it fails closed to NEEDS_HUMAN.
@@ -1467,13 +1468,22 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 		_, err := c.overdueInterruption(ctx, inc)
 		return err
 	}
-	if inc.LastSignalAt.After(inc.StateChangedAt) {
+	recurred := inc.LastSignalAt.After(inc.StateChangedAt)
+	if !recurred && time.Since(inc.StateChangedAt) < c.runtimeConfig(ctx).VerifyQuiet {
+		return nil
+	}
+	// Reuse the history needed to check a replacement or a recurrence. A
+	// later rehearsal cannot undo a real step, even in an earlier attempt.
+	entries, err := c.decisionTrail(ctx, inc.ID)
+	if err != nil {
+		return err
+	}
+	steps := recordedSteps(entries)
+	verify := steps.needsCheck() || (!steps.simulated && !inc.DryRun)
+	if recurred {
 		// A new fault under the same name must not escalate the old incident.
+		// Even a rehearsed attempt can start again live after a mode switch.
 		if settled, err := c.verifyingNodeSettles(ctx, inc); settled {
-			return err
-		}
-		entries, err := c.decisionTrail(ctx, inc.ID)
-		if err != nil {
 			return err
 		}
 		for i := len(entries) - 1; i >= 0; i-- {
@@ -1490,22 +1500,20 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 			}
 			break
 		}
-		reason := ownFailure("verification failed: signal recurred during quiet window")
+		reason := ownFailure("the signal came back during the quiet window")
+		reason.signalRecurred = true
 		if again, err := c.startAgainUntried(ctx, inc, reason); again || err != nil {
 			return err
 		}
 		return c.escalate(ctx, inc, reason)
-	}
-	if time.Since(inc.StateChangedAt) < c.runtimeConfig(ctx).VerifyQuiet {
-		return nil
 	}
 	// depth names a reduced verification, when one was accepted, so the
 	// resolve audit entry says what the resolution was attested on rather than
 	// presenting every RESOLVED as the same check.
 	var depth string
 	var evidence map[string]string
-	if !c.simulating(ctx, inc) {
-		ok, reason, proof := c.verifyRecovery(ctx, inc)
+	if verify {
+		ok, reason, proof := c.verifyRecordedRecovery(ctx, inc, entries)
 		if !ok {
 			if ended, err := c.verifyingNodeEnds(ctx, inc); ended {
 				return err
@@ -1527,16 +1535,25 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 		// The operator sees what replaced the node and what was confirmed.
 		message += ". " + depth
 	}
+	action := auditrows.ResolveAction
+	if !verify {
+		action = auditrows.ResolveUncheckedAction
+		message = fmt.Sprintf("No new signal arrived during the %s quiet window. Recovery was not checked.", c.runtimeConfig(ctx).VerifyQuiet)
+		if steps.simulated {
+			message += " All recorded steps were dry runs."
+		}
+		result = message
+	}
 	nctx, notice := withNotice(ctx, inc, types.StateResolved, notify.NotifyEvent{
 		Kind: notify.EventResolved, Incident: inc,
 		Message: message,
 	})
-	if err := c.transition(withPremise(nctx, quietInState), inc, types.StateResolved, "system", "resolve", result, evidence); err != nil {
+	if err := c.transition(withPremise(nctx, quietInState), inc, types.StateResolved, "system", action, result, evidence); err != nil {
 		return err
 	}
 	// Only a committed live recovery starts the playbook cooldown. A
 	// simulation must not delay the next live response to this target.
-	if !c.simulating(ctx, inc) {
+	if verify {
 		if book, ok := c.runtimeConfig(ctx).Engine.Playbook(inc.Playbook); ok {
 			c.gate.RecordCooldown(inc.Target, playbookCooldownAction(inc.Playbook), book.Cooldown.Std())
 		}
@@ -1551,9 +1568,6 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 // leaves VERIFYING, and reports whether that settles the pass: another object
 // ended inc, or inc stays because the read did not tell, or has to wait.
 func (c *Controller) verifyingNodeSettles(ctx context.Context, inc *types.Incident) (bool, error) {
-	if c.simulating(ctx, inc) {
-		return false, nil
-	}
 	try, done := retryIn(ctx, retryKey{inc.ID, retryNodeRecreated})
 	if !try {
 		return true, nil
@@ -1624,11 +1638,15 @@ func (c *Controller) verifyEvidenceDeadline(ctx context.Context) time.Duration {
 // instead. It also returns the infrastructure evidence the resolution
 // records, for a cloud recovery.
 func (c *Controller) verifyRecovery(ctx context.Context, inc *types.Incident) (bool, string, map[string]string) {
-	replaced, err := c.findCloudReplacement(ctx, inc)
+	entries, err := c.decisionTrail(ctx, inc.ID)
 	if err != nil {
 		return false, "cloud recovery history is unavailable", nil
 	}
-	if replaced != nil {
+	return c.verifyRecordedRecovery(ctx, inc, entries)
+}
+
+func (c *Controller) verifyRecordedRecovery(ctx context.Context, inc *types.Incident, entries []*types.AuditEntry) (bool, string, map[string]string) {
+	if replaced := cloudReplacementFromTrail(inc, entries); replaced != nil {
 		return c.verifyReplacement(ctx, inc, replaced)
 	}
 	ok, reason := c.verifyRuntimeEvidence(ctx, inc)
@@ -2159,12 +2177,22 @@ func (c *Controller) transitionWithAudit(ctx context.Context, inc *types.Inciden
 				return err
 			}
 		}
-		if err := tx.AppendAudit(ctx, &types.AuditEntry{
-			IncidentID: inc.ID, Time: now,
-			FromState: from, ToState: to,
-			Actor: actor, Action: action,
-			Params: params, Result: result, DryRun: inc.DryRun,
-		}); err != nil {
+		entry := &types.AuditEntry{
+			IncidentID: inc.ID, Time: now, FromState: from, ToState: to,
+			Actor: actor, Action: action, Params: params, Result: result, DryRun: inc.DryRun,
+		}
+		row := auditRow(entry)
+		switch {
+		case row.StartsStep():
+			// Only a live admission carries the wire action. The outcome
+			// records a later emergency stop independently of this decision.
+			entry.DryRun = wire == ""
+		case row.UncheckedResolution(), row.RunMode() == auditrows.RunSimulated:
+			entry.DryRun = true
+		case row.VerificationResolution(), row.LeavesStep() && actor == "system" && (result == types.StepCompleteNote || result == types.PlaybookCompleteNote):
+			entry.DryRun = false
+		}
+		if err := tx.AppendAudit(ctx, entry); err != nil {
 			return err
 		}
 		if to != types.StateExecuting {

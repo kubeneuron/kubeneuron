@@ -334,7 +334,7 @@ func (c *Controller) resendApprovalRequest(ctx context.Context, inc *types.Incid
 		c.log.Warn("approval request not accepted by a notification channel yet; sending it again",
 			"incident", inc.ID, "round", inc.ApprovalEpoch, "step", request.StepName, "channel", channel, "resend", attempt)
 	}
-	if err := notify.RequestApprovalWithContext(ctx, c.notifier, inc, request.StepName, ac); err != nil {
+	if err := notify.RequestApprovalWithContext(ctx, c.notifier, c.noticeIncident(ctx, inc), request.StepName, ac); err != nil {
 		c.log.Warn("approval request resend failed", "incident", inc.ID, "round", inc.ApprovalEpoch, "err", err)
 	}
 }

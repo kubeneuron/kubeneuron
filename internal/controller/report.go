@@ -140,19 +140,7 @@ func (c *Controller) RecoveryReport(ctx context.Context, window time.Duration) (
 		if err != nil {
 			return nil, err
 		}
-		var drainAt time.Time
-		for _, e := range trail {
-			if e == nil {
-				continue
-			}
-			if e.ToState == types.StateOpen && e.FromState != e.ToState {
-				drainAt = time.Time{}
-			}
-			if !e.DryRun && e.ToState == types.StateExecuting && e.FromState != e.ToState &&
-				(e.Result == auditStepStartResult("platform.drain") || e.Result == auditExecutingResult("platform.drain")) {
-				drainAt = e.Time
-			}
-		}
+		drainAt := lastLiveDrainStart(trail)
 		var receipts map[string]time.Time
 		if reader, ok := c.store.(interface {
 			TrainingCheckpointsAt(context.Context, string, time.Time) (map[string]time.Time, error)
@@ -191,6 +179,44 @@ func (c *Controller) RecoveryReport(ctx context.Context, window time.Duration) (
 		}
 	}
 	return report, nil
+}
+
+// lastLiveDrainStart dates the drain by its start, but waits for evidence
+// of execution. Older controllers recorded the mode on the start itself.
+func lastLiveDrainStart(trail []*types.AuditEntry) time.Time {
+	const wire = "platform.drain"
+	var last time.Time
+	var start *types.AuditEntry
+	finish := func() {
+		if start != nil && start.Result == auditExecutingResult(wire) && !start.DryRun {
+			last = start.Time
+		}
+		start = nil
+	}
+	for _, e := range trail {
+		if e == nil {
+			continue
+		}
+		row := auditRow(e)
+		switch {
+		case e.ToState == types.StateOpen && e.FromState != e.ToState:
+			last, start = time.Time{}, nil
+		case row.StartsStep():
+			finish()
+			if e.Result == auditStepStartResult(wire) || e.Result == auditExecutingResult(wire) {
+				start = e
+			}
+		case row.LeavesStep():
+			finish()
+		case start != nil && e.Action == start.Action && row.StepRecord() && strings.HasPrefix(e.Result, auditStepOutcomePrefix):
+			if row.RunMode() == auditrows.RunLive && e.Result == auditStepOutcomeResult(wire, false, true) {
+				last = start.Time
+			}
+			start = nil
+		}
+	}
+	finish()
+	return last
 }
 
 // auditExecutingResult is the historical result format written by releases

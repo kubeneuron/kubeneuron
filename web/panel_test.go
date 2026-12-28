@@ -2559,7 +2559,7 @@ const api = async () => {posts++};
 // incident and round, and is usable during the next read of that same round.
 func TestPanelPendingAcrossListRefreshes(t *testing.T) {
 	var got map[string][]bool
-	panelScript(t, []string{"tick", "renderIncidents", "rowPending", "rememberDecision", "loadRowApprovals", "rowActions"}, `
+	panelScript(t, []string{"tick", "renderIncidents", "incidentModeRows", "rowPending", "rememberDecision", "loadRowApprovals", "rowActions"}, `
 const pendingRows = new Map(), decidedRounds = new Map();
 let cache = {incidents:[]}, openIncident = null, next, help;
 const FILTERS = [["all","All",()=>true]], filter = "all", location = {hash:"#/incidents"};

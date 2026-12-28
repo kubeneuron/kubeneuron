@@ -212,6 +212,12 @@ tr.selected{background:#5b8cff14}
 #drawer.open{right:0;visibility:visible;transition-delay:0s}
 .dhead{padding:1rem 1.2rem .8rem;border-bottom:1px solid var(--line);min-height:0;overflow-y:auto}
 .dhead .row1{display:flex;align-items:center;gap:.7rem}
+.dhead .row1 button{white-space:nowrap}
+.incidentState{display:flex;flex-wrap:wrap;gap:.25rem .65rem;align-items:center;min-width:0}
+#dUnchecked:empty{display:none}
+.stepMode{font:400 .85rem/1.5 var(--sans);overflow-wrap:anywhere;white-space:normal;color:var(--fg)}
+.stepMode.opening{color:var(--dimmer)}
+.stepMode.caution{color:var(--warn);font-weight:600}
 .dhead h2{font-size:.78rem;font-weight:400;color:var(--dim);word-break:break-all}
 .dbody:focus-visible{outline-offset:-2px}
 .dbody{overflow-y:auto;overflow-wrap:anywhere;padding:1rem 1.2rem 2rem;flex:1;min-height:25%}
@@ -536,7 +542,7 @@ footer.lf{margin-top:1.4rem;color:var(--dimmer);font-size:.7rem;text-align:cente
 <div id="scrim" data-action="close-drawer"></div>
 <div id="drawer" role="dialog" aria-modal="true" aria-labelledby="dId" inert>
   <div class="dhead">
-    <div class="row1"><span id="dState"></span>
+    <div class="row1"><div class="incidentState"><span id="dState"></span><span id="dUnchecked" class="stepMode caution"></span></div>
       <span class="grow"></span><button class="linkish" data-action="close-drawer">✕ close</button></div>
     <h2 class="mt-5 mono" id="dId" tabindex="-1"></h2>
     <div class="c-warn" id="dLoadError" role="status"></div>
@@ -1382,6 +1388,21 @@ function openHealthCheck(node){
   if(location.hash === "#/operations") route(); else location.hash = "#/operations";
 }
 // chosen is set when a person picked another filter: the list begins anew.
+// Older replies say only how the incident opened. They say nothing
+// about how its steps ran or whether recovery was checked.
+function incidentModeRows(inc, list = false){
+  const mode = inc.step_mode || "not_recorded";
+  const label = new Map([
+    ["dry_run", "dry run"], ["mixed", "partly dry run"], ["live", "live"],
+    ["not_recorded", "not recorded"], ["unreadable", "could not be read"]
+  ]).get(mode) ?? mode;
+  const rows = [["Step mode so far", label, mode === "mixed" ? " caution" : ""]];
+  if(mode === "not_recorded" || (!list && mode !== "unreadable"))
+    rows.push(["Mode at open", inc.dry_run ? "dry run" : "live", " opening"]);
+  if(list) return rows.map(([key,value,style]) =>
+    `<div class="stepMode${style}">${key} · ${esc(value)}</div>`).join("");
+  return rows.map(([key,value,style]) => [key, `<span class="stepMode${style}">${esc(value)}</span>`]);
+}
 function renderIncidents(chosen){
   const read = panelReads.get("incidents");
   const unavailable = read && !read.at;
@@ -1399,8 +1420,8 @@ function renderIncidents(chosen){
   if(!read?.error && location.hash === "#/incidents") loadRowApprovals(rows);
   $("incHelp").classList.toggle("hide", !rows.some(rowPending));
   $("incRows").innerHTML = rows.map(inc => `<tr class="sel ${inc.id===openIncident?"selected":""}" data-action="open-incident" data-id="${esc(inc.id)}">
-      <td class="mono"><button type="button" class="idlink" data-action="open-incident" data-id="${esc(inc.id)}">${esc(inc.id)}</button>${inc.dry_run ? ' <span class="dimmer">dry-run</span>':''}</td>
-      <td><span class="pill ${esc(inc.state)}">${esc(inc.state).replace("_"," ")}</span> ${pendingRows.get(inc.id)?.error || ""}</td>
+      <td class="mono"><button type="button" class="idlink" data-action="open-incident" data-id="${esc(inc.id)}">${esc(inc.id)}</button>${incidentModeRows(inc, true)}</td>
+      <td><span class="pill ${esc(inc.state)}">${esc(inc.state).replace("_"," ")}</span>${inc.recovery_not_checked === true ? '<div class="stepMode caution">Recovery not checked</div>' : ""} ${pendingRows.get(inc.id)?.error || ""}</td>
       <td>${esc(inc.class)}</td>
       <td class="mono">${esc(inc.target.node)}</td>
       <td>${playbookCell(inc, false)}</td>
@@ -2062,7 +2083,7 @@ function clearDrawerDetails(){
   // The pill draws a status dot even without text.
   $("dState").className = "";
   $("dImpactNotice").style.display = "none";
-  for(const key of ["dState","dLoadError","dActions","dMeta","dImpactNotice","dImpact","dLadder","dClosed","dTl"]) $(key).textContent = "";
+  for(const key of ["dState","dUnchecked","dLoadError","dActions","dMeta","dImpactNotice","dImpact","dLadder","dClosed","dTl"]) $(key).textContent = "";
 }
 /* ---------- focus ---------- */
 // focusMark names the focused control so that it can be found again after a
@@ -2684,6 +2705,7 @@ async function drawIncident(id, request, listRead){
   $("dLoadError").textContent = "";
   $("dState").className = "pill " + esc(inc.state);
   $("dState").textContent = inc.state.replace("_"," ");
+  $("dUnchecked").textContent = inc.recovery_not_checked === true ? "Recovery not checked" : "";
   $("dId").textContent = inc.id;
   $("dActions").innerHTML = rowActions(inc, true, d.decision) + healthCheckControl(inc);
   const held = currentHold(d), undecided = inc.state === "AWAITING_APPROVAL" && !d.decision;
@@ -2695,10 +2717,10 @@ async function drawIncident(id, request, listRead){
   $("dMeta").innerHTML = (first ? approval.concat(waits) : []).concat([
     ["Class", `<span class="mono">${esc(inc.class)}</span>`],
     ["Node", `<span class="mono">${esc(inc.target.node)}</span>`],
+    ...incidentModeRows(inc),
     ["Node conditions", nodeConditionsSummary(d)],
   ]).concat(evidenceRows(d), trainingJobRows(d), targetRows(inc)).concat([
     ["Playbook", playbookCell(inc, true)],
-    ["Mode", inc.dry_run ? "dry-run (no real side effects)" : "live"],
   ]).concat(successorRows(d), removeFirstNoticeRows(d), cloudSettlementRows(d), replacementRows(d)).concat(d.observe_only ? [["Observe only", esc(d.observe_only)]] : []).concat([
     ["Recovery eligibility", d.recovery_availability
       ? `${esc(d.recovery_availability.status)} [${esc(d.recovery_availability.source || "unknown")}] <span class="dimmer">(last assessed ${esc(d.recovery_availability.observed_at ? utcTime(d.recovery_availability.observed_at) : "unknown")})</span><br>${esc(d.recovery_availability.reason || "")}<br><span class="dimmer">Assessment only; execution checks still apply.</span>`

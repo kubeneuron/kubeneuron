@@ -41,7 +41,7 @@ func TestLifecycleMapsToTriggerWithStableDedupKey(t *testing.T) {
 	err := n.Notify(context.Background(), notify.NotifyEvent{
 		Kind: notify.EventNeedsHuman, Message: "quarantined",
 		Incident: &types.Incident{
-			ID: "inc-1", Class: types.ClassECCDBE, State: types.StateNeedsHuman,
+			ID: "inc-1", StepMode: types.StepMixed, Class: types.ClassECCDBE, State: types.StateNeedsHuman,
 			Target: types.Target{Node: "n1", GPUUUID: "GPU-abc"},
 		},
 	})
@@ -51,7 +51,7 @@ func TestLifecycleMapsToTriggerWithStableDedupKey(t *testing.T) {
 	if got.RoutingKey != "rk-123" || got.EventAction != "trigger" || got.DedupKey != "inc-1" {
 		t.Fatalf("event = %+v", got)
 	}
-	if got.Payload == nil || got.Payload.Severity != "critical" || got.Payload.Source != "n1" || got.Payload.Component != "GPU-abc" {
+	if got.Payload == nil || got.Payload.CustomDetails["step_mode"] != "mixed" || got.Payload.CustomDetails["dry_run"] != false || got.Payload.Severity != "critical" || got.Payload.Source != "n1" || got.Payload.Component != "GPU-abc" {
 		t.Fatalf("payload = %+v", got.Payload)
 	}
 }
@@ -75,11 +75,14 @@ func TestApprovalRequestPagesCritical(t *testing.T) {
 	n, got, done := capture(t)
 	defer done()
 	ac := notify.ApprovalContext{Deadline: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC), ImpactDigest: "sha256:abc", ImpactSummary: "one workload"}
-	if err := n.RequestApprovalWithContext(context.Background(), &types.Incident{ID: "inc-2", ApprovalEpoch: 3}, "reboot", ac); err != nil {
+	if err := n.RequestApprovalWithContext(context.Background(), &types.Incident{ID: "inc-2", ApprovalEpoch: 3, StepMode: types.StepDryRun, DryRun: true}, "reboot", ac); err != nil {
 		t.Fatal(err)
 	}
 	if got.EventAction != "trigger" || got.Payload == nil || got.Payload.Severity != "critical" {
 		t.Fatalf("event = %+v", got)
+	}
+	if got.Payload.CustomDetails["step_mode"] != "dry_run" || got.Payload.CustomDetails["dry_run"] != true {
+		t.Fatalf("approval details = %+v", got.Payload.CustomDetails)
 	}
 	body := fmt.Sprint(got.Payload.CustomDetails)
 	for _, want := range []string{"kubeneuronctl approve inc-2 --round 3 --impact-digest sha256:abc", "kubeneuronctl reject inc-2 --round 3", "Step reboot does not run until someone approves it. Without a decision by 2026-11-24T12:00:00Z, the step will not run. Reject stops this repair; the incident then waits for the operator."} {
@@ -663,5 +666,16 @@ func TestValuesArePlainText(t *testing.T) {
 	}
 	if !strings.HasPrefix(got.Payload.Summary, "KubeNeuron approval required: step reboot now on "+flat) {
 		t.Fatalf("summary = %q", got.Payload.Summary)
+	}
+}
+
+func TestNoticeWithoutStepMode(t *testing.T) {
+	n, got, done := capture(t)
+	defer done()
+	if err := n.Notify(t.Context(), notify.NotifyEvent{Kind: notify.EventNeedsHuman, Incident: &types.Incident{ID: "inc"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := got.Payload.CustomDetails["step_mode"]; present || got.Payload.CustomDetails["dry_run"] != false {
+		t.Fatalf("notice details = %+v", got.Payload.CustomDetails)
 	}
 }

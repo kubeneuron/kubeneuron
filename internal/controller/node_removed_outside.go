@@ -331,18 +331,11 @@ func ownCloudOperation(inc *types.Incident, trail []*types.AuditEntry) bool {
 }
 
 // cloudStepStarted reports whether trail records a recycle or replace step
-// that started, outside a simulation.
+// that may have run. A matching simulated outcome rules out that start.
 func cloudStepStarted(trail []*types.AuditEntry) bool {
-	for _, entry := range trail {
-		if entry.DryRun || !auditRow(entry).StepRecord() {
-			continue
-		}
-		for _, wire := range []string{"platform.recycle_node", "platform.replace_node"} {
-			switch entry.Result {
-			case auditStepStartResult(wire), auditExecutingResult(wire),
-				auditStepOutcomeResult(wire, false, true), auditStepOutcomeResult(wire, false, false):
-				return true
-			}
+	for i := range trail {
+		if cloudStepMayHaveRun(trail[i:], "platform.recycle_node") || cloudStepMayHaveRun(trail[i:], "platform.replace_node") {
+			return true
 		}
 	}
 	return false

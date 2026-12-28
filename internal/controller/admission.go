@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kubeneuron/kubeneuron/internal/action"
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/decision"
 	"github.com/kubeneuron/kubeneuron/internal/metrics"
@@ -113,7 +114,7 @@ func (c *Controller) RebuildGateOccupancy(ctx context.Context) error {
 // flapResolutions are the actions of the RESOLVED transitions that record a
 // resolution with the flap detector.
 var flapResolutions = map[string]bool{
-	"resolve": true, "observe-quiet": true, "agent-reports-again": true,
+	auditrows.ResolveAction: true, auditrows.ResolveUncheckedAction: true, "observe-quiet": true, "agent-reports-again": true,
 	"node-replaced": true, "node-unknown": true,
 }
 
@@ -154,7 +155,7 @@ func (c *Controller) rebuildResolvedHistory(ctx context.Context) error {
 			if resolved != nil && flapResolutions[resolved.Action] {
 				h.Resolved = *inc.ResolvedAt
 			}
-			if resolved != nil && resolved.Action == "resolve" && !resolved.DryRun && engine != nil && !c.simulating(ctx, inc) {
+			if resolved != nil && resolved.Action == auditrows.ResolveAction && !resolved.DryRun && engine != nil {
 				if book, ok := engine.Playbook(inc.Playbook); ok && book.Cooldown.Std() > 0 {
 					cooldowns = append(cooldowns, safety.Cooldown{Target: inc.Target,
 						Action: playbookCooldownAction(inc.Playbook), Until: inc.ResolvedAt.Add(book.Cooldown.Std())})

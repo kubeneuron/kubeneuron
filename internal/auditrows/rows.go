@@ -81,6 +81,25 @@ const (
 	StartAgainResult = "Earlier steps of this playbook were only simulated, and KubeNeuron now runs steps for real; the playbook starts again from its first step"
 )
 
+// ResolveAction includes historical resolutions for which the audit did
+// not record whether the health check ran. Only ResolveUncheckedAction
+// explicitly says the controller skipped the check.
+const (
+	ResolveAction          = "resolve"
+	ResolveUncheckedAction = "resolve-unchecked"
+)
+
+// VerificationResolution also recognizes historical closes without proof
+// that a health check ran. These keep their original recovery credit.
+func (r Row) VerificationResolution() bool {
+	return r.Actor == controllerActor && r.From == verifying && r.To == "RESOLVED" && r.Action == ResolveAction
+}
+
+// UncheckedResolution excludes steps with the same name and manual closes.
+func (r Row) UncheckedResolution() bool {
+	return r.Actor == controllerActor && r.From == verifying && r.To == "RESOLVED" && r.Action == ResolveUncheckedAction
+}
+
 // Texts that say whether a step ran for real.
 const (
 	// StepOutcomePrefix starts the outcome of a step. The start of a step has

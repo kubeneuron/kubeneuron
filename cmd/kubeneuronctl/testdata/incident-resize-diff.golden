@@ -3,7 +3,8 @@ state:     RESOLVED
 class:     xid-79
 node:      gke-training-gpu-a-0001
 playbook:  gpu-replace (step 0, attempt 0)
-dry-run:   false
+Step mode so far · not recorded
+Mode at open · live
 signals:   0
 opened:    2026-11-20T15:40:00Z
 fault:     unknown (no evidence recorded)

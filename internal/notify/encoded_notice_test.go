@@ -74,7 +74,7 @@ func TestEncodedNoticeOnRejection(t *testing.T) {
 				case "slack":
 					var p struct{ Text string }
 					escaped := strings.NewReplacer("<", "&lt;", "&", "&amp;", "\x01", " ").Replace(msg)
-					if err := json.Unmarshal(b, &p); err != nil || !strings.HasSuffix(p.Text, escaped) || !strings.Contains(p.Text, id) {
+					if err := json.Unmarshal(b, &p); err != nil || !strings.HasSuffix(p.Text, escaped+"\nStep mode so far · could not be read") || !strings.Contains(p.Text, id) {
 						t.Fatal("unexpected Slack text")
 					}
 				case "pagerduty":
