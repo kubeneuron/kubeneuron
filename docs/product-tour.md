@@ -5,8 +5,8 @@ What KubeNeuron does and how you use it, shown on generated sample data. The pan
 ## What you are looking at
 
 KubeNeuron is a vendor-neutral GPU fleet reliability control plane: it
-detects degradation, protects workloads, automates safe recovery, and
-measures recovered capacity. Kernel-log detection ships for NVIDIA (validated
+detects degradation, automates recovery steps when policy allows, and
+reports how incidents end. Kernel-log detection ships for NVIDIA (validated
 on hardware) and AMD (CPU-only evidence); the fault envelope and accelerator
 seam are vendor-agnostic by construction.
 
@@ -82,8 +82,8 @@ with a **Resume** button stays in the side bar until an (audited) resume. Two mo
 ## 7. Grafana: the fleet on one screen
 
 The shipped dashboard (`deploy/grafana/kubeneuron-dashboard.json`,
-35 panels) leads with the recovery row a capacity owner reads — GPU-hours
-degraded and returned to service, unattended-recovery share, MTTR p50/p90
+35 panels) leads with the recovery row a capacity owner reads — degraded
+GPU-hours by how each incident ended, unattended-recovery share, MTTR p50/p90
 by class — and then covers both the fleet and KubeNeuron itself: incident
 states and rates, playbook step outcomes, escalations, gate denials, agent
 event delivery and spool backlog, reconcile latency, notification drops,
@@ -95,7 +95,10 @@ any Grafana at it and import the dashboard (UID `kubeneuron-overview`).
 ![Grafana overview dashboard](assets/tour/grafana-dashboard.png)
 
 In this picture the recovery row is empty: its panels fill in as incidents
-close, and none of the four sample incidents has closed yet.
+close, and none of the four sample incidents has closed yet. The picture
+shows an older title on the first panel. Resolved incidents include those
+closed by a person or without a remediation step, so that panel does not
+say whether a GPU was available again.
 
 The DCGM panels (ECC errors, GPU temperature) fill in when dcgm-exporter
 runs on the nodes; the alert pack next to the dashboard

@@ -212,20 +212,20 @@ out of every number as well, without a count.
 
 ### How we count
 
-**Recovered GPU-hours** sums the degraded GPU-hours of incidents that ended
-with an audited remediation step followed by a verified resolution. Overlapping
+**Recovered GPU-hours** sums the degraded GPU-hours of incidents that the
+controller resolved from `VERIFYING` and whose history records a live remediation step. Overlapping
 intervals on one GPU count once. Manual closures and observe-only incidents
-are excluded. It measures degraded time that ended in a verified recovery, not
-capacity confirmed available again. A replacement counts as recovered when the new node is confirmed at the depth available for its accelerator; the resolution of each incident says which.
+are excluded. It measures the degraded time of those incidents, not
+capacity confirmed available again. To count an incident as recovered the report reads no health-check record. Outside DryRun, the controller resolves a replacement from `VERIFYING` only after it confirms the new node at the depth available for its accelerator; the resolution of each incident says which.
 
 **Degraded GPU-hours** sums each incident's time within the selected window
 multiplied by its affected GPU count. A degraded GPU may still serve work.
 **Time to recover** shows the median (`p50`), the 90th percentile (`p90`) and
 the mean of the full duration from open to resolution, with the number of
-incidents counted (`n=`), for incidents that completed in the window with
-audit evidence of a remediation step. `-` in place of a value means no
+incidents counted (`n=`), for incidents counted as recovered that ended in
+the window. `-` in place of a value means no
 incident was counted. Observations that close without a remediation contribute degraded time.
-**GPU-hours saved (estimate)** counts the time from verified resolution until
+**GPU-hours saved (estimate)** counts the time from the resolution of an incident counted as recovered until
 the incident's opening time plus the manual baseline, for each affected GPU
 with a known count. A resolution at or after that deadline contributes zero.
 Overlapping intervals on the same GPU count once, including overlaps between
