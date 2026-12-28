@@ -102,6 +102,20 @@ func TestScopedAuditEvidence(t *testing.T) {
 			}
 		}
 
+		t.Run("wait-for-node-repair/terminal", func(t *testing.T) {
+			// Only the terminal selector matches this same-state row.
+			inc := history(t,
+				types.AuditEntry{Action: "wait-for-node-repair"},
+				types.AuditEntry{Action: "note", ToState: types.StateResolved})
+			inc.State = types.StateResolved
+			if err := f.st.UpdateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			if c.showsRecoveryHeld(ctx, inc, "test") {
+				t.Fatal("terminal row left the node repair wait in effect")
+			}
+		})
+
 		for _, tc := range []struct{ denial, release string }{
 			{"wait-for-repair-step", ""},
 			{"wait-for-node-repair", ""},
