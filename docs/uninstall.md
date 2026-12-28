@@ -10,7 +10,12 @@ To simulate subsequent actions for both open and new incidents, set the
 installation's `spec.safety.executionMode` to `DryRun`. This takes effect when
 the controller [loads the updated configuration](operations.md#when-a-configuration-change-takes-effect).
 An add-first successor already requested stays in the pool and continues to incur
-charges in this mode. Switching an individual policy to `DryRun` simulates only
+charges in this mode.
+After you switch the installation back to `Enabled`, an open incident that was
+opened under `Enabled` and had steps simulated in the meantime can start its
+playbook again from the first step; [Recovery
+modes](playbook-authoring.md#recovery-modes) says when.
+Switching an individual policy to `DryRun` simulates only
 incidents opened after the change. A replacement already running continues. Its
 next step that needs approval (a step with `approval: required`, a
 [node-level action](playbook-authoring.md#the-mental-model), recycling or
