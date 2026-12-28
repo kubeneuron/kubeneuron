@@ -104,7 +104,7 @@ func (c *Controller) RecoveryReport(ctx context.Context, window time.Duration) (
 			resolved = append(resolved, inc.ID)
 		}
 	}
-	executed, err := c.store.VerifiedStepResults(ctx, resolved)
+	executed, err := c.store.ReportStepResults(ctx, resolved)
 	if err != nil {
 		// Fail loud. Without the audit there is no way to tell a repair from an
 		// incident that merely aged out quietly, and the difference is the whole
@@ -286,9 +286,8 @@ func unknownOutcome(result string) bool {
 	return strings.HasPrefix(result, "unknown ") || strings.HasPrefix(result, auditNotStarted)
 }
 
-// remediationExecuted reports whether an incident's durable step outcomes
-// prove that something was actually DONE to the fleet. It also accepts the
-// former transition-into-EXECUTING records as a compatibility fallback.
+// remediationOutcome looks for a repair in the requested mode. It also
+// accepts the former transition-into-EXECUTING records as a fallback.
 //
 // The test is the action registry's Kind, which already divides the actions
 // that change the fleet from the two that do not. A notify step records and
@@ -308,8 +307,7 @@ func unknownOutcome(result string) bool {
 // A failed or rejected action without a successful executor result is unknown
 // rather than remediation. Its separate failure audit preserves the diagnosis;
 // reporting capacity as recovered without a success acknowledgement would be
-// an unsupported claim. Simulated outcomes do not count either, however the
-// incident was stamped when it opened.
+// an unsupported claim. Simulated outcomes count only in the projection.
 func remediationOutcome(results []string, simulated bool) bool {
 	for _, result := range results {
 		if outcome, ok := strings.CutPrefix(result, auditStepOutcomePrefix); ok {

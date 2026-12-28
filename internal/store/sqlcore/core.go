@@ -1026,9 +1026,24 @@ func (q *Queries) DisplayStepResults(ctx context.Context, ids []string) (map[str
 // VerifiedStepResults restricts action evidence to incidents whose latest
 // resolution was the controller's verification transition.
 func (q *Queries) VerifiedStepResults(ctx context.Context, incidentIDs []string) (map[string][]string, error) {
+	return q.resolvedStepResults(ctx, incidentIDs, false)
+}
+
+// ReportStepResults also admits unchecked closes for the projection of
+// incidents opened in dry run. Live recovery counters use VerifiedStepResults.
+func (q *Queries) ReportStepResults(ctx context.Context, incidentIDs []string) (map[string][]string, error) {
+	return q.resolvedStepResults(ctx, incidentIDs, true)
+}
+
+func (q *Queries) resolvedStepResults(ctx context.Context, incidentIDs []string, includeSimulation bool) (map[string][]string, error) {
+	action := "terminal.action = '" + auditrows.ResolveAction + "'"
+	if includeSimulation {
+		action += ` OR (terminal.action = '` + auditrows.ResolveUncheckedAction + `'
+			AND EXISTS (SELECT 1 FROM incidents i WHERE i.id = terminal.incident_id AND i.dry_run = 1))`
+	}
 	return q.executedStepResults(ctx, incidentIDs, ` AND (
 		SELECT CASE WHEN terminal.actor = 'system' AND terminal.from_state = 'VERIFYING'
-		                AND terminal.action = '`+auditrows.ResolveAction+`' THEN 1 ELSE 0 END
+		                AND (`+action+`) THEN 1 ELSE 0 END
 		FROM audit_log terminal
 		WHERE terminal.incident_id = audit_log.incident_id
 		  AND terminal.to_state = 'RESOLVED' AND terminal.from_state <> 'RESOLVED'

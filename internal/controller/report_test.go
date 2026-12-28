@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/kubeneuron/kubeneuron/internal/checkpoint"
+	"github.com/kubeneuron/kubeneuron/internal/metrics"
 	"github.com/kubeneuron/kubeneuron/internal/recoverymode"
 	"github.com/kubeneuron/kubeneuron/pkg/types"
 )
@@ -844,4 +847,72 @@ func TestRecoveryReportCountsGPUsOfDeletedAgentNode(t *testing.T) {
 	if report.DegradedGPUHours != 2 || report.AssumedSingleGPU != 0 {
 		t.Fatalf("degraded GPU-hours %v, assumed-single-GPU incidents %d", report.DegradedGPUHours, report.AssumedSingleGPU)
 	}
+}
+
+// A dry run has a separate projection. A skipped verification can qualify
+// for that projection but must never add to live recoveries.
+func TestReportAfterUncheckedResolution(t *testing.T) {
+	onStores(t, func(t *testing.T, st switchedStore) {
+		ctx := t.Context()
+		c := historyController(t, st, st, nil)
+		now := time.Now().UTC().Truncate(time.Second)
+		live := incident("live", types.ClassDriverHang, "n1", "gpu1", types.StateResolved, at(now, -2), at(now, -1))
+		dry := incident("dry", types.ClassDriverHang, "n2", "gpu2", types.StateResolved, at(now, -2), at(now, -1))
+		dry.DryRun = true
+		// An incident opened live can have only simulated steps after
+		// a mode switch. It belongs in the live observed-only count.
+		switched := incident("switched", types.ClassDriverHang, "n3", "gpu3", types.StateResolved, at(now, -2), at(now, -1))
+		incidents := []*types.Incident{live, dry, switched}
+		for _, inc := range incidents {
+			if err := st.CreateIncident(ctx, inc); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.AppendAudit(ctx, &types.AuditEntry{
+				IncidentID: inc.ID, Time: at(now, -1.5), Actor: "system", Action: "cordon",
+				FromState: types.StateExecuting, ToState: types.StateExecuting, DryRun: inc != live,
+				Result: auditStepOutcomeResult("platform.cordon", inc != live, true),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		counter := metrics.IncidentsRecovered.WithLabelValues(string(live.Class), "true")
+		for _, tc := range []struct {
+			actor, action        string
+			from                 types.IncidentState
+			recovered, projected int
+		}{
+			{"system", "resolve-unchecked", types.StateVerifying, 0, 1},
+			{"system", "resolve", types.StateVerifying, 1, 1},
+			{"operator", "resolve-unchecked", types.StateVerifying, 0, 0},
+			{"system", "resolve-unchecked", types.StateEvaluating, 0, 0},
+			{"system", "resolve-unchecked", types.StateVerifying, 0, 1},
+			{"operator", "resolve", types.StateVerifying, 0, 0},
+		} {
+			before := testutil.ToFloat64(counter)
+			for _, inc := range incidents {
+				if err := st.AppendAudit(ctx, &types.AuditEntry{
+					IncidentID: inc.ID, Time: *inc.ResolvedAt, Actor: tc.actor, Action: tc.action,
+					FromState: tc.from, ToState: types.StateResolved, DryRun: inc.DryRun,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				c.recordRecoveryOutcome(ctx, inc, types.StateResolved)
+			}
+			if got := testutil.ToFloat64(counter) - before; got != float64(tc.recovered) {
+				t.Errorf("%+v: counter advanced by %v", tc, got)
+			}
+			r, err := c.RecoveryReport(ctx, 3*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Incidents != 2 || r.Recovered != tc.recovered || r.ObservedOnly != 2-tc.recovered || r.MTTR.Samples != tc.recovered {
+				t.Errorf("%+v: live recovered %d, other %d", tc, r.Recovered, r.ObservedOnly)
+			}
+			s := r.Simulated
+			if s == nil || s.Incidents != 1 || s.WouldRecover != tc.projected || s.ObservedOnly != 1-tc.projected ||
+				s.WouldRecoverUnattended != tc.projected || s.WouldRecoverGPUHours != float64(tc.projected) || s.MTTR.Samples != tc.projected {
+				t.Errorf("%+v: simulated %+v", tc, s)
+			}
+		}
+	})
 }
