@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/config"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
@@ -802,6 +803,164 @@ func cordonThenDiag() *playbook.Playbook {
 		{Name: "cordon", Action: "platform.cordon"},
 		{Name: "diag", Action: "agent.run_diag"},
 	}}
+}
+
+// signalAgain records that the signal of the incident came back.
+func (f *switchedMode) signalAgain() {
+	f.t.Helper()
+	inc := f.inc()
+	inc.LastSignalAt = inc.StateChangedAt.Add(time.Second)
+	if err := f.st.UpdateIncident(context.Background(), inc); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func verifying(inc *types.Incident) bool { return inc.State == types.StateVerifying }
+
+// The repair of a playbook was tried when all its steps ran for real. Steps that
+// only read, check, tell somebody or take back an earlier step do not decide it,
+// unless they are all that the playbook did. What cannot be placed counts as a
+// step of the repair.
+func TestARepairWasTriedWhenItsStepsRanForReal(t *testing.T) {
+	engine, err := playbook.NewEngine(map[string]*playbook.Playbook{
+		"repair": {Name: "repair", Steps: []playbook.Step{
+			{Name: "cordon", Action: "platform.cordon"},
+			{Name: "reset", Action: "agent.gpu_reset"},
+			{Name: "check", Action: "verify.gpu_health"},
+			{Name: "uncordon", Action: "platform.uncordon"},
+			{Name: "unregistered", Action: "agent.new_action"},
+		}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _, _ := miniController(t, engine)
+	for _, tc := range []struct {
+		name            string
+		simulated, real []string
+		book            string
+		untried         bool
+	}{
+		{name: "nothing ran"},
+		{name: "all steps for real", real: []string{"cordon", "reset", "check", "uncordon"}},
+		{name: "platform step simulated", simulated: []string{"cordon"}, real: []string{"reset"}, untried: true},
+		{name: "agent step simulated", simulated: []string{"reset"}, real: []string{"cordon"}, untried: true},
+		{name: "check and uncordon simulated", simulated: []string{"check", "uncordon"}, real: []string{"cordon", "reset"}},
+		{name: "only a check, simulated", simulated: []string{"check"}, untried: true},
+		{name: "simulated once and once for real", simulated: []string{"reset"}, real: []string{"reset", "cordon"}},
+		{name: "step no longer in the playbook", simulated: []string{"former"}, real: []string{"cordon"}, untried: true},
+		{name: "playbook no longer loaded", simulated: []string{"check"}, real: []string{"cordon"}, book: "former", untried: true},
+		{name: "action not registered", simulated: []string{"unregistered"}, real: []string{"cordon"}, untried: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inc := &types.Incident{Playbook: "repair"}
+			if tc.book != "" {
+				inc.Playbook = tc.book
+			}
+			if got := c.untried(t.Context(), inc, auditrows.Runs{Simulated: tc.simulated, Real: tc.real}); got != tc.untried {
+				t.Errorf("untried = %v, want %v", got, tc.untried)
+			}
+		})
+	}
+}
+
+// The next playbook is for a repair that did not hold. When the signal comes
+// back after a repair that was only simulated, the same playbook runs, now for
+// real.
+func TestASignalAfterASimulatedRepairRunsTheSamePlaybook(t *testing.T) {
+	reboot := string(types.ActionReboot)
+	for _, tc := range []struct {
+		name string
+		// real is the number of steps that run before dry run is on.
+		real    int
+		stays   bool // in dry run
+		last    bool // no next playbook
+		attempt int
+		again   bool
+		state   types.IncidentState
+	}{
+		{name: "every step simulated", again: true, state: types.StateEvaluating},
+		{name: "every step simulated, no next playbook", last: true, again: true, state: types.StateEvaluating},
+		{name: "every step simulated, last attempt", attempt: maxEscalationAttempts, state: types.StateNeedsHuman},
+		{name: "drain and reboot simulated", real: 1, again: true, state: types.StateEvaluating},
+		{name: "reboot simulated", real: 3, again: true, state: types.StateEvaluating},
+		{name: "only the check and the uncordon simulated", real: 4, state: types.StateEvaluating},
+		{name: "still in dry run", stays: true, state: types.StateEvaluating},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			onStores(t, func(t *testing.T, st switchedStore) {
+				books := shippedPlaybooks(t)
+				next := books["reboot"].OnFailure.EscalateTo
+				if tc.last {
+					b := *books["reboot"]
+					b.OnFailure.EscalateTo = ""
+					books["reboot"] = &b
+				}
+				f := newSwitchedMode(t, st, books, "reboot")
+				if tc.attempt > 0 {
+					inc := f.inc()
+					inc.Attempt = tc.attempt
+					if err := st.UpdateIncident(context.Background(), inc); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.walk(true, atStep(tc.real))
+				before := f.done()
+				f.setDryRun(true)
+				f.walk(true, verifying)
+				f.requireDone(before...)
+				if !tc.stays {
+					f.setDryRun(false)
+				}
+				f.signalAgain()
+				inc := f.pass()
+
+				book, rows := next, 0
+				if tc.again {
+					book, rows = "reboot", 1
+				}
+				if tc.attempt > 0 {
+					book = "reboot"
+				}
+				if inc.State != tc.state || inc.Playbook != book || len(f.startedAgain()) != rows {
+					t.Fatalf("%s, %d returns to the first step, want %s %s, %d\n%s", f.where(), len(f.startedAgain()),
+						tc.state, book, rows, dump(trail(t, st, switchedIncident)))
+				}
+				if !tc.again {
+					return
+				}
+				if inc.StepIndex != 0 || inc.Attempt != 1 {
+					t.Fatalf("%s, attempt %d, want the first step in attempt 1", f.where(), inc.Attempt)
+				}
+				f.walk(true, func(*types.Incident) bool { return len(f.done()) >= len(before)+3 })
+				f.requireDone(append(before, "cordon", "drain", reboot)...)
+				if n := len(f.startedAgain()); n != 1 {
+					t.Errorf("%d returns to the first step, want 1", n)
+				}
+			})
+		})
+	}
+}
+
+// While the trail cannot be read, a signal that came back neither starts the
+// playbook again nor goes on to the next one.
+func TestAnUnreadTrailHoldsASignalAfterDryRun(t *testing.T) {
+	onStores(t, func(t *testing.T, st switchedStore) {
+		unread := &unreadTrailStore{switchedStore: st}
+		f := newSwitchedMode(t, unread, shippedPlaybooks(t), "reboot")
+		f.setDryRun(true)
+		f.walk(true, verifying)
+		f.setDryRun(false)
+		f.signalAgain()
+		unread.limited.Store(true)
+		for reads := range int32(2) {
+			unread.left.Store(reads)
+			err := f.c.advance(context.Background(), f.inc())
+			if inc := f.inc(); err == nil && reads == 0 || err != nil && (inc.State != types.StateVerifying || inc.Attempt != 0) {
+				t.Fatalf("after %d reads: %s, attempt %d, error %v", reads, f.where(), inc.Attempt, err)
+			}
+		}
+	})
 }
 
 // After the last attempt no step of a simulated playbook runs for real: the

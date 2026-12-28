@@ -1492,7 +1492,11 @@ func (c *Controller) advanceVerifying(ctx context.Context, inc *types.Incident) 
 			}
 			break
 		}
-		return c.escalate(ctx, inc, ownFailure("verification failed: signal recurred during quiet window"))
+		reason := ownFailure("verification failed: signal recurred during quiet window")
+		if again, err := c.startAgainUntried(ctx, inc, reason); again || err != nil {
+			return err
+		}
+		return c.escalate(ctx, inc, reason)
 	}
 	if time.Since(inc.StateChangedAt) < c.runtimeConfig(ctx).VerifyQuiet {
 		return nil

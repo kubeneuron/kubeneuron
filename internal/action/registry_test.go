@@ -226,6 +226,57 @@ func TestAgentDestructiveActionSet(t *testing.T) {
 	}
 }
 
+// TestEveryActionIsClassedAsRepairOrNot names the class of every registered
+// action, so that a new action needs a decision: a playbook whose repair was
+// only simulated runs again, and one whose repair ran does not.
+func TestEveryActionIsClassedAsRepairOrNot(t *testing.T) {
+	repairs := map[string]bool{
+		"notify.observe":                     false,
+		"platform.cordon":                    true,
+		"platform.drain":                     true,
+		"platform.uncordon":                  false,
+		"platform.evict_gpu_workload":        true,
+		"agent.idle_check":                   false,
+		"agent.wait_idle":                    false,
+		"platform.quiesce_accelerator_stack": true,
+		"platform.restore_accelerator_stack": false,
+		"agent.gpu_reset":                    true,
+		"agent.collect_bundle":               false,
+		"agent.reboot":                       true,
+		"platform.recycle_node":              true,
+		"platform.replace_node":              true,
+		"agent.run_diag":                     false,
+		"verify.gpu_health":                  false,
+		"verify.node_health":                 false,
+		"notify.ticket":                      false,
+		"platform.checkpoint_warning":        false,
+		"agent.driver_reload":                true,
+		"agent.driver_reinstall":             true,
+		"agent.run_script":                   true,
+	}
+	for _, d := range definitions {
+		want, ok := repairs[d.Wire]
+		if !ok {
+			t.Errorf("%q has no class here: decide whether it is part of a repair", d.Wire)
+			continue
+		}
+		if got := d.Repairs(); got != want {
+			t.Errorf("%q Repairs() = %v, want %v", d.Wire, got, want)
+		}
+		if (d.Destructive || d.AgentDestructive) && !d.Repairs() {
+			t.Errorf("%q is destructive and is not classed as a repair", d.Wire)
+		}
+	}
+	for _, wire := range notRepairs {
+		if _, ok := ByWire(wire); !ok {
+			t.Errorf("notRepairs names %q, which is not registered", wire)
+		}
+	}
+	if unlisted := (Definition{Wire: "agent.new_action"}); !unlisted.Repairs() {
+		t.Error("an action that notRepairs does not name must count as a repair")
+	}
+}
+
 func TestNodeLevelAccessIsExplicit(t *testing.T) {
 	for _, d := range Definitions() {
 		if d.NodeLevelAccess != NodeLevelRequired && d.NodeLevelAccess != NodeLevelNotRequired {
