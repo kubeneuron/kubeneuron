@@ -111,11 +111,15 @@ func (c *Controller) RebuildGateOccupancy(ctx context.Context) error {
 	return nil
 }
 
-// flapResolutions are the actions of the RESOLVED transitions that record a
+// flapResolution says whether a transition into RESOLVED records a
 // resolution with the flap detector.
-var flapResolutions = map[string]bool{
-	auditrows.ResolveAction: true, auditrows.ResolveUncheckedAction: true, "observe-quiet": true, "agent-reports-again": true,
-	"node-replaced": true, "node-unknown": true,
+func flapResolution(action string) bool {
+	switch action {
+	case auditrows.ResolveAction, auditrows.ResolveUncheckedAction, "observe-quiet", "agent-reports-again":
+		return true
+	default:
+		return auditrows.IsVanishedNodeAction(action)
+	}
 }
 
 // rebuildResolvedHistory gives the gate the playbook cooldowns, and the flap
@@ -152,7 +156,7 @@ func (c *Controller) rebuildResolvedHistory(ctx context.Context) error {
 				return err
 			}
 			resolved := resolvingEntry(trail)
-			if resolved != nil && flapResolutions[resolved.Action] {
+			if resolved != nil && flapResolution(resolved.Action) {
 				h.Resolved = *inc.ResolvedAt
 			}
 			if resolved != nil && resolved.Action == auditrows.ResolveAction && !resolved.DryRun && engine != nil {

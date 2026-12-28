@@ -789,7 +789,7 @@ func (c *Controller) verifyAfterOwnersReplacement(ctx context.Context, inc *type
 	}
 	if !sameRepairNode(inc, owner) {
 		return c.quarantine(ctx, inc, handover{
-			What:    fmt.Sprintf("Incident %s finished its repair of node %s, but KubeNeuron cannot confirm that both incidents concern the same machine.", ownerID, owner.Target.Node),
+			What:    fmt.Sprintf("Incident %s for node %s ended, but KubeNeuron cannot confirm that it and this incident concern the same machine.", ownerID, owner.Target.Node),
 			Check:   fmt.Sprintf("Check whether node %s still has the problem. Then run", inc.Target.Node),
 			Command: resolveCommand(inc.ID),
 		})

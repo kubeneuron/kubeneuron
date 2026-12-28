@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	kubernetesplatform "github.com/kubeneuron/kubeneuron/internal/platform/kubernetes"
 	"github.com/kubeneuron/kubeneuron/internal/playbook"
@@ -246,16 +247,16 @@ func TestIncidentOnAVanishedNodeIsClosed(t *testing.T) {
 	}
 }
 
-// Only a node KubeNeuron had a record of is said to have been replaced; a name
-// nothing ever reported (the quickstart's made-up node) closes as unknown.
+// A recorded UID says the node existed. It says nothing about a replacement.
 func TestVanishedNodeCloseReasonSaysWhetherItWasKnown(t *testing.T) {
 	for _, tc := range []struct{ uid, action, want string }{
-		{"uid-1", "node-replaced", "node node-deleted no longer exists; the incident cannot be remediated and is closed as replaced"},
+		{"uid-1", "node-gone", "node node-deleted no longer exists; the incident cannot be remediated and is closed"},
 		{"", "node-unknown", "node node-deleted is not in the cluster, and KubeNeuron had no record of it when the incident opened; the incident cannot be remediated and is closed"},
 	} {
 		t.Run("uid="+tc.uid, func(t *testing.T) {
-			c, st := stackTestController(t, &janitorPlatform{})
-			ctx := context.Background()
+			c, st, notifier := walkFixture(t, false)
+			c.platform = &janitorPlatform{}
+			ctx := t.Context()
 			gone := &types.Incident{ID: "inc-gone", Target: types.Target{Node: "node-deleted"}, State: types.StateEvaluating, RepairNodeUID: tc.uid}
 			if err := st.CreateIncident(ctx, gone); err != nil {
 				t.Fatal(err)
@@ -273,35 +274,57 @@ func TestVanishedNodeCloseReasonSaysWhetherItWasKnown(t *testing.T) {
 			if last.Action != tc.action || last.Result != tc.want {
 				t.Fatalf("close = %s %q, want %s %q", last.Action, last.Result, tc.action, tc.want)
 			}
+			if n, _ := notifier.counts(); n != 1 {
+				t.Fatalf("got %d notices, want one", n)
+			}
+			if ev := notifier.event(0); ev.Kind != notify.EventResolved || ev.Message != tc.want {
+				t.Fatalf("notice = %s %q, want resolution with %q", ev.Kind, ev.Message, tc.want)
+			}
 		})
 	}
 }
 
-// An orphaned EXECUTING incident (no running step goroutine) on a deleted node
+// An orphaned EXECUTING incident (no running step goroutine) on a missing node
 // has no legal EXECUTING->RESOLVED edge. The old closure attempted exactly that
 // and re-logged the rejection every reconcile tick; it must now route through a
 // valid path and actually close.
 func TestExecutingIncidentOnAVanishedNodeClosesWithoutChurn(t *testing.T) {
-	p := &janitorPlatform{}
-	c, st := stackTestController(t, p)
-	ctx := context.Background()
+	for _, tc := range []struct{ uid, action string }{
+		{"uid-1", "node-gone"},
+		{"", "node-unknown"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			p := &janitorPlatform{}
+			c, st := stackTestController(t, p)
+			ctx := context.Background()
 
-	gone := &types.Incident{
-		ID:     "inc-exec-gone",
-		Target: types.Target{Node: "node-deleted"},
-		State:  types.StateExecuting,
-	}
-	if err := st.CreateIncident(ctx, gone); err != nil {
-		t.Fatal(err)
-	}
-	c.resolveIncidentsOnVanishedNodes(ctx)
+			gone := &types.Incident{
+				ID:            "inc-exec-gone",
+				RepairNodeUID: tc.uid,
+				Target:        types.Target{Node: "node-deleted"},
+				State:         types.StateExecuting,
+			}
+			if err := st.CreateIncident(ctx, gone); err != nil {
+				t.Fatal(err)
+			}
+			c.resolveIncidentsOnVanishedNodes(ctx)
 
-	got, err := st.GetIncident(ctx, gone.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.State != types.StateResolved {
-		t.Fatalf("state = %s, want the EXECUTING incident closed via a valid path", got.State)
+			got, err := st.GetIncident(ctx, gone.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.State != types.StateResolved {
+				t.Fatalf("state = %s, want the EXECUTING incident closed via a valid path", got.State)
+			}
+			rows := trail(t, st, gone.ID)
+			if len(rows) != 2 || rows[0].Action != tc.action || rows[0].ToState != types.StateEvaluating ||
+				rows[1].Action != tc.action || rows[1].ToState != types.StateResolved {
+				t.Fatalf("want %s on both transitions, got%s", tc.action, dump(rows))
+			}
+			if got := rows[0].Result; got != "the node is not in the cluster. KubeNeuron is closing the incident without resuming the step." {
+				t.Fatalf("unexpected result leaving EXECUTING for %s: %q", tc.action, got)
+			}
+		})
 	}
 }
 

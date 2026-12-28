@@ -81,6 +81,20 @@ const (
 	StartAgainResult = "At least one earlier step was a dry run, and KubeNeuron now runs steps for real; the playbook starts again from its first step"
 )
 
+// The controller closes an incident on an absent node with NodeGoneAction
+// if it recorded the node's UID, and NodeUnknownAction otherwise.
+const (
+	NodeGoneAction    = "node-gone"
+	NodeUnknownAction = "node-unknown"
+)
+
+// IsVanishedNodeAction recognizes the actions used for an absent node,
+// including the old name that implied a replacement. Check the transition
+// separately as an orphaned step can leave EXECUTING with the same action.
+func IsVanishedNodeAction(action string) bool {
+	return action == NodeGoneAction || action == NodeUnknownAction || action == "node-replaced"
+}
+
 // ResolveAction includes historical resolutions for which the audit did
 // not record whether the health check ran. Only ResolveUncheckedAction
 // explicitly says the controller skipped the check.

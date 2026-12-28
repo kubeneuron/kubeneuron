@@ -38,7 +38,7 @@ func followWithoutCloudStep(t *testing.T, c *Controller) {
 // A second incident whose ladder has no cloud step waits for the incident
 // that is replacing its node's machine. The replacement removed the machine;
 // the owner still verifies the new node. The second incident must not end
-// as resolved on its own (node-replaced) while the owner may still fail.
+// as resolved on its own (node-gone) while the owner may still fail.
 func TestFollowerWithoutCloudStepWaitsForItsOwnerWhenTheMachineIsGone(t *testing.T) {
 	ctx := context.Background()
 	c, st, p, _ := followerFixture(t, recoverymode.RemoveFirst, "")

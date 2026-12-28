@@ -213,7 +213,7 @@ func TestLastKnownNodeAtOpen(t *testing.T) {
 						t.Fatalf("audit %v, %v", trail, err)
 					}
 					last := trail[len(trail)-1]
-					if last.Action != "node-replaced" || !strings.Contains(last.Result, "no longer exists") {
+					if last.Action != "node-gone" || !strings.Contains(last.Result, "no longer exists") {
 						t.Fatalf("closure %s: %s", last.Action, last.Result)
 					}
 					return

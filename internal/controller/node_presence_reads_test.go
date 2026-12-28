@@ -272,11 +272,11 @@ var absentNodeWrites = []struct {
 	{"close", func(t *testing.T) (*Controller, *sqlite.Store, string) {
 		c, st := absentNodeController(t)
 		return c, st, absentNodeIncident(t, st, "inc-gone", types.StateEvaluating, "").ID
-	}, "node-replaced", types.StateResolved},
+	}, "node-gone", types.StateResolved},
 	{"close of an orphaned step", func(t *testing.T) (*Controller, *sqlite.Store, string) {
 		c, st := absentNodeController(t)
 		return c, st, absentNodeIncident(t, st, "inc-gone", types.StateExecuting, "").ID
-	}, "node-replaced", types.StateResolved},
+	}, "node-gone", types.StateResolved},
 }
 
 // Whatever a sweep writes because a node is gone rests on a read of its own,

@@ -627,3 +627,64 @@ func replacements(p *poolPlatform) int {
 	defer p.mu.Unlock()
 	return len(p.replacedBy) + len(p.plain)
 }
+
+// A person can close the owner without recording a repair. Only RESOLVED
+// reaches the comparison of the two saved machine identities.
+func TestFollowerWithUnconfirmedIdentityAfterOwnerEnds(t *testing.T) {
+	for _, state := range types.IncidentStates() {
+		t.Run(string(state), func(t *testing.T) {
+			ctx := t.Context()
+			c, st, notifier := walkFixture(t, false)
+			owner := rigIncident()
+			owner.ID, owner.State = "owner", state
+			owner.CloudIdentity = &cloud.NodeIdentity{Node: "n1", NodeUID: "uid-1", BootID: "first"}
+			if state == types.StateResolved {
+				owner.State = types.StateNeedsHuman
+			}
+			// The claim is shared by Node UID, but the saved boot IDs differ.
+			follower := rigIncident()
+			follower.Class = types.ClassAcceleratorFault
+			follower.CloudIdentity = &cloud.NodeIdentity{Node: "n1", NodeUID: "uid-1", BootID: "second"}
+			var ownerID string
+			if err := st.WithTx(ctx, func(tx store.Tx) error {
+				for _, inc := range []*types.Incident{owner, follower} {
+					if err := tx.CreateIncident(ctx, inc); err != nil {
+						return err
+					}
+					var err error
+					ownerID, err = tx.ClaimNodeRemediation(ctx, inc.Target.Node, repairNodeUID(inc), inc.ID, time.Now())
+					if err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if ownerID != owner.ID {
+				t.Fatalf("claimed owner = %s, want %s", ownerID, owner.ID)
+			}
+			// A manual resolution releases the claim. It can come after
+			// holdForRepairOwner got the ID and before it reads the owner.
+			if state == types.StateResolved {
+				if err := c.ResolveIncident(ctx, owner.ID, "alice", "closed manually"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.verifyAfterOwnersReplacement(ctx, follower, ownerID); err != nil {
+				t.Fatal(err)
+			}
+			sent := needsHuman(notifier)
+			if state != types.StateResolved {
+				if got := mustIncident(t, st, follower.ID); got.State != types.StateEvaluating || len(sent) != 0 {
+					t.Fatalf("owner %s: follower %s, notices %q", state, got.State, sent)
+				}
+				return
+			}
+			const want = "Incident owner for node n1 ended, but KubeNeuron cannot confirm that it and this incident concern the same machine. Check whether node n1 still has the problem. Then run kubeneuronctl resolve inc-rig"
+			if row := handoverRow(t, st, follower.ID, "quarantine"); row.Result != want || len(sent) != 1 || sent[0] != want {
+				t.Fatalf("quarantine %q, notices %q, want %q in both", row.Result, sent, want)
+			}
+		})
+	}
+}
