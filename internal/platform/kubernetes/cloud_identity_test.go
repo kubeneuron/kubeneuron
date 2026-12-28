@@ -167,3 +167,72 @@ func TestLiveNodeCreatedReadsTheNodeObject(t *testing.T) {
 		t.Fatalf("failed read: found %v, %v; want an error", found, err)
 	}
 }
+
+// Only a NotFound answer may read as an absent Node. Any other failure says
+// nothing about the Node, and a caller could end an incident on it.
+func TestOnlyNotFoundReadsAsAnAbsentNode(t *testing.T) {
+	const name = "worker"
+	nodes := schema.GroupResource{Resource: "nodes"}
+	for _, read := range []struct {
+		name string
+		call func(context.Context, *Platform) (bool, error)
+	}{
+		{"NodeExists", func(ctx context.Context, p *Platform) (bool, error) {
+			return p.NodeExists(ctx, name)
+		}},
+		{"NodeLabels", func(ctx context.Context, p *Platform) (bool, error) {
+			_, found, err := p.NodeLabels(ctx, name)
+			return found, err
+		}},
+		{"NodeUID", func(ctx context.Context, p *Platform) (bool, error) {
+			_, found, err := p.NodeUID(ctx, name)
+			return found, err
+		}},
+		{"LiveNodeUID", func(ctx context.Context, p *Platform) (bool, error) {
+			_, found, err := p.LiveNodeUID(ctx, name)
+			return found, err
+		}},
+		{"LiveNodeCreated", func(ctx context.Context, p *Platform) (bool, error) {
+			_, _, found, err := p.LiveNodeCreated(ctx, name)
+			return found, err
+		}},
+		{"NodeReady", func(ctx context.Context, p *Platform) (bool, error) {
+			return p.NodeReady(ctx, name)
+		}},
+	} {
+		for _, answer := range []struct {
+			name    string
+			err     error
+			found   bool
+			wantErr bool
+		}{
+			{"present", nil, true, false},
+			{"not found", apierrors.NewNotFound(nodes, name), false, false},
+			{"internal error", apierrors.NewInternalError(errors.New("etcd")), false, true},
+			{"server timeout", apierrors.NewServerTimeout(nodes, "get", 1), false, true},
+			{"forbidden", apierrors.NewForbidden(nodes, name, errors.New("rbac")), false, true},
+			{"deadline", context.DeadlineExceeded, false, true},
+			{"connection", errors.New("connection refused"), false, true},
+		} {
+			t.Run(read.name+"/"+answer.name, func(t *testing.T) {
+				// No GPU capacity: the read is of the Node, not the inventory.
+				client := fake.NewSimpleClientset(&corev1.Node{
+					ObjectMeta: metav1.ObjectMeta{Name: name, UID: "uid"},
+					Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
+				})
+				if answer.err != nil {
+					client.PrependReactor("get", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+						return true, nil, answer.err
+					})
+				}
+				found, err := read.call(t.Context(), &Platform{client: client})
+				if found != answer.found {
+					t.Errorf("found = %v, want %v", found, answer.found)
+				}
+				if answer.wantErr && !errors.Is(err, answer.err) || !answer.wantErr && err != nil {
+					t.Errorf("error = %v, want one: %v", err, answer.wantErr)
+				}
+			})
+		}
+	}
+}
