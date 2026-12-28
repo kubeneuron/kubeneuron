@@ -138,14 +138,14 @@ func printRecoveryReport(cmd *cobra.Command, r *types.RecoveryReport, since stri
 	// Printed directly under "recovered" on purpose: this is the number that
 	// used to be inside it, and the pair only makes sense read together.
 	if gpus {
-		_, _ = fmt.Fprintf(w, "closed without verified recovery\t%d of %d\t%s\t(%s degraded)\n",
+		_, _ = fmt.Fprintf(w, "other closed incidents\t%d of %d\t%s\t(%s degraded)\n",
 			r.ObservedOnly, r.Incidents, share(float64(r.ObservedOnly), float64(r.Incidents)),
 			gpuHours(r.ObservedOnlyGPUHours))
-		_, _ = fmt.Fprintf(w, "target changed, recovery unverified\t%d\t(%s degraded)\n", r.Superseded, gpuHours(r.SupersededGPUHours))
+		_, _ = fmt.Fprintf(w, "superseded\t%d\t(%s degraded)\n", r.Superseded, gpuHours(r.SupersededGPUHours))
 	} else {
-		_, _ = fmt.Fprintf(w, "closed without verified recovery\t%d of %d\t%s\n",
+		_, _ = fmt.Fprintf(w, "other closed incidents\t%d of %d\t%s\n",
 			r.ObservedOnly, r.Incidents, share(float64(r.ObservedOnly), float64(r.Incidents)))
-		_, _ = fmt.Fprintf(w, "target changed, recovery unverified\t%d\n", r.Superseded)
+		_, _ = fmt.Fprintf(w, "superseded\t%d\n", r.Superseded)
 	}
 	_, _ = fmt.Fprintf(w, "Time to recover (n=%d)\tp50 %s\tp90 %s\tmean %s\n",
 		r.MTTR.Samples, seconds(r.MTTR.P50Seconds), seconds(r.MTTR.P90Seconds), seconds(r.MTTR.MeanSeconds))
@@ -159,7 +159,7 @@ func printRecoveryReport(cmd *cobra.Command, r *types.RecoveryReport, since stri
 	if len(r.Classes) > 0 && !gpus {
 		_, _ = fmt.Fprintln(out, "\nproblem classes:")
 		w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "CLASS\tINCIDENTS\tNOTHING DONE\tUNATTENDED\tMTTR P50\tMTTR P90")
+		_, _ = fmt.Fprintln(w, "CLASS\tINCIDENTS\tOTHER CLOSED\tUNATTENDED\tMTTR P50\tMTTR P90")
 		for _, class := range r.Classes {
 			_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%s\t%s\n", class.Class, class.Incidents, class.ObservedOnly,
 				class.RecoveredUnattended, seconds(class.MTTR.P50Seconds), seconds(class.MTTR.P90Seconds))
@@ -173,7 +173,7 @@ func printRecoveryReport(cmd *cobra.Command, r *types.RecoveryReport, since stri
 	} else if len(r.Classes) > 0 {
 		_, _ = fmt.Fprintln(out, "\ntop problem classes by degraded GPU-hours:")
 		w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "CLASS\tINCIDENTS\tDEGRADED\tDEGRADED IN REMEDIATED INCIDENTS\tNOTHING DONE\tUNATTENDED\tMTTR P50\tMTTR P90")
+		_, _ = fmt.Fprintln(w, "CLASS\tINCIDENTS\tDEGRADED\tDEGRADED IN REMEDIATED INCIDENTS\tOTHER CLOSED\tUNATTENDED\tMTTR P50\tMTTR P90")
 		for _, class := range r.Classes {
 			_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%d\t%d\t%s\t%s\n",
 				class.Class, class.Incidents, gpuHours(class.DegradedGPUHours),
@@ -218,27 +218,31 @@ func printRecoveryReport(cmd *cobra.Command, r *types.RecoveryReport, since stri
 			"  recovered     = resolved by the controller from VERIFYING,\n"+
 			"                  with a recorded live remediation step.\n"+
 			"                  Overlapping recovery intervals on one device count once.\n"+
-			"  unverified    = closed without that evidence, including observation and manual closure.\n"+
+			"  other closed  = RESOLVED incidents outside the recovered count.\n"+
+			"  superseded    = incidents in state SUPERSEDED.\n"+
 			"  unattended    = recovered without ever asking for an approval (no human decision).\n"+
 			"  hours         = degraded device-time per resource in its own unit, clipped to the\n"+
 			"                  window, not lost time: a degraded device may still have been serving.\n"+
 			"                  The devices recorded when the incident opened; node-hours where\n"+
 			"                  no device count was recorded.\n"+
 			"  MTTR          = full open-to-resolved time of incidents that RECOVERED in the\n"+
-			"                  window; an incident nothing repaired contributes no repair time.\n")
+			"                  window; an incident outside the recovered count contributes\n"+
+			"                  no time to MTTR.\n")
 	} else {
 		_, _ = fmt.Fprint(out, "\nlegend:\n"+
 			"  recovered     = resolved by the controller from VERIFYING,\n"+
 			"                  with a recorded live remediation step.\n"+
 			"                  Overlapping recovery intervals on one GPU count once in the fleet total.\n"+
-			"  unverified    = closed without that evidence, including observation and manual closure.\n"+
+			"  other closed  = RESOLVED incidents outside the recovered count.\n"+
+			"  superseded    = incidents in state SUPERSEDED.\n"+
 			"  unattended    = recovered without ever asking for an approval (no human decision).\n"+
 			"  GPU-hours     = degraded GPU-time clipped to the window, not lost GPU-time:\n"+
 			"                  a degraded GPU may still have been serving.\n"+
 			"                  1 GPU for a GPU-scoped incident, the node's registered inventory\n"+
 			"                  for a node-scoped one.\n"+
 			"  MTTR          = full open-to-resolved time of incidents that RECOVERED in the\n"+
-			"                  window; an incident nothing repaired contributes no repair time.\n")
+			"                  window; an incident outside the recovered count contributes\n"+
+			"                  no time to MTTR.\n")
 	}
 	if r.AssumedSingleGPU > 0 && gpus {
 		_, _ = fmt.Fprintf(out, "\nnote: %d node-scoped incident(s) hit nodes with no registered GPU inventory\n"+
@@ -246,27 +250,22 @@ func printRecoveryReport(cmd *cobra.Command, r *types.RecoveryReport, since stri
 	}
 	printAnnouncedInterruptions(cmd, r.AnnouncedInterruptions)
 	if r.DryRunExcluded > 0 {
-		// Say this loudly. On a fresh install every incident is dry-run, so a
-		// silent zero would read as "nothing happened" when the truth is
-		// "everything was watched and nothing was executed, by design".
-		installation := "their installations were"
-		if r.DryRunExcluded == 1 {
-			installation = "its installation was"
-		}
-		_, _ = fmt.Fprintf(out, "\nnote: %s excluded because %s in dry-run.\n"+
-			"Dry-run executes nothing, so it recovers nothing; these are not counted as capacity\n"+
-			"returned to service. Switch to executionMode: Enabled (confined) to measure real recovery.\n",
-			incidents(r.DryRunExcluded), installation)
+		_, _ = fmt.Fprintf(out, "\nnote: %s opened in dry run %s left out of the figures above.\n"+
+			"An incident opened in dry run is not counted as capacity returned to service.\n"+
+			"Dry run can be set for the installation (executionMode: DryRun) or by a policy.\n",
+			incidents(r.DryRunExcluded), inventory.Plural(r.DryRunExcluded, "is", "are"))
 	}
 	if sim := r.Simulated; sim != nil {
 		// Printed AFTER the note above and under its own heading, never
 		// interleaved with the real numbers. A reader skimming must not be
 		// able to carry one of these away as a measurement.
 		simGPUs := gpuHoursText(sim.Incidents, sim.AcceleratorHours)
-		_, _ = fmt.Fprintf(out, "\nSIMULATED — what dry-run WOULD have done (nothing was executed)\n"+
+		_, _ = fmt.Fprintf(out, "\nSIMULATED — incidents opened in dry run\n"+
 			"  incidents             %d\n"+
 			"  would recover         %d (%d without asking a human)\n"+
-			"  closed unverified     %d   ← no simulated repair reached verification (no policy, observe only, or closed by a person)\n",
+			"                        Closed by KubeNeuron with a recorded\n"+
+			"                        simulated repair step. This count uses no health check.\n"+
+			"  other closed          %d   ← RESOLVED incidents outside the count above\n",
 			sim.Incidents,
 			sim.WouldRecover, sim.WouldRecoverUnattended,
 			sim.ObservedOnly)
@@ -291,9 +290,8 @@ func printRecoveryReport(cmd *cobra.Command, r *types.RecoveryReport, since stri
 		if sim.AnnouncedInterruptions > 0 {
 			_, _ = fmt.Fprintf(out, "  %d dry-run interruption(s) announced by the cloud are left out: the nodes were not degraded.\n", sim.AnnouncedInterruptions)
 		}
-		_, _ = fmt.Fprint(out, "\nThese are decisions, not repairs: every one of them reached RESOLVED against a\n"+
-			"synthetic success, so they measure what the policy would have chosen — which is\n"+
-			"what a dry-run pilot is for — and not what came back.\n")
+		_, _ = fmt.Fprint(out, "\nThese figures include incidents opened in dry run, even those still open.\n"+
+			"They do not measure capacity returned to service.\n")
 	}
 	return nil
 }
