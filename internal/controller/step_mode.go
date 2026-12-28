@@ -68,6 +68,12 @@ func recordedSteps(trail []*types.AuditEntry) stepHistory {
 	return h
 }
 
+// setDisplayFields is shared by detail, list, operator replies and notices.
+func (h stepHistory) setDisplayFields(inc *types.Incident, unchecked bool) {
+	inc.StepMode = h.mode()
+	inc.RecoveryNotChecked = inc.State == types.StateResolved && unchecked
+}
+
 // Read only the listed incidents, in the store's bounded batches. A failed
 // read leaves the list available without claiming that its history was empty.
 func (c *Controller) setStepModes(ctx context.Context, incidents []*types.Incident) {
@@ -89,8 +95,7 @@ func (c *Controller) setStepModes(ctx context.Context, incidents []*types.Incide
 		for _, result := range results[inc.ID] {
 			h.record(result)
 		}
-		inc.StepMode = h.mode()
-		inc.RecoveryNotChecked = inc.State == types.StateResolved && unchecked[inc.ID]
+		h.setDisplayFields(inc, unchecked[inc.ID])
 	}
 }
 
@@ -101,7 +106,7 @@ func (c *Controller) noticeIncident(ctx context.Context, inc *types.Incident) *t
 		return nil
 	}
 	out := inc.Clone()
-	if c.store == nil || inc.ID == "" {
+	if c.store == nil || inc.ID == "" || inc.StepMode == types.StepUnreadable {
 		out.StepMode = types.StepUnreadable
 		out.RecoveryNotChecked = false
 	} else {

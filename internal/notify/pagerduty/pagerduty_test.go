@@ -679,3 +679,15 @@ func TestNoticeWithoutStepMode(t *testing.T) {
 		t.Fatalf("notice details = %+v", got.Payload.CustomDetails)
 	}
 }
+
+func TestStepModeIsOneLine(t *testing.T) {
+	n, got, done := capture(t)
+	defer done()
+	inc := &types.Incident{ID: "inc", StepMode: "future\nmode"}
+	if err := n.Notify(t.Context(), notify.NotifyEvent{Kind: notify.EventNeedsHuman, Incident: inc}); err != nil {
+		t.Fatal(err)
+	}
+	if mode := got.Payload.CustomDetails["step_mode"]; mode != "future mode" {
+		t.Errorf("step mode = %q", mode)
+	}
+}

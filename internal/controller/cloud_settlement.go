@@ -162,5 +162,5 @@ func (c *Controller) ResolveSettledCloudOperation(ctx context.Context, id, actor
 	if held {
 		c.releaseRemediationSlot(inc)
 	}
-	return inc, replay, nil
+	return c.operationReply(ctx, inc), replay, nil
 }

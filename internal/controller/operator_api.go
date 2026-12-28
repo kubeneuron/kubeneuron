@@ -68,10 +68,8 @@ func (c *Controller) IncidentDetail(ctx context.Context, id string) (*types.Inci
 	if err != nil {
 		return nil, nil, err
 	}
-	inc.StepMode = recordedSteps(trail).mode()
-	if terminal := resolvingEntry(trail); terminal != nil && inc.State == types.StateResolved {
-		inc.RecoveryNotChecked = auditRow(terminal).UncheckedResolution()
-	}
+	terminal := resolvingEntry(trail)
+	recordedSteps(trail).setDisplayFields(inc, terminal != nil && auditRow(terminal).UncheckedResolution())
 	return inc, trail, nil
 }
 
@@ -233,6 +231,13 @@ func (c *Controller) ResolveIncident(ctx context.Context, id, actor, reason stri
 	return c.sendNotice(ctx, notice)
 }
 
+// Read display fields after the operation commits, including on replay.
+// A failed read marks the reply unreadable without failing the operation.
+func (c *Controller) operationReply(ctx context.Context, inc *types.Incident) *types.Incident {
+	c.setStepModes(ctx, []*types.Incident{inc})
+	return inc
+}
+
 // ResolveIncidentRequest is the idempotent/optimistic-concurrency form
 // of manual resolution. The older ResolveIncident method remains for existing
 // integrations, while the public API uses this form whenever the controller
@@ -267,7 +272,7 @@ func (c *Controller) ResolveIncidentRequest(ctx context.Context, id, actor, reas
 			// resolution is still appropriate.
 			return nil, false, owntext.Errorf("%w: prior resolution request did not reach a terminal incident state", store.ErrOperationalConflict)
 		}
-		return incident, true, nil
+		return c.operationReply(ctx, incident), true, nil
 	}
 	if existing, lookupErr := operational.GetOperationalIdempotency(ctx, types.ResourceIncidentOperation, actor, request.key.Key); lookupErr == nil {
 		return replay(existing)
@@ -301,7 +306,7 @@ func (c *Controller) ResolveIncidentRequest(ctx context.Context, id, actor, reas
 		// successful yet cannot re-deliver from this request key.
 		c.log.Warn("manual resolution notification failed", "incident", id, "err", err)
 	}
-	return current, false, nil
+	return c.operationReply(ctx, current), false, nil
 }
 
 // AcknowledgeIncident records that an identified operator has taken custody
@@ -326,7 +331,10 @@ func (c *Controller) AcknowledgeIncident(ctx context.Context, id, actor, reason 
 			return nil, false, store.ErrOperationalConflict
 		}
 		incident, err := c.store.GetIncident(ctx, id)
-		return incident, true, err
+		if err != nil {
+			return nil, true, err
+		}
+		return c.operationReply(ctx, incident), true, nil
 	}
 	if existing, lookupErr := operational.GetOperationalIdempotency(ctx, types.ResourceIncidentOperation, actor, request.key.Key); lookupErr == nil {
 		return replay(existing)
@@ -379,7 +387,7 @@ func (c *Controller) AcknowledgeIncident(ctx context.Context, id, actor, reason 
 	if err != nil {
 		return nil, false, err
 	}
-	return acknowledged, false, nil
+	return c.operationReply(ctx, acknowledged), false, nil
 }
 
 func incidentOperationDigest(action, id, actor, reason string, expectedVersion int) string {
