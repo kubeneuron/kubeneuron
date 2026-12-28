@@ -1,8 +1,8 @@
 # KubeNeuron
 
 **A vendor-neutral GPU fleet reliability control plane that detects
-degradation, protects workloads, automates safe recovery, and measures
-recovered.**
+degradation, automates recovery steps when policy allows, and reports how
+incidents end.**
 
 KubeNeuron models GPU and driver signals (XID errors, ECC faults, row-remap
 exhaustion, NVLink/PCIe degradation, thermal events) as an audited,

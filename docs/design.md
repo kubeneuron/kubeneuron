@@ -891,8 +891,8 @@ Until the other incident ends, this one holds. Any other incident whose Node
 is missing is closed on one live read as `RESOLVED` with audit action
 `node-replaced` (`node-unknown` when no inventory row named the node when the
 incident opened) and a resolved notification. The report counts a resolved
-incident as recovered only when the controller resolved it after
-verification, so such a close is not a recovery. Superseded incidents have a
+incident as recovered only when the controller resolved it from
+`VERIFYING` and its history records a live remediation step, so such a close is not a recovery. Superseded incidents have a
 separate count and degraded GPU-hours category in the report; they never count
 as recovered or enter MTTR.
 
