@@ -1123,29 +1123,28 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 			return nil, err
 		}
 		targets := stillPresent(holders, present)
-		evicted := 0
+		var evicted []platform.Workload
 		for _, w := range targets {
 			accepted, err := c.platform.EvictWorkload(ctx, w)
 			if err != nil {
 				return nil, fmt.Errorf("evicting %s/%s: %w", w.Namespace, w.Name, err)
 			}
 			if accepted {
-				evicted++
+				evicted = append(evicted, w)
 				metrics.WorkloadsEvicted.WithLabelValues(string(inc.Class)).Inc()
 			}
 		}
-		// An accepted eviction is not a released device. Check every
-		// targeted UID, even if the API reported it gone.
-		if len(targets) > 0 {
-			if err := c.platform.WaitWorkloadsGone(ctx, node, targets); err != nil {
-				return nil, err
-			}
-		}
-		if evicted == 0 {
+		if len(evicted) == 0 {
 			return okResult(inc, fmt.Sprintf(
 				"the %d GPU workloads on %s left the node before the eviction", len(holders), node)), nil
 		}
-		return okResult(inc, fmt.Sprintf("evicted %d GPU workloads from %s", evicted, node)), nil
+		// An accepted eviction is not a released device. A workload that was
+		// not accepted is proven gone: there is nothing to wait for, and a
+		// wait that fails must not name it.
+		if err := c.platform.WaitWorkloadsGone(ctx, node, evicted); err != nil {
+			return nil, err
+		}
+		return okResult(inc, fmt.Sprintf("evicted %d GPU workloads from %s", len(evicted), node)), nil
 	default:
 		return nil, fmt.Errorf("unknown platform action %q", op)
 	}

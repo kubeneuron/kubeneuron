@@ -584,15 +584,18 @@ func (p *twoGPUWorkloads) WaitWorkloadsGone(_ context.Context, _ string, ws []pl
 	return nil
 }
 
-func TestEvictGPUWorkloadsWaitsForBothAndCountsOnlyAcceptances(t *testing.T) {
+// A workload that was gone at its eviction is neither counted nor waited for,
+// so a wait that fails cannot name it.
+func TestEvictGPUWorkloadsCountsAndWaitsForAcceptedOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		secondGone bool
+		waited     []string
 		count      float64
 		output     string
 	}{
-		{"second gone", true, 1, "evicted 1 GPU workloads from "},
-		{"both accepted", false, 2, "evicted 2 GPU workloads from "},
+		{"second gone", true, []string{"one"}, 1, "evicted 1 GPU workloads from "},
+		{"both accepted", false, []string{"one", "two"}, 2, "evicted 2 GPU workloads from "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plat := &twoGPUWorkloads{secondGone: tc.secondGone}
@@ -604,9 +607,8 @@ func TestEvictGPUWorkloadsWaitsForBothAndCountsOnlyAcceptances(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"one", "two"}
-			if !slices.Equal(plat.evicted, want) || !slices.Equal(plat.waited, want) {
-				t.Fatalf("requests %v, waited for %v, want both UIDs", plat.evicted, plat.waited)
+			if !slices.Equal(plat.evicted, []string{"one", "two"}) || !slices.Equal(plat.waited, tc.waited) {
+				t.Fatalf("requests %v, waited for %v, want requests for both and a wait for %v", plat.evicted, plat.waited, tc.waited)
 			}
 			if got := testutil.ToFloat64(counter) - before; got != tc.count || res.Output != tc.output+inc.Target.Node {
 				t.Fatalf("counted %v, reported %q", got, res.Output)
@@ -628,8 +630,7 @@ func TestGoneGPUWorkloadIsNotCounted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ml/trainer"}
-	if !slices.Equal(plat.evicted, want) || !slices.Equal(plat.waited, want) {
+	if !slices.Equal(plat.evicted, []string{"ml/trainer"}) || len(plat.waited) != 0 {
 		t.Fatalf("requests %v, waited for %v", plat.evicted, plat.waited)
 	}
 	output := "the 2 GPU workloads on " + inc.Target.Node + " left the node before the eviction"

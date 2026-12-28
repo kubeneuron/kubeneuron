@@ -2170,6 +2170,18 @@ func (p *Platform) trackEvictions(node string, previous evictionCounts, pods []c
 	return current
 }
 
+// forgetEviction drops the flag of a pod that is proven gone. Its UID never
+// comes back, so nothing can be counted for it any more, whatever way the
+// drain ends.
+func (p *Platform) forgetEviction(node string, uid k8stypes.UID) {
+	p.forcedMu.Lock()
+	defer p.forcedMu.Unlock()
+	delete(p.forced[node], uid)
+	if len(p.forced[node]) == 0 {
+		delete(p.forced, node)
+	}
+}
+
 // Drain evicts all evictable pods from the node via the Eviction API,
 // respecting PodDisruptionBudgets, then waits for them to terminate.
 func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOptions) error {
@@ -2238,6 +2250,9 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 			slog.Warn("Kubernetes accepted a forced eviction of a pod without a controller",
 				"node", node, "count", 1, "pods", pod.Namespace+"/"+pod.Name)
 		}
+		if status == evictionGone {
+			p.forgetEviction(node, pod.UID)
+		}
 		return status, err
 	}
 	// Retry a budget refusal or an update conflict on the same pod until
@@ -2283,6 +2298,9 @@ func (p *Platform) Drain(ctx context.Context, node string, opts platform.DrainOp
 				budget[pod] = refusedByBudget(err)
 			case ctx.Err() != nil:
 				still = append(still, pod)
+				if status != evictionUnanswered {
+					budget[pod] = false
+				}
 			default:
 				return &platform.EvictionFailed{Pod: pod.Namespace + "/" + pod.Name, Cause: err}
 			}
@@ -2390,7 +2408,8 @@ func (p *Platform) evictPod(ctx context.Context, pod *corev1.Pod, opts platform.
 type evictionStatus int
 
 const (
-	evictionFailed evictionStatus = iota
+	evictionFailed     evictionStatus = iota
+	evictionUnanswered                // the request ended without a reply from the API
 	evictionAccepted
 	evictionGone
 	evictionBlocked
@@ -2435,6 +2454,9 @@ func (p *Platform) requestEviction(ctx context.Context, namespace, name string, 
 			return evictionBlocked, err
 		}
 	default:
+		if reply := apierrors.APIStatus(nil); !errors.As(err, &reply) {
+			return evictionUnanswered, err
+		}
 		return evictionFailed, err
 	}
 }
@@ -2578,8 +2600,8 @@ func (p *Platform) EvictWorkload(ctx context.Context, w platform.Workload) (bool
 // pod counts as left while an object with its namespace and name, and its UID
 // where ws carries one, is on the node and has not finished: a replacement
 // with the same name is a new object, and a finished pod holds no device.
-// When ctx ends first, also during a listing, it fails and names what is
-// left as last seen.
+// When ctx ends first, it fails and names what is left. If the last listing
+// failed, the error says so and does not say that a pod is still there.
 func (p *Platform) WaitWorkloadsGone(ctx context.Context, node string, ws []platform.Workload) error {
 	if len(ws) == 0 {
 		return nil
@@ -2589,16 +2611,23 @@ func (p *Platform) WaitWorkloadsGone(ctx context.Context, node string, ws []plat
 		left = append(left, w.Namespace+"/"+w.Name)
 	}
 	sort.Strings(left)
+	listed := false
 	tick := time.NewTicker(drainPollInterval)
 	defer tick.Stop()
 	for {
 		pods, err := p.nodePods(ctx, node)
-		if err != nil {
-			if ctx.Err() != nil {
-				return fmt.Errorf("evicted pods still on %s: %d (%s): %w", node, len(left), namesShown(left), ctx.Err())
-			}
+		switch {
+		case err == nil:
+		case ctx.Err() == nil:
 			return err
+		case listed:
+			return fmt.Errorf("evicted pods last seen on %s: %d (%s); the pods of the node could not be listed again: %w",
+				node, len(left), namesShown(left), ctx.Err())
+		default:
+			return fmt.Errorf("evicted pods not known to have left %s: %d (%s); the pods of the node could not be listed: %w",
+				node, len(left), namesShown(left), ctx.Err())
 		}
+		listed = true
 		left = workloadsLeft(pods, ws)
 		if len(left) == 0 {
 			return nil

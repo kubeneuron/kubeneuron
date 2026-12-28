@@ -2682,6 +2682,146 @@ func TestDrainReportsOnlyTheLastRefusal(t *testing.T) {
 	})
 }
 
+// A budget refusal is not reported when the API gave another answer after it.
+func TestDrainForgetsARefusalAfterAnotherAnswer(t *testing.T) {
+	const (
+		plain  = "the eviction of 1 pod(s) was not confirmed"
+		budget = "; a disruption budget refused the eviction of 1 of them"
+	)
+	for _, mode := range []string{"ordinary", "forced"} {
+		for _, tc := range []struct {
+			name   string
+			answer func(ctx context.Context) error // to the second request
+			budget bool
+		}{
+			{"conflict whose read expires", func(context.Context) error {
+				return apierrors.NewConflict(corev1.Resource("pods"), "app", errors.New("changed"))
+			}, false},
+			{"server error at the deadline", func(ctx context.Context) error {
+				<-ctx.Done()
+				return apierrors.NewInternalError(errors.New("failed"))
+			}, false},
+			{"no answer", func(ctx context.Context) error {
+				<-ctx.Done()
+				return fmt.Errorf("Post: %w", ctx.Err())
+			}, true},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					listed := pod("app", controllerRef("ReplicaSet"), corev1.PodRunning, false)
+					if mode == "forced" {
+						listed.OwnerReferences = nil
+					}
+					client := fake.NewSimpleClientset(listed)
+					ctx, cancel := context.WithTimeout(t.Context(), 3*drainPollInterval/2)
+					defer cancel()
+					requests := 0
+					client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+						if requests++; requests == 1 {
+							return true, nil, budgetRefusal()
+						}
+						return true, nil, tc.answer(ctx)
+					})
+					client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+						if requests == 1 {
+							return false, nil, nil
+						}
+						<-ctx.Done()
+						return true, nil, ctx.Err()
+					})
+					err := (&Platform{client: client}).Drain(ctx, "n1", platform.DrainOptions{Force: mode == "forced"})
+					detail, result := plain+" (default/app)", plain
+					if tc.budget {
+						detail += budget + "; kubectl get pdb -n <namespace> lists the budgets"
+						result += budget
+					}
+					wantStopped(t, err, context.DeadlineExceeded, detail, result)
+					if requests != 2 {
+						t.Fatalf("got %d requests, want 2", requests)
+					}
+				})
+			})
+		}
+	}
+}
+
+// A pod that is proven gone leaves the list of forced evictions at once, also
+// when the drain fails later. A pod whose read failed stays on it.
+func TestForcedDrainForgetsAGonePod(t *testing.T) {
+	notFound := apierrors.NewNotFound(corev1.Resource("pods"), "job-0")
+	conflict := apierrors.NewConflict(corev1.Resource("pods"), "job-0", errors.New("changed"))
+	replaced := func(context.Context) error { return nil }
+	missing := func(context.Context) error { return notFound }
+	expired := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	for _, tc := range []struct {
+		name    string
+		answers []error                     // to the requests, in order
+		read    func(context.Context) error // after the last answer; nil shows the new pod
+		kept    bool
+	}{
+		{"not found", []error{notFound}, nil, false},
+		{"budget, replaced", []error{budgetRefusal()}, replaced, false},
+		{"budget, missing", []error{budgetRefusal()}, missing, false},
+		{"conflict, replaced", []error{conflict}, replaced, false},
+		{"conflict, missing", []error{conflict}, missing, false},
+		{"replaced at the second request", []error{budgetRefusal(), budgetRefusal()}, replaced, false},
+		{"not found at the second request", []error{budgetRefusal(), notFound}, nil, false},
+		{"read expired", []error{budgetRefusal()}, expired, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				listed := pod("job-0", nil, corev1.PodRunning, false)
+				listed.UID = "abc-01"
+				client := fake.NewSimpleClientset(listed)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*drainPollInterval/2)
+				defer cancel()
+				requests := 0
+				client.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					ev := action.(k8stesting.CreateAction).GetObject().(*policyv1.Eviction)
+					if uid := ev.DeleteOptions.Preconditions.UID; uid == nil || *uid != listed.UID {
+						t.Error("lost the listed UID")
+					}
+					requests++
+					if requests > len(tc.answers) {
+						t.Error("a request after the last answer")
+						return true, nil, notFound
+					}
+					if requests == len(tc.answers) && !tc.kept {
+						next := listed.DeepCopy()
+						next.UID = "abc-02"
+						if err := client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), next, next.Namespace); err != nil {
+							t.Error(err)
+						}
+					}
+					return true, nil, tc.answers[requests-1]
+				})
+				client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+					if requests < len(tc.answers) {
+						return false, nil, nil
+					}
+					err := tc.read(ctx)
+					return err != nil, nil, err
+				})
+				p := &Platform{client: client}
+				counted := testutil.ToFloat64(metrics.ForcedUnmanagedEvictions)
+				err := p.Drain(ctx, "n1", platform.DrainOptions{Force: true})
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("got %v, want the deadline", err)
+				}
+				if _, kept := p.forced["n1"][listed.UID]; kept != tc.kept {
+					t.Errorf("the pod is on the list: %t, want %t", kept, tc.kept)
+				}
+				if _, node := p.forced["n1"]; node != tc.kept {
+					t.Errorf("the node is on the list: %t, want %t", node, tc.kept)
+				}
+				if got := testutil.ToFloat64(metrics.ForcedUnmanagedEvictions) - counted; got != 0 {
+					t.Errorf("counted %v forced evictions, want 0", got)
+				}
+			})
+		})
+	}
+}
+
 // "Too many requests" can be the answer before the UID is compared, so it does
 // not say whether the listed pod is still there.
 func TestRefusedEvictionReadsThePod(t *testing.T) {

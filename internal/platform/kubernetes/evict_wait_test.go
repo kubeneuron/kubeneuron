@@ -127,8 +127,31 @@ func TestWaitWorkloadsGone(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		err := p.WaitWorkloadsGone(ctx, "n1", []platform.Workload{evicted})
-		if want := "evicted pods still on n1: 1 (default/trainer)"; err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret-api-text") {
-			t.Fatalf("error = %v, want it to contain %q and no client text", err, want)
+		want := "evicted pods not known to have left n1: 1 (default/trainer); the pods of the node could not be listed: context canceled"
+		if err == nil || err.Error() != want || !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want %q", err, want)
+		}
+	})
+
+	t.Run("deadline during a later listing", func(t *testing.T) {
+		stays := pod("trainer", controllerRef("ReplicaSet"), corev1.PodRunning, false)
+		stays.UID = k8stypes.UID("uid-1")
+		client := fake.NewSimpleClientset(stays)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		lists := 0
+		client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if lists++; lists == 1 {
+				return false, nil, nil
+			}
+			cancel()
+			return true, nil, errors.New("client: secret-api-text")
+		})
+		left := platform.Workload{Name: "sidecar", Namespace: "default", UID: "uid-3"}
+		err := (&Platform{client: client}).WaitWorkloadsGone(ctx, "n1", []platform.Workload{evicted, left})
+		want := "evicted pods last seen on n1: 1 (default/trainer); the pods of the node could not be listed again: context canceled"
+		if err == nil || err.Error() != want || !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want %q", err, want)
 		}
 	})
 
