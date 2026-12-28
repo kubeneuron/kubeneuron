@@ -126,7 +126,7 @@ func auditMoves(t *testing.T, st *storesqlite.Store) []string {
 
 var vanishedNodeCases = []struct{ name, uid, action string }{
 	{"made-up node", "", "node-unknown"},
-	{"deleted node", "node-uid-x", "node-replaced"},
+	{"deleted node", "node-uid-x", "node-gone"},
 }
 
 // The janitor closes the incident between the walk's listing and the walk's

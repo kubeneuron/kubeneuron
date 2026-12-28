@@ -163,8 +163,7 @@ func (r *Recycler) Recycle(ctx context.Context, instanceID string) error {
 
 // Replace terminates the instance. The node group's autoscaler (managed node
 // group ASG or Karpenter) then provisions a fresh node. This does not wait for
-// the replacement: the terminated node's incident is closed as replaced once
-// the node object disappears, which the controller already handles.
+// the replacement.
 func (r *Recycler) Replace(ctx context.Context, instanceID string) error {
 	_, err := r.terminate(ctx, instanceID)
 	return err

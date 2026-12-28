@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/kubeneuron/kubeneuron/internal/auditrows"
 	"github.com/kubeneuron/kubeneuron/internal/notify"
 	"github.com/kubeneuron/kubeneuron/internal/platform"
 	"github.com/kubeneuron/kubeneuron/internal/store"
@@ -846,14 +847,13 @@ func (c *Controller) endOnGoneNode(ctx context.Context, inc *types.Incident, nod
 		}
 		return err
 	}
-	message := fmt.Sprintf("node %s no longer exists; the incident cannot be remediated and is closed as replaced", inc.Target.Node)
-	action := "node-replaced"
+	message := fmt.Sprintf("node %s no longer exists; the incident cannot be remediated and is closed", inc.Target.Node)
+	action := auditrows.NodeGoneAction
 	if inc.RepairNodeUID == "" {
-		// No inventory row named the node when the incident opened (a
-		// mistyped or made-up name, or a node nothing had reported), so
-		// nothing says it existed and was replaced.
+		// With no recorded Node UID, absence alone cannot tell us
+		// whether the node ever existed.
 		message = fmt.Sprintf("node %s is not in the cluster, and KubeNeuron had no record of it when the incident opened; the incident cannot be remediated and is closed", inc.Target.Node)
-		action = "node-unknown"
+		action = auditrows.NodeUnknownAction
 	}
 	endCtx := c.withDecisionNodeContext(ctx, inc.Target.Node)
 	if gone, err := c.stillGone(ctx, nodes, inc); !gone {
@@ -869,16 +869,16 @@ func (c *Controller) endOnGoneNode(ctx context.Context, inc *types.Incident, nod
 				"incident", inc.ID, "node", inc.Target.Node)
 			return
 		}
-		c.log.Warn("closing a replaced-node incident failed", "incident", inc.ID, "err", err)
+		c.log.Warn("closing an incident whose node is not in the cluster failed", "incident", inc.ID, "err", err)
 	}
 	// EXECUTING has no direct edge to RESOLVED in the state machine, and an
 	// orphaned EXECUTING incident (no running step goroutine, skipped above)
-	// on a deleted node would otherwise fail this transition and re-log the
+	// on a missing node would otherwise fail this transition and re-log the
 	// rejection on every reconcile tick. Route it back through EVALUATING —
 	// a valid edge — first, so the closure completes on a legal path.
 	if inc.State == types.StateExecuting {
 		if err := c.transition(endCtx, inc, types.StateEvaluating, "system", action,
-			"node deleted while a step was orphaned mid-flight; abandoning it to close the incident", nil); err != nil {
+			"the node is not in the cluster. KubeNeuron is closing the incident without resuming the step.", nil); err != nil {
 			closeFailed(err)
 			return err
 		}

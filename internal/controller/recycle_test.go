@@ -164,8 +164,7 @@ func TestRecycleWaitsForNodeToRejoin(t *testing.T) {
 	}
 }
 
-// ReplaceNode does not wait for the old node: it is terminated and the
-// vanished-node reconciler closes the incident as replaced.
+// ReplaceNode does not wait for the old node to become ready.
 func TestReplaceDoesNotWaitForNode(t *testing.T) {
 	p := &recyclePlatform{configured: true, nodeReady: false}
 	c := recycleController(t, p)

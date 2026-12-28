@@ -103,7 +103,7 @@ func TestJanitorCloseKeepsALateCloudMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if last := trail[len(trail)-1]; last.Action != "node-replaced" {
+	if last := trail[len(trail)-1]; last.Action != "node-gone" {
 		t.Fatalf("last entry = %s, want the janitor's close", last.Action)
 	}
 }

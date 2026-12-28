@@ -670,7 +670,7 @@ func (c *Controller) reconcileNodeHolds(ctx context.Context) (bool, bool) {
 // reaches its restore step, a node a playbook cordoned must not stay out of
 // service because the playbook died before uncordoning it, a degraded-node
 // taint must not outlive the incident that placed it, incidents on deleted
-// nodes must be closed as replaced, an agent-down incident must not wait for
+// nodes must be closed, an agent-down incident must not wait for
 // an agent that the agent selector took off its node nor stay open once its
 // agent reports again, a closed incident must not keep the repair of its
 // node from the incidents after it, and its checkpoint request must not stay

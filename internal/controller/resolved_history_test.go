@@ -151,3 +151,45 @@ func TestAnOpenIncidentWaitsUntilTheFlapHistoryIsRead(t *testing.T) {
 		}
 	})
 }
+
+// These closures give no playbook cooldown. Rebuild the flap count from
+// the action, including the earlier name for a vanished node, even if the
+// process ended before it could record the resolution with the detector.
+func TestFlapHistoryAfterRestartWithoutCooldown(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		counts bool
+	}{
+		{"node-gone", true},
+		{"node-replaced", true},
+		{"node-unknown", true},
+		{"resolve-unchecked", true},
+		{"observe-quiet", true},
+		{"agent-reports-again", true},
+		{"agent-not-scheduled", false},
+		{"interruption-ended", false},
+		{"manual-resolve", false},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			onEachStore(t, historyBook, "", func(t *testing.T, f *resumeFixture) {
+				ctx := t.Context()
+				c, _ := f.controller()
+				inc := mustIncident(t, f.st, "inc-rig")
+				if err := c.transition(ctx, inc, types.StateResolved, "system", tc.action, "", nil); err != nil {
+					t.Fatal(err)
+				}
+				flap := safety.NewFlapDetector(1, time.Hour)
+				restarted := historyController(t, f.st, f.sink, flap)
+				if err := restarted.rebuildResolvedHistory(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if got := flap.RecordReopen(inc.Target, inc.Class); got != tc.counts {
+					t.Fatalf("flapping after %s = %v", tc.action, got)
+				}
+				if remaining := restarted.gate.CooldownRemaining(inc.Target, playbookCooldownAction(inc.Playbook)); remaining != 0 {
+					t.Fatalf("cooldown after %s = %s, want none", tc.action, remaining)
+				}
+			})
+		})
+	}
+}
