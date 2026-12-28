@@ -135,9 +135,9 @@ func (c *Controller) startAgainUntried(ctx context.Context, inc *types.Incident,
 }
 
 // untried reports whether runs are no try of the playbook of inc: a step of the
-// repair was only simulated, or no step ran for real. A step that the loaded
-// playbook no longer has, or an action that is not registered, may be part of
-// the repair.
+// repair was only simulated, or steps were simulated and none ran for real. A
+// step that the loaded playbook no longer has, or an action that is not
+// registered, may be part of the repair.
 func (c *Controller) untried(ctx context.Context, inc *types.Incident, runs auditrows.Runs) bool {
 	if len(runs.Simulated) > 0 && len(runs.Real) == 0 {
 		return true
