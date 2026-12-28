@@ -1122,30 +1122,30 @@ func (c *Controller) executePlatformStep(ctx context.Context, inc *types.Inciden
 		if err != nil {
 			return nil, err
 		}
-		var evicted []platform.Workload
-		for _, w := range stillPresent(holders, present) {
-			if err := c.platform.EvictWorkload(ctx, w); err != nil {
+		targets := stillPresent(holders, present)
+		evicted := 0
+		for _, w := range targets {
+			accepted, err := c.platform.EvictWorkload(ctx, w)
+			if err != nil {
 				return nil, fmt.Errorf("evicting %s/%s: %w", w.Namespace, w.Name, err)
 			}
-			evicted = append(evicted, w)
-			// Counted per workload and only after the eviction was accepted, so
-			// the series is what the fleet actually lost rather than what the
-			// step intended. Dry-run never reaches here (executeStep returns
-			// earlier), which is why no DryRun guard is needed.
-			metrics.WorkloadsEvicted.WithLabelValues(string(inc.Class)).Inc()
+			if accepted {
+				evicted++
+				metrics.WorkloadsEvicted.WithLabelValues(string(inc.Class)).Inc()
+			}
 		}
-		if len(evicted) == 0 {
+		// An accepted eviction is not a released device. Check every
+		// targeted UID, even if the API reported it gone.
+		if len(targets) > 0 {
+			if err := c.platform.WaitWorkloadsGone(ctx, node, targets); err != nil {
+				return nil, err
+			}
+		}
+		if evicted == 0 {
 			return okResult(inc, fmt.Sprintf(
 				"the %d GPU workloads on %s left the node before the eviction", len(holders), node)), nil
 		}
-		// An accepted eviction is not a released device: the pod still runs
-		// through its grace period, and the next step (a verify or a reset)
-		// must not start while it holds the GPU. So the step waits, within its
-		// timeout, until the evicted pods are gone, as Drain does.
-		if err := c.platform.WaitWorkloadsGone(ctx, node, evicted); err != nil {
-			return nil, err
-		}
-		return okResult(inc, fmt.Sprintf("evicted %d GPU workloads from %s", len(evicted), node)), nil
+		return okResult(inc, fmt.Sprintf("evicted %d GPU workloads from %s", evicted, node)), nil
 	default:
 		return nil, fmt.Errorf("unknown platform action %q", op)
 	}

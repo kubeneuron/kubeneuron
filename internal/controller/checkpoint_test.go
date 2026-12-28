@@ -105,9 +105,9 @@ func (p *basePlatform) NodeWorkloads(ctx context.Context, node string) ([]platfo
 	}
 	return append([]platform.Workload(nil), p.workloads...), nil
 }
-func (p *basePlatform) EvictWorkload(ctx context.Context, w platform.Workload) error {
+func (p *basePlatform) EvictWorkload(ctx context.Context, w platform.Workload) (bool, error) {
 	p.record(ctx, "evict "+w.Namespace+"/"+w.Name)
-	return nil
+	return true, nil
 }
 func (p *basePlatform) WaitWorkloadsGone(ctx context.Context, _ string, ws []platform.Workload) error {
 	names := make([]string, 0, len(ws))

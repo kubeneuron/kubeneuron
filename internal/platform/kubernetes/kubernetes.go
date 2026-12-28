@@ -2484,7 +2484,7 @@ func copyAnnotations(in map[string]string) map[string]string {
 // The 404 is the likelier of the two: an XID 94 kills the workload, its pod
 // exits between listing and evicting, and a targeted restart escalates to a
 // node-wide one for work that is already gone.
-func (p *Platform) EvictWorkload(ctx context.Context, w platform.Workload) error {
+func (p *Platform) EvictWorkload(ctx context.Context, w platform.Workload) (bool, error) {
 	tick := time.NewTicker(drainPollInterval)
 	defer tick.Stop()
 	for {
@@ -2492,17 +2492,19 @@ func (p *Platform) EvictWorkload(ctx context.Context, w platform.Workload) error
 			ObjectMeta: metav1.ObjectMeta{Name: w.Name, Namespace: w.Namespace},
 		})
 		switch {
-		case err == nil, apierrors.IsNotFound(err):
-			return nil
+		case err == nil:
+			return true, nil
+		case apierrors.IsNotFound(err):
+			return false, nil
 		case apierrors.IsTooManyRequests(err):
 			select {
 			case <-ctx.Done():
-				return fmt.Errorf("evicting %s/%s: still blocked by a PodDisruptionBudget: %w",
+				return false, fmt.Errorf("evicting %s/%s: still blocked by a PodDisruptionBudget: %w",
 					w.Namespace, w.Name, ctx.Err())
 			case <-tick.C:
 			}
 		default:
-			return fmt.Errorf("evicting %s/%s: %w", w.Namespace, w.Name, err)
+			return false, fmt.Errorf("evicting %s/%s: %w", w.Namespace, w.Name, err)
 		}
 	}
 }
