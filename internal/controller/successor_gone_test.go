@@ -107,9 +107,12 @@ func TestAddFirstAfterAnEarlierRecordedDeleteSaysWhatIsKnownOfIt(t *testing.T) {
 	c, st, _ := successorFixture(t, recoverymode.Automatic, sp, "")
 	registerSuccessorAgent(t, st, 8)
 	id := openOn(t, c, "n1")
-	inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool {
+	waitSettled(t, c, st, id, func(inc *types.Incident) bool {
 		return inc.Successor != nil && inc.Successor.DeleteIntentAt != nil
 	})
+	// The delete time is stored before the call: let the step end first.
+	waitStepDone(t, c, id)
+	inc := mustIncident(t, st, id)
 	inc.Attempt++
 	pin := cloud.NodeIdentity{Node: "n1", InstanceID: inc.Successor.Instance}
 	accepted := time.Now().UTC()
@@ -262,9 +265,12 @@ func TestAddFirstDeleteNotSentAfterAnEarlierRecordedOneIsFollowed(t *testing.T) 
 	c, st, _ := successorFixture(t, recoverymode.Automatic, sp, "")
 	registerSuccessorAgent(t, st, 8)
 	id := openOn(t, c, "n1")
-	inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool {
+	waitSettled(t, c, st, id, func(inc *types.Incident) bool {
 		return inc.Successor != nil && inc.Successor.DeleteIntentAt != nil
 	})
+	// The delete time is stored before the call: let the step end first.
+	waitStepDone(t, c, id)
+	inc := mustIncident(t, st, id)
 	sp.mu.Lock()
 	sp.replaceErr = unsentDelete()
 	sp.mu.Unlock()

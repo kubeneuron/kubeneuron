@@ -973,7 +973,10 @@ func TestAddFirstTimeoutRemovesAnIdleSuccessor(t *testing.T) {
 			p.successorWorkload = busy
 			c, st, _ := successorFixtureTimeout(t, recoverymode.Automatic, p, "", 50*time.Millisecond)
 			id := openOn(t, c, "n1")
-			inc := waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.Successor != nil && !inc.Successor.Open() })
+			waitSettled(t, c, st, id, func(inc *types.Incident) bool { return inc.Successor != nil && !inc.Successor.Open() })
+			// The step is still running when the operation has ended.
+			waitStepDone(t, c, id)
+			inc := mustIncident(t, st, id)
 			entries := trail(t, st, id)
 			_, released, replaced, plain, drained := p.counts()
 			if replaced+plain+drained != 0 || p.cordonedNode("n1") {

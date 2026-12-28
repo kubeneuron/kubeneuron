@@ -1505,6 +1505,8 @@ func TestRemoveFirstUnavailableLogsRecheckCause(t *testing.T) {
 	c.log = logs.logger()
 	id := openOn(t, c, "n1")
 	inc := waitSettled(t, c, st, id, planEnded)
+	// The step writes its own rows after the plan has ended.
+	waitStepDone(t, c, id)
 	if inc.RemoveFirst.Outcome != types.RemoveFirstNotStarted {
 		t.Fatalf("unexpected plan outcome %s", inc.RemoveFirst.Outcome)
 	}
