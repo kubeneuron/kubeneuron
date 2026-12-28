@@ -149,6 +149,10 @@ func TestPolicyBreakerDuringHold(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, crossing := range []string{"persistent", "transient", "failed refresh"} {
 			t.Run(backend+"/"+crossing, func(t *testing.T) {
+				dsn := os.Getenv("KUBENEURON_TEST_POSTGRES_DSN")
+				if backend == "postgres" && dsn == "" {
+					t.Skip("PostgreSQL test DSN not set")
+				}
 				ctx := t.Context()
 				cfg := autoSettings()
 				cfg.MaxConcurrentNodes = 1
@@ -158,7 +162,7 @@ func TestPolicyBreakerDuringHold(t *testing.T) {
 				c.SetEngine(drainFirstEngine(t, cfg))
 				st := &admissionReads{Store: local, OperationalStore: local}
 				if backend == "postgres" {
-					db, err := postgres.Open(ctx, storetest.PostgresSchema(t, os.Getenv("KUBENEURON_TEST_POSTGRES_DSN")))
+					db, err := postgres.Open(ctx, storetest.PostgresSchema(t, dsn))
 					if err != nil {
 						t.Fatal(err)
 					}
