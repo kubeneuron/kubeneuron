@@ -1301,7 +1301,11 @@ type TLSSpec struct {
 	// The one exception is a CA Secret the operator issued itself that still
 	// holds the CA's signing key, where v1.0.0-rc.2 and earlier kept it: the
 	// operator moves the key to Secret <CA Secret>-signing-key, which no
-	// KubeNeuron Pod refers to, and changes nothing else in the CA Secret.
+	// KubeNeuron Pod refers to, and changes nothing else in the CA Secret,
+	// when that CA Secret is still labelled as managed by KubeNeuron and
+	// controlled by this installation, the key matches the first CA
+	// certificate in it, and <CA Secret>-signing-key is absent or controlled
+	// by this installation.
 	//
 	// Operator means KubeNeuron issues and renews them itself — a long-lived
 	// authority signing short-lived certificates that are replaced well before

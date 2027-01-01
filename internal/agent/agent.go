@@ -2610,9 +2610,9 @@ func (a *Agent) post(ctx context.Context, path string, v any) error {
 // explicit AgentEventRejectedHeader marker qualifies — the controller sets it
 // exclusively on semantic verdicts about the payload (e.g. the XID+Fault
 // double-identity rejection). A bare 400 is NOT poison: during a rolling
-// upgrade an older controller 400s every event from a newer agent (strict
-// JSON decoding), and a middlebox can 400/413 an event the controller would
-// accept; those must keep spooling and drain once the skew clears. Auth
+// upgrade an older controller 400s an event with a field it does not know
+// (strict JSON decoding), and a middlebox can 400/413 an event the controller
+// would accept; those must keep spooling and drain once the skew clears. Auth
 // statuses (401/403) likewise stay retryable.
 var errEventRejected = errors.New("the controller permanently rejected this event")
 

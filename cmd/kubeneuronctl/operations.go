@@ -173,9 +173,9 @@ func readinessReasons(item readinessItem) string {
 // printReadinessExplanations prints, under the readiness table, what the
 // decisions say beyond their state and codes: a text that several nodes
 // share once, with its codes and the number of nodes, and any other after
-// its node's name. An earlier controller sends that text only in the
-// summary, after " — ". The hints on the nodes follow in the same way, with
-// a hint's code in place of the codes.
+// its node's name. For a decision without an explanation, the text is what
+// follows " — " in its summary. The hints on the nodes follow in the same
+// way, with a hint's code in place of the codes.
 func printReadinessExplanations(cmd *cobra.Command, items []readinessItem) {
 	type group struct {
 		codes, text string

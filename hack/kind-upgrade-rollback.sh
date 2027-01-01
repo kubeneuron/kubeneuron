@@ -758,7 +758,7 @@ assert_pause() {
 }
 
 # assert_rollback_rbac checks what the BASELINE operator leaves of HEAD's
-# access: the three namespaced Roles HEAD added remain, the controller is
+# access: the three namespaced Roles listed below remain, the controller is
 # bound to the cluster role <root>-controller of the BASELINE operator only,
 # and that role reads persistent volume claims and persistent volumes
 # exactly as the BASELINE operator granted at install. A v1.0.0-rc.1 baseline
@@ -1156,10 +1156,10 @@ note_runtime_reader() {
 }
 
 rollback_operator_to_baseline() {
-	# The BASELINE install manifest goes first: the HEAD operator renders
-	# agent arguments a BASELINE agent does not accept (HEAD's agent takes
-	# --nvidia-runtime-devices, rc.1's exits on it), so BASELINE images under
-	# the HEAD operator never become Ready. The BASELINE CRDs drop the fields
+	# The BASELINE install manifest goes first: the HEAD operator can render an
+	# argument that an older agent does not accept and exits on (the agent of
+	# v1.0.0-rc.1 does not know --nvidia-runtime-devices), and such an agent
+	# cannot become Ready. The BASELINE CRDs drop the fields
 	# HEAD added from what the API server serves; the root objects record
 	# which HEAD fields they carried before and what is served after.
 	local store fields

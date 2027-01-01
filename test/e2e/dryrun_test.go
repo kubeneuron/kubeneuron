@@ -322,7 +322,7 @@ func TestEventDedupAcrossTheWire(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		h.postJSON(h.agent.URL, "/api/v1/events", agentEvent("dup-48", 48), http.StatusAccepted)
 	}
-	inc := h.waitForIncident("gpu-node-1", types.StateVerifying)
+	inc := h.waitForIncident("gpu-node-1", types.StateResolved)
 	if inc.SignalSeen != 1 {
 		t.Fatalf("SignalSeen = %d, want 1 (replays deduplicated by event ID)", inc.SignalSeen)
 	}
@@ -421,7 +421,8 @@ func TestMetricsExposition(t *testing.T) {
 	h := newHarness(t)
 
 	h.postJSON(h.agent.URL, "/api/v1/events", agentEvent("metrics-48", 48), http.StatusAccepted)
-	h.waitForIncident("gpu-node-1", types.StateVerifying)
+	// The incident can leave VERIFYING between the API read and the scrape.
+	h.waitForIncident("gpu-node-1", types.StateResolved)
 
 	resp, err := http.Get(h.public.URL + "/metrics")
 	if err != nil {
@@ -436,7 +437,7 @@ func TestMetricsExposition(t *testing.T) {
 	for _, want := range []string{
 		`kubeneuron_signals_total{class="ecc-dbe",source="agent-event"}`,
 		`kubeneuron_incidents_opened_total{class="ecc-dbe"}`,
-		`kubeneuron_incidents{state="VERIFYING"} 1`,
+		`kubeneuron_incidents{state="RESOLVED"} 1` + "\n",
 		`kubeneuron_steps_total{outcome="dry_run"}`,
 	} {
 		if !strings.Contains(text, want) {

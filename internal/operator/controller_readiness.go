@@ -117,8 +117,8 @@ func (r *KubeNeuronReconciler) controllerPods(ctx context.Context, deployment *a
 
 // controllerExitText is what the Ready condition says of a termination
 // message. It repeats only the sentences the controller writes itself. Any
-// other message, as an older image wrote with the cause of a failed open in
-// it, becomes a fixed sentence: kubectl describe pod still shows it.
+// other message becomes a fixed sentence: kubectl describe pod still shows
+// the message.
 func controllerExitText(message string) string {
 	if storeexit.Recognised(message) {
 		return message

@@ -393,7 +393,7 @@ type Snapshot struct {
 // Explanation is what HumanSummary says after the state and reason codes,
 // following " — ": for the reasons that need it, what happened and what to
 // check. It is empty when the codes say it all, and in a result recorded by
-// an earlier controller, which has it only in HumanSummary.
+// a version without this field.
 type Result struct {
 	EvaluatorVersion string                    `json:"evaluator_version"`
 	State            State                     `json:"state"`
